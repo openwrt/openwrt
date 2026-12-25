@@ -1,0 +1,2122 @@
+/*
+ * Vantage dashboard (luci-app-vantage)
+ *
+ * Styled only through the shared theme tokens (--v-*), each with a
+ * fallback so the app also reads well under themes that do not define
+ * them. Everything is scoped under .vt-app; class names use the vt-
+ * prefix and avoid the names the Vantage theme shell uses.
+ *
+ *  1. Tokens          5. Hero: network path     9. Clients table
+ *  2. Base            6. System                10. Talkers, SSIDs
+ *  3. Layout          7. Chart                 11. Drawer
+ *  4. Head, health    8. Radios                12. Small screens, motion
+ */
+
+/* ------------------------------------------------------------ 1. tokens */
+
+.vt-app {
+	--vt-surface: var(--v-surface, #ffffff);
+	--vt-surface-2: var(--v-surface-2, #f6f7f9);
+	--vt-surface-3: var(--v-surface-3, #eceef1);
+	--vt-line: var(--v-line, #e2e5e9);
+	--vt-line-2: var(--v-line-2, #cbd0d6);
+	--vt-text: var(--v-text, #15181c);
+	--vt-text-2: var(--v-text-2, #4b525b);
+	--vt-text-3: var(--v-text-3, #5f666f);   /* 4.5:1 on --vt-surface-3 (tags) */
+	--vt-accent: var(--v-accent, #3563e9);
+	--vt-accent-ink: var(--v-accent-ink, #ffffff);
+	--vt-accent-soft: var(--v-accent-soft, rgba(53, 99, 233, .12));
+	--vt-ok: var(--v-ok, #0c7f63);
+	--vt-ok-soft: var(--v-ok-soft, rgba(12, 127, 99, .11));
+	--vt-warn: var(--v-warn, #9a5b00);
+	--vt-warn-soft: var(--v-warn-soft, rgba(214, 138, 0, .15));
+	--vt-err: var(--v-err, #c42b2b);
+	--vt-err-soft: var(--v-err-soft, rgba(196, 43, 43, .1));
+	--vt-info: var(--v-info, #1f63c6);
+	--vt-info-soft: var(--v-info-soft, rgba(31, 99, 198, .1));
+	--vt-font: var(--v-font, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif);
+	--vt-mono: var(--v-mono, ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace);
+	--vt-fs-micro: var(--v-fs-micro, .65625rem);   /* the theme's type scale */
+	--vt-fs-sm: var(--v-fs-sm, .75rem);
+	--vt-fs-base: var(--v-fs-base, .8125rem);
+	--vt-fs-md: var(--v-fs-md, .875rem);
+	--vt-fs-lg: var(--v-fs-lg, 1rem);
+	--vt-fs-xl: var(--v-fs-xl, 1.25rem);
+	--vt-fs-2xl: var(--v-fs-2xl, 1.5rem);
+	--vt-fw-regular: var(--v-fw-regular, 400);   /* four weights only */
+	--vt-fw-medium: var(--v-fw-medium, 500);
+	--vt-fw-semibold: var(--v-fw-semibold, 600);
+	--vt-fw-bold: var(--v-fw-bold, 700);
+	--vt-r-xs: var(--v-r-xs, .125rem);        /* bars */
+	--vt-r-sm: var(--v-r-sm, .375rem);
+	--vt-r: var(--v-r, .625rem);
+	--vt-r-lg: var(--v-r-lg, .875rem);
+	--vt-r-xl: var(--v-r-xl, .75rem);       /* large icon tiles (drawer) */
+	--vt-ctl: var(--v-ctl-h, 2.25rem);       /* every control: buttons, fields, chips */
+	--vt-r-ctl: var(--v-r, .375rem);          /* their corners, as the theme's controls */
+	--vt-sp-0-5: var(--v-sp-0-5, .125rem);    /* spacing: the theme's scale */
+	--vt-sp-1: var(--v-sp-1, .25rem);
+	--vt-sp-1-5: var(--v-sp-1-5, .375rem);
+	--vt-sp-2: var(--v-sp-2, .5rem);
+	--vt-sp-3: var(--v-sp-3, .75rem);
+	--vt-sp-4: var(--v-sp-4, 1rem);
+	--vt-sp-5: var(--v-sp-5, 1.25rem);
+	--vt-sp-6: var(--v-sp-6, 1.5rem);
+	--vt-sp-8: var(--v-sp-8, 2rem);
+	--vt-card-px: var(--v-card-px, 1.125rem); /* a tile's insides, as the theme's cards */
+	--vt-card-py: var(--v-card-py, 1rem);
+	--vt-shadow: var(--v-shadow, 0 1px .125rem rgba(16, 20, 24, .05), 0 1px 1px rgba(16, 20, 24, .03));
+	--vt-shadow-raise: var(--v-shadow-raise, 0 .375rem 1rem rgba(12, 14, 17, .08));
+	--vt-shadow-pop: var(--v-shadow-pop, 0 .75rem 2rem rgba(16, 20, 24, .16), 0 .125rem .375rem rgba(16, 20, 24, .08));
+
+	/* the accent by role. Other themes give one accent; a lime or
+	   vermilion one is a fill colour, not a text colour, so the text and
+	   line fall back to it mixed toward the text */
+	--vt-accent-text: var(--v-accent-text, color-mix(in oklab, var(--vt-accent) 58%, var(--vt-text)));
+	--vt-accent-line: var(--v-accent-line, color-mix(in oklab, var(--vt-accent) 78%, var(--vt-text)));
+	--vt-accent-fill: var(--v-accent-fill, var(--vt-accent));         /* primary buttons, pressed picks */
+	--vt-accent-fill-hover: var(--v-accent-fill-hover, color-mix(in oklab, var(--vt-accent-fill) 90%, #000000));
+	--vt-accent-fill-ink: var(--v-accent-fill-ink, var(--vt-accent-ink));
+	/* status colours as text on their soft fills */
+	--vt-ok-text: var(--v-ok-text, color-mix(in oklab, var(--vt-ok) 72%, var(--vt-text)));
+	--vt-warn-text: var(--v-warn-text, color-mix(in oklab, var(--vt-warn) 65%, var(--vt-text)));
+	--vt-err-text: var(--v-err-text, color-mix(in oklab, var(--vt-err) 80%, var(--vt-text)));
+	--vt-info-text: var(--v-info-text, color-mix(in oklab, var(--vt-info) 80%, var(--vt-text)));
+	/* focused fields: the border and a 1px ring in --vt-focus, the soft halo */
+	--vt-focus: var(--v-focus, var(--vt-accent-line));
+	--vt-focus-ring: 0 0 0 1px var(--vt-focus), 0 0 0 .25rem var(--vt-accent-soft);
+	/* segmented control (the Wi-Fi/Wired switch): track, selected segment, its ring */
+	--vt-seg-bg: var(--v-seg-bg, var(--vt-surface-2));
+	--vt-seg-on: var(--v-seg-on, var(--vt-surface));
+	--vt-seg-on-ring: var(--v-seg-on-ring, inset 0 0 0 1px var(--vt-accent-line));
+	/* a hovered row; menus and tooltips open on --vt-pop, their items hover --vt-pop-hover */
+	--vt-hover: var(--v-hover, var(--vt-surface-2));
+	--vt-pop: var(--v-surface-2, #ffffff);
+	--vt-pop-hover: var(--v-surface-4, var(--vt-surface-3));
+	/* charts: the theme's categorical chart palette (--v-chart-*), in
+	   fixed order: uplink, 2.4 GHz, 5 GHz, 6 GHz, CPU */
+	--vt-chart-1: var(--v-chart-1, #6f9c00);
+	--vt-chart-2: var(--v-chart-2, #2a78d6);
+	--vt-chart-3: var(--v-chart-3, #e0632f);
+	--vt-chart-4: var(--v-chart-4, #0f9fb0);
+	--vt-chart-5: var(--v-chart-5, #8b5cf6);
+	--vt-chart-grid: var(--v-chart-grid, color-mix(in srgb, var(--vt-text) 8%, transparent));
+	--vt-chart-axis: var(--v-chart-axis, var(--vt-text-3));
+	--vt-fill-op: var(--v-chart-fill-opacity, .22);
+	/* bands: identity colours, the same everywhere (badges, tiles, charts) */
+	--vt-b2: var(--vt-chart-2);
+	--vt-b5: var(--vt-chart-3);
+	--vt-b6: var(--vt-chart-4);
+	--vt-b60: var(--vt-text-2);
+	--vt-band-ink: 60%;   /* band colour in a chip's text: 4.5:1 on light surfaces */
+	--vt-series-up: var(--vt-chart-1);
+	--vt-tunnel: var(--vt-chart-4);  /* a VPN's pipe on the line: apart from the accent, which the packets in it keep */
+	/* throughput directions: download keeps the uplink colour, upload
+	   takes one that no band uses */
+	--vt-dir-dn: var(--vt-chart-1);
+	--vt-dir-up: var(--vt-chart-5);
+	/* meters (memory, storage, shares): blue, as the theme's */
+	--vt-meter: var(--v-meter, var(--vt-info));
+	--vt-av-l: 92%;
+	--vt-av-s: 55%;
+	--vt-av-ink-l: 34%;
+	--vt-scrim: var(--v-scrim, rgba(12, 14, 17, .32));
+	--vt-sheet-shadow: -1.125rem 0 3rem rgba(12, 14, 17, .16), -.125rem 0 .5rem rgba(12, 14, 17, .06);
+	/* layers: inside the dashboard, then the drawer over the page's shell */
+	--vt-z-raised: 1;      /* nodes, labels over the path's wires */
+	--vt-z-over: 4;        /* chart tooltip, the arranging overlay */
+	--vt-z-float: 6;       /* the sticky edit bar, the filter menu */
+	--vt-z-drag: 8;        /* a tile being dragged */
+	--vt-z-drawer: var(--v-z-drawer, 890);
+}
+
+/* touch: controls follow the pointer, not the width (the theme sets
+   --v-ctl-h the same way; this is the fallback under other themes) */
+@media (pointer: coarse) {
+	.vt-app { --vt-ctl: var(--v-ctl-h, max(44px, 2.25rem)); }
+}
+
+html[data-darkmode="true"] .vt-app {
+	--vt-surface: var(--v-surface, #171a1d);
+	--vt-surface-2: var(--v-surface-2, #1d2024);
+	--vt-surface-3: var(--v-surface-3, #262a2f);
+	--vt-line: var(--v-line, #2a2e33);
+	--vt-line-2: var(--v-line-2, #3a4047);
+	--vt-text: var(--v-text, #e8eaed);
+	--vt-text-2: var(--v-text-2, #b4bac2);
+	--vt-text-3: var(--v-text-3, #8c939c);
+	--vt-accent: var(--v-accent, #7aa2ff);
+	--vt-accent-ink: var(--v-accent-ink, #0b1020);
+	--vt-accent-soft: var(--v-accent-soft, rgba(122, 162, 255, .14));
+	--vt-ok: var(--v-ok, #3ccf9f);
+	--vt-ok-soft: var(--v-ok-soft, rgba(60, 207, 159, .13));
+	--vt-warn: var(--v-warn, #f0b54a);
+	--vt-warn-soft: var(--v-warn-soft, rgba(240, 181, 74, .14));
+	--vt-err: var(--v-err, #ff7a70);
+	--vt-err-soft: var(--v-err-soft, rgba(255, 122, 112, .14));
+	--vt-info: var(--v-info, #6aa8ff);
+	--vt-info-soft: var(--v-info-soft, rgba(106, 168, 255, .14));
+	--vt-shadow: var(--v-shadow, 0 1px 0 rgba(255, 255, 255, .03) inset, 0 1px .125rem rgba(0, 0, 0, .3));
+	--vt-shadow-raise: var(--v-shadow-raise, 0 .375rem 1rem rgba(0, 0, 0, .4));
+	--vt-shadow-pop: var(--v-shadow-pop, 0 1rem 2.5rem rgba(0, 0, 0, .55));
+	--vt-accent-text: var(--v-accent-text, color-mix(in oklab, var(--vt-accent) 72%, var(--vt-text)));
+	--vt-accent-line: var(--v-accent-line, var(--vt-accent));
+	--vt-accent-fill-hover: var(--v-accent-fill-hover, color-mix(in oklab, var(--vt-accent-fill) 88%, #ffffff));
+	--vt-ok-text: var(--v-ok-text, color-mix(in oklab, var(--vt-ok) 72%, var(--vt-text)));
+	--vt-warn-text: var(--v-warn-text, color-mix(in oklab, var(--vt-warn) 65%, var(--vt-text)));
+	--vt-err-text: var(--v-err-text, color-mix(in oklab, var(--vt-err) 80%, var(--vt-text)));
+	--vt-info-text: var(--v-info-text, color-mix(in oklab, var(--vt-info) 80%, var(--vt-text)));
+	/* the selected segment lighter than its track, as the theme's */
+	--vt-seg-bg: var(--v-seg-bg, #0f1113);
+	--vt-seg-on: var(--v-seg-on, var(--vt-surface-3));
+	--vt-pop: var(--v-surface-2, #171a1d);
+	--vt-chart-1: var(--v-chart-1, #c8f031);
+	--vt-chart-2: var(--v-chart-2, #3f8fe8);
+	--vt-chart-3: var(--v-chart-3, #de6d33);
+	--vt-chart-4: var(--v-chart-4, #1aa6b8);
+	--vt-chart-5: var(--v-chart-5, #9a7cf2);
+	--vt-chart-grid: var(--v-chart-grid, color-mix(in srgb, var(--vt-text) 7%, transparent));
+	--vt-fill-op: var(--v-chart-fill-opacity, .2);
+	--vt-band-ink: 78%;
+	--vt-av-l: 24%;
+	--vt-av-s: 30%;
+	--vt-av-ink-l: 76%;
+	--vt-scrim: var(--v-scrim, rgba(0, 0, 0, .5));
+	--vt-sheet-shadow: -1.125rem 0 3rem rgba(0, 0, 0, .5);
+}
+
+/* -------------------------------------------------------------- 2. base */
+
+.vt-app .vt-body { container: vt / inline-size; }
+.vt-app {
+	color: var(--vt-text);
+	font-family: var(--vt-font);
+	font-size: var(--vt-fs-base);
+	line-height: 1.45;
+	font-variant-numeric: tabular-nums;
+	-webkit-font-smoothing: antialiased;
+}
+.vt-app *, .vt-app *::before, .vt-app *::after { box-sizing: border-box; }
+.vt-app [hidden] { display: none !important; }
+.vt-app h2, .vt-app h3, .vt-app h4, .vt-app p, .vt-app dl, .vt-app dd, .vt-app ul { margin: 0; padding: 0; }
+.vt-app ul { list-style: none; }
+/* Bare elements some themes style globally (bootstrap: header is a sticky
+   dark navbar with 40px paragraphs, footer a flex row with a top rule,
+   headings sit in 36px line boxes, labels get a fixed font). :where()
+   keeps these at class specificity, so every rule of the app below still
+   wins and only the theme's element selectors are overridden. */
+.vt-app :where(header, footer) {
+	position: static; z-index: auto; display: block; overflow: visible;
+	margin: 0; padding: 0; border: 0; border-radius: 0;
+	background: none; box-shadow: none; color: inherit; text-shadow: none;
+}
+.vt-app :where(header, footer) :where(p, a, span) { line-height: inherit; text-shadow: none; }
+.vt-app :where(header) :where(a) { color: inherit; }
+.vt-app :where(h2, h3, h4) { line-height: 1.25; font-family: inherit; }
+.vt-app :where(label) { font: inherit; line-height: inherit; }
+.vt-app button {
+	/* themes style bare buttons (centred, fixed height, shadows); the
+	   dashboard's buttons are layout elements with their own classes */
+	font: inherit; color: inherit; letter-spacing: normal; text-transform: none;
+	justify-content: flex-start; align-items: center; text-align: left;
+	height: auto; min-height: 0; white-space: normal; user-select: auto; vertical-align: baseline;
+}
+.vt-app .vt-mono { font-family: var(--vt-mono); font-size: .92em; letter-spacing: -.01em; }
+.vt-app .vt-tn { font-variant-numeric: tabular-nums; }
+.vt-app .vt-muted { color: var(--vt-text-3); }
+.vt-app .vt-hint { color: var(--vt-text-3); font-size: var(--vt-fs-sm); }
+.vt-app .vt-t-warn { color: var(--vt-warn); }
+.vt-app .vt-t-err { color: var(--vt-err); }
+.vt-app .vt-label { display: block; color: var(--vt-text-3); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); letter-spacing: .08em; text-transform: uppercase; }
+.vt-app .vt-big { font-size: var(--vt-fs-2xl); font-weight: var(--vt-fw-bold); letter-spacing: -.02em; line-height: 1.05; }
+
+.vt-app .vt-ico {
+	width: 1.125rem; height: 1.125rem; flex: none;
+	fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.vt-app .vt-ico-sm { width: .875rem; height: .875rem; }
+
+.vt-app :focus-visible {
+	outline: .125rem solid var(--vt-focus);
+	outline-offset: .125rem;
+}
+
+/* buttons of the app (the theme's global button look is reset here) */
+.vt-app .vt-btn {
+	display: inline-flex; align-items: center; gap: .375rem;
+	height: var(--vt-ctl); padding: 0 .75rem;
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl);
+	background: var(--vt-surface); color: var(--vt-text);
+	font-size: var(--vt-fs-base); font-weight: var(--vt-fw-medium); line-height: 1;
+	cursor: pointer; box-shadow: none; text-transform: none; min-width: 0;
+	transition: background .15s, border-color .15s;
+}
+.vt-app .vt-btn:hover { background: var(--vt-surface-2); border-color: var(--vt-text-3); }
+.vt-app .vt-btn[disabled] { opacity: .55; cursor: progress; }
+/* primary: the accent fill with its ink, as the theme's Save & Apply */
+.vt-app .vt-btn.vt-btn-primary { background: var(--vt-accent-fill); border-color: var(--vt-accent-line); color: var(--vt-accent-fill-ink); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-btn.vt-btn-primary:hover { background: var(--vt-accent-fill-hover); border-color: var(--vt-accent-line); }
+.vt-app .vt-btn.vt-btn-ghost { border-color: transparent; background: transparent; color: var(--vt-text-2); padding: 0 .5rem; }
+.vt-app .vt-btn.vt-btn-ghost:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+
+.vt-app .vt-link {
+	display: inline-flex; align-items: center; gap: .125rem;
+	color: var(--vt-accent-text); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); text-decoration: none; white-space: nowrap;
+}
+.vt-app .vt-link .vt-ico { width: .875rem; height: .875rem; transition: transform .15s; }
+.vt-app .vt-link:hover { text-decoration: none; color: var(--vt-text); }
+.vt-app .vt-link:hover .vt-ico { transform: translateX(.125rem); }
+
+.vt-app .vt-pill {
+	display: inline-flex; align-items: center; height: 1.125rem; padding: 0 .375rem;
+	border-radius: 999px; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); letter-spacing: .02em; white-space: nowrap;
+	background: var(--vt-surface-3); color: var(--vt-text-2);
+}
+.vt-app .vt-pill-accent { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
+.vt-app .vt-pill-warn { background: var(--vt-warn-soft); color: var(--vt-warn-text); }
+
+.vt-app .vt-band {
+	display: inline-flex; align-items: center; height: 1.125rem; padding: 0 .375rem;
+	border-radius: .25rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .01em; white-space: nowrap;
+	/* "2.4 GHz" keeps its case inside an upper-case label (the path's kickers) */
+	text-transform: none;
+	--vt-bc: var(--vt-b60);
+	background: color-mix(in oklab, var(--vt-bc) 14%, transparent);
+	color: color-mix(in oklab, var(--vt-bc) var(--vt-band-ink), var(--vt-text));
+}
+.vt-app .vt-band-2g { --vt-bc: var(--vt-b2); }
+.vt-app .vt-band-5g { --vt-bc: var(--vt-b5); }
+.vt-app .vt-band-6g { --vt-bc: var(--vt-b6); }
+
+.vt-app .vt-gen { font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; }
+
+.vt-app .vt-src {
+	display: inline-flex; align-items: center; height: 1rem; padding: 0 .3125rem;
+	border-radius: .25rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-bold); letter-spacing: .06em; text-transform: none;
+	background: var(--vt-surface-3); color: var(--vt-text-3); white-space: nowrap;
+}
+.vt-app .vt-src-alias { background: var(--vt-accent-soft); color: var(--vt-accent-text); }
+
+/* avatar: hue from the MAC, icon from the device type */
+.vt-app .vt-av {
+	display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: 2.125rem; height: 2.125rem; border-radius: .5rem;
+	background: hsl(var(--vt-h, 210) var(--vt-av-s) var(--vt-av-l));
+	color: hsl(var(--vt-h, 210) 42% var(--vt-av-ink-l));
+}
+.vt-app .vt-av .vt-ico { width: 1.25rem; height: 1.25rem; }
+.vt-app .vt-av-sm { width: 1.5rem; height: 1.5rem; border-radius: .5rem; }
+.vt-app .vt-av-sm .vt-ico { width: .875rem; height: .875rem; }
+.vt-app .vt-av-gone { filter: grayscale(1); opacity: .6; }
+
+/* signal glyph */
+.vt-app .vt-signal { display: inline-flex; align-items: center; gap: .375rem; white-space: nowrap; }
+.vt-app .vt-sig { width: 1.25rem; height: 1rem; flex: none; }
+.vt-app .vt-sig-off { fill: var(--vt-line-2); }
+.vt-app .vt-sig.vt-lvl-ok .vt-sig-on { fill: var(--vt-ok); }
+.vt-app .vt-sig.vt-lvl-warn .vt-sig-on { fill: var(--vt-warn); }
+.vt-app .vt-sig.vt-lvl-crit .vt-sig-on { fill: var(--vt-err); }
+
+/* compact charts (sparklines): line over a fading area, faint top grid
+   and baseline, a marker on the newest value, the axis maximum top-right */
+.vt-app .vt-sk { position: relative; --vt-sc: var(--vt-chart-1); }
+.vt-app .vt-spark { display: block; width: 100%; height: 2.125rem; overflow: visible; }
+.vt-app .vt-sk-empty .vt-spark { opacity: .6; }
+.vt-app .vt-spark-grid { fill: none; stroke: var(--vt-chart-grid); stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
+.vt-app .vt-spark-base { fill: none; stroke: color-mix(in oklab, var(--vt-chart-axis) 35%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.vt-app .vt-spark-line { fill: none; stroke: var(--vt-sc); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.vt-app .vt-spark-area { stroke: none; }
+.vt-app .vt-fade-top { stop-color: var(--vt-sc); stop-opacity: var(--vt-fill-op); }
+.vt-app .vt-fade-end { stop-color: var(--vt-sc); stop-opacity: 0; }
+.vt-app .vt-spark-s1 .vt-spark-line { stroke: var(--vt-chart-axis); stroke-width: 1; stroke-dasharray: 2 2.5; opacity: .75; }
+.vt-app .vt-spark-thresh { fill: none; stroke: var(--vt-warn); stroke-width: 1; stroke-dasharray: 3 3; opacity: .75; vector-effect: non-scaling-stroke; }
+.vt-app .vt-sk-dot {
+	position: absolute; width: .4375rem; height: .4375rem; margin: -.21875rem 0 0 -.21875rem; border-radius: 50%;
+	background: var(--vt-sc); box-shadow: 0 0 0 .125rem var(--vt-surface); pointer-events: none;
+}
+.vt-app .vt-sk-max {
+	position: absolute; right: 0; top: -.125rem; transform: translateY(-100%);
+	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-chart-axis); white-space: nowrap; pointer-events: none;
+}
+.vt-app .vt-sk-thresh {
+	position: absolute; transform: translate(-100%, -120%);
+	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-warn); white-space: nowrap; pointer-events: none;
+}
+.vt-app .vt-sk-note { position: absolute; right: 0; bottom: .25rem; font-size: var(--vt-fs-micro); color: var(--vt-chart-axis); }
+.vt-app .vt-spark-cpu { --vt-sc: var(--vt-chart-5); }
+.vt-app .vt-spark-2g { --vt-sc: var(--vt-b2); }
+.vt-app .vt-spark-5g { --vt-sc: var(--vt-b5); }
+.vt-app .vt-spark-6g { --vt-sc: var(--vt-b6); }
+.vt-app .vt-spark-x { --vt-sc: var(--vt-text-3); }
+.vt-app .vt-spark-up { --vt-sc: var(--vt-series-up); }
+.vt-app .vt-cap { display: block; margin-top: .1875rem; font-size: var(--vt-fs-micro); line-height: 1.1; color: var(--vt-chart-axis); letter-spacing: .02em; white-space: nowrap; }
+.vt-app .vt-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ------------------------------------------------------------ 3. layout */
+
+/* Tiles are placed by the view (vantage/layout.js): it sets each tile's
+   column (--c), width in columns (--w) and top (--y), and the grid's
+   column count (--cols) and height. Widths and columns follow the grid
+   width here, so only heights wait for script. */
+/* row-gap: nothing here lays out by it; the view reads --vt-gap from it in pixels (doLayout) */
+.vt-app .vt-grid { --vt-gap: var(--vt-sp-4); --cols: 1; position: relative; min-height: 12.5rem; row-gap: var(--vt-gap); }
+.vt-app .vt-grid-wait { visibility: hidden; }
+.vt-app .vt-grid > .vt-cell, .vt-app .vt-grid > .vt-drop-ghost {
+	--c: 0; --w: 1; --y: 0px; --vt-cw: calc((100% - (var(--cols) - 1) * var(--vt-gap)) / var(--cols));
+	position: absolute; top: var(--y); box-sizing: border-box; min-width: 0;
+	left: calc(var(--vt-cw) * var(--c) + var(--vt-gap) * var(--c));
+	width: calc(var(--vt-cw) * var(--w) + var(--vt-gap) * (var(--w) - 1));
+}
+.vt-app .vt-cell-off { display: none !important; }
+.vt-app .vt-drop-ghost { display: none; border: .125rem dashed var(--vt-accent-line); border-radius: var(--vt-r-lg); background: var(--vt-accent-soft); }
+.vt-app .vt-drop-ghost.vt-on { display: block; }
+
+/* ----------------------------------------------- 3b. arranging the tiles */
+
+.vt-app .vt-layout-btn { flex: none; gap: .375rem; font-size: var(--vt-fs-sm); }
+.vt-app .vt-layout-btn .vt-ico { width: 1rem; height: 1rem; }
+.vt-app .vt-layout-btn[aria-pressed="true"] { background: var(--vt-accent-soft); color: var(--vt-text); }
+@container vt (width < 43.75rem) { .vt-app .vt-layout-btn span { display: none; } }
+
+/* Hide details for screenshots (kit.applyPrivate): a solid block where
+   each name, address and SSID is, as wide as its text, so the layout
+   and a screenshot stay as they are. Not a blur: a short name can be
+   read back from one. The text stays out of a selection too. */
+.vt-app .vt-private-btn { flex: none; width: var(--vt-ctl); padding: 0; }
+.vt-app .vt-private-btn .vt-ico { width: 1rem; height: 1rem; }
+.vt-app .vt-private-btn[aria-pressed="true"] { background: var(--vt-accent-soft); color: var(--vt-text); }
+.vt-app.vt-private .vt-sens {
+	background: color-mix(in oklab, var(--vt-text-3) 34%, transparent);
+	border-radius: var(--vt-r-xs);
+	-webkit-box-decoration-break: clone; box-decoration-break: clone;
+	user-select: none;
+}
+.vt-app.vt-private .vt-sens, .vt-app.vt-private .vt-sens * {
+	color: transparent !important; -webkit-text-fill-color: transparent; text-shadow: none; text-decoration-color: transparent;
+}
+/* Keep the caret and placeholder legible without exposing selected text. */
+.vt-app.vt-private input.vt-sens { caret-color: var(--vt-text); }
+.vt-app.vt-private input.vt-sens::selection { color: transparent; }
+.vt-app.vt-private input.vt-sens:placeholder-shown { background: transparent; }
+.vt-app.vt-private input.vt-sens::placeholder { -webkit-text-fill-color: var(--vt-text-3); }
+
+.vt-app .vt-editbar {
+	position: sticky; top: calc(var(--v-stick-top, 3rem) + .5rem); z-index: var(--vt-z-float);
+	display: flex; flex-wrap: wrap; align-items: center; gap: .625rem 1rem;
+	margin: 0 0 var(--vt-sp-4); padding: .75rem .875rem; border-radius: var(--vt-r-lg);
+	border: 1px solid var(--vt-accent-line); background: var(--vt-surface); box-shadow: var(--vt-shadow);
+}
+.vt-app .vt-editbar[hidden] { display: none; }
+.vt-app .vt-editbar-text { display: flex; flex-direction: column; gap: .125rem; flex: 1 1 16.25rem; min-width: 0; }
+.vt-app .vt-edit-note { font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-edit-note[hidden] { display: none; }
+.vt-app .vt-editbar-text strong { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-edit-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.vt-app .vt-edit-hidden:empty { display: none; }
+.vt-app .vt-edit-hidden .vt-fchip .vt-ico { width: .75rem; height: .75rem; }
+.vt-app .vt-edit-providers { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .875rem; flex: 1 1 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.vt-app .vt-edit-providers[hidden] { display: none; }
+.vt-app .vt-edit-providers legend { float: left; width: auto; margin: 0; padding: 0; border: 0; font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-edit-provider { display: inline-flex; align-items: center; gap: .375rem; min-width: 0; margin: 0; font-size: var(--vt-fs-sm); overflow-wrap: anywhere; cursor: pointer; }
+.vt-app .vt-edit-provider:has(:disabled) { color: var(--vt-text-3); cursor: default; }
+.vt-app .vt-editbar-actions { display: flex; gap: .5rem; margin-left: auto; }
+/* the chart and network path picks wrap as one group */
+.vt-app .vt-edit-picks { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .625rem 1rem; min-width: 0; }
+.vt-app .vt-edit-field { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.vt-app .vt-edit-field label { font-size: var(--vt-fs-sm); color: var(--vt-text-2); white-space: nowrap; }
+/* narrow: the two picks side by side, each label above its select, so
+   the sticky bar stays short */
+@container vt (width < 43.75rem) {
+	.vt-app .vt-edit-picks { flex: 1 1 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+	.vt-app .vt-edit-field { flex-direction: column; align-items: stretch; gap: .25rem; }
+	.vt-app .vt-edit-field label { white-space: normal; }
+	.vt-app .vt-edit-field > .vt-select { width: 100%; min-width: 0; }
+}
+.vt-app .vt-select {
+	appearance: none; -webkit-appearance: none; min-width: 0; max-width: 100%;
+	height: var(--vt-ctl); padding: 0 1.875rem 0 .625rem; margin: 0;
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl);
+	color: var(--vt-text); font: inherit; font-size: var(--vt-fs-base); box-shadow: none; cursor: pointer;
+	/* the chevron, as the theme's selects draw it */
+	background: var(--vt-surface) no-repeat;
+	background-image: linear-gradient(45deg, transparent 50%, var(--vt-text-3) 50%), linear-gradient(135deg, var(--vt-text-3) 50%, transparent 50%);
+	background-position: calc(100% - .9375rem) 50%, calc(100% - .625rem) 50%; background-size: .3125rem .3125rem, .3125rem .3125rem;
+}
+.vt-app .vt-select:hover { border-color: var(--vt-text-3); }
+/* focused or open: the theme's field focus, as the app's other fields (filter, rename) */
+.vt-app .vt-select:focus { outline: none; border-color: var(--vt-focus); box-shadow: var(--vt-focus-ring); }
+/* the open list: browsers that can style it (customizable select) draw
+   it like the theme's dropdowns; others keep their own */
+@supports (appearance: base-select) {
+	.vt-app .vt-select, .vt-app .vt-select::picker(select) { appearance: base-select; }
+	/* sized by the chosen label here, not the longest: keep room for
+	   the longest ("Mirrored, scale per direction") so the bar holds still */
+	.vt-app .vt-select { display: inline-flex; align-items: center; min-width: 16em; }
+	.vt-app .vt-select::picker-icon { display: none; }
+	.vt-app .vt-select::picker(select) {
+		margin: .25rem 0; padding: var(--vt-sp-1);
+		border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl);
+		background: var(--vt-pop); color: var(--vt-text); box-shadow: var(--vt-shadow-pop);
+	}
+	.vt-app .vt-select option {
+		min-height: calc(var(--vt-ctl) - .25rem); padding: .25rem .5rem; gap: .5rem;
+		border-radius: var(--vt-r-sm); font-size: var(--vt-fs-base); font-weight: var(--vt-fw-regular); cursor: pointer;
+	}
+	.vt-app .vt-select:open { outline: none; border-color: var(--vt-focus); box-shadow: var(--vt-focus-ring); }
+	/* below the field when it fits, as the theme's dropdowns open; the
+	   browser's default opens toward the larger space, often upward */
+	.vt-app .vt-select::picker(select) { position-try-order: normal; }
+	/* the option under the pointer gets the fill, the keyboard's the fill
+	   and the accent bar, as the theme's dropdowns mark them. Opened with
+	   the pointer, the chosen option has :focus without :focus-visible:
+	   unmarked, so it no longer looks like a second row under the pointer */
+	.vt-app .vt-select option:checked { color: var(--vt-accent-text); font-weight: var(--vt-fw-semibold); background: var(--vt-accent-soft); }
+	.vt-app .vt-select option:is(:hover, :focus-visible) { background: var(--vt-pop-hover); color: var(--vt-text); }
+	.vt-app .vt-select option:focus-visible { box-shadow: inset .125rem 0 0 var(--vt-accent-text); }
+	.vt-app .vt-select option:focus { outline: none; }
+	.vt-app .vt-select option::checkmark { display: none; }
+}
+@container vt (width < 43.75rem) {
+	.vt-app .vt-editbar { padding: .5rem .5rem .5rem .75rem; gap: .5rem; }
+	.vt-app .vt-editbar-text { flex-basis: 0; }
+	.vt-app .vt-editbar-text .vt-hint { display: none; }
+}
+
+.vt-app .vt-ov { display: none; }
+/* arranging: the handle bar takes the place of the tile's head (it names
+   the tile), and the content starts below it (--vt-ovh: the bar's height,
+   measured by the view) instead of under it */
+.vt-app.vt-editing .vt-cell { padding-top: calc(var(--vt-ovh, 3.125rem) + 1rem); }
+.vt-app.vt-editing .vt-cell > .vt-tile-head { display: none; }
+.vt-app.vt-editing .vt-ov {
+	display: block; position: absolute; inset: 0; z-index: var(--vt-z-over);
+	border: .125rem dashed var(--vt-accent-line); border-radius: var(--vt-r-lg);
+	background: color-mix(in oklab, var(--vt-surface) 55%, transparent);
+}
+.vt-app .vt-ov-bar {
+	display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem;
+	margin: .5rem; padding: .375rem; border-radius: var(--vt-r-sm);
+	background: var(--vt-surface); border: 1px solid var(--vt-line-2); box-shadow: var(--vt-shadow);
+}
+.vt-app .vt-ov-name { flex: 1 1 auto; min-width: 0; font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-ov-btns { display: flex; flex-wrap: wrap; align-items: center; gap: .125rem; }
+.vt-app .vt-ov-grip, .vt-app .vt-ov-btn {
+	display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: var(--vt-ctl); height: var(--vt-ctl); min-width: 0; margin: 0; padding: 0; border: 0; border-radius: var(--vt-r-ctl);
+	background: transparent; color: var(--vt-text-2); box-shadow: none; cursor: pointer;
+}
+.vt-app .vt-ov-grip { cursor: grab; touch-action: none; background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-ov-btn:hover:not([disabled]), .vt-app .vt-ov-grip:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-ov-btn[disabled] { opacity: .3; cursor: default; }
+.vt-app .vt-ov-btn .vt-ico, .vt-app .vt-ov-grip .vt-ico { width: 1rem; height: 1rem; }
+.vt-app .vt-ov-grip .vt-ico { stroke-width: 3.2; }
+.vt-app .vt-ov-flip .vt-ico { transform: scaleX(-1); }
+.vt-app .vt-ov-hide { margin-left: .25rem; }
+.vt-app .vt-ov-size { min-width: 1.625rem; text-align: center; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app.vt-edit-1col .vt-ov-col { display: none; }
+/* a narrow tile's bar: two rows at most (the name, then the controls),
+   not three; no ‹ ›, drag and the arrow keys on the grip still move it */
+.vt-app .vt-cell { container: vtcell / inline-size; }
+/* tiles with a container of their own keep the vtcell name too (below) */
+@container vtcell (width <= 21.25rem) { .vt-app .vt-ov-lr { display: none; } }
+
+.vt-app.vt-editing .vt-cell { transition: top .2s ease, left .2s ease; }
+.vt-app .vt-cell.vt-dragging { z-index: var(--vt-z-drag); transition: none; opacity: .92; box-shadow: var(--vt-shadow-pop); }
+.vt-app .vt-dragging .vt-ov-grip { cursor: grabbing; }
+.vt-app.vt-drag-on { user-select: none; -webkit-user-select: none; }
+
+.vt-app .vt-tile {
+	position: relative;
+	min-width: 0;
+	background: var(--vt-surface);
+	border: 1px solid var(--vt-line);
+	border-radius: var(--vt-r-lg);
+	box-shadow: var(--vt-shadow);
+	padding: var(--vt-card-py) var(--vt-card-px);
+}
+.vt-app .vt-tile-head {
+	display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem;
+	min-height: 1.75rem; margin-bottom: .75rem;
+}
+.vt-app .vt-tile-title {
+	display: inline-flex; align-items: center; gap: .5rem; min-width: 0;
+	font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); letter-spacing: .005em; color: var(--vt-text);
+	white-space: nowrap;
+}
+/* a title longer than its tile is wide takes a second line (the Access points page's, on a phone) */
+.vt-app .vt-tile-title > span { min-width: 0; white-space: normal; }
+.vt-app .vt-tile-title .vt-ico { color: var(--vt-text-3); width: 1rem; height: 1rem; }
+.vt-app .vt-tile-extra { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+
+/* folding: phones only; wider layouts show everything and ignore the state */
+.vt-app .vt-fold-btn, .vt-app .vt-sec-head, .vt-app .vt-radio-sum { display: none; }
+@container vt (width < 43.75rem) {
+	.vt-app .vt-fold-btn {
+		display: inline-flex; align-items: center; justify-content: center; flex: none;
+		width: var(--vt-ctl); height: var(--vt-ctl); margin: -.25rem -.5rem -.25rem 0; padding: 0; border: 0; border-radius: var(--vt-r-ctl);
+		background: transparent; color: var(--vt-text-3); cursor: pointer; box-shadow: none; min-width: 0;
+	}
+	.vt-app .vt-fold-btn:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+	.vt-app .vt-fold-btn .vt-ico { width: 1rem; height: 1rem; transform: rotate(-90deg); transition: transform .2s; }
+	.vt-app .vt-fold-btn[aria-expanded="false"] .vt-ico { transform: rotate(90deg); }
+	.vt-app .vt-folded > :not(.vt-tile-head):not(.vt-fold-keep) { display: none !important; }
+	.vt-app .vt-folded > .vt-tile-head { margin-bottom: 0; }
+	.vt-app .vt-folded.vt-hero > .vt-tile-head { margin-bottom: .125rem; }
+
+	/* radios become one tile: a head, then condensed rows or flat cards */
+	.vt-app .vt-radios {
+		padding: .875rem .875rem .625rem; background: var(--vt-surface); border: 1px solid var(--vt-line);
+		border-radius: var(--vt-r-lg); box-shadow: var(--vt-shadow);
+	}
+	.vt-app .vt-sec-head { display: flex; }
+	.vt-app .vt-radios.vt-folded .vt-radio-sum { display: flex; flex-direction: column; margin-top: .5rem; }
+	.vt-app .vt-radio-list { gap: 0; }
+	.vt-app .vt-radio-list > .vt-radio { border: 0; border-top: 1px solid var(--vt-line); border-radius: 0; box-shadow: none; padding: .875rem 0 .75rem; background: transparent; }
+	.vt-app .vt-radio-list > .vt-radio::before { display: none; }
+}
+.vt-app .vt-rsum {
+	display: flex; align-items: center; gap: .5rem; width: 100%; min-height: max(44px, 2.75rem); padding: .5rem .125rem; margin: 0;
+	border: 0; border-top: 1px solid var(--vt-line); border-radius: 0; background: transparent; box-shadow: none;
+	color: var(--vt-text); text-align: left; cursor: pointer; font-weight: var(--vt-fw-regular);
+}
+.vt-app .vt-rsum:hover { background: var(--vt-hover); }
+.vt-app .vt-rsum .vt-status { margin: 0; }
+/* gives way once the client count beside it is gone (that one shrinks a thousand times as fast): a row narrower than its band, channel and rate (a narrow phone, a larger Text size) */
+.vt-app .vt-rsum-main { font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-base); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the count gives way when the row is short of room (a longer language, a narrow phone) */
+.vt-app .vt-rsum-sub { font-size: var(--vt-fs-sm); color: var(--vt-text-3); white-space: nowrap; min-width: 0; flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-rsum-rate { margin-left: auto; font-size: var(--vt-fs-sm); color: var(--vt-text-2); white-space: nowrap; }
+.vt-app .vt-rsum > .vt-ico { color: var(--vt-text-3); }
+
+.vt-app .vt-empty {
+	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .375rem;
+	padding: 2rem 1rem; text-align: center; color: var(--vt-text-3);
+}
+.vt-app .vt-empty > .vt-ico { width: 1.75rem; height: 1.75rem; stroke-width: 1.7; margin-bottom: .25rem; }
+.vt-app .vt-empty-title { color: var(--vt-text); font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-md); }
+.vt-app .vt-empty .vt-btn { margin-top: .5rem; }
+.vt-app .vt-empty-inline { color: var(--vt-text-3); font-size: var(--vt-fs-sm); padding: .25rem 0; }
+
+/* ----------------------------------------------------- 4. head, health */
+
+/* "What's new", once after an upgrade (overview.js buildNews): the
+   details' banner above the head, as high as its close button, which
+   goes to the end. The text is the link, as high as the line for a
+   finger, and wraps where a phone has no room for it in one line */
+.vt-app .vt-banner.vt-news { margin: 0 0 var(--vt-sp-4); padding: 0 0 0 .625rem; }
+.vt-app .vt-news .vt-link { align-self: stretch; min-width: 0; padding: .25rem 0; white-space: normal; }
+.vt-app .vt-news .vt-icon-action { margin-left: auto; }
+
+.vt-app .vt-head {
+	display: flex; align-items: center; gap: .875rem;
+	margin: .125rem 0 var(--vt-sp-4);
+}
+.vt-app .vt-orb {
+	position: relative; flex: none;
+	width: 2.375rem; height: 2.375rem; border-radius: 50%;
+	display: inline-flex; align-items: center; justify-content: center;
+	--vt-oc: var(--vt-ok);
+	background: color-mix(in oklab, var(--vt-oc) 16%, transparent);
+}
+/* the ring always pulses, or it reads as stuck: slowly and softly while
+   all is fine, at the full rate when something needs attention. steps():
+   20 a second (a step every 50 ms), not a frame per display refresh */
+.vt-app .vt-orb::after {
+	content: ""; position: absolute; inset: 0; border-radius: 50%;
+	border: .125rem solid var(--vt-oc); opacity: .35;
+	animation: vt-ring-soft 5s steps(100, jump-end) infinite;
+	will-change: transform, opacity;
+}
+.vt-app .vt-orb-warn::after, .vt-app .vt-orb-err::after { animation: vt-ring 2.6s steps(52, jump-end) infinite; }
+/* paused, or another window has the focus (overview.js setMotion): the
+   ring stands still */
+.vt-app.vt-still .vt-orb::after { animation: none; }
+.vt-app .vt-orb-core { width: .875rem; height: .875rem; border-radius: 50%; background: var(--vt-oc); box-shadow: 0 0 0 .25rem color-mix(in oklab, var(--vt-oc) 22%, transparent); }
+.vt-app .vt-orb-warn { --vt-oc: var(--vt-warn); }
+.vt-app .vt-orb-err { --vt-oc: var(--vt-err); }
+@keyframes vt-ring { 0% { transform: scale(.7); opacity: .5; } 100% { transform: scale(1.35); opacity: 0; } }
+@keyframes vt-ring-soft { 0% { transform: scale(.85); opacity: .35; } 100% { transform: scale(1.3); opacity: 0; } }
+
+.vt-app .vt-head-text { min-width: 0; flex: 1; }
+.vt-app .vt-headline {
+	font-size: var(--vt-fs-xl); font-weight: var(--vt-fw-bold); letter-spacing: -.015em; line-height: 1.2; color: var(--vt-text);
+	margin: 0; padding: 0; border: 0; text-transform: none;
+}
+.vt-app .vt-subline { color: var(--vt-text-3); font-size: var(--vt-fs-sm); margin-top: .125rem; }
+
+.vt-app .vt-livepill {
+	flex: none; display: inline-flex; align-items: center; gap: .5rem; isolation: isolate;
+	height: 1.875rem; padding: 0 .75rem 0 .625rem; border-radius: 999px;
+	border: 1px solid var(--vt-line); background: var(--vt-surface);
+	font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-medium); color: var(--vt-text-2); white-space: nowrap;
+}
+.vt-app .vt-live-beat { position: relative; width: .5rem; height: .5rem; border-radius: 50%; background: var(--vt-beat-c, var(--vt-ok)); }
+/* the beat is a ring that scales and fades (compositor only; an animated
+   box-shadow repainted every frame): slowly while live, at the full rate
+   while reconnecting, not at all while paused. It sits behind the dot (z-index -1 in the pill's
+   stacking context) so the dot keeps its colour, and it is transparent
+   unless the animation runs: nothing shows without motion. */
+.vt-app .vt-live-beat::after {
+	content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%;
+	background: color-mix(in oklab, var(--vt-beat-c, var(--vt-ok)) 45%, transparent);
+	opacity: 0;
+	will-change: transform, opacity;
+}
+.vt-app .vt-live-paused .vt-live-beat { --vt-beat-c: var(--vt-text-3); }
+.vt-app .vt-live-err .vt-live-beat { --vt-beat-c: var(--vt-warn); }
+/* CSS steps() applies per keyframe segment: vt-beat moves from 0% to 70%
+   and rests through 100%, so 70 and 28 steps keep 50 ms (20 Hz) per step */
+.vt-app .vt-live-ok .vt-live-beat::after { animation: vt-beat-soft 5s steps(70, jump-end) infinite; }
+.vt-app .vt-live-err .vt-live-beat::after { animation: vt-beat 2s steps(28, jump-end) infinite; }
+.vt-app.vt-still .vt-live-beat::after { animation: none; }
+/* the client drawer's "Don't warn about its signal" (#110) */
+.vt-app .vt-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 var(--vt-sp-3); font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-quiet input { margin: 0; }
+.vt-app .vt-quiet-err { color: var(--vt-err); }
+.vt-app .vt-quiet-err:empty { display: none; }
+@keyframes vt-beat { 0% { transform: scale(1); opacity: 1; } 70%, 100% { transform: scale(2.75); opacity: 0; } }
+@keyframes vt-beat-soft { 0% { transform: scale(1); opacity: .6; } 70%, 100% { transform: scale(2.2); opacity: 0; } }
+
+.vt-app .vt-health {
+	display: grid; gap: .625rem; margin-bottom: var(--vt-sp-4);
+	grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
+}
+@container vt (width >= 43.75rem) { .vt-app .vt-health { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container vt (width >= 68.75rem) { .vt-app .vt-health { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+/* wired-only: four checks */
+@container vt (width >= 43.75rem) { .vt-app.vt-wired .vt-health { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container vt (width >= 68.75rem) { .vt-app.vt-wired .vt-health { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.vt-app .vt-chip {
+	display: flex; align-items: flex-start; gap: .625rem; min-width: 0;
+	padding: .6875rem .75rem; border-radius: var(--vt-r);
+	border: 1px solid var(--vt-line); background: var(--vt-surface);
+	color: var(--vt-text); text-decoration: none; text-align: left; cursor: pointer;
+	box-shadow: var(--vt-shadow);
+	transition: border-color .15s, transform .15s, background .15s;
+	--vt-cc: var(--vt-ok);
+}
+.vt-app .vt-chip:hover { text-decoration: none; border-color: color-mix(in oklab, var(--vt-cc) 55%, var(--vt-line)); transform: translateY(-1px); }
+.vt-app .vt-chip-warn { --vt-cc: var(--vt-warn); background: color-mix(in oklab, var(--vt-warn) 7%, var(--vt-surface)); border-color: color-mix(in oklab, var(--vt-warn) 35%, var(--vt-line)); }
+.vt-app .vt-chip-err { --vt-cc: var(--vt-err); background: color-mix(in oklab, var(--vt-err) 7%, var(--vt-surface)); border-color: color-mix(in oklab, var(--vt-err) 35%, var(--vt-line)); }
+.vt-app .vt-chip-info { --vt-cc: var(--vt-text-3); }
+/* the check's own icon, in the card's top right corner so the text
+   runs from its left edge: plain while all is well, in the level's
+   colour when it needs attention */
+.vt-app .vt-chip-ico {
+	flex: none; width: 1.625rem; height: 1.625rem; border-radius: var(--vt-r);
+	display: inline-flex; align-items: center; justify-content: center;
+	background: var(--vt-surface-2); color: var(--vt-text-3);
+}
+/* (the health cards only: Firewall -> Overview's warnings share .vt-chip
+   and keep their icon before the title) */
+.vt-app .vt-health .vt-chip-ico { position: absolute; top: .625rem; right: .625rem; }
+.vt-app .vt-health .vt-chip-top { padding-right: 1.875rem; }
+.vt-app :is(.vt-chip-warn, .vt-chip-err) .vt-chip-ico { background: color-mix(in oklab, var(--vt-cc) 15%, transparent); color: var(--vt-cc); }
+.vt-app .vt-chip-ico .vt-ico { width: 1rem; height: 1rem; stroke-width: 1.7; }
+.vt-app .vt-health .vt-chip { align-self: stretch; position: relative; overflow: hidden; }
+.vt-app .vt-chip-main { display: flex; flex-direction: column; min-width: 0; flex: 1; align-self: stretch; }
+/* The picture is part of the card, on its bottom edge from border to
+   border: an area for what moves (uplink, CPU), under room the card
+   keeps for it, and a 3 px line for what fills (memory, storage, the
+   clients' signals). Each radio's airtime stays in the text, labelled. */
+.vt-app .vt-chip-viz { position: absolute; left: 0; right: 0; bottom: 0; display: block; pointer-events: none; }
+.vt-app .vt-chip-viz:empty { display: none; }
+.vt-app .vt-chip:is(.vt-chip-k-uplink, .vt-chip-k-cpu) { padding-bottom: 2.5rem; }
+.vt-app .vt-chip-viz .vt-sk { height: 2.125rem; }
+.vt-app .vt-chip-viz .vt-spark { height: 2.125rem; }
+.vt-app .vt-chip-viz .vt-spark-line { stroke-width: 1.5; }
+.vt-app .vt-chip-viz .vt-sk { --vt-fill-op: .22; }
+.vt-app .vt-chip-k-radios .vt-chip-viz:has(.vt-chip-radios) { position: static; margin-top: auto; padding-top: .625rem; }
+.vt-app .vt-chip-band.vt-band-2g { background: var(--vt-b2); }
+.vt-app .vt-chip-band.vt-band-5g { background: var(--vt-b5); }
+.vt-app .vt-chip-band.vt-band-6g { background: var(--vt-b6); }
+.vt-app .vt-chip-band { background: var(--vt-text-3); }
+.vt-app .vt-chip-bar, .vt-app .vt-bar.vt-chip-bar { display: block; height: .1875rem; border-radius: 0; }
+.vt-app .vt-chip-k-radios .vt-chip-bar.vt-bar { height: .25rem; border-radius: var(--vt-r-xs); }
+.vt-app .vt-chip-k-radios .vt-chip-bar .vt-bar-fill { border-radius: var(--vt-r-xs); }
+.vt-app :is(.vt-chip-k-memory, .vt-chip-k-storage) .vt-chip-bar { background: color-mix(in oklab, var(--vt-line) 70%, transparent); }
+.vt-app :is(.vt-chip-k-memory, .vt-chip-k-storage) .vt-chip-bar .vt-bar-fill { border-radius: 0; }
+.vt-app .vt-chip-mem { display: flex; gap: 1px; overflow: hidden; }
+.vt-app .vt-chip-mem > span { display: block; height: 100%; }
+.vt-app .vt-chip-mem-used { background: var(--vt-meter); }
+.vt-app .vt-chip-mem-cache { background: color-mix(in oklab, var(--vt-meter) 35%, var(--vt-surface-3)); }
+.vt-app .vt-chip-mem-warn .vt-chip-mem-used { background: var(--vt-warn); }
+.vt-app .vt-chip-mem-err .vt-chip-mem-used { background: var(--vt-err); }
+/* two to a row: up to two radios stay one line, four make two */
+.vt-app .vt-chip-radios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3125rem .5rem; }
+.vt-app .vt-chip-radio { min-width: 0; display: flex; flex-direction: column; gap: .1875rem; }
+.vt-app .vt-chip-radio-top { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: .25rem; font-size: var(--vt-fs-micro); line-height: 1.2; color: var(--vt-text-3); white-space: nowrap; }
+.vt-app .vt-chip-radio-top b { color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-chip-radio.vt-band-2g .vt-bar-fill { background: var(--vt-b2); }
+.vt-app .vt-chip-radio.vt-band-5g .vt-bar-fill { background: var(--vt-b5); }
+.vt-app .vt-chip-radio.vt-band-6g .vt-bar-fill { background: var(--vt-b6); }
+.vt-app .vt-chip-dist { display: flex; gap: .125rem; height: .1875rem; }
+.vt-app .vt-chip-dist > span { flex: 0 1 auto; min-width: .25rem; }
+.vt-app .vt-dist-4 { background: var(--vt-ok); }
+.vt-app .vt-dist-3 { background: color-mix(in oklab, var(--vt-ok) 55%, var(--vt-surface-3)); }
+.vt-app .vt-dist-2 { background: var(--vt-warn); }
+.vt-app .vt-dist-1 { background: var(--vt-err); }
+.vt-app .vt-chip-top { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.vt-app .vt-chip-title { font-size: var(--vt-fs-micro); line-height: 1.3; font-weight: var(--vt-fw-semibold); color: var(--vt-text-3); text-transform: uppercase; letter-spacing: .08em; }
+.vt-app .vt-chip-value { font-size: var(--vt-fs-md); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.vt-app .vt-chip-reason {
+	font-size: var(--vt-fs-sm); color: var(--vt-text-2); margin-top: .125rem;
+	display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+/* a health card's reason in its parts (overview.js): each part stays
+   whole, and its dot sits in the .9em before it (" · " is .89em). The
+   parts start .9em further left, under the clip, so a part that begins
+   a line hides its dot (#122). A part wider than the card breaks
+   inside (larger text on a phone): its further lines hang .9em in,
+   under the text of its first and not under the clip */
+.vt-app .vt-chip-reason > .vt-parts { display: block; margin-inline-start: -.9em; }
+.vt-app .vt-chip-reason .vt-part { display: inline-block; padding-inline-start: .9em; text-indent: -.9em; }
+.vt-app .vt-chip-reason .vt-part::before { content: "·"; display: inline-block; width: .9em; text-align: center; text-indent: 0; }
+
+/* -------------------------------------------------- 5. hero: network path */
+
+.vt-app .vt-hero { container: vthero vtcell / inline-size; overflow: hidden; display: flex; flex-direction: column; }
+
+.vt-app .vt-hero::before {
+	content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+	background:
+		radial-gradient(circle at 1px 1px, color-mix(in oklab, var(--vt-text-3) 22%, transparent) 1px, transparent .0875rem) 0 0 / 1.125rem 1.125rem;
+	-webkit-mask-image: linear-gradient(180deg, rgba(0,0,0,.55), transparent 85%);
+	mask-image: linear-gradient(180deg, rgba(0,0,0,.55), transparent 85%);
+}
+/* the backdrop (vantage/backdrop.js): a canvas over the dot grid and
+   under the wires and nodes, drawing over the path's height only */
+.vt-app .vt-backdrop { position: absolute; left: 0; top: 0; pointer-events: none; border-radius: inherit; }
+.vt-app .vt-backdrop[hidden] { display: none; }
+.vt-app .vt-path {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(9.375rem, 1.05fr) minmax(6rem, .7fr) minmax(11.5rem, 1.3fr) minmax(0, 2.6fr);
+	align-items: stretch;
+	flex: 1;
+	min-height: 13.125rem;
+	padding: .25rem 0 .5rem;
+}
+/* in a tile that keeps its height for a while after its content got
+   shorter (doLayout), the room that leaves is under the path: nothing in
+   it moves down and back up */
+.vt-app .vt-held > .vt-path { flex: none; }
+.vt-app .vt-wires { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; overflow: visible; }
+.vt-app .vt-wire { fill: none; stroke: var(--vt-line-2); stroke-width: 1.5; transition: stroke .4s; }
+.vt-app .vt-wire-main { stroke-width: 2.5; }
+.vt-app .vt-wire-on { stroke: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line-2)); }
+/* traffic on a wire: dots about 16 px apart moving along it (1.6, 1.05
+   or 0.6 s per 32 px by load), each a small element the view animates with
+   transform, so the compositor moves them without repainting the wires.
+   The SVG flow path is only the static dotted look under reduced motion. */
+.vt-app .vt-flow {
+	fill: none; stroke: var(--vt-accent-line); stroke-width: 2.4; stroke-linecap: round;
+	stroke-dasharray: 1.5 6; opacity: 0;
+}
+.vt-app .vt-flows, .vt-app .vt-fwire { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; pointer-events: none; }
+.vt-app .vt-fwire { opacity: 0; transition: opacity .4s; }
+.vt-app .vt-fwire-on { opacity: .95; }
+/* a 1.5 px dash with round caps of the 2.4 px stroke, centred on its point */
+/* will-change: the dot keeps its compositor layer, so each step of its
+   animation is a transform update, not a repaint */
+.vt-app .vt-fdot { position: absolute; left: -.121875rem; top: -.075rem; width: .24375rem; height: .15rem; border-radius: .075rem; background: var(--vt-accent-line); will-change: transform; }
+.vt-app .vt-fwire-3 .vt-fdot { left: -.140625rem; top: -.09375rem; width: .28125rem; height: .1875rem; border-radius: .09375rem; }
+
+.vt-app .vt-node {
+	position: relative; z-index: var(--vt-z-raised);
+	display: flex; align-items: center; gap: .625rem; min-width: 0;
+	padding: .5rem .75rem; margin: 0;
+	border: 1px solid var(--vt-line); border-radius: var(--vt-r);
+	background: var(--vt-surface); color: var(--vt-text);
+	box-shadow: var(--vt-shadow);
+	text-align: left; cursor: pointer; height: auto; line-height: 1.3; text-transform: none; font-weight: var(--vt-fw-regular);
+	transition: border-color .15s, transform .15s, box-shadow .15s;
+}
+.vt-app .vt-node:hover { border-color: color-mix(in oklab, var(--vt-accent-line) 60%, var(--vt-line)); transform: translateY(-1px); box-shadow: var(--vt-shadow-raise); background: var(--vt-surface); }
+.vt-app .vt-node-body { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.vt-app .vt-node-kicker { display: flex; align-items: center; gap: .375rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-3); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
+.vt-app .vt-node-title { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-node-sub { display: flex; align-items: center; gap: .375rem; font-size: var(--vt-fs-sm); color: var(--vt-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* text alone (the gateway's DNS): a block, so the ellipsis can show */
+.vt-app .vt-node-sub:not(:has(> *)) { display: block; }
+/* the device's own address, and the label that opens its others (#213).
+   The address is never cut for the label, which goes under it in a
+   narrow node; and an address never for its network's name: a line
+   each where both fit, else every name over its address */
+.vt-app .vt-node-own { flex-wrap: wrap; row-gap: 1px; }
+.vt-app .vt-node-addr { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-node-more { flex: none; color: var(--vt-text-3); cursor: pointer; }
+.vt-app .vt-node-more:hover { color: var(--vt-text-2); text-decoration: underline; }
+.vt-app .vt-node-nets { container-type: inline-size; display: flex; flex-direction: column; gap: .125rem; margin: .125rem 0; font-size: var(--vt-fs-sm); color: var(--vt-text-2); min-width: 0; }
+.vt-app .vt-node-net { display: flex; align-items: baseline; column-gap: .5rem; min-width: 0; white-space: nowrap; }
+.vt-app .vt-node-net-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--vt-text-3); }
+.vt-app .vt-node-net-addr { flex: none; }
+@container (width <= 15em) {
+	.vt-app .vt-node-net { flex-direction: column; align-items: flex-start; }
+	.vt-app .vt-node-net-name { max-width: 100%; }
+}
+.vt-app .vt-node-ico {
+	flex: none; width: 2rem; height: 2rem; border-radius: .5rem;
+	display: inline-flex; align-items: center; justify-content: center;
+	background: var(--vt-surface-3); color: var(--vt-text-2);
+}
+.vt-app .vt-node-ico .vt-ico { width: 1.25rem; height: 1.25rem; }
+/* what a Wi-Fi or wired card is: muted, in its corner, over no text (the title stops short of it) */
+.vt-app .vt-node-kind { position: absolute; top: .5rem; right: .625rem; display: inline-flex; color: var(--vt-text-3); pointer-events: none; }
+.vt-app .vt-node:has(> .vt-node-kind) .vt-node-title { padding-inline-end: 1.5rem; }
+.vt-app .vt-node-gw { justify-self: stretch; align-self: center; }
+.vt-app .vt-node-ap { justify-self: stretch; align-self: center; padding: .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-node-ap .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
+/* a port named as an access point's (config port, icon 'ap'): styled as a paired one */
+.vt-app .vt-node-port-ap { border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-node-port-ap .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
+.vt-app .vt-node-ap .vt-node-title { font-size: var(--vt-fs-md); }
+/* plain text, unlike a radio's: a wider font or language stays inside */
+.vt-app .vt-node-ap .vt-node-kicker { display: block; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-node-gen { text-transform: none; letter-spacing: 0; font-weight: var(--vt-fw-medium); }
+.vt-app .vt-node-radio { padding: .5rem .75rem; }
+.vt-app .vt-node-net, .vt-app .vt-node-net:hover { text-decoration: none; color: var(--vt-text); }
+.vt-app .vt-node-ssid { padding: .375rem .625rem; }
+.vt-app .vt-node-ssid .vt-node-title { display: flex; align-items: center; gap: .375rem; font-size: var(--vt-fs-base); }
+/* the count ("14 clients · 3 weak") goes under the dots in a narrow card, never cut */
+.vt-app .vt-node-ssid .vt-node-sub { flex-wrap: wrap; row-gap: 1px; white-space: normal; }
+/* only an open or weak network carries a lock */
+.vt-app .vt-node-ssid .vt-node-title .vt-ico { color: var(--vt-warn); }
+.vt-app .vt-ssid-name span { overflow: hidden; text-overflow: ellipsis; }
+/* a paired access point's network in a narrow node: the band stays whole, the name gives way */
+.vt-app .vt-node-title.vt-ssid-name > .vt-band { flex: none; }
+.vt-app .vt-node-idle { background: var(--vt-surface-2); box-shadow: none; }
+.vt-app .vt-node-idle .vt-node-title { color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-node-off { opacity: .6; border-style: dashed; }
+
+/* Paired access points: everything under .vt-path-mesh, which the path
+   has only with at least one, so without one it is as before. The
+   devices at a branch's end, a row each (name, address, signal or link,
+   traffic), in one grid so the columns line up */
+.vt-app .vt-path-mesh .vt-leaf-rows { display: grid; grid-template-columns: minmax(0, 1fr) 13.5ch 8.5ch 6.5ch 6.5ch; column-gap: .625rem; row-gap: 1px; margin-top: .25rem; min-width: 0; }
+.vt-app .vt-path-mesh .vt-leaf-rows:empty { display: none; }
+.vt-app .vt-path-mesh .vt-leaf-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; font-size: var(--vt-fs-sm); color: var(--vt-text-2); padding: 1px .25rem; margin: 0 -.25rem; border-radius: .25rem; cursor: pointer; }
+.vt-app .vt-path-mesh .vt-leaf-row:hover { background: var(--vt-surface-3); }
+.vt-app .vt-path-mesh .vt-leaf-row:hover .vt-leaf-name { text-decoration: underline; }
+.vt-app .vt-path-mesh .vt-leaf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vt-text); }
+.vt-app .vt-path-mesh .vt-leaf-sig { text-align: right; white-space: nowrap; }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-ok { color: var(--vt-ok); }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-warn { color: var(--vt-warn); }
+.vt-app .vt-path-mesh .vt-leaf-sig.vt-lvl-crit { color: var(--vt-err); }
+.vt-app .vt-path-mesh .vt-leaf-rate { white-space: nowrap; }
+.vt-app .vt-path-mesh .vt-leaf-ip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--vt-text-3); }
+.vt-app .vt-path-mesh .vt-leaf-more { grid-column: 1 / -1; font-size: var(--vt-fs-sm); color: var(--vt-text-3); cursor: pointer; }
+.vt-app .vt-path-mesh .vt-leaf-more:hover { color: var(--vt-text-2); text-decoration: underline; }
+.vt-app .vt-path-mesh .vt-node-peer { padding: .625rem .75rem; border-color: color-mix(in oklab, var(--vt-accent-line) 40%, var(--vt-line)); }
+.vt-app .vt-path-mesh .vt-node-peer .vt-node-ico { background: var(--vt-accent-fill); color: var(--vt-accent-fill-ink); }
+.vt-app .vt-path-mesh .vt-node-peer .vt-node-title { font-size: var(--vt-fs-md); }
+/* its address and counts are one line of data: wrapped on a narrow card, never cut */
+.vt-app .vt-path-mesh .vt-node-peer .vt-node-sub { white-space: normal; overflow-wrap: anywhere; }
+/* the gateway's state can be its title ("No default route"): wrapped, never cut */
+.vt-app .vt-path-mesh .vt-node-gw:not(.vt-node-line) .vt-node-title { white-space: normal; overflow-wrap: anywhere; }
+/* the paired access points, after this device's own branches */
+/* an access point plugged into another: its branch further in, a step a
+   level (--vt-nest: wider where the path is wide, below) */
+.vt-app .vt-path-mesh { --vt-nest: 1.75rem; }
+.vt-app .vt-path-mesh .vt-branch-d1 { margin-inline-start: var(--vt-nest); }
+.vt-app .vt-path-mesh .vt-branch-d2 { margin-inline-start: calc(2 * var(--vt-nest)); }
+.vt-app .vt-path-mesh .vt-branch-d3 { margin-inline-start: calc(3 * var(--vt-nest)); }
+.vt-app .vt-path-mesh .vt-branches-label { margin: .375rem 0 -.5rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-3); text-transform: uppercase; letter-spacing: .08em; }
+.vt-app .vt-dots { display: inline-flex; gap: .1875rem; }
+/* no clients, no dots: the count starts where the name does */
+.vt-app .vt-dots:empty { display: none; }
+.vt-app .vt-dot { width: .4375rem; height: .4375rem; border-radius: 50%; background: var(--vt-text-3); }
+.vt-app .vt-dot.vt-lvl-ok { background: var(--vt-ok); }
+.vt-app .vt-dot.vt-lvl-warn { background: var(--vt-warn); }
+.vt-app .vt-dot.vt-lvl-crit { background: var(--vt-err); }
+
+.vt-app .vt-link-label {
+	position: relative; z-index: var(--vt-z-raised);
+	display: grid; grid-template-rows: minmax(0, 1fr) .875rem minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); justify-items: center;
+	align-self: stretch; padding: 0 .375rem; text-align: center;
+}
+.vt-app .vt-link-below { grid-row: 3; align-self: start; display: flex; flex-direction: column; align-items: center; max-width: 100%; min-width: 0; }
+.vt-app .vt-link-rate {
+	display: inline-flex; align-items: baseline; gap: .1875rem; white-space: nowrap;
+	padding: 0 .375rem; border-radius: .375rem; background: var(--vt-surface);
+}
+.vt-app .vt-link-rate .vt-ico { width: .75rem; height: .75rem; align-self: center; stroke-width: 2; }
+.vt-app .vt-link-rate b { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; }
+.vt-app .vt-link-rate small { font-size: var(--vt-fs-micro); color: var(--vt-text-3); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-link-down { grid-row: 1; align-self: end; }
+.vt-app .vt-link-down .vt-ico { color: var(--vt-accent-text); }
+.vt-app .vt-link-up { font-size: var(--vt-fs-sm); }
+.vt-app .vt-link-up b { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-link-up .vt-ico { color: var(--vt-text-3); }
+.vt-app .vt-link-meta { font-size: var(--vt-fs-micro); color: var(--vt-text-3); font-family: var(--vt-mono); white-space: nowrap; margin-top: .125rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+	padding: 0 .375rem; border-radius: .375rem; background: var(--vt-surface); }
+/* a full-tunnel VPN over the main line: its wire drawn as a pipe in its
+   own colour around the traffic, the tunnel named under the line's rates */
+.vt-app .vt-wire-tunnel { stroke-width: 9; stroke-linecap: round; stroke: color-mix(in oklab, var(--vt-tunnel) 24%, transparent); }
+.vt-app .vt-wire-tunnel.vt-wire-on { stroke: color-mix(in oklab, var(--vt-tunnel) 36%, transparent); }
+.vt-app .vt-link-tunnel {
+	display: inline-flex; align-items: center; gap: .25rem; max-width: 100%; min-width: 0; margin-top: .25rem; padding: 1px .375rem;
+	border: 1px solid color-mix(in oklab, var(--vt-tunnel) 60%, var(--vt-line)); border-radius: .375rem;
+	background: var(--vt-surface); color: var(--vt-text-2); font-size: var(--vt-fs-micro); white-space: nowrap;
+}
+.vt-app .vt-link-tunnel[hidden] { display: none; }
+.vt-app .vt-link-tunnel .vt-ico { width: .6875rem; height: .6875rem; flex: none; color: var(--vt-tunnel); stroke-width: 2; }
+.vt-app .vt-link-tunnel-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-link-tunnel-proto { flex: none; color: var(--vt-text-3); text-transform: uppercase; letter-spacing: .04em; }
+.vt-app .vt-link-tunnel-proto:empty { display: none; }
+
+/* more than one line to the internet (failover, mwan3): the main line,
+   its rates and the device in one row as with one, the other lines
+   under the main one, each wired into the device's bottom edge
+   (wires.line). The branches span every row; the rows above and below
+   take what a tall branch column leaves, so the lines stay together. */
+.vt-app .vt-path-lines { grid-template-rows: 1fr auto auto 1fr; }
+.vt-app .vt-path-lines > .vt-node-gw { grid-area: 2 / 1; }
+.vt-app .vt-path-lines > .vt-link-label { grid-area: 2 / 2; }
+.vt-app .vt-path-lines > .vt-node-ap { grid-area: 2 / 3; }
+.vt-app .vt-path-lines > .vt-branches { grid-area: 1 / 4 / -1 / 5; }
+.vt-app .vt-lines {
+	grid-area: 3 / 1 / 4 / 3; align-self: start; display: grid;
+	grid-template-columns: minmax(9.375rem, 3fr) minmax(5.625rem, 2fr);
+	grid-template-columns: subgrid;
+	row-gap: .75rem; padding: .875rem 0 .375rem; min-width: 0;
+}
+.vt-app .vt-lines > .vt-node { align-self: stretch; }
+/* a line's name ellipsized; the tag goes under it when they don't fit */
+.vt-app .vt-node-kicker-tag { flex-wrap: wrap; row-gap: .125rem; }
+.vt-app .vt-node-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the main line among others: the default route the kernel takes */
+.vt-app .vt-node-tag {
+	display: inline-block; height: 1rem; line-height: 1rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+	padding: 0 .3125rem; border-radius: .25rem; text-transform: none; letter-spacing: 0; font-weight: var(--vt-fw-medium);
+	background: var(--vt-accent-soft); color: var(--vt-accent-text);
+}
+
+/* the branches spread over the height the tile gets from its row, so a
+   tall neighbour leaves no empty band above or below the diagram */
+.vt-app .vt-branches { display: flex; flex-direction: column; justify-content: space-between; gap: 1.125rem; padding: .125rem 0 .125rem 2.125rem; min-width: 0; }
+.vt-app .vt-branch { display: grid; grid-template-columns: minmax(8.5rem, 10.75rem) minmax(0, 1fr); column-gap: 2.125rem; align-items: center; min-width: 0; }
+.vt-app .vt-branch-ssids { display: flex; flex-direction: column; gap: var(--vt-sp-2); min-width: 0; }
+.vt-app .vt-branch-ssids .vt-node { max-width: 16.25rem; }
+/* with paired access points: room for the rows at the ends; each node
+   the container its rows ask how wide it is */
+.vt-app .vt-path-mesh .vt-branch-ssids .vt-node { width: 100%; max-width: 21.25rem; container: vtleaf / inline-size; }
+/* a narrow node (a phone, medium widths): the address goes and the other
+   columns take what their text needs, so the name keeps its room. The
+   four fixed columns and their gaps take about 23em of a node, its padding
+   2em, and a name wants 14 characters (8em) beside them: the address goes
+   below 32em (at 27em a laptop's 1280 px node, 30em, had 7 of 11 names
+   cut to "doc-s...") */
+@container vtleaf (width <= 32em) {
+	.vt-app .vt-path-mesh .vt-leaf-rows { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+	.vt-app .vt-path-mesh .vt-leaf-ip { display: none; }
+}
+/* narrower still (larger text on a phone, an access point behind
+   another): no room for a name beside its numbers. The name has its own
+   line and the numbers go under it, onto a further line where they must,
+   so none leaves the node */
+@container vtleaf (width <= 16em) {
+	.vt-app .vt-path-mesh .vt-leaf-rows { grid-template-columns: minmax(0, 1fr); }
+	.vt-app .vt-path-mesh .vt-leaf-row { display: flex; flex-wrap: wrap; column-gap: .625rem; }
+	.vt-app .vt-path-mesh .vt-leaf-row > :empty { display: none; }
+	.vt-app .vt-path-mesh .vt-leaf-name { flex: 0 0 100%; }
+	.vt-app .vt-path-mesh .vt-leaf-sig, .vt-app .vt-path-mesh .vt-leaf-rate { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
+.vt-app .vt-path-mesh .vt-branch-ssids .vt-node-body { flex: 1 1 auto; }
+/* a network has no second column: its rates take that room; one that
+   leads to its own port (#178) has, and is in the first like a radio */
+.vt-app .vt-branch > .vt-node-net:only-child { grid-column: 1 / -1; justify-self: start; width: 100%; max-width: 16.25rem; }
+/* with subgrid every branch shares one radio column: 172px, or wider up
+   to 240px when the widest radio's own text needs it, so "Ch 128 · 160
+   MHz" in a wider font or a larger text size no longer ends in "…"
+   (#122). Without subgrid, the fixed column above. Narrower windows lay
+   the branches out as below. */
+@supports (grid-template-columns: subgrid) {
+	.vt-app .vt-branches { display: grid; grid-template-columns: minmax(10.75rem, max-content) minmax(0, 1fr); column-gap: 2.125rem; row-gap: 1.125rem; align-content: space-between; }
+	.vt-app .vt-branches > * { grid-column: 1 / -1; }
+	.vt-app .vt-branch { grid-template-columns: subgrid; }
+	.vt-app .vt-branch > .vt-node:first-child:not(.vt-node-net:only-child) { max-width: 15rem; }
+}
+
+/* paired access points (wide only): the gateway, link and device give up
+   room to the branches; every branch's node column alike, and the nodes
+   at the ends fill what is left, so their rows line up and nothing is cut.
+   They give up no more than their labels need: 12rem keeps an address
+   ("203.0.113.10") on one line beside its icon, 7rem the link's "eth1 · 2.5G FD",
+   14rem the device's "THIS ACCESS POINT" (they were 9.4, 5.6 and 11.5rem: at
+   1280 px the address broke in two and the other two ended in an ellipsis) */
+@container vthero (width > 63.75rem) {
+	.vt-app .vt-path-mesh { grid-template-columns: minmax(12rem, .7fr) minmax(7rem, .4fr) minmax(14rem, .85fr) minmax(0, 3.4fr); --vt-nest: 3rem; }
+	.vt-app .vt-path-mesh .vt-branches { padding-left: clamp(2.5rem, 5cqi, 7.5rem); }
+	/* an access point's own page, the compact path: gateway, link and
+	   device at the top, so the gateway's wires to the other access
+	   points pass below them (in the full path those are in their row
+	   under it, .vt-peers) */
+	.vt-app .vt-path.vt-path-compact.vt-path-sib > .vt-node-gw, .vt-app .vt-path.vt-path-compact.vt-path-sib > .vt-node-ap { align-self: start; margin-top: 3.5rem; }
+	.vt-app .vt-path.vt-path-compact.vt-path-sib > .vt-link-label { align-self: start; margin-top: 3.125rem; height: 4.5rem; }
+	/* the gateway's clients and address: wrapped, not cut */
+	.vt-app .vt-path-mesh .vt-node-gw .vt-node-sub { white-space: normal; }
+	/* the client cards at the column's far end: the wires take the slack */
+	.vt-app .vt-path-mesh .vt-branch { grid-template-columns: minmax(14.375rem, 17.5rem) minmax(0, 37.5rem); column-gap: clamp(2.125rem, 4cqi, 6rem); justify-content: space-between; }
+	.vt-app .vt-path-mesh .vt-branch > .vt-node, .vt-app .vt-path-mesh .vt-branch > .vt-node:first-child:not(.vt-node-net:only-child) { width: 100%; max-width: none; justify-self: stretch; }
+	/* as wide as a ~20-character name, the address, signal and rates need */
+	.vt-app .vt-path-mesh .vt-branch-ssids .vt-node { max-width: none; }
+	/* the tree carries more text: a step larger inside its cards */
+	.vt-app .vt-path-mesh .vt-node-sub, .vt-app .vt-path-mesh .vt-leaf-row, .vt-app .vt-path-mesh .vt-leaf-more { font-size: var(--vt-fs-base); }
+	.vt-app .vt-path-mesh .vt-node-title, .vt-app .vt-path-mesh .vt-node-ssid .vt-node-title { font-size: var(--vt-fs-md); }
+	.vt-app .vt-path-mesh .vt-node-ap .vt-node-title, .vt-app .vt-path-mesh .vt-node-peer .vt-node-title { font-size: var(--vt-fs-lg); }
+	.vt-app .vt-path-mesh .vt-node-kicker { font-size: var(--vt-fs-sm); }
+}
+/* medium widths: the rates need their column, and the branches have room
+   to give; what a radio or the Wired node leads to goes under it, too
+   narrow beside it */
+@container vthero (width <= 63.75rem) {
+	.vt-app .vt-path { grid-template-columns: minmax(9.375rem, 1.05fr) minmax(8.5rem, .9fr) minmax(11.875rem, 1.1fr) minmax(12.75rem, 2fr); }
+	.vt-app .vt-branches { display: flex; }
+	.vt-app .vt-branch { grid-template-columns: minmax(0, 1fr); row-gap: .5rem; }
+	/* never wider than its branch, whatever its text (a larger text size
+	   on a phone); the 15rem of the shared column above, where that is less */
+	.vt-app .vt-branch > .vt-node { justify-self: start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	@supports (grid-template-columns: subgrid) {
+		.vt-app .vt-branch > .vt-node:first-child:not(.vt-node-net:only-child) { max-width: min(15rem, 100%); }
+	}
+	.vt-app .vt-branch-ssids { padding-left: 2.125rem; }
+}
+@container vthero (width <= 43.75rem) {
+	.vt-app .vt-path { grid-template-columns: minmax(0, 1fr); gap: .75rem; min-height: 0; }
+	/* never wider than the tile: larger text on a phone leaves less than 13.75rem */
+	.vt-app .vt-node-gw, .vt-app .vt-node-ap { justify-self: start; min-width: min(13.75rem, 100%); max-width: 100%; }
+	.vt-app .vt-link-label { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .625rem; justify-content: flex-start; padding: 0 0 0 2.75rem; }
+	.vt-app .vt-link-label > * { align-self: center; }
+	.vt-app .vt-branches { padding-left: 2.125rem; gap: .75rem; }
+	.vt-app .vt-branch-ssids .vt-node { max-width: none; align-self: stretch; }
+	/* one column: the main line, its rates, the other lines set in (their
+	   wires join the main line's drop into the device), the device */
+	.vt-app .vt-path-lines { grid-template-rows: none; }
+	.vt-app .vt-path-lines > .vt-node-gw, .vt-app .vt-path-lines > .vt-link-label, .vt-app .vt-path-lines > .vt-node-ap,
+	.vt-app .vt-path-lines > .vt-branches, .vt-app .vt-lines { grid-area: auto; }
+	.vt-app .vt-lines { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: 0 0 0 2.125rem; }
+	.vt-app .vt-lines > .vt-node { justify-self: start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	.vt-app .vt-lines > .vt-link-label { padding-inline-start: .625rem; }
+	.vt-app .vt-path-mesh .vt-branch-ssids .vt-node { max-width: none; }
+}
+
+/* The paired access points in the full path: a row of their own under
+   it (overview.js h.peers; the compact path keeps them as lines among
+   the branches). Side by side, as many as fit at 22rem or more each, and
+   wider where there are fewer (their devices' addresses fit then): the
+   few (the access points) take the width and the many (the devices on
+   each) the height. An access point's networks and the wired hosts
+   behind it are stacked under its card, set in, their wires down its
+   left side; one plugged into another comes right after it, in a column
+   of its own. The cards hang from a line above their row (wires.row):
+   for that the gap above every row, and the room at the row's left edge
+   for the wires to its later rows. On a phone (one column: the path's
+   own nodes are stacked too) they are stacked under this device and set
+   in, as the branches are, and as without container queries. */
+.vt-app .vt-path-mesh > .vt-peers { grid-column: 1 / -1; display: flex; flex-direction: column; gap: .75rem; padding: 0 0 0 2.125rem; min-width: 0; }
+@container vthero (width > 43.75rem) {
+	/* the path's own nodes take the height a tall neighbour gives the
+	   tile, the row what its cards need (with more lines to the
+	   internet the path has its rows, and the row comes after them) */
+	.vt-app .vt-path-mesh:not(.vt-path-lines):has(> .vt-peers) { grid-template-rows: 1fr auto; }
+	.vt-app .vt-path-mesh > .vt-peers { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 2rem; align-items: start; margin-top: 1.5rem; padding: 2.95rem 0 0 1.25rem; }
+	/* over the wire that comes down to the row behind it (the gateway's, on
+	   an access point); out of the grid, where a label across the row would
+	   keep the columns no card is in */
+	.vt-app .vt-path-mesh > .vt-peers > .vt-branches-label { position: absolute; left: 0; top: 0; z-index: var(--vt-z-raised); margin: 0; padding-right: .375rem; background: var(--vt-surface); }
+	.vt-app .vt-path-mesh > .vt-peers > .vt-branch-peer { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; max-width: 42rem; margin-inline-start: 0; }
+	.vt-app .vt-path-mesh > .vt-peers > .vt-branch-peer > .vt-node.vt-node-peer:first-child { align-self: stretch; width: auto; min-width: 0; max-width: none; }
+	.vt-app .vt-path-mesh > .vt-peers .vt-branch-ssids { padding-left: 1.75rem; }
+	.vt-app .vt-path-mesh > .vt-peers .vt-branch-ssids .vt-node { max-width: none; }
+}
+
+/* The compact path (Customize, #157): every node of the branches one
+   line (overview.js lineNodes): its name, how many, its rate down and
+   up. The tree is stacked at every width, as on a phone: a radio, the
+   Wired node or an access point on its own line, what it leads to set
+   in under it, their wires down its left side (wires.curve). With
+   subgrid every line shares its columns with every other, each as wide
+   as its widest text, so counts and rates line up across the branches
+   in any language; without it each line keeps its own. Cells are set
+   apart by their own padding, so a cell a narrow tree hides takes no
+   room. The tree is as wide as its longest name needs, a name at most
+   36em (about 60 characters), so the rates stay where a reader's eye
+   finds them across; where that is wider than the room, the names give
+   way first. The nodes keep their look (border, idle, dimmed and dashed
+   when off), only shorter */
+.vt-app .vt-path.vt-path-compact .vt-branches { display: flex; flex-direction: column; gap: .625rem; justify-self: start; width: fit-content; min-width: 0; max-width: 100%; --vt-nest: 2.125rem; }
+.vt-app .vt-path.vt-path-compact .vt-branch { display: flex; flex-direction: column; gap: .25rem; }
+.vt-app .vt-path.vt-path-compact .vt-branch-ssids { display: flex; flex-direction: column; gap: .25rem; padding-left: 2.125rem; }
+.vt-app .vt-path.vt-path-compact .vt-branches .vt-node {
+	display: flex; align-items: center; gap: 0; width: auto; min-width: 0; max-width: none; justify-self: stretch; align-self: stretch;
+	padding: .25rem .625rem; container-type: normal; font-size: var(--vt-fs-sm); color: var(--vt-text-2); line-height: 1.35;
+}
+.vt-app .vt-path.vt-path-compact .vt-cl-name { flex: 1 1 auto; display: flex; align-items: center; gap: .375rem; min-width: 0; max-width: 36em; overflow: hidden; white-space: nowrap; color: var(--vt-text); }
+.vt-app .vt-path.vt-path-compact .vt-cl-name > * { flex: 0 1 auto; min-width: 0; }
+.vt-app .vt-path.vt-path-compact .vt-cl-name > .vt-ico, .vt-app .vt-path.vt-path-compact .vt-branches .vt-band { flex: none; }
+.vt-app .vt-path.vt-path-compact .vt-branches .vt-node-title { overflow: hidden; text-overflow: ellipsis; font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-path.vt-path-compact .vt-cl-name .vt-node-sub { display: block; font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+/* an access point that is not reporting: why, after its name, given up first */
+.vt-app .vt-path.vt-path-compact .vt-cl-state { flex: 0 1000 auto; overflow: hidden; text-overflow: ellipsis; color: var(--vt-text-2); }
+.vt-app .vt-path.vt-path-compact .vt-cl-state:empty { display: none; }
+.vt-app .vt-path.vt-path-compact .vt-cl-num { flex: none; display: flex; align-items: center; gap: .375rem; min-width: 0; overflow: hidden; padding-left: .875rem; white-space: nowrap; }
+.vt-app .vt-path.vt-path-compact .vt-cl-num > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* text alone (an access point's count): a block, so a cut count ends in an ellipsis too */
+.vt-app .vt-path.vt-path-compact .vt-cl-num:not(:has(> *)) { display: block; text-overflow: ellipsis; }
+/* no count (a radio, a network, an access point not reporting): the name has its cell too */
+.vt-app .vt-path.vt-path-compact .vt-cl-wide + .vt-cl-num { display: none; }
+/* a rate's digits change every poll: a column wide enough for most, so the others don't move */
+.vt-app .vt-path.vt-path-compact .vt-cl-dn, .vt-app .vt-path.vt-path-compact .vt-cl-up { flex: none; min-width: 7.5em; padding-left: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-path.vt-path-compact .vt-cl-up { color: var(--vt-text-3); }
+.vt-app .vt-path.vt-path-compact .vt-cl-short { display: none; }
+.vt-app .vt-path.vt-path-compact .vt-branches .vt-node-idle .vt-cl-name { color: var(--vt-text-2); }
+@supports (grid-template-columns: subgrid) {
+	.vt-app .vt-path.vt-path-compact .vt-branches { display: grid; grid-template-columns: minmax(6em, 1fr) repeat(3, auto); column-gap: 0; row-gap: .625rem; align-content: space-between; }
+	.vt-app .vt-path.vt-path-compact .vt-branches > * { grid-column: 1 / -1; }
+	.vt-app .vt-path.vt-path-compact .vt-branch, .vt-app .vt-path.vt-path-compact .vt-branch-ssids,
+	.vt-app .vt-path.vt-path-compact .vt-branches .vt-node { display: grid; grid-template-columns: subgrid; column-gap: 0; }
+	.vt-app .vt-path.vt-path-compact .vt-branch > *, .vt-app .vt-path.vt-path-compact .vt-branch-ssids > * { grid-column: 1 / -1; }
+	.vt-app .vt-path.vt-path-compact .vt-branch, .vt-app .vt-path.vt-path-compact .vt-branch-ssids { row-gap: .25rem; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-wide { grid-column: span 2; }
+}
+/* the wide layout: the device and the line to the internet give the tree
+   the room they give an access point's branches (as .vt-path-mesh) */
+@container vthero (width > 63.75rem) {
+	.vt-app .vt-path.vt-path-compact { grid-template-columns: minmax(9.375rem, .7fr) minmax(5.625rem, .4fr) minmax(11.5rem, .85fr) minmax(0, 3.4fr); }
+}
+/* less room than 500 px for the tree (it takes the tile's width but 34 px
+   below the wide layout): the rate down only (both are in the line's
+   label and tooltip); less than 400 px, in the client rows' short form
+   (62.2k) */
+@container vthero (width <= 33.3125rem) {
+	.vt-app .vt-path.vt-path-compact .vt-cl-up { display: none; }
+}
+@container vthero (width <= 27.0625rem) {
+	/* and less room around a name: what is set in goes 26 px in (the
+	   wire's corner still meets the line's edge), tighter padding */
+	.vt-app .vt-path.vt-path-compact .vt-branches { --vt-nest: 1.625rem; }
+	.vt-app .vt-path.vt-path-compact .vt-branch-ssids { padding-left: 1.625rem; }
+	.vt-app .vt-path.vt-path-compact .vt-branches .vt-node { padding: .25rem .5rem; }
+	.vt-app .vt-path.vt-path-compact .vt-branches .vt-band { padding: 0 .25rem; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-num, .vt-app .vt-path.vt-path-compact .vt-cl-dn { padding-left: .5rem; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-name, .vt-app .vt-path.vt-path-compact .vt-cl-name .vt-node-title, .vt-app .vt-path.vt-path-compact .vt-cl-num { gap: .25rem; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-dn { min-width: 3.6em; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-long { display: none; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-short { display: inline; }
+}
+/* under 16.5rem (a 320 px phone, or a larger Text size on a wider one)
+   the name's cell of a line two levels in is narrower than a network's
+   band, which was cut. A line's name has a row of its own there, its
+   count under it and its rate at that row's end, the count giving way
+   first */
+@container vthero (width <= 16.5rem) {
+	.vt-app .vt-path.vt-path-compact .vt-branches .vt-node { display: flex; flex-wrap: wrap; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-name { flex: 0 0 100%; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-num { flex: 0 1 auto; padding-left: 0; }
+	.vt-app .vt-path.vt-path-compact .vt-cl-dn { min-width: 0; margin-left: auto; }
+}
+/* below the wide layout the tree takes the tile's width, under this
+   device as on a phone: beside it a column of 270 px left a few letters
+   of each name */
+@container vthero (width <= 63.75rem) {
+	.vt-app .vt-path.vt-path-compact { grid-template-columns: minmax(0, 1fr); gap: .75rem; min-height: 0; }
+	.vt-app .vt-path.vt-path-compact > .vt-node-gw, .vt-app .vt-path.vt-path-compact > .vt-node-ap { justify-self: start; min-width: min(13.75rem, 100%); max-width: 100%; }
+	.vt-app .vt-path.vt-path-compact .vt-link-label { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .625rem; justify-content: flex-start; padding: 0 0 0 2.75rem; }
+	.vt-app .vt-path.vt-path-compact .vt-link-label > * { align-self: center; }
+	.vt-app .vt-path.vt-path-compact > .vt-branches { padding-left: 2.125rem; }
+	.vt-app .vt-path.vt-path-compact.vt-path-lines { grid-template-rows: none; }
+	.vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-node-gw, .vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-link-label,
+	.vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-node-ap, .vt-app .vt-path.vt-path-compact.vt-path-lines > .vt-branches,
+	.vt-app .vt-path.vt-path-compact .vt-lines { grid-area: auto; }
+	.vt-app .vt-path.vt-path-compact .vt-lines { grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: 0 0 0 2.125rem; }
+	.vt-app .vt-path.vt-path-compact .vt-lines > .vt-node { justify-self: start; min-width: min(12.5rem, 100%); max-width: 100%; }
+	/* The group already adds 2.125rem, so both rates start 2.75rem in. */
+	.vt-app .vt-path.vt-path-compact .vt-lines > .vt-link-label { padding-inline-start: .625rem; }
+}
+
+/* ------------------------------------------------------------ 6. system */
+
+.vt-app .vt-sys { container: vtsys vtcell / inline-size; display: flex; flex-direction: column; gap: 1rem; }
+.vt-app .vt-sys .vt-tile-head { margin-bottom: 0; }
+.vt-app .vt-sys-cpu { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1rem; align-items: end; }
+.vt-app .vt-sys-cpu-l { display: flex; flex-direction: column; gap: .1875rem; }
+/* a narrow System column puts the sparkline under the load figures */
+/* narrow: the sparkline under the numbers, so the load figures never meet its label */
+@container vtsys (width <= 26.25rem) { .vt-app .vt-sys-cpu { grid-template-columns: minmax(0, 1fr); gap: .25rem; } }
+.vt-app .vt-sys-cpu-r { display: flex; align-items: flex-end; gap: .625rem; min-width: 0; }
+.vt-app .vt-spark-box { flex: 1; min-width: 0; padding-top: .75rem; }
+.vt-app .vt-spark-box .vt-spark { height: 2.375rem; }
+.vt-app .vt-cores-box { display: flex; flex-direction: column; align-items: center; flex: none; cursor: help; }
+.vt-app .vt-cores { display: flex; gap: .1875rem; height: 2.375rem; align-items: flex-end; }
+.vt-app .vt-core { position: relative; width: .375rem; height: 100%; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; }
+.vt-app .vt-core-fill { position: absolute; left: 0; right: 0; bottom: 0; border-radius: var(--vt-r-xs); background: var(--vt-chart-5); }
+
+.vt-app .vt-sys-mem { display: flex; flex-direction: column; gap: .4375rem; }
+.vt-app .vt-mem-head { display: flex; align-items: baseline; justify-content: space-between; gap: .625rem; flex-wrap: wrap; }
+/* the meters as the theme's (Status -> Overview): a squared bar with a
+   hairline ring, segments split by a line of the card, blue fills; the
+   share in tabular sans, the amounts in monospace */
+.vt-app .vt-mem-avail { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); }
+.vt-app .vt-mem-of { font-family: var(--vt-mono); font-size: var(--vt-fs-sm); color: var(--vt-text-2); white-space: nowrap; }
+.vt-app .vt-seg { display: flex; height: .75rem; border-radius: var(--vt-r-xs); overflow: hidden; background: var(--vt-surface-3); box-shadow: inset 0 0 0 1px var(--vt-line); }
+/* width animates only for a visible change (the view sets .vt-seg-move):
+   a width transition lays out every frame, and memory moves by fractions
+   of a percent on most polls */
+.vt-app .vt-seg-part { height: 100%; min-width: 0; }
+.vt-app .vt-seg-part + .vt-seg-part { box-shadow: inset 1px 0 0 var(--vt-surface); }
+.vt-app .vt-seg-move .vt-seg-part { transition: width .7s cubic-bezier(.2, .7, .2, 1); }
+.vt-app .vt-seg-used { background: var(--vt-meter); }
+.vt-app .vt-seg-cache {
+	background:
+		repeating-linear-gradient(-45deg, color-mix(in srgb, var(--vt-meter) 55%, transparent) 0 .1875rem, color-mix(in srgb, var(--vt-meter) 25%, transparent) .1875rem .375rem);
+}
+.vt-app .vt-seg-free { background: transparent; }
+.vt-app .vt-legend { display: flex; flex-wrap: wrap; gap: .25rem .875rem; font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-legend-item { display: inline-flex; align-items: center; gap: .375rem; white-space: nowrap; }
+.vt-app .vt-legend-item b { font-family: var(--vt-mono); font-weight: var(--vt-fw-semibold); color: var(--vt-text); }
+.vt-app .vt-key { width: .625rem; height: .625rem; border-radius: var(--vt-r-xs); flex: none; }
+.vt-app .vt-key.vt-seg-free { background: var(--vt-surface-3); box-shadow: inset 0 0 0 1px var(--vt-line-2); }
+.vt-app .vt-swap { display: flex; align-items: center; gap: .5rem; font-size: var(--vt-fs-sm); }
+.vt-app .vt-swap:empty { display: none; }
+.vt-app .vt-thin { flex: 1; height: .25rem; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; box-shadow: inset 0 0 0 1px var(--vt-line); }
+.vt-app .vt-thin-fill { display: block; height: 100%; background: var(--vt-meter); }
+
+.vt-app .vt-sys-store { display: flex; flex-direction: column; gap: .5rem; }
+.vt-app .vt-storage { display: flex; flex-direction: column; gap: .5rem; }
+/* a narrow tile puts the amounts on a line of their own, whole */
+.vt-app .vt-mount-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .125rem .5rem; font-size: var(--vt-fs-sm); margin-bottom: .25rem; }
+.vt-app .vt-mount-top .vt-hint { margin-left: auto; font-family: var(--vt-mono); color: var(--vt-text-2); white-space: nowrap; }
+.vt-app .vt-bar { height: .375rem; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; }
+.vt-app .vt-storage .vt-bar { box-shadow: inset 0 0 0 1px var(--vt-line); }
+.vt-app .vt-bar-fill { display: block; height: 100%; background: var(--vt-meter); }
+.vt-app .vt-bg-warn { background: var(--vt-warn); }
+.vt-app .vt-bg-err { background: var(--vt-err); }
+.vt-app .vt-fw { display: flex; flex-direction: column; gap: 1px; margin-top: auto; padding-top: .625rem; border-top: 1px dashed var(--vt-line); font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+
+/* ------------------------------------------------------------- 7. chart */
+
+/* small multiples: one row per link, each with its own labelled scale,
+   a shared time axis and one crosshair across all rows */
+.vt-app .vt-chart { display: flex; flex-direction: column; --vt-mh: 8.5rem; --vt-mg: 1rem; }
+.vt-app .vt-chart .vt-tile-title { flex-wrap: wrap; row-gap: 0; }
+.vt-app .vt-chart-sub { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-medium); color: var(--vt-text-3); }
+.vt-app .vt-chart-sub::before { content: "·"; margin: 0 .375rem 0 0; }
+.vt-app .vt-lg-key { width: .75rem; height: .1875rem; border-radius: var(--vt-r-xs); background: var(--vt-sc); flex: none; }
+/* one colour per direction in every row (series, gradients, dots, keys) */
+.vt-app .vt-chart, .vt-app .vt-chart .vt-k-dn { --vt-sc: var(--vt-dir-dn); }
+.vt-app .vt-chart .vt-dir-up, .vt-app .vt-chart .vt-k-up { --vt-sc: var(--vt-dir-up); }
+.vt-app .vt-arr { font-weight: var(--vt-fw-bold); }
+.vt-app .vt-arr-dn { color: color-mix(in oklab, var(--vt-dir-dn) 70%, var(--vt-text)); }
+.vt-app .vt-arr-up { color: color-mix(in oklab, var(--vt-dir-up) 70%, var(--vt-text)); }
+.vt-app .vt-dir-legend { font-size: var(--vt-fs-micro); gap: .25rem .75rem; }
+
+.vt-app .vt-mult-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 18.75rem; border-radius: var(--vt-r-sm); outline-offset: .25rem; }
+.vt-app .vt-mults { flex: 1; display: grid; grid-auto-rows: minmax(6.25rem, 1fr); }
+.vt-app .vt-mult {
+	display: grid; grid-template-columns: var(--vt-mh) minmax(0, 1fr); column-gap: var(--vt-mg);
+	padding: .5rem 0; border-top: 1px solid var(--vt-line); min-height: 0;
+}
+.vt-app .vt-mult:first-child { border-top: 0; padding-top: .125rem; }
+.vt-app .vt-mult-head { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
+.vt-app .vt-mult-name { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-mult-now { display: flex; align-items: center; gap: .375rem; font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; line-height: 1.25; white-space: nowrap; }
+.vt-app .vt-mult-now b { font-weight: inherit; }
+.vt-app .vt-mult-now-up { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); line-height: 1.3; color: var(--vt-text-2); }
+.vt-app .vt-mult-stats { display: flex; flex-wrap: wrap; gap: 0 .5rem; font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; }
+.vt-app .vt-mult-stats b { font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-mult-plot { position: relative; min-height: 4.5rem; margin: .75rem 0; --vt-sc: inherit; }
+.vt-app .vt-mult-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.vt-app .vt-chart-grid { fill: none; stroke: var(--vt-chart-grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.vt-app .vt-chart-vgrid { fill: none; stroke: var(--vt-chart-grid); stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.vt-app .vt-series-line { fill: none; stroke: var(--vt-sc); stroke-width: 1.75; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.vt-app .vt-series-area { stroke: none; }
+.vt-app .vt-chart-mid { fill: none; stroke: color-mix(in oklab, var(--vt-chart-axis) 55%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+/* scale labels sit just above their line (top set per style), or just
+   below it */
+.vt-app .vt-mult-max {
+	position: absolute; right: 0; top: 0; transform: translateY(calc(-100% - .1875rem));
+	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-chart-axis); white-space: nowrap; pointer-events: none;
+}
+.vt-app .vt-mult-max-below { transform: translateY(.1875rem); }
+/* a stretch without samples: hatched, named when there's room */
+.vt-app .vt-mult-gap {
+	position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; overflow: hidden;
+	border-radius: var(--vt-r-xs); pointer-events: none;
+	background: repeating-linear-gradient(135deg, var(--vt-chart-grid) 0 .125rem, transparent .125rem .375rem);
+	font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-chart-axis); white-space: nowrap;
+}
+.vt-app .vt-mult-gap span { padding: .125rem .25rem; border-radius: var(--vt-r-xs); background: var(--vt-surface); }
+/* a band too narrow for its label shows the hatching alone: 60 px at
+   the default text size, in the band's own em so that it grows with it */
+.vt-app .vt-mult-gap { container-type: inline-size; }
+@container (width <= 5.72em) { .vt-app .vt-mult-gap span { display: none; } }
+.vt-app .vt-mult-dot {
+	position: absolute; width: .5625rem; height: .5625rem; margin: -.28125rem 0 0 -.28125rem; border-radius: 50%; z-index: 2;
+	background: var(--vt-sc); box-shadow: 0 0 0 .125rem var(--vt-surface); pointer-events: none;
+}
+.vt-app .vt-mult-over { position: absolute; top: 0; bottom: 1.25rem; left: calc(var(--vt-mh) + var(--vt-mg)); right: 0; pointer-events: none; z-index: 3; }
+.vt-app .vt-mult-x { position: relative; height: 1.25rem; margin-left: calc(var(--vt-mh) + var(--vt-mg)); }
+.vt-app .vt-mx { position: absolute; top: .3125rem; font-size: var(--vt-fs-micro); line-height: 1; color: var(--vt-chart-axis); white-space: nowrap; transform: translateX(-50%); }
+.vt-app .vt-mx-0 { left: 0; transform: none; }
+.vt-app .vt-mx-1 { right: 0; transform: none; }
+.vt-app .vt-mult-wrap { cursor: crosshair; touch-action: pan-y; }
+.vt-app .vt-cursor { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid color-mix(in oklab, var(--vt-text) 45%, transparent); pointer-events: none; }
+.vt-app .vt-tip {
+	position: absolute; top: .25rem; z-index: var(--vt-z-over);
+	width: max-content; min-width: 11.25rem; padding: .5rem .625rem; border-radius: var(--vt-r);
+	background: var(--vt-pop); border: 1px solid var(--vt-line-2);
+	box-shadow: var(--vt-shadow-pop);
+	font-size: var(--vt-fs-sm); pointer-events: none;
+}
+.vt-app .vt-tip-time { display: flex; justify-content: space-between; gap: .75rem; color: var(--vt-text-3); font-size: var(--vt-fs-micro); margin-bottom: .3125rem; padding-bottom: .3125rem; border-bottom: 1px solid var(--vt-line); }
+.vt-app .vt-tip-link + .vt-tip-link { margin-top: .3125rem; }
+.vt-app .vt-tip-label { color: var(--vt-text-3); font-size: var(--vt-fs-micro); white-space: nowrap; }
+.vt-app .vt-tip-row { display: grid; grid-template-columns: .75rem auto minmax(0, 1fr); align-items: center; column-gap: .5rem; line-height: 1.6; color: var(--vt-text-2); }
+.vt-app .vt-tip-row b { font-weight: var(--vt-fw-bold); color: var(--vt-text); white-space: nowrap; text-align: right; }
+
+/* ------------------------------------------------------------ 8. radios */
+
+.vt-app .vt-radios { display: flex; flex-direction: column; min-width: 0; }
+.vt-app .vt-radio-list { flex: 1; display: grid; gap: .875rem; grid-template-columns: repeat(auto-fit, minmax(15.625rem, 1fr)); min-width: 0; }
+.vt-app .vt-radio { display: flex; flex-direction: column; gap: .75rem; --vt-bc: var(--vt-b60); overflow: hidden; }
+.vt-app .vt-radio-2g { --vt-bc: var(--vt-b2); }
+.vt-app .vt-radio-5g { --vt-bc: var(--vt-b5); }
+.vt-app .vt-radio-6g { --vt-bc: var(--vt-b6); }
+.vt-app .vt-radio::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: .1875rem; background: var(--vt-bc); opacity: .85; }
+.vt-app .vt-radio-off { opacity: .75; }
+.vt-app .vt-radio-head { display: flex; align-items: center; gap: .5rem; }
+.vt-app .vt-radio-name { font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-base); }
+.vt-app .vt-status { margin-left: auto; display: inline-flex; align-items: center; gap: .3125rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-status::before { content: ""; width: .4375rem; height: .4375rem; border-radius: 50%; background: var(--vt-ok); }
+.vt-app .vt-status-warn::before { background: var(--vt-warn); }
+.vt-app .vt-status-err::before { background: var(--vt-err); }
+/* a radio switched off on purpose: grey, not a warning */
+.vt-app .vt-status-off::before { background: var(--vt-text-3); }
+.vt-app .vt-icon-action {
+	display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: var(--vt-ctl); height: var(--vt-ctl); padding: 0; margin: 0; border: 0; border-radius: var(--vt-r-ctl);
+	background: transparent; color: var(--vt-text-3); cursor: pointer; box-shadow: none; min-width: 0;
+}
+.vt-app .vt-icon-action:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-radio-chan { display: flex; align-items: baseline; gap: .5rem; }
+.vt-app .vt-radio-width { font-size: var(--vt-fs-md); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-spectrum { position: relative; height: .5rem; border-radius: .25rem; background: var(--vt-surface-3); margin-bottom: .75rem; }
+.vt-app .vt-spectrum-blk { position: absolute; top: -.125rem; bottom: -.125rem; border-radius: var(--vt-r-xs); background: var(--vt-bc); box-shadow: 0 0 0 .125rem var(--vt-surface); }
+.vt-app .vt-spectrum-lo, .vt-app .vt-spectrum-hi { position: absolute; top: .6875rem; font-size: var(--vt-fs-micro); color: var(--vt-text-3); }
+.vt-app .vt-spectrum-lo { left: 0; }
+.vt-app .vt-spectrum-hi { right: 0; }
+.vt-app .vt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem .75rem; }
+.vt-app .vt-kv dt { font-size: var(--vt-fs-micro); color: var(--vt-text-3); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; }
+.vt-app .vt-kv dd { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); margin: 1px 0 0; }
+.vt-app .vt-kv dd .vt-muted { font-weight: var(--vt-fw-medium); font-size: var(--vt-fs-sm); }
+.vt-app .vt-radio-live { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .625rem; align-items: center; padding: .5rem .625rem; border-radius: var(--vt-r-sm); background: var(--vt-surface-2); }
+.vt-app .vt-radio-live .vt-spark { height: 1.875rem; }
+.vt-app .vt-rates { display: flex; flex-direction: column; gap: 1px; }
+.vt-app .vt-rate { display: inline-flex; align-items: center; gap: .25rem; font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); white-space: nowrap; }
+.vt-app .vt-rate .vt-ico { width: .75rem; height: .75rem; stroke-width: 2; color: var(--vt-text-3); }
+.vt-app .vt-rate-up { font-weight: var(--vt-fw-medium); color: var(--vt-text-2); }
+.vt-app .vt-notes { display: flex; flex-direction: column; gap: .25rem; }
+.vt-app .vt-note { display: flex; align-items: flex-start; gap: .375rem; font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-note .vt-ico { margin-top: .125rem; color: var(--vt-text-3); }
+.vt-app .vt-note-warn .vt-ico { color: var(--vt-warn); }
+.vt-app .vt-note-err .vt-ico { color: var(--vt-err); }
+.vt-app .vt-note-info .vt-ico { color: var(--vt-info); }
+.vt-app .vt-note-muted { color: var(--vt-text-3); }
+.vt-app .vt-radio-foot { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: auto; padding-top: .625rem; border-top: 1px solid var(--vt-line); }
+.vt-app .vt-avs { display: inline-flex; }
+.vt-app .vt-avs .vt-av { box-shadow: 0 0 0 .125rem var(--vt-surface); }
+.vt-app .vt-avs .vt-av + .vt-av { margin-left: -.375rem; }
+
+/* ----------------------------------------------------------- 9. clients */
+
+.vt-app .vt-clients { padding-bottom: .5rem; }
+/* a jump to a tile (the path's SSID, Wired and port nodes) stops below
+   the sticky top bar */
+.vt-app .vt-tile { scroll-margin-top: calc(var(--v-stick-top, 3rem) + .75rem); }
+.vt-app .vt-count { font-size: var(--vt-fs-sm); color: var(--vt-text-3); font-weight: var(--vt-fw-medium); }
+.vt-app .vt-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .625rem; margin-bottom: .625rem; }
+.vt-app .vt-filter {
+	position: relative; display: flex; align-items: center; flex: 1 1 16.25rem; max-width: 23.75rem;
+	height: var(--vt-ctl); padding: 0 .5rem 0 .625rem; gap: .375rem;
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl); background: var(--vt-surface);
+	color: var(--vt-text-3); cursor: text;
+}
+.vt-app .vt-filter:focus-within { border-color: var(--vt-focus); box-shadow: var(--vt-focus-ring); }
+.vt-app .vt-filter .vt-ico { width: 1rem; height: 1rem; }
+.vt-app .vt-filter .vt-filter-input {
+	flex: 1; min-width: 0; width: auto; height: calc(var(--vt-ctl) - .125rem); padding: 0; margin: 0;
+	border: 0; background: transparent; box-shadow: none; outline: none;
+	color: var(--vt-text); font: inherit; font-size: var(--vt-fs-base);
+}
+.vt-app .vt-filter .vt-filter-input::placeholder { color: var(--vt-text-3); opacity: 1; }
+/* the theme's keycap (.vt-kbd), as by its search box */
+.vt-app .vt-key-hint {
+	display: inline-flex; align-items: center; flex: none; height: 1.25rem; padding: 0 .375rem;
+	border: 1px solid var(--vt-line-2); border-bottom-width: .125rem; border-radius: .25rem;
+	background: var(--vt-surface-3); color: var(--vt-text-2);
+	font: var(--vt-fw-medium) var(--vt-fs-micro)/1 var(--vt-mono); letter-spacing: .02em;
+}
+.vt-app .vt-filter:focus-within .vt-key-hint { display: none; }
+.vt-app .vt-filter-clear {
+	display: inline-flex; align-items: center; justify-content: center; width: calc(var(--vt-ctl) - .625rem); height: calc(var(--vt-ctl) - .625rem); padding: 0; margin: 0;
+	border: 0; border-radius: var(--vt-r-ctl); background: transparent; color: var(--vt-text-3); cursor: pointer; box-shadow: none; min-width: 0;
+}
+.vt-app .vt-filter-clear:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-filter-clear .vt-ico { width: .875rem; height: .875rem; }
+/* Wi-Fi or wired, in the tile head: the theme's segmented control (its
+   tabs). Each segment is a control high; the 3px between the track's edge
+   and the drawn segment is the segment's own transparent border */
+.vt-app .vt-kinds {
+	display: inline-flex; padding: 0; gap: 0; border: 0;
+	border-radius: var(--vt-r-lg); background: var(--vt-seg-bg); box-shadow: inset 0 0 0 1px var(--vt-line);
+}
+.vt-app .vt-kind {
+	display: inline-flex; align-items: center; justify-content: center; gap: .375rem; min-height: var(--vt-ctl); padding: 0 .625rem; margin: 0; min-width: 0;
+	border: .1875rem solid transparent; background-clip: padding-box; border-radius: calc(var(--vt-r-ctl) + .1875rem);
+	background-color: transparent; box-shadow: none; text-transform: none;
+	color: var(--vt-text-2); font-size: var(--vt-fs-base); font-weight: var(--vt-fw-medium); cursor: pointer;
+}
+.vt-app .vt-kind:hover { color: var(--vt-text); }
+.vt-app .vt-kind:focus-visible { outline-offset: -1px; }
+.vt-app .vt-kind.vt-kind-on, .vt-app .vt-kind.vt-kind-on:hover { background-color: var(--vt-seg-on); color: var(--vt-accent-text); font-weight: var(--vt-fw-semibold); box-shadow: var(--vt-seg-on-ring); }
+/* An opt-in segmented control. Other themes keep the static selection. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.vt-app .vt-kinds.is-gliding { position: relative; isolation: isolate; }
+	.vt-app .vt-kinds.is-gliding::before {
+		content: ""; position: absolute; z-index: -1; pointer-events: none;
+		background-color: var(--vt-seg-on); box-shadow: var(--vt-seg-on-ring); border-radius: var(--vt-r-ctl);
+	}
+	.vt-app .vt-kinds.is-gliding .vt-kind.vt-kind-on { background-color: transparent; box-shadow: none; }
+}
+.vt-app .vt-kind-n { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-medium); color: var(--vt-text-3); }
+/* quick filters: a button at the end of the search box, a menu under it
+   (the theme's dropdown list: items on --vt-pop-hover under the pointer,
+   the keyboard's with the accent bar too), and the filter in force as a
+   tag in the box */
+.vt-app .vt-filter-wrap { position: relative; display: flex; flex: 1 1 16.25rem; max-width: 23.75rem; min-width: 0; }
+.vt-app .vt-filter-wrap > .vt-filter { flex: 1 1 auto; max-width: none; min-width: 0; }
+.vt-app .vt-filter-btn {
+	position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: calc(var(--vt-ctl) - .625rem); height: calc(var(--vt-ctl) - .625rem); padding: 0; margin: 0 -.125rem 0 0; min-width: 0;
+	border: 0; border-radius: var(--vt-r-ctl); background: transparent; box-shadow: none; color: var(--vt-text-3); cursor: pointer;
+}
+.vt-app .vt-filter-btn:hover, .vt-app .vt-filter-btn[aria-expanded="true"] { background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-filter-btn.vt-filter-btn-on { color: var(--vt-accent-text); }
+.vt-app .vt-filter-btn .vt-ico { width: 1rem; height: 1rem; }
+.vt-app .vt-ftag {
+	display: inline-flex; align-items: center; gap: .25rem; flex: none; max-width: 45%; height: 1.5rem; padding: 0 .375rem 0 .5625rem; margin: 0; min-width: 0;
+	border: 0; border-radius: 999px; background: var(--vt-accent-soft); box-shadow: none; text-transform: none;
+	color: var(--vt-text); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); cursor: pointer;
+}
+.vt-app .vt-ftag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-app .vt-ftag .vt-ico { width: .75rem; height: .75rem; flex: none; color: var(--vt-text-3); }
+.vt-app .vt-ftag:hover .vt-ico { color: var(--vt-text); }
+.vt-app .vt-fmenu {
+	position: absolute; top: calc(100% + .25rem); right: 0; z-index: var(--vt-z-float);
+	display: flex; flex-direction: column; min-width: 13.125rem; padding: var(--vt-sp-1);
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl); background: var(--vt-pop); box-shadow: var(--vt-shadow-pop);
+}
+.vt-app .vt-fmenu[hidden] { display: none; }
+.vt-app .vt-fmenu-item {
+	display: grid; grid-template-columns: 1.125rem minmax(0, 1fr) auto; align-items: center; gap: .5rem;
+	min-height: calc(var(--vt-ctl) - .25rem); padding: .25rem .5rem; margin: 0; min-width: 0; width: 100%;
+	border: 0; border-radius: var(--vt-r-sm); background: transparent; box-shadow: none; text-align: left; text-transform: none;
+	color: var(--vt-text); font-size: var(--vt-fs-base); font-weight: var(--vt-fw-regular); cursor: pointer;
+}
+.vt-app .vt-fmenu-item:hover, .vt-app .vt-fmenu-item:focus-visible { background: var(--vt-pop-hover); outline: none; }
+.vt-app .vt-fmenu-item:focus-visible { box-shadow: inset .125rem 0 0 var(--vt-accent-text); }
+.vt-app .vt-fmenu-check { display: inline-flex; color: var(--vt-accent-text); }
+.vt-app .vt-fmenu-check .vt-ico { width: .875rem; height: .875rem; }
+.vt-app .vt-fmenu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-app .vt-fmenu-n { color: var(--vt-text-3); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-fmenu-warn .vt-fmenu-n { color: var(--vt-warn); }
+.vt-app .vt-fchip {
+	display: inline-flex; align-items: center; gap: .375rem; height: var(--vt-ctl); padding: 0 .75rem; margin: 0;
+	border: 1px solid var(--vt-line); border-radius: 999px; background: var(--vt-surface);
+	color: var(--vt-text-2); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); cursor: pointer; box-shadow: none; min-width: 0; text-transform: none;
+}
+.vt-app .vt-fchip:hover { border-color: var(--vt-line-2); color: var(--vt-text); background: var(--vt-surface-2); }
+
+.vt-app .vt-table-wrap { overflow-x: auto; margin: 0 calc(-1 * var(--vt-card-px)); padding: 0 var(--vt-card-px); }
+.vt-app .vt-ctable { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; min-width: 50rem; }
+.vt-app .vt-ctable th {
+	position: sticky; top: 0; z-index: 1;
+	padding: 0 .625rem; height: var(--vt-ctl); text-align: left; white-space: nowrap; letter-spacing: normal; text-transform: none;
+	background: var(--vt-surface); border-bottom: 1px solid var(--vt-line-2);
+	font-weight: var(--vt-fw-regular);
+}
+.vt-app .vt-sort {
+	display: inline-flex; align-items: center; gap: .25rem; height: var(--vt-ctl); padding: 0 .25rem; margin: 0 -.25rem;
+	border: 0; border-radius: var(--vt-r-ctl); background: transparent; box-shadow: none; min-width: 0;
+	color: var(--vt-text-3); font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); letter-spacing: .08em; text-transform: uppercase; cursor: pointer;
+}
+/* as the theme's sortable headers: the label lights up under the pointer,
+   the sorted one shows its arrow in the accent */
+.vt-app .vt-sort:hover { color: var(--vt-text); }
+.vt-app .vt-sort-ind { font-size: var(--vt-fs-micro); width: .5rem; color: var(--vt-accent-text); }
+.vt-app .vt-ctable td {
+	height: auto; line-height: 1.4; overflow-wrap: normal; text-align: left;
+	padding: .5625rem .625rem; vertical-align: middle;
+	border-bottom: 1px solid var(--vt-line);
+}
+.vt-app .vt-ctable tr:last-child td { border-bottom: 0; }
+.vt-app .vt-row { cursor: pointer; transition: background .15s; }
+.vt-app .vt-row:hover td { background: var(--vt-hover); }
+/* a ring as well as the tint: the tint is the selected row's too (.vt-row-sel), and is faint */
+.vt-app .vt-row:focus-visible { outline: .125rem solid var(--vt-focus); outline-offset: -.125rem; }
+.vt-app .vt-row:focus-visible td { background: var(--vt-accent-soft); }
+.vt-app .vt-row-sel td { background: var(--vt-accent-soft); }
+.vt-app .vt-row-sel td:first-child { box-shadow: inset .1875rem 0 0 var(--vt-accent-line); }
+.vt-app .vt-row-enter { animation: vt-in .45s ease both; }
+.vt-app .vt-row-gone td { color: var(--vt-text-3); }
+.vt-app .vt-row-gone .vt-who-label { color: var(--vt-text-3); text-decoration: line-through; text-decoration-color: var(--vt-line-2); }
+/* a network's heading, where the list is grouped (sorted by Network, #178) */
+.vt-app .vt-ctable tr.vt-group th { position: static; height: auto; padding: 1rem .625rem .375rem; border-bottom: 1px solid var(--vt-line-2); background: transparent; }
+.vt-app .vt-group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .625rem; min-width: 0; }
+.vt-app .vt-group-name { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); color: var(--vt-text); overflow-wrap: anywhere; }
+.vt-app .vt-group-addr { font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-group-n { font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+@keyframes vt-in { from { opacity: 0; transform: translateY(.25rem); } to { opacity: 1; transform: none; } }
+
+.vt-app .vt-who { display: flex; align-items: center; gap: .625rem; min-width: 0; }
+.vt-app .vt-who-text { min-width: 0; }
+/* names get two lines before they are cut; the full name is the title */
+.vt-app .vt-who-label {
+	font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-base); line-height: 1.3; max-width: 17.5rem; overflow-wrap: anywhere;
+	display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.vt-app .vt-who-sub { display: flex; flex-wrap: wrap; align-items: center; gap: .1875rem .375rem; margin-top: .1875rem; color: var(--vt-text-3); font-size: var(--vt-fs-micro); }
+.vt-app .vt-who-id { white-space: nowrap; }
+.vt-app .vt-td-name { min-width: 15.625rem; }
+.vt-app .vt-net { display: flex; flex-direction: column; gap: .1875rem; }
+.vt-app .vt-net-ssid { font-weight: var(--vt-fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 9.375rem; }
+.vt-app .vt-net-badges { display: flex; align-items: center; gap: .375rem; }
+.vt-app .vt-net-via { font-size: var(--vt-fs-sm); margin-top: .125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 9.375rem; }
+/* a paired access point's name (up to 63 characters) in a pill or with
+   its port under the link: cut like the line above, the whole in the title */
+.vt-app .vt-pill-ap { display: inline-block; line-height: 1.125rem; max-width: 9.375rem; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-phy.vt-phy-ap { display: block; max-width: 9.375rem; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-phy { display: flex; align-items: center; gap: .25rem; font-size: var(--vt-fs-sm); white-space: nowrap; }
+.vt-app .vt-phy b { font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-phy .vt-ico { color: var(--vt-text-3); stroke-width: 2; width: .75rem; height: .75rem; }
+.vt-app .vt-phy-up { color: var(--vt-text-3); font-size: var(--vt-fs-micro); padding-left: 1rem; }
+.vt-app .vt-live-cell { display: grid; grid-template-columns: auto; gap: .1875rem; min-width: 6rem; }
+.vt-app .vt-live-total { font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-mini { display: block; height: .25rem; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; }
+.vt-app .vt-mini-fill { display: block; height: 100%; background: var(--vt-meter); }
+.vt-app .vt-live-split { font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; }
+.vt-app .vt-exp { display: flex; align-items: center; gap: .5625rem; min-width: 0; }
+.vt-app .vt-score {
+	flex: none; display: inline-flex; align-items: center; justify-content: center;
+	width: 2rem; height: 1.625rem; border-radius: .5rem; font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-bold);
+	--vt-xc: var(--vt-ok); --vt-xt: var(--vt-ok-text); background: color-mix(in oklab, var(--vt-xc) 15%, transparent); color: var(--vt-xt);
+}
+.vt-app .vt-score-warn { --vt-xc: var(--vt-warn); --vt-xt: var(--vt-warn-text); }
+.vt-app .vt-score-err { --vt-xc: var(--vt-err); --vt-xt: var(--vt-err-text); }
+.vt-app .vt-exp-text { display: flex; flex-direction: column; min-width: 0; }
+.vt-app .vt-exp-text b { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-exp-text span {
+	font-size: var(--vt-fs-micro); line-height: 1.35; color: var(--vt-text-3); max-width: 10.625rem;
+	display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.vt-app .vt-td-time, .vt-app .vt-td-seen { white-space: nowrap; color: var(--vt-text-2); }
+.vt-app .vt-td-link { white-space: nowrap; }
+.vt-app .vt-td-link .vt-phy-up { padding-left: 0; }
+/* a station in the list of both: its arrow hangs left of the text, so the rate lines up with a wired host's link above and below it */
+.vt-app .vt-td-all .vt-phy .vt-ico { margin-left: -1rem; }
+/* the Graphite shell tags numeric-looking cells with .vt-num (monospace);
+   the dashboard sets its own type */
+.vt-app td.vt-num { font-family: inherit; font-size: inherit; letter-spacing: inherit; }
+
+/* ---------------------------------------------------- 10. talkers, SSIDs */
+
+.vt-app .vt-talkers { display: flex; flex-direction: column; gap: .125rem; position: relative; }
+/* the rows a short list leaves free keep their room (one line per name,
+   so every row is as tall); the empty note sits over them */
+.vt-app .vt-talk-slot { visibility: hidden; cursor: default; }
+.vt-app .vt-talkers > .vt-empty-inline { position: absolute; top: 0; left: 0; right: 0; margin: 0; }
+/* the rows after those, in what the layout stretched the tile by: they
+   take no height, so the tile is as tall with them as without */
+.vt-app .vt-talk-more { position: absolute; top: calc(100% + .125rem); left: 0; right: 0; display: flex; flex-direction: column; gap: .125rem; }
+.vt-app .vt-talk-row, .vt-app .vt-ssid, .vt-app .vt-dlist-row {
+	display: flex; align-items: center; gap: .625rem; width: 100%;
+	padding: .5rem;
+	border: 0; border-radius: var(--vt-r-sm); background: transparent; box-shadow: none;
+	text-align: left; cursor: pointer; color: var(--vt-text); height: auto; min-width: 0; text-transform: none; font-weight: var(--vt-fw-regular);
+}
+.vt-app .vt-talk-row:hover, .vt-app .vt-ssid:hover, .vt-app .vt-dlist-row:hover { background: var(--vt-hover); }
+.vt-app .vt-talk-rank { width: .875rem; font-size: var(--vt-fs-sm); color: var(--vt-text-3); font-weight: var(--vt-fw-semibold); text-align: center; flex: none; }
+.vt-app .vt-talk-main { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
+.vt-app .vt-talk-top { display: flex; justify-content: space-between; gap: .625rem; }
+.vt-app .vt-talk-name { font-weight: var(--vt-fw-semibold); line-height: 1.3; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-talk-via { flex: 0 1 auto; min-width: 0; max-width: 55%; align-self: baseline; font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-talk-share { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); white-space: nowrap; }
+.vt-app .vt-talk-sub b { color: var(--vt-text); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-talk-bar { height: .3125rem; border-radius: var(--vt-r-xs); background: var(--vt-surface-3); overflow: hidden; }
+.vt-app .vt-talk-fill { display: block; height: 100%; background: var(--vt-meter); }
+.vt-app .vt-talk-sub { display: flex; flex-wrap: wrap; gap: 0 .5rem; align-items: baseline; font-size: var(--vt-fs-micro); color: var(--vt-text-3); white-space: nowrap; min-width: 0; }
+
+.vt-app .vt-ssids { display: flex; flex-direction: column; gap: .125rem; }
+.vt-app .vt-ssid-main { display: flex; flex-direction: column; gap: .1875rem; flex: 1; min-width: 0; }
+.vt-app .vt-ssid-top { display: flex; align-items: center; gap: .375rem; min-width: 0; }
+.vt-app .vt-ssid-name { font-weight: var(--vt-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-ssid-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .3125rem; }
+.vt-app .vt-sec { display: inline-flex; align-items: center; gap: .1875rem; font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-sec.vt-t-warn { color: var(--vt-warn-text); }
+.vt-app .vt-sec .vt-ico { width: .75rem; height: .75rem; stroke-width: 2; }
+.vt-app .vt-ssid-side { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+.vt-app .vt-ssid-n { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); line-height: 1.1; }
+.vt-app .vt-ssid-idle .vt-ssid-n { color: var(--vt-text-3); }
+
+/* WireGuard: a block per tunnel; its peers a row each, side by side
+   where the tile is wide enough for two */
+.vt-app .vt-wg { display: flex; flex-direction: column; gap: var(--vt-sp-3); }
+.vt-app .vt-wg-tun { display: flex; flex-direction: column; gap: var(--vt-sp-1); min-width: 0; }
+.vt-app .vt-wg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; }
+.vt-app .vt-wg-name { font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-wg-peers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.875rem), 1fr)); gap: 0 var(--vt-sp-5); }
+.vt-app .vt-wg-peer { display: flex; align-items: center; gap: .625rem; min-width: 0; padding: .375rem 0; }
+.vt-app .vt-wg-peer .vt-status { margin: 0; flex: none; }
+.vt-app .vt-wg-main, .vt-app .vt-wg-side { display: flex; flex-direction: column; gap: .125rem; min-width: 0; }
+.vt-app .vt-wg-main { flex: 1; }
+.vt-app .vt-wg-side { flex: none; align-items: flex-end; }
+.vt-app .vt-wg-peer-name, .vt-app .vt-wg-ep { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-wg-peer-name { font-weight: var(--vt-fw-semibold); line-height: 1.3; }
+.vt-app .vt-wg-ep { font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+.vt-app .vt-wg-rate { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); white-space: nowrap; }
+/* a peer without a session now: there, but quieter */
+.vt-app .vt-wg-away .vt-wg-peer-name { color: var(--vt-text-2); }
+.vt-app .vt-wg-away .vt-wg-rate { color: var(--vt-text-3); font-weight: var(--vt-fw-medium); }
+.vt-app .vt-wg-more, .vt-app .vt-upnp-more {
+	align-self: flex-start; display: inline-flex; align-items: center; margin: 0 0 0 -.5rem; padding: .25rem .5rem;
+	border: 0; border-radius: var(--vt-r-sm); background: transparent; box-shadow: none; min-width: 0;
+	color: var(--vt-accent-text); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); cursor: pointer;
+}
+.vt-app .vt-wg-more:hover, .vt-app .vt-upnp-more:hover { background: var(--vt-hover); color: var(--vt-text); }
+
+/* UPnP: a row per port map, in the WireGuard peers' form, side by side
+   where the tile is wide enough for two */
+.vt-app .vt-upnp { display: flex; flex-direction: column; gap: var(--vt-sp-1); }
+.vt-app .vt-upnp-maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.875rem), 1fr)); gap: 0 var(--vt-sp-5); }
+.vt-app .vt-upnp-map { display: flex; align-items: center; gap: .625rem; min-width: 0; padding: .375rem 0; }
+.vt-app .vt-upnp-main, .vt-app .vt-upnp-side { display: flex; flex-direction: column; gap: .125rem; min-width: 0; }
+.vt-app .vt-upnp-main { flex: 1; }
+.vt-app .vt-upnp-side { flex: none; align-items: flex-end; }
+.vt-app .vt-upnp-host, .vt-app .vt-upnp-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-upnp-host { font-weight: var(--vt-fw-semibold); line-height: 1.3; }
+.vt-app .vt-upnp-desc { font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+.vt-app .vt-upnp-port { font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); white-space: nowrap; }
+/* what the tile cannot list (IPv6 openings): a quiet last line */
+.vt-app .vt-upnp-foot { margin: .25rem 0 0; }
+
+/* Ports: a cell per Ethernet port, as many in a row as fit and no wider
+   than they need, so two ports do not stretch over a wide tile. A port
+   without a link is quieter: a dashed outline, as a line that is down
+   has on the path, with its text left readable */
+.vt-app .vt-ports { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.25rem), 1fr)); gap: var(--vt-sp-2); }
+.vt-app .vt-ports > .vt-empty-inline, .vt-app .vt-ports > .vt-ports-foot { grid-column: 1 / -1; }
+/* the names kept for ports that are not here: a quiet last line, each a control (.vt-port-ref) */
+.vt-app .vt-ports-foot { display: flex; flex-wrap: wrap; gap: .125rem .625rem; margin: 0; }
+.vt-app .vt-port {
+	display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .125rem; min-width: 0;
+	margin: 0; padding: .5rem .625rem; border: 1px solid var(--vt-line); border-radius: var(--vt-r);
+	background: var(--vt-surface); box-shadow: none; color: var(--vt-text);
+	text-align: left; height: auto; line-height: 1.3; text-transform: none; font-weight: var(--vt-fw-regular);
+}
+.vt-app button.vt-port { cursor: pointer; transition: border-color .15s; }
+.vt-app button.vt-port:hover { border-color: color-mix(in oklab, var(--vt-accent-line) 60%, var(--vt-line)); background: var(--vt-surface); }
+.vt-app .vt-port-off, .vt-app button.vt-port-off:hover { background: transparent; border-style: dashed; }
+/* as tall as the uplink's mark, so the names line up along a row */
+.vt-app .vt-port-top { display: flex; align-items: center; gap: .375rem; min-width: 0; min-height: 1.125rem; }
+.vt-app .vt-port-top .vt-status { margin: 0; flex: none; }
+.vt-app .vt-port-name { flex: 1; min-width: 0; font-weight: var(--vt-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-port-off .vt-port-name { color: var(--vt-text-2); }
+/* the line's name where there are several: cut, the name of the port stays */
+.vt-app .vt-port-top .vt-pill { display: inline-block; flex: none; line-height: 1.125rem; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-port-link, .vt-app .vt-port-hosts { font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-port-off .vt-port-link { color: var(--vt-text-3); }
+.vt-app .vt-port-rates { display: flex; flex-wrap: wrap; gap: 0 .5rem; font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); white-space: nowrap; }
+.vt-app .vt-port-note { display: flex; flex-wrap: wrap; gap: 0 .3em; font-size: var(--vt-fs-micro); color: var(--vt-text-3); }
+
+/* Provider tiles (#129): another package's data, drawn here: a note,
+   then its items, as many in a row as fit, each a label over its value
+   with a meter or the page's values of it under it */
+/* nothing of the provider's reaches past its tile: a note without a
+   break (non-breaking spaces) wraps anywhere, and the body is clipped
+   sideways (not downwards: a line's stroke at the bottom stays whole) */
+.vt-app .vt-ext { display: flex; flex-direction: column; gap: var(--vt-sp-2); overflow-x: clip; }
+/* its name gives way to its provider's id (the source tag), never the
+   other way round: a long name is cut, the tag stays */
+.vt-app .vt-ext-tile .vt-tile-title { max-width: 100%; }
+.vt-app .vt-ext-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-ext-src { flex: none; }
+.vt-app .vt-ext-note { margin: 0; overflow-wrap: anywhere; }
+.vt-app .vt-ext-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: var(--vt-sp-3) var(--vt-sp-4); }
+.vt-app .vt-ext-item { display: flex; flex-direction: column; gap: .1875rem; min-width: 0; }
+.vt-app .vt-ext-item .vt-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-ext-val { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-semibold); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-app .vt-ext-bar { margin-top: .125rem; }
+.vt-app .vt-ext-item .vt-spark { height: 1.375rem; }
+/* a list (#188) takes the tile's width; its rows sit side by side where
+   the tile is wide, one under the other where it is not. A row's first
+   text has a line of its own, the others share the next where they fit.
+   A text wraps anywhere rather than lose its end (an IPv6 address) */
+.vt-app .vt-ext-list { grid-column: 1 / -1; }
+.vt-app .vt-ext-rows {
+	list-style: none; margin: 0; padding: 0;
+	display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr)); gap: var(--vt-sp-1-5) var(--vt-sp-3);
+}
+.vt-app .vt-ext-row {
+	display: flex; flex-wrap: wrap; gap: 1px var(--vt-sp-2); min-width: 0; margin: 0;
+	padding: var(--vt-sp-1-5) var(--vt-sp-2); border-radius: var(--vt-r-sm); background: var(--vt-surface-2);
+	overflow-wrap: anywhere;
+}
+.vt-app .vt-ext-row-main { flex-basis: 100%; font-weight: var(--vt-fw-semibold); line-height: 1.3; }
+.vt-app .vt-ext-row-sub { min-width: 0; font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+.vt-app .vt-spark-ext { --vt-sc: var(--vt-chart-1); }
+
+/* ------------------------------------------------------------ 11. drawer */
+
+.vt-app .vt-drawer-back {
+	position: fixed; inset: 0; z-index: calc(var(--vt-z-drawer) - 1);
+	background: var(--vt-scrim); opacity: 0; transition: opacity .25s ease;
+}
+.vt-app .vt-drawer {
+	position: fixed; z-index: var(--vt-z-drawer); top: 0; right: 0; bottom: 0;
+	width: min(28.75rem, 100vw);
+	display: flex; flex-direction: column;
+	background: var(--vt-surface); color: var(--vt-text);
+	border-left: 1px solid var(--vt-line);
+	box-shadow: var(--vt-sheet-shadow);
+	transform: translateX(104%);
+	transition: transform .28s cubic-bezier(.2, .8, .2, 1);
+	outline: none;
+}
+.vt-app.vt-drawer-open .vt-drawer { transform: none; }
+.vt-app.vt-drawer-open .vt-drawer-back { opacity: 1; }
+.vt-app .vt-drawer-grip { display: none; }
+.vt-app .vt-drawer-head {
+	display: flex; align-items: center; gap: .75rem;
+	padding: 1rem 1rem .875rem 1.25rem; border-bottom: 1px solid var(--vt-line);
+}
+.vt-app .vt-drawer-title { display: flex; align-items: center; gap: .75rem; flex: 1; min-width: 0; }
+.vt-app .vt-drawer-title .vt-av { width: 2.75rem; height: 2.75rem; border-radius: var(--vt-r-xl); }
+.vt-app .vt-drawer-title .vt-av .vt-ico { width: 1.5rem; height: 1.5rem; }
+.vt-app .vt-drawer-ico { width: 2.75rem; height: 2.75rem; border-radius: var(--vt-r-xl); display: inline-flex; align-items: center; justify-content: center; background: var(--vt-surface-3); color: var(--vt-text-2); flex: none; }
+.vt-app .vt-drawer-ico .vt-ico { width: 1.5rem; height: 1.5rem; }
+.vt-app .vt-drawer-titles { min-width: 0; }
+.vt-app .vt-drawer-name { font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; line-height: 1.25; overflow-wrap: anywhere; }
+.vt-app .vt-drawer-sub { display: flex; align-items: center; gap: .4375rem; flex-wrap: wrap; color: var(--vt-text-3); font-size: var(--vt-fs-sm); margin-top: .1875rem; }
+.vt-app .vt-drawer-close {
+	display: inline-flex; align-items: center; justify-content: center; flex: none;
+	width: var(--vt-ctl); height: var(--vt-ctl); padding: 0; margin: 0; border: 0; border-radius: var(--vt-r-ctl);
+	background: transparent; color: var(--vt-text-2); cursor: pointer; box-shadow: none; min-width: 0;
+}
+.vt-app .vt-drawer-close:hover { background: var(--vt-surface-3); color: var(--vt-text); }
+.vt-app .vt-drawer-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: .875rem 1.25rem 1.75rem; display: flex; flex-direction: column; gap: 1rem; }
+.vt-app .vt-dactions { display: flex; align-items: center; justify-content: space-between; gap: .625rem; flex-wrap: wrap; }
+.vt-app .vt-dactions:has(> .vt-link:only-child) { justify-content: flex-end; }
+.vt-app .vt-rename-slot:empty { display: none; }
+.vt-app .vt-banner { display: flex; align-items: center; gap: .5rem; padding: .5rem .625rem; border-radius: var(--vt-r-sm); font-size: var(--vt-fs-sm); }
+.vt-app .vt-banner-muted { background: var(--vt-surface-3); color: var(--vt-text-2); }
+
+.vt-app .vt-expcard {
+	display: flex; gap: .875rem; align-items: center; padding: .875rem; border-radius: var(--vt-r);
+	--vt-xc: var(--vt-ok);
+	background: color-mix(in oklab, var(--vt-xc) 8%, var(--vt-surface));
+	border: 1px solid color-mix(in oklab, var(--vt-xc) 25%, var(--vt-line));
+}
+.vt-app .vt-expcard-none { --vt-xc: var(--vt-text-3); }
+.vt-app .vt-expcard-warn { --vt-xc: var(--vt-warn); }
+.vt-app .vt-expcard-err { --vt-xc: var(--vt-err); }
+.vt-app .vt-ring { position: relative; width: 3.625rem; height: 3.625rem; flex: none; }
+.vt-app .vt-ring-svg { width: 3.625rem; height: 3.625rem; transform: rotate(-90deg); }
+.vt-app .vt-ring-track { fill: none; stroke: color-mix(in oklab, var(--vt-xc) 18%, transparent); stroke-width: 3.5; }
+.vt-app .vt-ring-arc { fill: none; stroke: var(--vt-xc); stroke-width: 3.5; stroke-linecap: round; }
+.vt-app .vt-ring-n { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: var(--vt-fs-lg); font-weight: var(--vt-fw-bold); }
+.vt-app .vt-expcard-grade { font-weight: var(--vt-fw-bold); font-size: var(--vt-fs-md); }
+.vt-app .vt-expcard-reason { font-size: var(--vt-fs-sm); color: var(--vt-text-2); margin-top: 1px; }
+.vt-app .vt-factors { margin-top: .375rem; display: flex; flex-direction: column; gap: .125rem; font-size: var(--vt-fs-micro); color: var(--vt-text-3); }
+.vt-app .vt-factors li { display: flex; gap: .375rem; }
+.vt-app .vt-factors li .vt-tn { width: 1.625rem; flex: none; color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); }
+
+.vt-app .vt-dgrid { display: grid; grid-template-columns: 1fr 1fr; gap: .625rem; }
+.vt-app .vt-dcard { display: flex; flex-direction: column; gap: 1px; padding: .75rem; border-radius: var(--vt-r); background: var(--vt-surface-2); border: 1px solid var(--vt-line); min-width: 0; }
+.vt-app .vt-dcard-label { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; color: var(--vt-text-3); }
+/* a value too wide for its half of the grid (a rate at a large Text size on a narrow phone) breaks, not spills */
+.vt-app .vt-dcard-value { font-size: var(--vt-fs-xl); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.vt-app .vt-dcard-sub { font-size: var(--vt-fs-micro); line-height: 1.35; color: var(--vt-text-3); min-height: 1rem; }
+.vt-app .vt-dcard .vt-sk { margin-top: auto; padding-top: 1.125rem; }
+.vt-app .vt-dcard .vt-sk-max { top: 1rem; }
+.vt-app .vt-dcard .vt-spark { height: 2.25rem; }
+.vt-app .vt-dspark { padding-top: .875rem; }
+.vt-app .vt-dspark .vt-spark { height: 3rem; }
+.vt-app .vt-dsec-title { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; color: var(--vt-text-3); margin: 0 0 .375rem; padding: 0; border: 0; }
+/* a sensor is labelled with the device's own name for it: up to 32
+   characters, often without a place to break */
+.vt-app .vt-dsec-temps dt { overflow-wrap: anywhere; }
+.vt-app .vt-kvs { display: flex; flex-direction: column; }
+.vt-app .vt-kvs .vt-kv { display: grid; grid-template-columns: 8.25rem minmax(0, 1fr); gap: .75rem; padding: .4375rem 0; border-bottom: 1px solid var(--vt-line); }
+.vt-app .vt-kvs .vt-kv:last-child { border-bottom: 0; }
+.vt-app .vt-kvs .vt-kv dt { font-size: var(--vt-fs-sm); text-transform: none; letter-spacing: 0; font-weight: var(--vt-fw-medium); color: var(--vt-text-3); }
+.vt-app .vt-kvs .vt-kv dd { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-medium); margin: 0; white-space: pre-line; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.vt-app .vt-kvs .vt-kv dd small { font-size: var(--vt-fs-micro); color: var(--vt-text-3); font-weight: var(--vt-fw-regular); }
+/* Copy beside a MAC or an address, on the value's own line. The button
+   is a control like any other (--vt-ctl high), so the line is as high as
+   it and the row gives up its own padding; the label stays beside the
+   first line. The button's text is the text font's, in a mono row too. */
+.vt-app .vt-kvs .vt-kv:has(.vt-copyline) { padding: 0; }
+.vt-app .vt-kvs .vt-kv:has(.vt-copyline) dt { display: flex; align-items: center; align-self: start; min-height: var(--vt-ctl); }
+/* a network's device under its name (#213), with or without a Copy in the row */
+.vt-app .vt-dsec-nets .vt-kvs .vt-kv dt { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.vt-app .vt-dsec-nets .vt-kvs .vt-kv dt small { font-size: var(--vt-fs-micro); font-family: var(--vt-mono); font-weight: var(--vt-fw-regular); }
+.vt-app .vt-kvs .vt-kv:has(.vt-copyline) dd { gap: 0; }
+.vt-app .vt-copyline { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .25rem; min-height: var(--vt-ctl); max-width: 100%; }
+/* a long address wraps: room above and below it, as a row has */
+.vt-app .vt-copyline > span { padding: .3125rem 0; }
+.vt-app .vt-btn.vt-copy { flex: none; font-family: var(--vt-font); font-size: var(--vt-fs-sm); letter-spacing: 0; }
+.vt-app .vt-dlist { display: flex; flex-direction: column; }
+/* a port's drawer (#196): its counters' lines, and the port named in a wired host's details, which opens it */
+.vt-app .vt-dline { margin: 0 0 .25rem; font-size: var(--vt-fs-sm); }
+.vt-app .vt-port-ref {
+	min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: inherit; font: inherit; text-align: inherit;
+	cursor: pointer; text-decoration: underline; text-decoration-color: var(--vt-line); text-underline-offset: .1875rem;
+}
+.vt-app .vt-port-ref:hover { color: var(--vt-accent-text); }
+.vt-app .vt-dlist-name { flex: 1; min-width: 0; font-weight: var(--vt-fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.vt-app .vt-rename { display: flex; flex-direction: column; gap: .625rem; padding: .75rem; border-radius: var(--vt-r); background: var(--vt-surface-2); border: 1px solid var(--vt-line); }
+.vt-app .vt-rename-label { display: flex; flex-direction: column; gap: .3125rem; font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); color: var(--vt-text-2); }
+.vt-app .vt-rename .vt-rename-input {
+	height: var(--vt-ctl); width: 100%; padding: 0 .625rem; margin: 0;
+	border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-ctl); background: var(--vt-surface);
+	color: var(--vt-text); font: inherit; font-size: var(--vt-fs-md); font-weight: var(--vt-fw-regular); box-shadow: none;   /* the label around it is semibold */
+}
+.vt-app .vt-rename .vt-rename-input:focus { outline: none; border-color: var(--vt-focus); box-shadow: var(--vt-focus-ring); }
+.vt-app .vt-icon-caption { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; justify-content: space-between; color: var(--vt-text-2); font-weight: var(--vt-fw-semibold); font-size: var(--vt-fs-sm); }
+.vt-app .vt-icon-name { color: var(--vt-text); font-weight: var(--vt-fw-medium); overflow-wrap: anywhere; }
+.vt-app .vt-icon-picks { display: flex; flex-wrap: wrap; gap: .25rem; }
+.vt-app .vt-icon-pick {
+	display: inline-flex; align-items: center; justify-content: center; width: var(--vt-ctl); height: var(--vt-ctl); padding: 0; margin: 0;
+	border: 1px solid var(--vt-line); border-radius: var(--vt-r-ctl); background: var(--vt-surface); color: var(--vt-text-2);
+	cursor: pointer; box-shadow: none; min-width: 0;
+}
+.vt-app .vt-icon-pick:hover { border-color: var(--vt-line-2); color: var(--vt-text); }
+.vt-app .vt-icon-pick[aria-pressed="true"] { background: var(--vt-accent-fill); border-color: var(--vt-accent-line); color: var(--vt-accent-fill-ink); }
+.vt-app .vt-rename-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.vt-app .vt-rename-actions .vt-hint { flex-basis: 100%; font-size: var(--vt-fs-micro); }
+.vt-app .vt-form-err { color: var(--vt-err); font-size: var(--vt-fs-sm); }
+
+/* ------------------------------------------- 11b. firewall overview */
+/* view/vantage/firewall.js: warnings, then tiles for what is open from
+   the internet, the zones and what is switched off */
+/* no internet-facing zone: the page cannot tell, neither green nor a warning */
+.vt-app .vt-orb-unknown { --vt-oc: var(--vt-text-3); }
+.vt-app .vt-fg-warns { display: grid; gap: .625rem; margin-bottom: var(--vt-sp-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 18.75rem), 1fr)); }
+/* a warning's title is a sentence, not the dashboard's small caps label */
+.vt-app .vt-fg-warns .vt-chip-title { text-transform: none; letter-spacing: 0; font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); color: var(--vt-text); }
+.vt-app .vt-fg-warns .vt-chip-reason { margin-top: .125rem; display: block; -webkit-line-clamp: unset; overflow: visible; }
+.vt-app .vt-fg-grid { display: grid; gap: var(--vt-sp-4); align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22.5rem), 1fr)); }
+.vt-app .vt-fg-group {
+	margin: .125rem 0 .25rem; color: var(--vt-text-3);
+	font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); letter-spacing: .08em; text-transform: uppercase;
+}
+.vt-app .vt-fg-rows + .vt-fg-group { margin-top: .875rem; }
+.vt-app .vt-fg-rows { display: flex; flex-direction: column; }
+.vt-app .vt-fg-row {
+	display: flex; align-items: center; gap: .75rem;
+	min-height: var(--vt-ctl); padding: .5rem .625rem; margin: 0 -.625rem;
+	border-radius: var(--vt-r-sm); color: var(--vt-text); text-decoration: none;
+}
+.vt-app .vt-fg-row + .vt-fg-row { box-shadow: inset 0 1px 0 var(--vt-line); }
+.vt-app .vt-fg-row:hover { background: var(--vt-hover); text-decoration: none; }
+.vt-app .vt-fg-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.vt-app .vt-fg-row-name { font-size: var(--vt-fs-base); font-weight: var(--vt-fw-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-app .vt-fg-row-sub { color: var(--vt-text-3); font-size: var(--vt-fs-sm); }
+.vt-app .vt-fg-anywhere { color: var(--vt-text-2); }
+.vt-app .vt-fg-to { flex: none; display: inline-flex; align-items: center; gap: .375rem; max-width: 45%; color: var(--vt-text-2); font-size: var(--vt-fs-sm); }
+/* a long address breaks rather than hide its port at the end */
+.vt-app .vt-fg-to > .vt-mono { min-width: 0; overflow-wrap: anywhere; }
+.vt-app .vt-fg-to .vt-ico, .vt-app .vt-fg-zone-to > .vt-ico { flex: none; width: 1rem; height: 1rem; color: var(--vt-text-3); }
+.vt-app .vt-fg-std { margin-top: .75rem; }
+.vt-app .vt-fg-std > summary { cursor: pointer; padding: .25rem 0; color: var(--vt-text-2); font-size: var(--vt-fs-sm); }
+.vt-app .vt-fg-std > .vt-hint { margin: .125rem 0 .375rem; }
+.vt-app .vt-fg-zones { display: flex; flex-direction: column; }
+.vt-app .vt-fg-zone { padding: .625rem 0; }
+.vt-app .vt-fg-zone:first-child { padding-top: 0; }
+.vt-app .vt-fg-zone + .vt-fg-zone { border-top: 1px solid var(--vt-line); }
+.vt-app .vt-fg-zone-head { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; }
+.vt-app .vt-fg-zone-name { font-size: var(--vt-fs-md); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-fg-tag {
+	padding: 1px .4375rem; border-radius: 999px;
+	background: var(--vt-info-soft); color: var(--vt-info-text);
+	font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold);
+}
+.vt-app .vt-fg-zone-in { display: inline-flex; align-items: center; gap: .375rem; margin-left: auto; color: var(--vt-text-3); font-size: var(--vt-fs-sm); }
+/* an input policy is neutral (reject and drop are the safe values);
+   only an internet zone that accepts is an error, in the status colours
+   the theme's verdict badges use on the other Firewall tabs */
+.vt-app .vt-fg-pol { padding: 1px .5rem; border-radius: var(--vt-r-sm); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); background: var(--vt-surface-3); color: var(--vt-text-2); }
+.vt-app .vt-fg-pol.is-risk { background: var(--vt-err-soft); color: var(--vt-err-text); box-shadow: inset 0 0 0 1px var(--vt-err); }
+.vt-app .vt-fg-zone-to { display: flex; align-items: center; gap: .5rem; margin-top: .375rem; }
+.vt-app .vt-fg-dests { display: flex; flex-wrap: wrap; gap: .375rem; }
+.vt-app .vt-fg-dest { padding: 1px .5rem; border: 1px solid var(--vt-line-2); border-radius: var(--vt-r-sm); font-size: var(--vt-fs-sm); font-weight: var(--vt-fw-semibold); }
+.vt-app .vt-fg-dest.is-risk { border-color: var(--vt-warn); background: var(--vt-warn-soft); }
+.vt-app .vt-fg-nets { margin-top: .25rem; }
+.vt-app .vt-fg-note {
+	display: flex; align-items: flex-start; gap: .5rem; margin: .75rem 0 0; padding: .5rem .625rem;
+	border-radius: var(--vt-r-sm); background: var(--vt-info-soft); color: var(--vt-text-2);
+	font-size: var(--vt-fs-sm); text-decoration: none;
+}
+.vt-app a.vt-fg-note:hover { color: var(--vt-text); text-decoration: none; }
+.vt-app .vt-fg-note > .vt-ico { flex: none; width: 1rem; height: 1rem; margin-top: 1px; color: var(--vt-info); }
+.vt-app .vt-fg-foot { margin: .75rem 0 0; }
+
+/* ------------------------------------------------ 12. small screens, motion */
+
+@container vt (width < 43.75rem) {
+	.vt-app .vt-tile { padding: .875rem .875rem 1rem; }
+	.vt-app .vt-filter { max-width: none; flex-basis: 100%; }
+	.vt-app .vt-key-hint { display: none; }
+	.vt-app .vt-filter-wrap { max-width: none; flex-basis: 100%; }
+	.vt-app .vt-head { gap: .625rem; }
+	.vt-app .vt-headline { font-size: var(--vt-fs-lg); }
+	.vt-app .vt-orb { width: 2rem; height: 2rem; }
+	/* phones: a live connection is just the dot; paused or
+	   reconnecting still says so in words */
+	.vt-app .vt-live-ok { padding: 0 .6875rem; }
+	.vt-app .vt-live-ok .vt-live-text { display: none; }
+	/* "Paused while hidden" and the like get a row of their own under
+	   the headline instead of being cut (the orb is 32 px + the 10 px gap) */
+	.vt-app .vt-head { flex-wrap: wrap; row-gap: .5rem; }
+	.vt-app .vt-head-text { flex-basis: 10rem; }
+	.vt-app .vt-livepill:not(.vt-live-ok) { order: 1; margin-left: 2.625rem; min-width: 0; max-width: calc(100% - 2.625rem); }
+	.vt-app .vt-livepill .vt-live-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.vt-app .vt-chart .vt-tile-extra { flex-basis: 100%; justify-content: space-between; }
+	.vt-app .vt-health { grid-template-columns: 1fr 1fr; gap: .5rem; }
+	.vt-app .vt-chip { padding: .5625rem .625rem; gap: .5rem; }
+	.vt-app .vt-chip-ico { width: 1.375rem; height: 1.375rem; }
+	.vt-app .vt-chip-reason { -webkit-line-clamp: 2; font-size: var(--vt-fs-micro); }
+	.vt-app .vt-chart { --vt-mh: 6.75rem; --vt-mg: .75rem; }
+	.vt-app .vt-mult-now { font-size: var(--vt-fs-md); }
+	.vt-app .vt-mx-odd { display: none; }
+	.vt-app .vt-tip { min-width: 10rem; }
+	/* firewall rows: where it goes sits under the description, whole */
+	.vt-app .vt-fg-row { flex-wrap: wrap; row-gap: .125rem; }
+	.vt-app .vt-fg-to { max-width: 100%; flex-basis: 100%; }
+}
+
+/* Make room for units and radio labels at larger text sizes. */
+@container vt (width < 20rem) {
+	.vt-app .vt-health { grid-template-columns: minmax(0, 1fr); }
+	.vt-app .vt-health .vt-chip-value { white-space: normal; overflow-wrap: anywhere; }
+	.vt-app .vt-chip-radios { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* clients as cards when the tile is too narrow for the table: one
+   column on phones, a two-up grid on tablets */
+.vt-app .vt-clients { container: vtcl vtcell / inline-size; }
+@container vtcl (width < 57.5rem) {
+	.vt-app .vt-table-wrap { margin: 0; padding: 0; overflow: visible; }
+	.vt-app .vt-ctable { min-width: 0; }
+	.vt-app .vt-ctable thead { display: none; }
+	.vt-app .vt-ctable { display: block; }
+	/* min(100%, …): a table narrower than one card (a narrow phone, a larger Text size) gets one as wide as it is */
+	.vt-app .vt-ctable tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18.75rem), 1fr)); gap: .625rem; }
+	.vt-app .vt-ctable tr.vt-row {
+		display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4375rem .625rem; align-content: start;
+		padding: .75rem; border: 1px solid var(--vt-line); border-radius: var(--vt-r);
+		background: var(--vt-surface);
+	}
+	.vt-app .vt-ctable td { display: block; padding: 0; border: 0; background: transparent !important; }
+	/* a network's heading across the cards */
+	.vt-app .vt-ctable tr.vt-group { display: block; grid-column: 1 / -1; }
+	.vt-app .vt-ctable tr.vt-group th { display: block; padding: .625rem .125rem 0; border: 0; }
+	.vt-app .vt-row:hover { background: var(--vt-hover); }
+	.vt-app .vt-ctable tr.vt-row-sel { background: var(--vt-accent-soft); border-color: var(--vt-accent-line); }
+	.vt-app .vt-ctable td.vt-td-name { grid-column: 1; grid-row: 1; min-width: 0; box-shadow: none !important; }
+	.vt-app .vt-ctable td.vt-td-signal, .vt-app .vt-ctable td.vt-td-link { grid-column: 2; grid-row: 1; justify-self: end; align-self: start; padding-top: .125rem; text-align: right; }
+	.vt-app .vt-ctable td.vt-td-net { grid-column: 1; grid-row: 2; padding-left: 2.75rem; }
+	.vt-app .vt-net { flex-direction: row; align-items: center; gap: .375rem; flex-wrap: wrap; }
+	.vt-app .vt-ctable td.vt-td-live { grid-column: 2; grid-row: 2; justify-self: end; text-align: right; }
+	.vt-app .vt-live-cell { min-width: 0; }
+	.vt-app .vt-live-cell .vt-mini, .vt-app .vt-live-split { display: none; }
+	.vt-app .vt-ctable td.vt-td-exp, .vt-app .vt-ctable td.vt-td-seen { grid-column: 1 / -1; grid-row: 3; padding-left: 2.75rem; }
+	.vt-app .vt-ctable td.vt-td-seen { font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+	/* a named device that is offline: what is not known takes no line,
+	   and what is known says what it is (the cards have no header) */
+	.vt-app .vt-ctable td.vt-td-none { display: none; }
+	.vt-app .vt-ctable .vt-row-off td.vt-td-net { font-size: var(--vt-fs-sm); color: var(--vt-text-2); }
+	.vt-app .vt-ctable .vt-row-off td.vt-td-net::before, .vt-app .vt-ctable .vt-row-off td.vt-td-seen::before { content: attr(data-title) " "; color: var(--vt-text-3); }
+	.vt-app .vt-exp-text span { max-width: none; -webkit-line-clamp: 1; }
+	.vt-app .vt-exp { gap: .5rem; }
+	.vt-app .vt-exp-text { flex-direction: row; align-items: baseline; gap: .375rem; min-width: 0; }
+	.vt-app .vt-exp-text b { flex: none; }
+	.vt-app .vt-score { width: 1.75rem; height: 1.375rem; font-size: var(--vt-fs-sm); }
+	.vt-app .vt-td-name { min-width: 0; }
+	.vt-app .vt-ctable td.vt-td-rate, .vt-app .vt-ctable td.vt-td-time { display: none; }
+	.vt-app .vt-ctable td.vt-td-all .vt-phy .vt-ico { margin-left: 0; }
+	/* a station in the list of both has no signal or experience line: its
+	   link rate takes the corner and its time connected the last line, as a
+	   wired host's link and last heard do */
+	.vt-app .vt-ctable td.vt-td-rate.vt-td-all { display: block; grid-column: 2; grid-row: 1; justify-self: end; align-self: start; padding-top: .125rem; text-align: right; }
+	.vt-app .vt-ctable td.vt-td-time.vt-td-all { display: block; grid-column: 1 / -1; grid-row: 3; padding-left: 2.75rem; font-size: var(--vt-fs-sm); color: var(--vt-text-3); }
+	.vt-app .vt-who-label { max-width: 100%; }
+	.vt-app .vt-net-ssid { font-size: var(--vt-fs-base); max-width: none; }
+}
+
+/* phones: a bottom sheet, where the theme turns its flyouts into sheets
+   and with their metrics (corners, grip, timing) */
+@media (max-width: 720px) {
+	.vt-app .vt-drawer {
+		top: auto; left: 0; right: 0; bottom: 0; width: auto;
+		max-height: 88vh; max-height: 88dvh; height: 88vh; height: 88dvh;
+		border-left: 0; border-top: 1px solid var(--vt-line-2);
+		border-radius: var(--vt-r-lg) var(--vt-r-lg) 0 0;
+		transform: translateY(104%);
+		transition: transform .18s ease-out;
+		box-shadow: var(--vt-shadow-pop);
+	}
+	.vt-app .vt-drawer-grip { display: block; width: 2.25rem; height: .25rem; border-radius: var(--vt-r-xs); background: var(--vt-line-2); margin: .375rem auto 0; flex: none; }
+	.vt-app .vt-drawer-head { padding: .625rem .75rem .75rem 1rem; }
+	.vt-app .vt-drawer-body { padding: .75rem 1rem calc(1.5rem + env(safe-area-inset-bottom)); }
+	.vt-app .vt-kvs .vt-kv { grid-template-columns: 7rem minmax(0, 1fr); }
+}
+
+/* touch: 16px text in fields (iOS zooms into anything smaller) */
+@media (pointer: coarse) {
+	.vt-app .vt-filter .vt-filter-input, .vt-app .vt-rename .vt-rename-input { font-size: max(16px, var(--vt-fs-lg)); }
+	/* menu items are touch targets, as the theme's dropdown choices */
+	.vt-app .vt-fmenu-item, .vt-app .vt-select option { min-height: var(--vt-ctl); }
+	.vt-app .vt-wg-more, .vt-app .vt-upnp-more { min-height: var(--vt-ctl); }
+	/* what a finger taps and is 44 px or more by its own text and padding
+	   (a stat tile, a top talker, a Wi-Fi network, a client's card, a card
+	   of the path) stays so in a browser whose own text size is under
+	   16 px, where every rem is smaller; a kind's chip that wide */
+	.vt-app .vt-chip, .vt-app .vt-talk-row, .vt-app .vt-ssid, .vt-app .vt-ctable tr.vt-row,
+	.vt-app .vt-path > .vt-node, .vt-app .vt-lines > .vt-node, .vt-app .vt-branches .vt-node { min-height: max(44px, 2.75rem); }
+	.vt-app .vt-path-mesh > .vt-peers .vt-node { min-height: max(44px, 2.75rem); }
+	/* but a line of the compact path, lower by design */
+	.vt-app .vt-path.vt-path-compact .vt-branches .vt-node { min-height: auto; }
+	.vt-app .vt-kind { min-width: max(44px, 2.75rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.vt-app *, .vt-app *::before, .vt-app *::after { animation: none !important; transition: none !important; }
+	.vt-app .vt-flow-on { opacity: .8; }
+	.vt-app .vt-flow-3.vt-flow-on { stroke-width: 3; }
+	.vt-app .vt-flows { display: none; }
+}
+/* Low-power router (overview.js applyPower): the same still picture */
+.vt-app.vt-low .vt-flow-on { opacity: .8; }
+.vt-app.vt-low .vt-flow-3.vt-flow-on { stroke-width: 3; }
+.vt-app.vt-low .vt-flows { display: none; }
+
+/* Forced colours (Windows high contrast): the system drops box-shadow and keeps one border
+   colour, so the border-and-ring focus of these fields shows nothing; an outline stays */
+@media (forced-colors: active) {
+	.vt-app .vt-filter:focus-within, .vt-app .vt-select:focus, .vt-app .vt-rename .vt-rename-input:focus {
+		outline: .125rem solid CanvasText; outline-offset: .125rem;
+	}
+}

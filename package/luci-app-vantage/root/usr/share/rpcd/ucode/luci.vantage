@@ -1,0 +1,1546 @@
+// luci-app-vantage: server side of the Vantage dashboard.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// ubus object luci.vantage, loaded by rpcd-mod-ucode:
+//
+//   wireless   network.wireless status reduced to the fields the dashboard
+//              reads: no key, sae_password, RADIUS or 802.11r secrets, no
+//              EAP credentials. Where netifd has no network.wireless object
+//              (vendor drivers that bypass it, such as MediaTek's mtkwifi),
+//              the same fields from /etc/config/wireless instead. An
+//              interface in AP mode also names the interfaces hostapd
+//              made for its VLANs, where a password or RADIUS gives a
+//              station its VLAN (vlans: their names, from one dump of
+//              the kernel's wireless interfaces; nothing else of them).
+//              Read group luci-app-vantage.
+//   thermal    the temperature of each thermal zone in /sys/class/thermal
+//              (millidegrees Celsius) with its type; nothing else is read.
+//              Read group luci-app-vantage.
+//   crash      the last crashes the kernel kept in pstore
+//              (/sys/fs/pstore/dmesg-*, ramoops on most routers): of each
+//              record, its kind (panic, oops, bug, watchdog), the panic's
+//              reason, the function the program counter was in and its
+//              module, each only where it passes its rule, and the
+//              record's time (mtime); never the log itself, which holds
+//              addresses, MACs and SSIDs. At most MAX_RECORDS read,
+//              PSTORE_MAX bytes each; the newest MAX_CRASHES. With the
+//              device's UTC clock (now): the dashboard's localtime is
+//              the local one. Read group luci-app-vantage.
+//   wired      the hosts the Linux bridges have learned on their ports:
+//              MAC, port, bridge, VLAN and seconds since last heard, from a
+//              read-only netlink dump of the forwarding database; at most
+//              128 per port and 512 in all. Not dumped (crowded: true)
+//              when the bridges hold FDB_LIMIT entries or more between
+//              them, counted first through sysfs without reading further: a flood of
+//              made-up addresses must not make rpcd build the whole
+//              table. The dump also has a switch driver read its chip's
+//              own table (29 ms a dump on a MediaTek MT7981 router, #101),
+//              so it is taken again only when sysfs brforward, read every
+//              call, shows a host arrive, leave or change port, or after
+//              FDB_DUMP_S; in between, the last dump's hosts with
+//              brforward's times since heard (over FDB_PARSE records,
+//              which are then only counted, with the dump's own times
+//              until FDB_DUMP_S). Where a port is a VLAN on a swconfig switch
+//              (eth1.1), also which switch ports that VLAN has
+//              (switches): from /etc/board.json (the CPU port's network
+//              device, the ports' roles) and the switch_vlan sections of
+//              /etc/config/network (device, vlan, vid and ports, nothing
+//              else), or board.json's roles for a switch those give no
+//              VLAN. And the hosts on a network without a bridge (#178:
+//              `lan` set on eth0 itself has no forwarding database):
+//              the kernel's neighbours (ARP, IPv6 neighbour discovery)
+//              on a device that is no bridge, no Wi-Fi interface and no
+//              VLAN on one, which the kernel had confirmed within
+//              NEIGH_FRESH_S (neighbours: MAC, device and seconds since;
+//              no addresses), from one read-only netlink dump a family;
+//              at most 128 a device and 512 in all. Read group
+//              luci-app-vantage.
+//   routes     the route the kernel takes to the internet, IPv4 and IPv6:
+//              a read-only lookup of each family (as `ip route get
+//              fibmatch`) of a documentation address no network uses, so
+//              the answer is the default route ordinary traffic takes.
+//              For each family whose answer is a unicast default route in
+//              the main table: its family (4 or 6), the device it leaves by
+//              (null over several next hops) and its metric; no gateways.
+//              IPv4 multipath also gives the devices and weights of
+//              a complete set of two to five next hops.
+//              netifd lists the routes it asked for; of two with the same
+//              metric the kernel keeps the one added last. routes is null
+//              when a lookup could not be sent. One lookup a family, so
+//              the work does not grow with the routing table. Read group
+//              luci-app-vantage.
+//   survey     { device }: the channel survey of one Wi-Fi interface, for
+//              the noise floor: { mhz, noise } (dBm) for each channel the
+//              driver gives a noise value, at most MAX_SURVEY: one
+//              read-only NL80211 survey dump. Not through rpcd's iwinfo
+//              survey: libiwinfo has a survey for its NL80211 backend
+//              only, and for any other (the MediaTek mtwifi backend of
+//              the mt798x builds) rpcd calls the missing function and
+//              dies (#124). Only an interface that cfg80211 drives (a
+//              phy80211 link in sysfs) is asked; any other device: no
+//              channels. Read group luci-app-vantage.
+//   stations   { device, macs }: the byte and packet counters of the
+//              stations macs names on one Wi-Fi interface of a Qualcomm
+//              qcawificfg80211 radio, whose driver answers no station
+//              dump (iwinfo's assoclist then has 0 for each): one
+//              read-only NL80211 GET_STATION a station, at most
+//              MAX_STATIONS. Any other interface, or one whose frames
+//              Qualcomm's Wi-Fi DS carries past the host (its counters
+//              would miss most of them): no stations, without the kernel
+//              being asked. Read group luci-app-vantage.
+//   set_alias  { mac, name, icon }: name one station, or remove its name
+//              with name ''. Validated here, whatever the browser did, and
+//              written to /etc/config/vantage only. Write group
+//              luci-app-vantage-names.
+//   set_port   { device, name, icon }: name what one port leads to (#196),
+//              or remove its name with name ''. Validated here, whatever
+//              the browser did, and written to /etc/config/vantage only:
+//              a port section a device, at most MAX_PORT_NAMES. Write
+//              group luci-app-vantage-names.
+//   set_quiet  { mac, quiet }: whether the dashboard leaves one station's
+//              weak signal out of its warnings (#110): a quiet section
+//              with its MAC in /etc/config/vantage, at most MAX_QUIET.
+//              Write group luci-app-vantage-names.
+//
+// Keep the validation in step with names.js (validateAlias, normMac,
+// ICONS, PORT_DEV) and with dev/replay/vantage-plugin.js;
+// tests/plugin.test.js runs all three against the same cases.
+
+'use strict';
+
+// The two netlink modules come first (#134); LuCI's own rpcd script loads
+// the other three as well. rpcd frees the VM of a script that fails to
+// load, and ucode before late 2024 (OpenWrt 23.05, vendor firmware built
+// on it) keeps those three modules' types in variables the last script to
+// load them sets: had this plugin loaded them and then failed on a netlink
+// module that cannot load (one from another distribution's feed), LuCI's
+// script would run on freed memory, which can crash rpcd and every login
+// with it. tests/plugin.test.js keeps the order.
+import * as rtnl from 'rtnl';
+import * as nl80211 from 'nl80211';
+import { cursor } from 'uci';
+import { connect } from 'ubus';
+import { access, lsdir, readfile, stat } from 'fs';
+
+const CONFIG = 'vantage';
+// The same config by its path, as the names load it: libuci keeps no
+// staged changes for a config loaded so. It reads none in (those of
+// its shared save directory, where a command line's changes wait for
+// their commit), so a commit here writes the names and nothing someone
+// else has staged; and it stages nothing itself, so a commit that
+// fails leaves nothing behind that a later commit would apply.
+// Nor does libuci read such a config again under its lock when it
+// commits, as it does one loaded by name: it writes what was read, with
+// the change. So the file's text is read before the names are and again
+// right before the commit, and where the two differ the change is made
+// again from a fresh read (write_names). That narrows the gap to the
+// moment between the second read and the write, and does not close it:
+// a commit that someone else completes in that moment is written over.
+// (And one of theirs that waits for libuci's lock meanwhile writes over
+// this one: that is libuci's, between any two commits.)
+const CONFIG_FILE = '/etc/config/vantage';
+// What libuci reads in that file's place for a config loaded by name,
+// while this one is there (its runtime overrides, where it has them):
+// the dashboard reads the names so, and would not see what is written
+const CONFIG_OVERRIDE = '/var/run/uci/vantage';
+const NAME_TRIES = 3;             // reads of the names for one change, while someone else keeps writing them
+const WIRELESS = 'wireless';      // read only, by wireless_from_config()
+const NAME_MAX = 48;              // code points, after collapsing spaces
+const NAME_MAX_UNITS = NAME_MAX * 8; // raw input cap, in UTF-16 code units (as names.js)
+const NAME_MAX_BYTES = NAME_MAX_UNITS * 3; // the most bytes that many units take in UTF-8
+const MAX_ALIASES = 512;          // client sections; bounds /etc/config/vantage
+const MAX_QUIET = 512;            // quiet sections, likewise
+const MAX_PORT_NAMES = 64;        // port sections, likewise; a board has far fewer ports
+const ICONS = [ 'phone', 'laptop', 'tablet', 'desktop', 'tv', 'speaker', 'printer', 'camera', 'console', 'watch', 'iot', 'router', 'device',
+	'nas', 'vacuum', 'humidifier', 'printer3d', 'mediaserver', 'homeassistant', 'fridge', 'oven',
+	'netswitch', 'server', 'sbc', 'dish', 'cctv', 'doorbell', 'plug', 'thermostat', 'aircon', 'washer', 'solar', 'car', 'headphones', 'ereader' ];
+const THERMAL = '/sys/class/thermal';
+const MAX_ZONES = 16;
+const PSTORE = '/sys/fs/pstore';
+const PSTORE_MAX = 131072;        // bytes read of a record; its end says why it was written
+const MAX_RECORDS = 8;            // records read in one call
+const MAX_CRASHES = 4;            // in a reply, the newest
+const MAX_HOSTS = 512;            // wired hosts per reply
+const MAX_PER_PORT = 128;         // of them on one port (the uplink's would take them all)
+const PROBE4 = '198.51.100.1';    // routes: looked up, never sent to (documentation ranges)
+const PROBE6 = '2001:db8::1';
+const NET = '/sys/class/net';
+const FDB_LIMIT = 4096;           // forwarding entries, all bridges together, before wired() lists none
+const FDB_ENTRY = 16;             // sizeof(struct __fdb_entry), brforward's record
+const FDB_DUMP_S = 30;            // the netlink dump at least this often (VLANs, static entries)
+const FDB_PARSE = 512;            // brforward records read one by one, all bridges; above: a dump each FDB_DUMP_S
+const NEIGH_FRESH_S = 300;        // a neighbour confirmed longer ago is not listed (a bridge forgets a host after as long)
+const NETWORK = 'network';        // read only, by switches(): switch_vlan sections
+const BOARD = '/etc/board.json';
+const BOARD_MAX = 65536;          // bytes read of it
+const MAX_SWITCH_VLANS = 64;
+const MAX_SURVEY = 256;          // channels in a survey reply (a tri-band wiphy has about 100)
+const MAX_MHZ = 100000;          // a channel's frequency, MHz (60 GHz is 70200)
+const IFTYPE_AP = 3;             // enum nl80211_iftype, the kernel's ABI
+const IFTYPE_AP_VLAN = 4;
+const MAX_VLAN_IFS = 32;         // VLAN interfaces named in a wireless reply
+const MAX_STATIONS = 128;        // stations asked for in one stations call
+const MAX_COUNTER = 9007199254740991; // 2^53 - 1: the most a browser holds exactly
+
+// Patterns, compiled once: ucode compiles a regular expression literal each
+// time the code reaches it, and a counted repeat ({1,64}) costs musl
+// milliseconds to compile on a router (8.5 ms against 0.07 ms for the same
+// test with the pattern compiled once, on an ARM Wi-Fi AP). rpcd keeps
+// this module loaded, these with it, between calls.
+const RE_MAC_COLON = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+const RE_MAC_DASH = /^[0-9a-f]{2}(-[0-9a-f]{2}){5}$/;
+const RE_MAC_DOTS = /^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/;
+const RE_MAC_BARE = /^[0-9a-f]{12}$/;
+const RE_DASHES = /-/g;
+const RE_DOTS = /\./g;
+const RE_PAIRS = /../g;
+const RE_SPACES = /\s+/;
+const RE_ENCRYPTION = /^[A-Za-z0-9+\/_-]{1,40}/;
+const RE_NAME = /^[A-Za-z0-9_.-]{1,64}$/;          // radio sections, interfaces
+const RE_HT = /^HT(20|40|80|160)$/;                 // qcawificfg80211's htmode, whatever the standard
+const RE_ZONE = /^thermal_zone[0-9]{1,3}$/;
+const RE_MILLIDEG = /^-?[0-9]{1,7}$/;
+const RE_ZONE_TYPE = /^[A-Za-z0-9_.-]{1,40}$/;
+const RE_RECORD = /^dmesg-[a-z0-9]{1,16}-[0-9]{1,3}$/;
+const RE_PANIC = /Kernel panic - not syncing: (.*)$/;
+const RE_PANIC_END = / \]---[ \t\r]*$/;
+const RE_REASON = /^[A-Za-z0-9 _.,:()\/'!=-]{1,120}$/;
+// the program counter: arm64 'pc : ', arm 'PC is at ', mips 'epc : <address> ', x86 'RIP: 0010:'
+const RE_PC = /(^|[ >])(pc : |PC is at |epc *: *[0-9a-f]+ |RIP: [0-9a-f]{4}:)([A-Za-z0-9_.]+)\+0x[0-9a-f]+\/0x[0-9a-f]+( \[([A-Za-z0-9_]+)\])?/;
+const RE_FN = /^[A-Za-z0-9_.]{1,64}$/;
+const RE_MODULE = /^[A-Za-z0-9_]{1,64}$/;
+const RE_NETDEV = /^[A-Za-z0-9_.-]{1,15}$/;
+const RE_SWITCH_PORT = /^([0-9]{1,2})([t*]?)$/;    // '5t'
+const RE_SWITCH = /^[A-Za-z0-9_.-]{1,32}$/;
+const RE_ROLE = /^[a-z0-9]{1,16}$/;
+const RE_VID = /^[0-9]{1,4}$/;
+const RE_VLAN_DEV = /^[A-Za-z0-9_-]{1,10}\.([0-9]{1,4})$/;  // 'eth1.1'
+const RE_NOT_ALNUM = /[^A-Za-z0-9]/g;
+
+/* ------------------------------------------------------------ helpers */
+
+// '02-00-5E-00-53-0F' / '0200.5e00.530f' / '02005e00530f' -> '02:00:5e:00:53:0f'
+function norm_mac(v) {
+	if (type(v) != 'string')
+		return null;
+
+	let h = lc(trim(v));
+
+	if (match(h, RE_MAC_COLON))
+		return h;
+
+	if (match(h, RE_MAC_DASH))
+		return replace(h, RE_DASHES, ':');
+
+	if (match(h, RE_MAC_DOTS) || match(h, RE_MAC_BARE)) {
+		h = replace(h, RE_DOTS, '');
+		return join(':', map(match(h, RE_PAIRS), (m) => m[0]));
+	}
+
+	return null;
+}
+
+function is_multicast(mac) {
+	return (hex(substr(mac, 0, 2)) & 1) == 1;
+}
+
+// UTF-8 -> [ [ code point, byte offset, byte length ], ... ]; null when the
+// bytes are not well-formed UTF-8 (overlong forms and surrogates included)
+function decode(s) {
+	let out = [], n = length(s), i = 0;
+
+	while (i < n) {
+		let b = ord(s, i), cp, need;
+
+		if (b < 0x80) { cp = b; need = 0; }
+		else if (b >= 0xc2 && b <= 0xdf) { cp = b & 0x1f; need = 1; }
+		else if (b >= 0xe0 && b <= 0xef) { cp = b & 0x0f; need = 2; }
+		else if (b >= 0xf0 && b <= 0xf4) { cp = b & 0x07; need = 3; }
+		else return null;
+
+		if (i + need >= n)
+			return null;
+
+		for (let k = 1; k <= need; k++) {
+			let c = ord(s, i + k);
+
+			if ((c & 0xc0) != 0x80)
+				return null;
+
+			cp = (cp << 6) | (c & 0x3f);
+		}
+
+		if ((need == 2 && cp < 0x800) || (need == 3 && (cp < 0x10000 || cp > 0x10ffff)) || (cp >= 0xd800 && cp <= 0xdfff))
+			return null;
+
+		push(out, [ cp, i, need + 1 ]);
+		i += need + 1;
+	}
+
+	return out;
+}
+
+// control, invisible, bidi and format characters: the C0/C1 controls plus
+// fmt.js UNSAFE_TEXT
+function forbidden(cp) {
+	return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) ||
+		cp == 0xad || cp == 0x34f || cp == 0x61c || cp == 0x115f || cp == 0x1160 ||
+		cp == 0x17b4 || cp == 0x17b5 || cp == 0x180e || cp == 0x200b || cp == 0x200e || cp == 0x200f ||
+		(cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || cp == 0x3164 ||
+		(cp >= 0xfe00 && cp <= 0xfe0d) || cp == 0xfeff || cp == 0xffa0 || (cp >= 0xfff9 && cp <= 0xfffb) ||
+		(cp >= 0xe0000 && cp <= 0xe007f);
+}
+
+// space characters that collapse to one U+0020
+function is_space(cp) {
+	return cp == 0x20 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+		cp == 0x202f || cp == 0x205f || cp == 0x3000;
+}
+
+// names.js validateAlias: -> { ok: true, value } ('' clears) or { ok: false, error }
+function validate_name(name) {
+	if (name == null)
+		name = '';
+
+	if (type(name) != 'string')
+		return { ok: false, error: 'invalid-name' };
+
+	// before decode() takes an array for each of its characters: rpcd's
+	// memory, and the transport alone bounds what arrives
+	if (length(name) > NAME_MAX_BYTES)
+		return { ok: false, error: 'name-too-long' };
+
+	let cps = decode(name);
+
+	if (cps == null)
+		return { ok: false, error: 'invalid-name' };
+
+	let units = 0;
+
+	for (let c in cps)
+		units += (c[0] > 0xffff) ? 2 : 1;
+
+	if (units > NAME_MAX_UNITS)
+		return { ok: false, error: 'name-too-long' };
+
+	for (let c in cps)
+		if (forbidden(c[0]))
+			return { ok: false, error: 'invalid-name' };
+
+	// collapse runs of spaces, trim both ends
+	let out = '', count = 0, pending = false;
+
+	for (let c in cps) {
+		if (is_space(c[0])) {
+			pending = true;
+			continue;
+		}
+
+		if (pending && count) {
+			out += ' ';
+			count++;
+		}
+
+		pending = false;
+		out += substr(name, c[1], c[2]);
+		count++;
+	}
+
+	if (count > NAME_MAX)
+		return { ok: false, error: 'name-too-long' };
+
+	return { ok: true, value: out };
+}
+
+function scalar(v) {
+	return (type(v) in [ 'string', 'int', 'double', 'bool' ]) ? v : null;
+}
+
+function short_string(v, max) {
+	return (type(v) == 'string' && length(v) <= max) ? v : null;
+}
+
+// a boolean option that is on, read as the init scripts read it
+// (config_get_bool; netifd takes '1' and 'true')
+function uci_true(v) {
+	return v in [ '1', 'on', 'true', 'yes', 'enabled' ];
+}
+
+/* ----------------------------------------------------------- wireless */
+
+// the encryption mode ('sae-mixed+ccmp', 'psk2', 'wpa2/tkip+aes', 'none',
+// ...): its leading run of mode characters and nothing after it. The
+// slash is the older separator before the ciphers, which netifd still
+// reads: without it a network that lets TKIP in would read as one that
+// does not
+function encryption(v) {
+	let m = (type(v) == 'string') ? match(v, RE_ENCRYPTION) : null;
+	return m ? m[0] : null;
+}
+
+function reduce_iface(i) {
+	let c = (type(i.config) == 'object') ? i.config : {};
+	let networks = [];
+
+	for (let n in ((type(c.network) == 'array') ? c.network : [ c.network ]))
+		if (type(n) == 'string' && length(n) <= 64)
+			push(networks, n);
+
+	return {
+		ifname: short_string(i.ifname, 64),
+		section: short_string(i.section, 64),
+		config: {
+			ssid: short_string(c.ssid, 128),
+			mode: short_string(c.mode, 32),
+			hidden: scalar(c.hidden),
+			encryption: encryption(c.encryption),
+			ieee80211w: scalar(c.ieee80211w),
+			ieee80211r: scalar(c.ieee80211r),
+			ieee80211k: scalar(c.ieee80211k),
+			ieee80211v: scalar(c.ieee80211v),
+			network: networks,
+			macaddr: norm_mac(c.macaddr)
+		}
+	};
+}
+
+function reduce_radio(r) {
+	let c = (type(r.config) == 'object') ? r.config : {};
+	let ifaces = [];
+
+	for (let i in ((type(r.interfaces) == 'array') ? r.interfaces : []))
+		if (type(i) == 'object')
+			push(ifaces, reduce_iface(i));
+
+	return {
+		up: r.up === true,
+		pending: r.pending === true,
+		disabled: r.disabled === true,
+		config: {
+			band: short_string(c.band, 16),
+			channel: scalar(c.channel),
+			htmode: short_string(c.htmode, 16),
+			country: short_string(c.country, 8),
+			txpower: scalar(c.txpower),
+			disabled: scalar(c.disabled)
+		},
+		interfaces: ifaces
+	};
+}
+
+// the names in /sys/class/net
+function netdevs() {
+	return lsdir(NET) ?? [];
+}
+
+// Qualcomm's qcawificfg80211 (QSDK firmware such as QWRT) names no ifname:
+// each wifi-iface section is named after its interface (ath0, ath1), so
+// take the section's name when that device exists (in devs, the names in
+// /sys/class/net). Its htmode is HT20 to HT160 whatever the standard,
+// which hwmode carries ('11axa', '11ac', ...): without this its radios
+// read as Wi-Fi 4.
+function qca_ifname(s, devs) {
+	let n = s['.name'];
+
+	return (match(n, RE_NETDEV) && n != '.' && n != '..' && index(devs, n) >= 0) ? n : null;
+}
+
+function qca_htmode(c) {
+	let ht = (type(c.htmode) == 'string') ? match(c.htmode, RE_HT) : null;
+	let hw = (type(c.hwmode) == 'string') ? lc(c.hwmode) : '';
+
+	if (!ht)
+		return c.htmode;
+
+	return (index(hw, 'be') >= 0) ? 'EHT' + ht[1] : (index(hw, 'ax') >= 0) ? 'HE' + ht[1] : (index(hw, 'ac') >= 0) ? 'VHT' + ht[1] : c.htmode;
+}
+
+// Whether Qualcomm's Wi-Fi DS (the PPE's direct switch) carries the
+// frames of an interface, by its wifi-iface section c: ppe_vp 3 there
+// (wlanconfig's ppe_vp 0-3: none, passive, active, DS), unless the
+// qcawifi section turns ppe_ds_enable off (QSDK's scripts default it on).
+// Most of its frames then pass the host by, and the driver counts a
+// station's bytes only for the few that do not: a number far below the
+// station's traffic, which would read as real where 0 reads as "not
+// counted". QSDK can still turn DS off itself (some MLO modes), which the
+// config does not say: such an interface is left uncounted, never miscounted.
+// off: the qcawifi section's ppe_ds_enable is off (config_radios reads it).
+function qca_ds(c, off) {
+	return '' + c?.ppe_vp == '3' && !off;
+}
+
+// The radios of /etc/config/wireless, each with its whole section
+// (config) and the interfaces wireless_from_config() takes for it; each
+// interface says whether Wi-Fi DS carries its frames (ds, qca_ds())
+function config_radios() {
+	let wl = cursor();
+	let radios = {}, taken = {}, devs = null, ds_off = false;
+
+	if (!wl.load(WIRELESS))
+		return radios;
+
+	wl.foreach(WIRELESS, 'qcawifi', (s) => {
+		if (s.ppe_ds_enable in [ '0', 'off', 'false', 'no', 'disabled' ])
+			ds_off = true;
+	});
+
+	wl.foreach(WIRELESS, 'wifi-device', (s) => {
+		if (match(s['.name'], RE_NAME))
+			radios[s['.name']] = {
+				disabled: uci_true(s.disabled),
+				config: { ...s, txpower: null, htmode: (s.type == 'qcawificfg80211') ? qca_htmode(s) : s.htmode },
+				interfaces: []
+			};
+	});
+
+	wl.foreach(WIRELESS, 'wifi-iface', (s) => {
+		let r = (type(s.device) == 'string') ? radios[s.device] : null;
+		let qca = (s.ifname == null && r?.config?.type == 'qcawificfg80211');
+
+		if (qca && devs == null)
+			devs = netdevs();
+
+		let ifname = qca ? qca_ifname(s, devs) : s.ifname;
+
+		if (type(r) != 'object' || uci_true(s.disabled) || type(ifname) != 'string' ||
+		    !match(ifname, RE_NAME) || taken[ifname])
+			return;
+
+		taken[ifname] = true;
+		push(r.interfaces, {
+			ifname,
+			section: s['.name'],
+			ds: qca_ds(s, ds_off),
+			config: { ...s, network: (type(s.network) == 'string') ? filter(split(s.network, RE_SPACES), (n) => n != '') : s.network }
+		});
+	});
+
+	return radios;
+}
+
+// The same reply from /etc/config/wireless, for firmware whose driver
+// bypasses netifd. Only enabled interfaces that name their ifname (or, on
+// qcawificfg80211, are named after one), since the view can look nothing
+// else up; the first section to claim a name wins. Run state stays unknown
+// here: iwinfo is served by rpcd itself, so asking it from a plugin would
+// wait on rpcd. No txpower either: vendor drivers do not configure it in
+// dBm (mtkwifi: per cent).
+function wireless_from_config() {
+	let out = {};
+
+	for (let name, r in config_radios())
+		out[name] = { ...reduce_radio(r), source: 'config' };
+
+	return out;
+}
+
+// The interfaces hostapd made for a network's VLANs, where a password or
+// RADIUS gives a station its VLAN (#164): { <the network's interface>:
+// [ name ] }, MAX_VLAN_IFS in all. An AP_VLAN interface is its network's
+// by its address, which hostapd makes the network's own, on the same
+// wiphy; no one's where two networks there share that address. A WDS
+// station's interface (<ifname>.staN) is an AP_VLAN one too and is left
+// out: iwinfo lists its station under the network's interface, the
+// others' only under their own. netifd knows only the ones it made
+// itself, so the kernel is asked: one read-only dump (a driver may be
+// asked for an interface's transmit power while it answers, as for `iw dev`).
+function ap_vlans() {
+	let res = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);
+	let aps = {}, out = {}, n = 0;
+
+	res = (type(res) == 'array') ? res : ((type(res) == 'object') ? [ res ] : []);
+
+	// wiphy and address: what a network's interface and its VLANs' share
+	let key = (i) => (type(i) == 'object' && type(i.wiphy) == 'int' && type(i.ifname) == 'string' && match(i.ifname, RE_NETDEV) && norm_mac(i.mac))
+		? i.wiphy + ' ' + norm_mac(i.mac) : null;
+
+	for (let i in res) {
+		let k = key(i);
+
+		if (k && i.iftype === IFTYPE_AP)
+			aps[k] = (k in aps) ? false : i.ifname;
+	}
+
+	for (let i in res) {
+		if (n >= MAX_VLAN_IFS)
+			break;
+
+		let k = key(i), ap = (k && i.iftype === IFTYPE_AP_VLAN) ? aps[k] : null;
+
+		if (!ap || index(i.ifname, ap + '.sta') == 0)
+			continue;
+
+		if (!out[ap])
+			out[ap] = [];
+
+		push(out[ap], i.ifname);
+		n++;
+	}
+
+	for (let ap, l in out)
+		sort(l);
+
+	return out;
+}
+
+// a wireless reply, each network's interface with its VLANs' interfaces
+// (vlans), where it has any
+function with_vlans(radios) {
+	let vl = ap_vlans();
+
+	for (let name, r in radios)
+		for (let i in r.interfaces)
+			if (type(i.ifname) == 'string' && vl[i.ifname])
+				i.vlans = vl[i.ifname];
+
+	return radios;
+}
+
+/* ---------------------------------------------- set_alias, set_port */
+
+// The name of a new section of CONFIG, made of its key: a MAC without
+// its colons, a device's name with what a section's name cannot hold as
+// _ and two hex digits ('quiet_00005e005321', 'port_eth0_2e1'). No other
+// station or port gets it, whatever was removed before. A number counted
+// up was given out again once its section was gone, and what someone had
+// staged for that section then went into the new one, another device's.
+// Never a name that libuci makes up either: it names an unnamed section
+// by its place in the file.
+function section_id(kind, key) {
+	return kind + '_' + replace(key, RE_NOT_ALNUM, (c) => (c == ':') ? '' : sprintf('_%02x', ord(c)));
+}
+
+// A change of the names: once() reads them and writes them changed, or
+// is null where someone else wrote the file between its read and its
+// commit. Then again, from a fresh read, NAME_TRIES times in all.
+function write_names(once) {
+	// not underneath an override: the dashboard would show the old names
+	if (access(CONFIG_OVERRIDE))
+		return { ok: false, error: 'failed' };
+
+	for (let n = 0; n < NAME_TRIES; n++) {
+		let r = once();
+
+		if (r)
+			return r;
+	}
+
+	return { ok: false, error: 'failed' };
+}
+
+// One named section of CONFIG a key: a station's client section by its
+// MAC, a port's port section by its device. Adds it (max of its kind at
+// most), updates the first and drops its duplicates, or removes it for
+// name ''. opt: the option that holds the key; same(s): whether section
+// s is the key's. -> { ok, op } or { ok: false, error }; null as
+// write_names takes it
+function store_name(kind, opt, key, same, name, icon, max) {
+	let text = readfile(CONFIG_FILE);
+	let uci = cursor();
+	let id = section_id(kind, key), mine = [], taken = false, total = 0;
+
+	if (!uci.load(CONFIG_FILE))
+		return { ok: false, error: 'failed' };
+
+	uci.foreach(CONFIG, null, (s) => {
+		if (s['.name'] == id)
+			taken = true;
+
+		if (s['.type'] != kind)
+			return;
+
+		total++;
+
+		if (same(s))
+			push(mine, s);
+	});
+
+	let sid = mine[0]?.['.name'], ok = true, op;
+
+	if (name == '') {
+		if (!sid)
+			return { ok: true, op: 'none' };
+
+		for (let s in mine)
+			ok = uci.delete(CONFIG, s['.name']) && ok;
+
+		op = 'delete';
+	}
+	else {
+		if (sid) {
+			// stored as asked already: nothing is written. A commit puts
+			// a new file in the old one's place, without its comments
+			if (length(mine) == 1 && mine[0][opt] == key && mine[0].name == name && mine[0].icon == (icon || null))
+				return { ok: true, op: 'set' };
+
+			// one section a key: update the first, drop duplicates
+			for (let s in slice(mine, 1))
+				ok = uci.delete(CONFIG, s['.name']) && ok;
+
+			if (icon == '' && mine[0].icon != null)
+				ok = uci.delete(CONFIG, sid, 'icon') && ok;
+
+			op = 'set';
+		}
+		else {
+			if (total >= max)
+				return { ok: false, error: 'too-many' };
+
+			// its name is a section's that is not this key's, made by
+			// hand: that one is not given another type or key
+			if (taken)
+				return { ok: false, error: 'failed' };
+
+			sid = id;
+			ok = uci.set(CONFIG, sid, kind);
+			op = 'add';
+		}
+
+		ok = ok && uci.set(CONFIG, sid, opt, key) && uci.set(CONFIG, sid, 'name', name) &&
+			(icon == '' || uci.set(CONFIG, sid, 'icon', icon));
+	}
+
+	// a step that failed: nothing of it is written, and nothing is staged
+	if (!ok)
+		return { ok: false, error: 'failed' };
+
+	// written by someone else since it was read: their commit is not
+	// replaced with what was read before it
+	if (readfile(CONFIG_FILE) != text)
+		return null;
+
+	// the names as they were read, with this change, in a new file that
+	// libuci puts in the old one's place: nothing to take back where that
+	// fails, and no revert, which drops every change staged for this
+	// config, whoever staged it. libuci does not look at whether the new
+	// file was written in full, for this commit as for any other
+	if (!uci.commit(CONFIG))
+		return { ok: false, error: 'failed' };
+
+	return { ok: true, op };
+}
+
+function set_alias(args) {
+	let mac = norm_mac(args.mac);
+
+	if (!mac || is_multicast(mac))
+		return { ok: false, error: 'invalid-mac' };
+
+	let v = validate_name(args.name);
+
+	if (!v.ok)
+		return v;
+
+	let icon = args.icon ?? '';
+
+	if (icon != '' && !(icon in ICONS))
+		return { ok: false, error: 'invalid-icon' };
+
+	let r = write_names(() => store_name('client', 'mac', mac, (s) => norm_mac(s.mac) == mac, v.value, icon, MAX_ALIASES));
+
+	return r.ok ? { ...r, mac } : r;
+}
+
+// A port by its network device's name, never looked up: a name for a
+// device this board does not have shows nowhere. Its icon: a station's,
+// or 'ap' (the dashboard draws such a port's box as a paired AP's).
+function set_port(args) {
+	let device = args.device;
+
+	if (type(device) != 'string' || !match(device, RE_NETDEV))
+		return { ok: false, error: 'invalid-device' };
+
+	let v = validate_name(args.name);
+
+	if (!v.ok)
+		return v;
+
+	let icon = args.icon ?? '';
+
+	if (icon != '' && icon != 'ap' && !(icon in ICONS))
+		return { ok: false, error: 'invalid-icon' };
+
+	let r = write_names(() => store_name('port', 'device', device, (s) => s.device == device, v.value, icon, MAX_PORT_NAMES));
+
+	return r.ok ? { ...r, device } : r;
+}
+
+/* ---------------------------------------------------------- set_quiet */
+
+// The quiet section of a MAC, there or not; as store_name
+function store_quiet(mac, quiet) {
+	let text = readfile(CONFIG_FILE);
+	let uci = cursor();
+	let id = section_id('quiet', mac), mine = [], taken = false, total = 0;
+
+	if (!uci.load(CONFIG_FILE))
+		return { ok: false, error: 'failed' };
+
+	uci.foreach(CONFIG, null, (s) => {
+		if (s['.name'] == id)
+			taken = true;
+
+		if (s['.type'] != 'quiet')
+			return;
+
+		total++;
+
+		if (norm_mac(s.mac) == mac)
+			push(mine, s['.name']);
+	});
+
+	let ok = true, op;
+
+	if (quiet) {
+		if (length(mine))
+			return { ok: true, op: 'none', mac };
+
+		if (total >= MAX_QUIET)
+			return { ok: false, error: 'too-many' };
+
+		if (taken)
+			return { ok: false, error: 'failed' };
+
+		ok = uci.set(CONFIG, id, 'quiet') && uci.set(CONFIG, id, 'mac', mac);
+		op = 'add';
+	}
+	else {
+		if (!length(mine))
+			return { ok: true, op: 'none', mac };
+
+		for (let sid in mine)
+			ok = uci.delete(CONFIG, sid) && ok;
+
+		op = 'delete';
+	}
+
+	if (!ok)
+		return { ok: false, error: 'failed' };
+
+	if (readfile(CONFIG_FILE) != text)
+		return null;
+
+	if (!uci.commit(CONFIG))
+		return { ok: false, error: 'failed' };
+
+	return { ok: true, op, mac };
+}
+
+function set_quiet(args) {
+	let mac = norm_mac(args.mac);
+
+	if (!mac || is_multicast(mac))
+		return { ok: false, error: 'invalid-mac' };
+
+	if (type(args.quiet) != 'bool')
+		return { ok: false, error: 'invalid-value' };
+
+	return write_names(() => store_quiet(mac, args.quiet));
+}
+
+/* ------------------------------------------------------------ thermal */
+
+// [ { zone, type, temp } ] in zone order, at most MAX_ZONES; a zone whose
+// temperature cannot be read (switched off, no sensor yet) is left out,
+// a type that is not a plain word is sent as ''
+function thermal() {
+	let zones = filter(lsdir(THERMAL) ?? [], n => match(n, RE_ZONE));
+	let out = [];
+
+	for (let n in sort(zones, (a, b) => int(substr(a, 12)) - int(substr(b, 12)))) {
+		if (length(out) >= MAX_ZONES)
+			break;
+
+		let temp = trim(readfile(THERMAL + '/' + n + '/temp', 16) ?? '');
+
+		if (!match(temp, RE_MILLIDEG))
+			continue;
+
+		let kind = trim(readfile(THERMAL + '/' + n + '/type', 64) ?? '');
+
+		push(out, { zone: n, type: match(kind, RE_ZONE_TYPE) ? kind : '', temp: int(temp) });
+	}
+
+	return out;
+}
+
+/* -------------------------------------------------------------- crash */
+
+// the kind a line of a crash's log tells, but a panic's: the last of
+// them in a record is what went wrong, the panic only its end
+function crash_kind(line) {
+	if (index(line, 'soft lockup') >= 0 || index(line, 'hard LOCKUP') >= 0 || index(line, 'hung_task') >= 0)
+		return 'watchdog';
+
+	if (index(line, 'Unable to handle kernel') >= 0 || index(line, 'Internal error:') >= 0)
+		return 'oops';
+
+	return (index(line, 'BUG:') >= 0) ? 'bug' : null;
+}
+
+// { kind, reason, fn, module } of one record, read from its end, or null
+// for a record without a crash's marker; each field only where it passes
+// its rule, '' otherwise, so nothing else of the record leaves here
+function crash_record(rec) {
+	let lines = split(rec, '\n');
+	let kind = null, panic = null, pc = null;
+
+	for (let i = length(lines) - 1; i >= 0 && (kind == null || panic == null || pc == null); i--) {
+		let l = lines[i];
+
+		if (panic == null) {
+			let m = match(l, RE_PANIC);
+			if (m) {
+				// the kernel's closing line repeats it: '---[ end Kernel panic - not syncing: ... ]---'
+				panic = trim(replace(m[1], RE_PANIC_END, ''));
+				continue;
+			}
+		}
+
+		if (pc == null)
+			pc = match(l, RE_PC);
+
+		if (kind == null)
+			kind = crash_kind(l);
+	}
+
+	if (kind == null && panic == null)
+		return null;
+
+	let fn = pc?.[3], mod = pc?.[5];
+	return { kind: kind ?? 'panic', reason: match(panic, RE_REASON) ? panic : '', fn: match(fn, RE_FN) ? fn : '', module: match(mod, RE_MODULE) ? mod : '' };
+}
+
+// { pstore, now, crashes: [ { name, at, kind, reason, fn, module } ] }:
+// whether pstore could be listed, the device's clock, and the newest
+// crashes first
+function crash() {
+	let names = lsdir(PSTORE);
+	let out = [];
+
+	for (let n in slice(sort(filter(names ?? [], n => match(n, RE_RECORD))), 0, MAX_RECORDS)) {
+		let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);
+
+		if (rec == null)
+			continue;
+
+		let c = crash_record(rec);
+
+		if (c == null)
+			continue;
+
+		let at = stat(PSTORE + '/' + n)?.mtime;
+		push(out, { name: n, at: (type(at) == 'int') ? at : null, kind: c.kind, reason: c.reason, fn: c.fn, module: c.module });
+	}
+
+	sort(out, (a, b) => ((b.at ?? -1) - (a.at ?? -1)) || ((a.name < b.name) ? -1 : 1));
+	return { pstore: names != null, now: time(), crashes: slice(out, 0, MAX_CRASHES) };
+}
+
+/* -------------------------------------------------------------- wired */
+
+function netdev(v) {
+	return type(v) == 'string' && match(v, RE_NETDEV) ? v : null;
+}
+
+// The last netlink dump: { at, sig, hosts } (at: monotonic seconds; sig:
+// the brforward identity it was taken with, null where the bridges held
+// more than FDB_PARSE records), and the byte order of
+// brforward's ageing field (the host's: true little-endian), learned
+// from the first dump that pairs a record with a time since heard.
+// rpcd keeps this module, these with it, between calls.
+let fdb_last = null;
+let fdb_le = null;
+
+// The bridges' sysfs brforward tables: FDB_ENTRY-byte records (MAC, port
+// number, is_local, ageing in 1/100 s, the port number's high byte),
+// and the kernel fills only as many as asked for, so no more than the
+// budget left is read. null when the bridges hold FDB_LIMIT entries or
+// more between them (one dump returns them all); else { sig, ages,
+// multi }: sig names each learned entry (bridge, MAC, port) in the
+// kernel's order, which holds while the entries do; ages[bridge|mac] its
+// ageing field read both ways, [ little-endian, big-endian ], the
+// youngest of a MAC there more than once (on several VLANs); multi: a
+// MAC on two ports of one bridge, whose ages one key cannot tell apart.
+// Over FDB_PARSE records between them, { sig: null }: the records are
+// only counted, as before (a host making up addresses near FDB_LIMIT
+// must not make every call parse them all), and the caller keeps its
+// last dump for FDB_DUMP_S
+function bridge_table() {
+	let left = FDB_LIMIT * FDB_ENTRY;
+	let sig = '', ages = {}, ports = {}, multi = false, tables = [];
+
+	for (let n in netdevs()) {
+		let b = netdev(n) ? readfile(NET + '/' + n + '/brforward', left) : null;
+
+		if (type(b) != 'string')
+			continue;
+
+		left -= length(b);
+
+		if (left <= 0)
+			return null;
+
+		push(tables, [ n, b ]);
+	}
+
+	if (FDB_LIMIT * FDB_ENTRY - left > FDB_PARSE * FDB_ENTRY)
+		return { sig: null, ages, multi, bridges: length(tables) };
+
+	for (let t in tables) {
+		let n = t[0], b = t[1];
+
+		for (let o = 0; o + FDB_ENTRY <= length(b); o += FDB_ENTRY) {
+			if (ord(b, o + 7))
+				continue;
+
+			let k = n + '|' + sprintf('%02x:%02x:%02x:%02x:%02x:%02x', ord(b, o), ord(b, o + 1), ord(b, o + 2), ord(b, o + 3), ord(b, o + 4), ord(b, o + 5));
+			let le = ord(b, o + 8) | (ord(b, o + 9) << 8) | (ord(b, o + 10) << 16) | (ord(b, o + 11) << 24);
+			let be = (ord(b, o + 8) << 24) | (ord(b, o + 9) << 16) | (ord(b, o + 10) << 8) | ord(b, o + 11);
+			let a = ages[k], port = ord(b, o + 12) * 256 + ord(b, o + 6);
+
+			sig += k + '/' + port + ',';
+			ages[k] = a ? [ min(a[0], le), min(a[1], be) ] : [ le, be ];
+
+			if (ports[k] != null && ports[k] != port)
+				multi = true;
+
+			ports[k] = port;
+		}
+	}
+
+	return { sig, ages, multi, bridges: length(tables) };
+}
+
+// [ { mac, port, bridge, vlan, seen } ] in dump order, at most MAX_HOSTS
+// and MAX_PER_PORT a port: what the bridges learned from their ports.
+// Left out: the bridges' own addresses (permanent), the switch drivers'
+// copies (self, no master) and group addresses. seen: seconds since the
+// bridge last heard from the host (the kernel counts in 1/100 s), null
+// for a static entry. null when a bridge is crowded.
+function wired(reply) {
+	let tb = bridge_table();
+
+	if (tb == null)
+		return null;
+
+	if (!tb.bridges) {
+		fdb_last = null;
+		return [];
+	}
+
+	let now = clock(true)?.[0] ?? 0;
+
+	// the same hosts on the same ports: the last dump's, heard as now
+	// (not when a MAC sits on two ports: each row's own time is the dump's).
+	// Crowded both times (sig null: nothing tells whether they moved): the
+	// last dump's too, as it was, so that a host making up a few hundred
+	// addresses cannot make every call dump the table in rpcd, which on a
+	// DSA switch reads the chip's own table as well, under the kernel's lock
+	if (fdb_last && !tb.multi && fdb_last.sig === tb.sig && now - fdb_last.at < FDB_DUMP_S) {
+		if (fdb_last.truncated)
+			reply.truncated = true;
+
+		return map(fdb_last.hosts, h => {
+			let a = (h.seen != null && fdb_le != null) ? tb.ages[h.bridge + '|' + h.mac] : null;
+
+			return { mac: h.mac, port: h.port, bridge: h.bridge, vlan: h.vlan, seen: a ? int(a[fdb_le ? 0 : 1] / 100) : h.seen };
+		});
+	}
+
+	let fdb = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_BRIDGE });
+	let out = [], per = {};
+
+	if (type(fdb) != 'array') {
+		fdb_last = null;
+		reply.unavailable = true;
+		return out;
+	}
+
+	for (let n in fdb) {
+		let mac = (type(n) == 'object') ? norm_mac(n.lladdr) : null;
+
+		if (!mac || is_multicast(mac) || type(n.state) != 'int' || (n.state & rtnl.const.NUD_PERMANENT) ||
+		    (type(n.flags) == 'int' && (n.flags & rtnl.const.NTF_SELF)) || !netdev(n.master) || !netdev(n.dev))
+			continue;
+
+		// Only a learned host left out makes the list incomplete.
+		if (length(out) >= MAX_HOSTS || (per[n.dev] ?? 0) >= MAX_PER_PORT) {
+			reply.truncated = true;
+			if (length(out) >= MAX_HOSTS)
+				break;
+			continue;
+		}
+
+		per[n.dev] = (per[n.dev] ?? 0) + 1;
+
+		let upd = n.cacheinfo?.updated;
+		let heard = !(n.state & rtnl.const.NUD_NOARP) && type(upd) == 'int' && upd >= 0;
+
+		push(out, {
+			mac,
+			port: n.dev,
+			bridge: n.master,
+			vlan: (type(n.vlan) == 'int' && n.vlan > 0 && n.vlan < 4095) ? n.vlan : null,
+			seen: heard ? int(upd / 100) : null
+		});
+
+		// brforward's byte order: the reading nearer the dump's own
+		let a = (heard && fdb_le == null) ? tb.ages[n.master + '|' + mac] : null;
+
+		if (a && a[0] != a[1]) {
+			let dl = a[0] - upd, db = a[1] - upd;
+
+			fdb_le = (dl < 0 ? -dl : dl) <= (db < 0 ? -db : db);
+		}
+	}
+
+	fdb_last = { at: now, sig: tb.sig, hosts: out, truncated: reply.truncated };
+
+	return out;
+}
+
+// whether a device is neither a bridge (those have brforward) nor an
+// interface cfg80211 drives
+function plain_dev(d) {
+	return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');
+}
+
+// [ { mac, dev, seen } ]: the hosts on a network without a bridge, as
+// the kernel's neighbour tables have them (#178). Of a device that is no
+// bridge, no interface cfg80211 drives (its stations are listed as such)
+// and no VLAN on either by its name (br-lan.20: the bridge's table has
+// those hosts; a bridge's port has no neighbours, the bridge takes its
+// frames): each MAC once, with the seconds since the kernel last had it
+// confirmed (cacheinfo's confirmed, in 1/100 s: a reply to the kernel's
+// own lookup, which it sends about once a minute to a neighbour it is
+// sending to, or progress on a connection of its own with it; an entry
+// a host's own lookup made starts out twice the base reachable time
+// old, a minute by default), the least of its addresses' entries. Only while that is under
+// NEIGH_FRESH_S, as long as a bridge keeps a silent host: the kernel
+// keeps a silent neighbour for hours. Left out: entries without an
+// address that was learned (failed, incomplete, permanent, a device
+// without ARP) and group addresses. One read-only dump a family: what
+// the hosts of a network can make the kernel hold is capped
+// (gc_thresh3, 1024 a family unless raised); permanent and externally
+// learned entries, which only an administrator or a daemon adds, are
+// not. At most MAX_PER_PORT a device
+// and MAX_HOSTS in all, in the dump's order, IPv4 first.
+function neighbours() {
+	let heard = rtnl.const.NUD_REACHABLE | rtnl.const.NUD_STALE | rtnl.const.NUD_DELAY | rtnl.const.NUD_PROBE;
+	let out = [], at = {}, per = {}, plain = {};
+
+	for (let family in [ rtnl.const.AF_INET, rtnl.const.AF_INET6 ]) {
+		let dump = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family });
+
+		for (let n in ((type(dump) == 'array') ? dump : [])) {
+			let mac = (type(n) == 'object') ? norm_mac(n.lladdr) : null, dev = mac ? netdev(n.dev) : null;
+			let age = n?.cacheinfo?.confirmed;
+
+			if (!dev || is_multicast(mac) || type(n.state) != 'int' || !(n.state & heard) ||
+			    type(age) != 'int' || age < 0 || age >= NEIGH_FRESH_S * 100)
+				continue;
+
+			if (plain[dev] == null)
+				plain[dev] = plain_dev(dev) && plain_dev(split(dev, '.')[0]);
+
+			let k = dev + '|' + mac, seen = int(age / 100);
+
+			if (at[k])
+				at[k].seen = min(at[k].seen, seen);
+			else if (plain[dev] && length(out) < MAX_HOSTS && (per[dev] ?? 0) < MAX_PER_PORT) {
+				per[dev] = (per[dev] ?? 0) + 1;
+				push(out, at[k] = { mac, dev, seen });
+			}
+		}
+	}
+
+	return out;
+}
+
+// Main line plus at most four others (model.MAX_LINES). A partial set
+// would give the wrong ratio. The weight is the kernel's byte plus one.
+function route_hops(hops) {
+	if (type(hops) != 'array' || length(hops) < 2 || length(hops) > 5)
+		return null;
+
+	let out = [], seen = {};
+	for (let hop in hops) {
+		let dev = type(hop) == 'object' ? netdev(hop.dev) : null;
+		if (!dev || index(dev, "\x00") >= 0 || seen[dev] || type(hop.weight) != 'int' || hop.weight < 1 || hop.weight > 256)
+			return null;
+		seen[dev] = true;
+		push(out, { dev, weight: hop.weight });
+	}
+	return out;
+}
+
+// [ { family, dev, metric } ] for the families whose lookup answers with
+// a unicast default route in the main table (no dst), IPv4 then IPv6; dev
+// null over several next hops (multipath, no single oif). null when a
+// lookup could not be sent; false is the kernel's error, for a lookup that
+// there is no route (ENETUNREACH), so that family is left out.
+function routes() {
+	let out = [];
+
+	for (let q in [ { family: rtnl.const.AF_INET, dst: PROBE4 }, { family: rtnl.const.AF_INET6, dst: PROBE6 } ]) {
+		let r = rtnl.request(rtnl.const.RTM_GETROUTE, 0, { family: q.family, dst: q.dst, flags: rtnl.const.RTM_F_FIB_MATCH });
+
+		if (r === null)
+			return null;
+
+		if (type(r) != 'object' || r.family != q.family || r.dst != null || r.table != rtnl.const.RT_TABLE_MAIN || r.type != rtnl.const.RTN_UNICAST)
+			continue;
+
+		let m = r.priority ?? 0;
+
+		push(out, { family: (q.family == rtnl.const.AF_INET) ? 4 : 6, dev: netdev(r.oif), metric: (type(m) == 'int' && m >= 0) ? m : 0 });
+		if (r.family == rtnl.const.AF_INET && r.oif == null) {
+			let hops = route_hops(r.multipath);
+			if (hops)
+				out[length(out) - 1].multipath = hops;
+		}
+	}
+
+	return out;
+}
+
+/* ------------------------------------------------------------- survey */
+
+// whether dev names an interface cfg80211 drives (its phy80211 link): any
+// other device would be refused by the kernel anyway, and is not asked
+function cfg80211_dev(dev) {
+	return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');
+}
+
+// The channel survey of one Wi-Fi interface: [ { mhz, noise } ] for each
+// channel the driver reports with a noise value (dBm, a signed byte as
+// NL80211 carries it; 0 is "none"), at most MAX_SURVEY. Asked of the
+// kernel only for an interface cfg80211 drives (cfg80211_dev).
+// The reply of a dump is an array of messages; null when it had none or
+// failed, false when it was cut short.
+function survey(dev) {
+	let out = [];
+
+	if (!cfg80211_dev(dev))
+		return out;
+
+	let res = nl80211.request(nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP, { dev });
+
+	for (let m in ((type(res) == 'array') ? res : ((type(res) == 'object') ? [ res ] : []))) {
+		let s = (type(m) == 'object' && type(m.survey_info) == 'object') ? m.survey_info : null;
+		let mhz = s?.frequency, noise = s?.noise;
+
+		if (type(mhz) != 'int' || mhz <= 0 || mhz > MAX_MHZ || type(noise) != 'int' || noise == 0 || noise < -128 || noise > 127)
+			continue;
+
+		push(out, { mhz, noise });
+
+		if (length(out) >= MAX_SURVEY)
+			break;
+	}
+
+	return out;
+}
+
+/* ----------------------------------------------------------- stations */
+
+// dev's entry in config_radios() where it is an interface of a
+// qcawificfg80211 radio, as wireless_from_config() names them, or null
+function qca_iface(dev) {
+	for (let name, r in config_radios())
+		if (r.config.type == 'qcawificfg80211')
+			for (let i in r.interfaces)
+				if (i.ifname == dev)
+					return i;
+
+	return null;
+}
+
+// a counter as the driver gives it, or null
+function counter(v) {
+	return (type(v) == 'int' && v >= 0 && v <= MAX_COUNTER) ? v : null;
+}
+
+// The counters of the stations on one Wi-Fi interface of a Qualcomm
+// qcawificfg80211 radio (QSDK firmware such as QWRT): { mac: { rx_bytes,
+// tx_bytes, rx_packets, tx_packets } }, rx what the interface received
+// from the station. That driver answers no station dump, which is what
+// iwinfo's assoclist reads, so there every station has 0 bytes; it does
+// answer for one station. So each station in macs (the view's, from that
+// assoclist: iwinfo is served by rpcd itself, which a plugin cannot wait
+// on) is asked for once, MAX_STATIONS at most, never with a dump. Only on
+// an interface cfg80211 drives that the wireless config gives such a
+// radio: any other driver answers the dump. Nor where Wi-Fi DS carries
+// the interface's frames (qca_ds): its counters miss most of them. A
+// station without a counter is left out. Without 64-bit byte counters
+// (QSDK's driver has none) the bytes wrap at 4 GiB: the view takes a
+// counter going back as a new start.
+function stations(dev, macs) {
+	let out = {}, asked = {};
+
+	if (!cfg80211_dev(dev) || type(macs) != 'array')
+		return out;
+
+	let qi = qca_iface(dev);
+
+	if (!qi || qi.ds)
+		return out;
+
+	for (let m in slice(macs, 0, MAX_STATIONS)) {
+		let mac = norm_mac(m);
+
+		if (!mac || is_multicast(mac) || asked[mac])
+			continue;
+
+		asked[mac] = true;
+
+		let res = nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });
+		let s = (type(res) == 'object' && type(res.sta_info) == 'object') ? res.sta_info : {};
+		let got = {
+			rx_bytes: counter(s.rx_bytes64) ?? counter(s.rx_bytes),
+			tx_bytes: counter(s.tx_bytes64) ?? counter(s.tx_bytes),
+			rx_packets: counter(s.rx_packets),
+			tx_packets: counter(s.tx_packets)
+		};
+		let c = {};
+
+		for (let k, v in got)
+			if (v != null)
+				c[k] = v;
+
+		if (length(c))
+			out[mac] = c;
+	}
+
+	return out;
+}
+
+// a switch port's number (0..63), or null
+function switch_port(v) {
+	return (type(v) == 'int' && v >= 0 && v < 64) ? v : null;
+}
+
+// the network devices a switch VLAN reaches this device as (each CPU
+// port's device in it, with .vid where that port is tagged) and its other
+// ports, from a port list such as '0 1 2 3 5t'; null without a CPU port.
+// Each other port is counted in sw.seen, with or without a CPU port
+// (switches() says how many of its switch's VLANs a port is in)
+function vlan_ports(sw, list, vid) {
+	let devs = [], members = [];
+
+	for (let t in split(list, RE_SPACES)) {
+		let m = match(t, RE_SWITCH_PORT);
+		let num = m ? switch_port(+m[1]) : null;
+
+		if (num == null || length(members) >= 64)
+			continue;
+
+		if (sw.cpu[num] != null) {
+			let dev = netdev((m[2] == 't') ? sw.cpu[num] + '.' + vid : sw.cpu[num]);
+
+			if (dev && index(devs, dev) < 0)
+				push(devs, dev);
+		}
+		else {
+			sw.seen[num] = (sw.seen[num] ?? 0) + 1;
+			push(members, sw.ports[num] ?? { num, role: null, index: null });
+		}
+	}
+
+	return length(devs) ? { devs, members } : null;
+}
+
+// { 'eth1.1': { name: 'switch0', vlan: 1, ports: [ { num, role, index,
+// vlans } ] } } for each VLAN of a swconfig switch: the network device it
+// reaches this device as and its other ports, as LuCI's switch page lays
+// them out. vlans: how many of the switch's VLANs the port is in, those
+// that reach no CPU port too (a port in one VLAN carries that VLAN and
+// nothing else, #166); left out unless every switch_vlan section and
+// role was read and counted (one of a switch named another way, without
+// a VLAN or ports, or past a cap is not: swconfig may still apply it).
+// From the switch_vlan sections of the network config, or for a switch
+// they give no VLAN, from the roles board.json gives it (the first boot's
+// layout). Only switches /etc/board.json describes; {} without one, so a
+// device whose ports are all Linux ports (DSA) loads no network config.
+function switches() {
+	let board = null, known = {}, used = {}, out = {}, n = 0, sure = true;
+
+	try { board = json(readfile(BOARD, BOARD_MAX) ?? 'null'); }
+	catch (e) { return out; }
+
+	for (let name, sw in ((type(board?.switch) == 'object') ? board.switch : {})) {
+		if (!match(name, RE_SWITCH) || type(sw?.ports) != 'array')
+			continue;
+
+		let ports = {}, cpu = {};
+
+		for (let p in sw.ports) {
+			let num = switch_port(p?.num);
+
+			if (num == null)
+				continue;
+
+			if (netdev(p.device))
+				cpu[num] = p.device;
+			else
+				ports[num] = {
+					num,
+					role: (type(p.role) == 'string' && match(p.role, RE_ROLE)) ? p.role : null,
+					index: (type(p.index) == 'int' && p.index >= 0 && p.index < 100) ? p.index : null
+				};
+		}
+
+		if (type(sw.roles) == 'array' && length(sw.roles) > 16)
+			sure = false;
+
+		if (length(cpu))
+			known[name] = { ports, cpu, seen: {}, roles: (type(sw.roles) == 'array') ? slice(sw.roles, 0, 16) : [] };
+	}
+
+	if (!length(known))
+		return out;
+
+	let nw = cursor();
+
+	if (nw.load(NETWORK))
+		nw.foreach(NETWORK, 'switch_vlan', (s) => {
+			let sw = (type(s.device) == 'string') ? known[s.device] : null;
+			let id = s.vid ?? s.vlan;
+			let vid = (type(id) == 'string' && match(id, RE_VID)) ? +id : null;
+
+			if (!sw || vid == null || vid > 4094 || type(s.ports) != 'string') {
+				sure = false;
+				return;
+			}
+
+			if (++n > MAX_SWITCH_VLANS) {
+				sure = false;
+				return false;
+			}
+
+			let v = vlan_ports(sw, s.ports, vid);
+
+			for (let dev in (v?.devs ?? [])) {
+				if (!out[dev])
+					out[dev] = { name: s.device, vlan: vid, ports: v.members };
+
+				used[s.device] = true;
+			}
+		});
+
+	for (let name, sw in known) {
+		if (used[name])
+			continue;
+
+		for (let r in sw.roles) {
+			let m = (type(r?.device) == 'string' && type(r.ports) == 'string') ? match(r.device, RE_VLAN_DEV) : null;
+			let vid = m ? +m[1] : null;
+			let v = (vid != null && vid <= 4094) ? vlan_ports(sw, r.ports, vid) : null;
+
+			if (v && index(v.devs, r.device) >= 0 && !out[r.device])
+				out[r.device] = { name, vlan: vid, ports: v.members };
+		}
+	}
+
+	if (sure)
+		for (let dev, e in out)
+			for (let p in e.ports)
+				p.vlans = known[e.name].seen[p.num] ?? 0;
+
+	return out;
+}
+
+/* ------------------------------------------------------------ methods */
+
+const methods = {
+	wireless: {
+		call: function() {
+			let reply = connect()?.call('network.wireless', 'status');
+			let out = {};
+
+			// no object, or one that skipped every radio (netifd has no
+			// handler for the vendor's driver type): the config instead
+			if (type(reply) != 'object' || !length(reply))
+				return with_vlans(wireless_from_config());
+
+			for (let name, r in reply)
+				if (type(r) == 'object' && match(name, RE_NAME))
+					out[name] = reduce_radio(r);
+
+			return with_vlans(out);
+		}
+	},
+
+	thermal: {
+		call: function() {
+			return { zones: thermal() };
+		}
+	},
+
+	crash: {
+		call: function() {
+			return crash();
+		}
+	},
+
+	wired: {
+		call: function() {
+			let reply = {}, hosts = wired(reply), sw = switches(), nb = neighbours();
+			reply.hosts = hosts ?? [];
+			if (hosts == null)
+				reply.crowded = true;
+
+			if (length(sw))
+				reply.switches = sw;
+
+			if (length(nb))
+				reply.neighbours = nb;
+
+			return reply;
+		}
+	},
+
+	routes: {
+		call: function() {
+			return { routes: routes() };
+		}
+	},
+
+	survey: {
+		args: { device: 'device' },
+		call: function(request) {
+			return { results: survey(request.args?.device) };
+		}
+	},
+
+	stations: {
+		args: { device: 'device', macs: [ 'mac' ] },
+		call: function(request) {
+			return { stations: stations(request.args?.device, request.args?.macs) };
+		}
+	},
+
+	set_alias: {
+		args: { mac: 'mac', name: 'name', icon: 'icon' },
+		call: function(request) {
+			return set_alias(request.args);
+		}
+	},
+
+	set_port: {
+		args: { device: 'device', name: 'name', icon: 'icon' },
+		call: function(request) {
+			return set_port(request.args);
+		}
+	},
+
+	set_quiet: {
+		args: { mac: 'mac', quiet: true },
+		call: function(request) {
+			return set_quiet(request.args);
+		}
+	}
+};
+
+return { 'luci.vantage': methods };

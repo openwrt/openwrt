@@ -1,0 +1,69 @@
+{#
+ Vantage theme - footer.
+ Versions are shortened to what a person reads: "OpenWrt 25.12.3 · LuCI 26.124"
+ (no git describe noise such as "(HEAD detached at …) branch" or "~hash"),
+ entity-encoded, and only shown to logged-in users: error pages reach
+ anonymous visitors too. The menu script is only loaded for a session.
+ (The core header's L.env script still carries the LuCI build for
+ everyone; see docs/luci-contract.md section 2.)
+-#}
+{% if (blank_page): %}
+</div>
+{% else %}
+{%
+	const action = dispatched?.action;
+	const status_view = (action?.type == 'template' && action.path == 'admin_status/index') ||
+		(action?.type == 'view' && action.path == 'status/index');
+-%}
+{% if (ctx.authsession && (action?.type == 'view' || status_view)): %}
+			<div class="vt-view-loading" role="status"><span class="spinning" aria-hidden="true"></span>{{ entityencode(_('Loading', 'vantage-theme'), true) }}</div>
+{% if (status_view): %}
+			<div class="vt-skeleton vt-skeleton-status" aria-hidden="true">
+				<div class="vt-sk-card">
+					<div class="vt-sk-title"></div>
+{% for (let i in [1,2,3,4,5,6,7,8,9]): %}
+					<div class="vt-sk-row"></div>
+{% endfor %}
+				</div>
+{% for (let i in [1,2]): %}
+				<div class="vt-sk-card"><div class="vt-sk-title"></div><div class="vt-sk-meter"></div></div>
+{% endfor %}
+			</div>
+{% elif (action.path == 'vantage/overview'): %}
+			<div class="vt-skeleton vt-skeleton-dashboard" aria-hidden="true">
+				<div class="vt-sk-heading"><span></span></div>
+				<div class="vt-sk-metrics">
+{% for (let i in [1,2,3,4,5,6]): %}
+					<div class="vt-sk-card"><span></span></div>
+{% endfor %}
+				</div>
+				<div class="vt-sk-card vt-sk-map"><div class="vt-sk-title"></div><div class="vt-sk-path"><span></span><span></span><span></span></div></div>
+				<div class="vt-sk-tiles">
+{% for (let i in [1,2]): %}
+					<div class="vt-sk-card"><div class="vt-sk-title"></div><div class="vt-sk-meter"></div></div>
+{% endfor %}
+				</div>
+			</div>
+{% endif %}
+{% endif %}
+		</main>
+{%
+	const dist_ver = match(version.distversion ?? '', /^[0-9A-Za-z][0-9A-Za-z.+-]*/);
+	const luci_name = match(version.luciname ?? '', /^[A-Za-z][A-Za-z0-9]*/);
+	const luci_ver = match(version.luciversion ?? '', /[0-9]+\.[0-9]+/);
+-%}
+		<footer class="vt-foot">
+{% if (ctx.authsession): %}
+			<span>{{ entityencode(version.distname ?? 'OpenWrt', true) }}{{ dist_ver ? ' ' + entityencode(dist_ver[0], true) : '' }}</span>
+			<span class="vt-foot-sep" aria-hidden="true">·</span>
+			<span>{{ entityencode(luci_name ? luci_name[0] : 'LuCI', true) }}{{ luci_ver ? ' ' + entityencode(luci_ver[0], true) : '' }}</span>
+{% endif %}
+		</footer>
+	</div>
+</div>
+{% endif %}
+{% if (ctx.authsession && !blank_page): %}
+<script>L.require('menu-vantage');</script>
+{% endif %}
+</body>
+</html>
