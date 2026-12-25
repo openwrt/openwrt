@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Date: Tue, 10 Nov 2026 09:33:31 +0000
+Subject: [PATCH] firmware: bcm47xx_sprom: read AvVmid_c0..2 from NVRAM
+
+AvVmid_c<core> holds the Av and Vmid of a chain's power-detector input
+for 2g, 5gl, 5gml, 5gmu and 5gh, ten values. No SPROM revision has a word
+for it: boards set it in NVRAM next to the device's other entries, and
+the stock driver reads it with the same prefix. b43's AC-PHY TX power
+control uses it in place of its defaults.
+
+Read it with the other NVRAM-only variables, whole or not at all, and
+mark each chain whose list parsed in avvmid_valid.
+
+Signed-off-by: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Signed-off-by: Ville Takio <ville+git@takio.fi>
+---
+ drivers/firmware/broadcom/bcm47xx_sprom.c | 19 +++++++++++++++++++
+ include/linux/ssb/ssb.h                   |  3 +++
+ 2 files changed, 22 insertions(+)
+
+--- a/drivers/firmware/broadcom/bcm47xx_sprom.c
++++ b/drivers/firmware/broadcom/bcm47xx_sprom.c
+@@ -204,6 +204,22 @@ static void nvram_read_alpha2(const char
+ 	memcpy(val, buf, 2);
+ }
+ 
++/*
++ * AvVmid_c<core>: Av,Vmid of the chain's power-detector input for 2g, 5gl,
++ * 5gml, 5gmu and 5gh. Taken whole or not at all: a list that does not parse
++ * into ten values leaves the chain on the driver's defaults.
++ */
++static void nvram_read_avvmid(const char *prefix, int core,
++			      struct ssb_sprom *sprom, bool fallback)
++{
++	char name[sizeof("AvVmid_c0")];
++
++	snprintf(name, sizeof(name), "AvVmid_c%d", core);
++	if (nvram_read_u8_array(prefix, NULL, name, &sprom->avvmid[core][0][0],
++				sizeof(sprom->avvmid[core]), fallback))
++		sprom->avvmid_valid |= BIT(core);
++}
++
+ /* Variables read from NVRAM whether or not the SPROM itself comes from it. */
+ static void bcm47xx_sprom_fill_nvram_only(struct ssb_sprom *sprom,
+ 					  const char *prefix, bool fallback)
+@@ -219,6 +235,9 @@ static void bcm47xx_sprom_fill_nvram_onl
+ 
+ 	nvram_read_u32(prefix, NULL, "boardflags3", &sprom->boardflags3, 0,
+ 		       fallback);
++	sprom->avvmid_valid = 0;
++	for (i = 0; i < ARRAY_SIZE(sprom->avvmid); i++)
++		nvram_read_avvmid(prefix, i, sprom, fallback);
+ }
+ 
+ /* This is one-function-only macro, it uses local "sprom" variable! */
+--- a/include/linux/ssb/ssb.h
++++ b/include/linux/ssb/ssb.h
+@@ -77,6 +77,9 @@ struct ssb_sprom {
+ 	u8 gpio2;		/* GPIO pin 2 */
+ 	u8 gpio3;		/* GPIO pin 3 */
+ 	u8 gpio_ext[12];	/* GPIO pins 4-15, NVRAM ledbh4-15 only */
++	u8 avvmid[3][5][2];	/* NVRAM AvVmid_c0..2: {Av, Vmid} for 2g, 5gl,
++				 * 5gml, 5gmu, 5gh */
++	u8 avvmid_valid;	/* bit per chain whose AvVmid_cN parsed */
+ 	u8 maxpwr_bg;		/* 2.4GHz Amplifier Max Power (in dBm Q5.2) */
+ 	u8 maxpwr_al;		/* 5.2GHz Amplifier Max Power (in dBm Q5.2) */
+ 	u8 maxpwr_a;		/* 5.3GHz Amplifier Max Power (in dBm Q5.2) */
