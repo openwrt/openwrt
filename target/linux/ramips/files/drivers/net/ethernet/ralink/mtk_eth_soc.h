@@ -491,6 +491,7 @@ struct fe_priv {
 
 	struct fe_hw_stats		*hw_stats;
 	unsigned long			vlan_map;
+	u16				vlan_vid[16];
 	struct work_struct		pending_work;
 	DECLARE_BITMAP(pending_flags, FE_FLAG_MAX);
 
