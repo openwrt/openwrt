@@ -1,5 +1,7 @@
 # Dinstar DS100 128/256 MiB OpenWrt 固件
 
+DS100 是独立的新板级支持，不复用 C8-660 的 DTS、镜像 profile 或板级包。
+
 ## 硬件
 
 - SoC：MediaTek MT7981B（2 × Cortex-A53）
@@ -100,8 +102,7 @@ manifest 共 210 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` �
 - 默认 LAN 地址：`192.168.1.1`
 - 用户名：`root`
 - 初始密码由 `package/ds100/files/etc/uci-defaults/99-ds100-root-password`
-  在首次启动时设置（与前面的 C8-660 固件使用的初始密码相同）；
-  本地交付说明中会给出明文，公开仓库不保存明文。
+  在首次启动时设置；本地交付说明中会给出明文，公开仓库不保存明文。
 - 登录 LuCI 后进入 **系统 → 管理 → 路由器密码** 修改 root 密码；
   也可以在 SSH 中执行 `passwd`。修改立即用于 LuCI 和 Dropbear。
 
