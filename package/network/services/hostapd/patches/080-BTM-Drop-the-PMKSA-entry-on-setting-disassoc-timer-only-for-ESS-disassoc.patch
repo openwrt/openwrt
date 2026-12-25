@@ -1,0 +1,58 @@
+From 97fce46a31c3f7bf856c5a19d34b91f6cc7b5b9f Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+Date: Wed, 23 Dec 2026 15:40:52 +0200
+Subject: [PATCH] BTM: Drop the PMKSA entry on setting disassoc timer only for ESS disassoc
+
+This dropping of the PMKSA can cause issues for reassociation cases and
+it is mainly targeting the ESS disassociation case. Make it conditional
+on that specific case so that the BTM Request case for client steering
+does not get impacted.
+
+Signed-off-by: Jouni Malinen <jouni.malinen@oss.qualcomm.com>
+---
+--- a/src/ap/wnm_ap.c
++++ b/src/ap/wnm_ap.c
+@@ -878,16 +878,20 @@ int wnm_send_disassoc_imminent(struct ho
+ 
+ 
+ static void set_disassoc_timer(struct hostapd_data *hapd, struct sta_info *sta,
+-			       int disassoc_timer)
++			       int disassoc_timer, bool drop_pmksa)
+ {
+ 	int timeout, beacon_int;
+ 
+ 	/*
+ 	 * Prevent STA from reconnecting using cached PMKSA to force
+ 	 * full authentication with the authentication server (which may
+-	 * decide to reject the connection),
++	 * decide to reject the connection). This is used in cases where the
++	 * disassociation timer is used for ESS disassociation imminent
++	 * indication, but not cases that are used to try to force the STA to
++	 * move to another BSS in the ESS.
+ 	 */
+-	wpa_auth_pmksa_remove(hapd->wpa_auth, sta->addr);
++	if (drop_pmksa)
++		wpa_auth_pmksa_remove(hapd->wpa_auth, sta->addr);
+ 
+ 	beacon_int = hapd->iconf->beacon_int;
+ 	if (beacon_int < 1)
+@@ -949,7 +953,7 @@ int wnm_send_ess_disassoc_imminent(struc
+ 
+ 	if (disassoc_timer) {
+ 		/* send disassociation frame after time-out */
+-		set_disassoc_timer(hapd, sta, disassoc_timer);
++		set_disassoc_timer(hapd, sta, disassoc_timer, true);
+ 	}
+ 
+ 	return 0;
+@@ -1058,7 +1062,9 @@ int wnm_send_bss_tm_req(struct hostapd_d
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 		/* send disassociation frame after time-out */
+-		set_disassoc_timer(hapd, sta, disassoc_timer);
++		set_disassoc_timer(hapd, sta, disassoc_timer,
++				   req_mode &
++				   WNM_BSS_TM_REQ_ESS_DISASSOC_IMMINENT);
+ 	}
+ 
+ 	return 0;
