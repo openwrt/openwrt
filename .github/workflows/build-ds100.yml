@@ -77,12 +77,42 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Configure
+      - name: Build 128MiB variant
         run: |
+          set -euo pipefail
           cat > .config <<'EOF'
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
           CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-128m=y
+          CONFIG_CCACHE=y
+          CONFIG_BUSYBOX_CUSTOM=y
+          CONFIG_BUSYBOX_CONFIG_MICROCOM=y
+          CONFIG_BUSYBOX_CONFIG_FLOCK=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-app-5gmodem=y
+          CONFIG_PACKAGE_luci-i18n-5gmodem-zh-cn=y
+          CONFIG_PACKAGE_ds100=y
+          EOF
+          make defconfig
+          echo '=== selected target/profile (128m) ==='
+          grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100|^CONFIG_PACKAGE_(luci-app-5gmodem|luci-i18n-5gmodem-zh-cn|ds100|luci-base)=' .config || true
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-128m=y$' .config
+          grep -q '^CONFIG_PACKAGE_ds100=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-5gmodem=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-5gmodem-zh-cn=y$' .config
+          grep -q '^CONFIG_BUSYBOX_CONFIG_FLOCK=y$' .config
+          set -o pipefail
+          make -j"$(nproc)" V=s 2>&1 | tee build.log
+          mkdir -p out
+          cp -v bin/targets/mediatek/filogic/*dinstar_ds100-128m* out/
+
+      - name: Build 256MiB variant
+        run: |
+          set -euo pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
           CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-256m=y
           CONFIG_CCACHE=y
           CONFIG_BUSYBOX_CUSTOM=y
@@ -95,19 +125,15 @@ jobs:
           CONFIG_PACKAGE_ds100=y
           EOF
           make defconfig
-          echo '=== selected target/profile ==='
+          echo '=== selected target/profile (256m) ==='
           grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100|^CONFIG_PACKAGE_(luci-app-5gmodem|luci-i18n-5gmodem-zh-cn|ds100|luci-base)=' .config || true
-          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-128m=y$' .config
           grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-256m=y$' .config
           grep -q '^CONFIG_PACKAGE_ds100=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-app-5gmodem=y$' .config
           grep -q '^CONFIG_PACKAGE_luci-i18n-5gmodem-zh-cn=y$' .config
           grep -q '^CONFIG_BUSYBOX_CONFIG_FLOCK=y$' .config
-
-      - name: Build
-        run: |
           set -o pipefail
-          make -j"$(nproc)" V=s 2>&1 | tee build.log
+          make -j"$(nproc)" V=s 2>&1 | tee -a build.log
 
       - name: Upload build log
         if: always()
