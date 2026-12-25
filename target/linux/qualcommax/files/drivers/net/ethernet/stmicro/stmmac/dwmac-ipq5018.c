@@ -19,16 +19,6 @@
 /* MAX_MTU = (MAX_FRAME_SIZE - ETH_HLEN - ETH_FCS_LEN - (2 * VLAN_HLEN)) */
 #define MAX_MTU		16357
 
-static struct clk_bulk_data ipq5018_gmac_clks[] = {
-	{ .id = "stmmaceth" },
-	{ .id = "pclk" },
-	{ .id = "ptp_ref" },
-	{ .id = "ahb" },
-	{ .id = "axi" },
-	{ .id = "rx" },
-	{ .id = "tx" },
-};
-
 struct ipq5018_gmac {
 	struct device *dev;
 	struct clk *rx_clk;
@@ -130,6 +120,7 @@ static int ipq5018_gmac_probe(struct platform_device *pdev)
 	struct plat_stmmacenet_data *plat_dat;
 	struct stmmac_resources stmmac_res;
 	struct device *dev = &pdev->dev;
+	struct clk_bulk_data *clks;
 	struct ipq5018_gmac *gmac;
 	int ret;
 
@@ -160,15 +151,9 @@ static int ipq5018_gmac_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(gmac->tx_clk),
 				     "failed to get TX clock\n");
 
-	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(ipq5018_gmac_clks),
-				ipq5018_gmac_clks);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to get clocks\n");
-
-	ret = clk_bulk_prepare_enable(ARRAY_SIZE(ipq5018_gmac_clks),
-						 ipq5018_gmac_clks);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to enable clocks\n");
+	ret = devm_clk_bulk_get_all_enabled(dev, &clks);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "failed to get and enable clocks\n");
 
 	plat_dat->bsp_priv = gmac;
 	plat_dat->max_speed = 2500;
@@ -191,6 +176,7 @@ MODULE_DEVICE_TABLE(of, ipq5018_gmac_dwmac_match);
 
 static struct platform_driver ipq5018_gmac_dwmac_driver = {
 	.probe = ipq5018_gmac_probe,
+	.remove = stmmac_pltfr_remove,
 	.driver = {
 		.name		= "ipq5018-gmac-dwmac",
 		.of_match_table	= ipq5018_gmac_dwmac_match,
