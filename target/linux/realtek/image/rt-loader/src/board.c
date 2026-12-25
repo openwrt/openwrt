@@ -15,6 +15,10 @@
 #define RTL838X_ENABLE_RW_MASK		0x3
 #define RTL838X_INT_RW_CTRL_REG		0xbb000058
 #define RTL838X_MODEL_NAME_INFO_REG	0xbb0000d4
+#define RTL838X_GPIO_PABC_CNR_REG	0xb8003500
+#define RTL838X_GPIO_PABC_DIR_REG	0xb8003508
+#define RTL838X_GPIO_PABC_DATA_REG	0xb800350c
+#define RTL838X_GPIO_A3			(1U << 27)
 #define RTL839X_MODEL_NAME_INFO_REG	0xbb000ff0
 #define RTL83XX_CHIP_INFO_EN		0xa0000000
 #define RTL931X_DRAM_CONFIG_REG		0xb814304c
@@ -113,3 +117,22 @@ void board_panic(void)
 	while (1) {
 	}
 }
+
+#if BOARD_WDT_A3
+/* Pulse the external watchdog on RTL838x GPIO A3. */
+void board_wdt_kick(void)
+{
+	volatile unsigned int spin;
+
+	iowrite32(ioread32(RTL838X_GPIO_PABC_CNR_REG) & ~RTL838X_GPIO_A3,
+		  RTL838X_GPIO_PABC_CNR_REG);
+	iowrite32(ioread32(RTL838X_GPIO_PABC_DIR_REG) | RTL838X_GPIO_A3,
+		  RTL838X_GPIO_PABC_DIR_REG);
+	iowrite32(ioread32(RTL838X_GPIO_PABC_DATA_REG) | RTL838X_GPIO_A3,
+		  RTL838X_GPIO_PABC_DATA_REG);
+	for (spin = 0; spin < 40000; spin++)
+		;
+	iowrite32(ioread32(RTL838X_GPIO_PABC_DATA_REG) & ~RTL838X_GPIO_A3,
+		  RTL838X_GPIO_PABC_DATA_REG);
+}
+#endif
