@@ -4761,3 +4761,49 @@ define Device/nradio_c8-660-256m
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
 endef
 TARGET_DEVICES += nradio_c8-660-256m
+
+define Device/dinstar_ds100-128m
+  DEVICE_VENDOR := Dinstar
+  DEVICE_MODEL := DS100
+  DEVICE_VARIANT := 128MiB SPI-NAND
+  DEVICE_DTS := mt7981b-dinstar-ds100-128m
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-net-cdc-ether kmod-usb-net-rndis \
+    kmod-usb-net-cdc-ncm kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan \
+    kmod-usb-serial-option kmod-usb-serial-qualcomm \
+    uqmi umbim usb-modeswitch \
+    luci luci-i18n-base-zh-cn luci-app-5gmodem luci-i18n-5gmodem-zh-cn ds100
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 125440k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += dinstar_ds100-128m
+
+define Device/dinstar_ds100-256m
+  DEVICE_VENDOR := Dinstar
+  DEVICE_MODEL := DS100
+  DEVICE_VARIANT := 256MiB SPI-NAND
+  DEVICE_DTS := mt7981b-dinstar-ds100-256m
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-net-cdc-ether kmod-usb-net-rndis \
+    kmod-usb-net-cdc-ncm kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan \
+    kmod-usb-serial-option kmod-usb-serial-qualcomm \
+    uqmi umbim usb-modeswitch \
+    luci luci-i18n-base-zh-cn luci-app-5gmodem luci-i18n-5gmodem-zh-cn ds100
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 256512k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += dinstar_ds100-256m

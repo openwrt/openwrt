@@ -12,6 +12,13 @@ nradio,c8-660)
 	ucidef_set_led_default "5g" "5G" "green:5g" "0"
 	ucidef_set_led_default "4g" "4G" "green:4g" "0"
 	;;
+dinstar,ds100-128m|\
+dinstar,ds100-256m)
+	ucidef_set_led_default "run" "RUN" "run-led" "1"
+	ucidef_set_led_netdev "wifi" "WIFI" "wifi-led" "phy1-ap0" "link tx rx"
+	ucidef_set_led_default "5g" "5G" "5G-led" "0"
+	ucidef_set_led_default "4g" "4G" "4G-led" "0"
+	;;
 airpi,ap3000m)
 	ucidef_set_led_netdev "wlan2g" "WLAN2G" "orange:wlan-2ghz" "phy0-ap0" "link tx rx"
 	ucidef_set_led_netdev "wlan5g" "WLAN5G" "white:wlan-5ghz" "phy1-ap0" "link tx rx"

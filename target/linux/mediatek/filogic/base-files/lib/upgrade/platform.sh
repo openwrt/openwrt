@@ -163,6 +163,11 @@ platform_do_upgrade() {
 		CI_UBIPART="ubi"
 		nand_do_upgrade "$1"
 		;;
+	dinstar,ds100-128m|\
+	dinstar,ds100-256m)
+		CI_UBIPART="ubi"
+		nand_do_upgrade "$1"
+		;;
 	abt,asr3000|\
 	acer,predator-w6x-ubootmod|\
 	asus,rt-ax59u-ubi|\
@@ -429,6 +434,10 @@ platform_check_image() {
 
 	case "$board" in
 	nradio,c8-660)
+	nand_do_platform_check "$board" "$1"
+	;;
+	dinstar,ds100-128m|\
+	dinstar,ds100-256m)
 	nand_do_platform_check "$board" "$1"
 	;;
 	abt,asr3000|\

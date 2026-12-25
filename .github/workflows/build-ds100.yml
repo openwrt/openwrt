@@ -1,0 +1,149 @@
+name: Build Dinstar DS100 Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ ds100-firmware ]
+    paths:
+      - '.github/workflows/build-ds100.yml'
+      - 'target/linux/mediatek/**'
+      - 'package/ds100/**'
+
+permissions:
+  contents: read
+
+env:
+  MODEM_REF: '235e183f0d953cac18ba102b683196f86e7c657f'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost 2>/dev/null || true
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev swig unzip python3 \
+            python3-setuptools rsync subversion flex bison libelf-dev \
+            device-tree-compiler file wget curl ccache bc zstd xz-utils
+
+      - name: Cache OpenWrt downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: openwrt-ds100-dl-v1
+          restore-keys: |
+            openwrt-ds100-dl-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: openwrt-ds100-ccache-${{ github.run_id }}
+          restore-keys: |
+            openwrt-ds100-ccache-
+
+      - name: Add luci-app-5gmodem ${{ env.MODEM_REF }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/5gmodem-src"
+          rm -rf "$src"
+          mkdir -p "$src"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/5gmodem.tar.gz" \
+            "https://codeload.github.com/tuqipei/luci-app-5gmodem/tar.gz/$MODEM_REF"
+          tar -xzf "$RUNNER_TEMP/5gmodem.tar.gz" -C "$src" --strip-components=1
+          # luci-app-5gmodem ships static QMI connector sources.  The release
+          # build normally generates the per-architecture binaries with zig;
+          # do the same here before copying the package into OpenWrt.
+          (cd "$src" && sh .github/scripts/build-qmi-connectors.sh)
+          cp -a "$src/luci-app-5gmodem" package/luci-app-5gmodem
+          test -d package/luci-app-5gmodem/src/qmi-connectors
+          test -f package/luci-app-5gmodem/src/fg360-mipc
+          ls -1 package/luci-app-5gmodem/src/qmi-connectors | wc -l
+
+      - name: Update feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-128m=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-256m=y
+          CONFIG_CCACHE=y
+          CONFIG_BUSYBOX_CUSTOM=y
+          CONFIG_BUSYBOX_CONFIG_MICROCOM=y
+          CONFIG_BUSYBOX_CONFIG_FLOCK=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-app-5gmodem=y
+          CONFIG_PACKAGE_luci-i18n-5gmodem-zh-cn=y
+          CONFIG_PACKAGE_ds100=y
+          EOF
+          make defconfig
+          echo '=== selected target/profile ==='
+          grep -E 'CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100|^CONFIG_PACKAGE_(luci-app-5gmodem|luci-i18n-5gmodem-zh-cn|ds100|luci-base)=' .config || true
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-128m=y$' .config
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_dinstar_ds100-256m=y$' .config
+          grep -q '^CONFIG_PACKAGE_ds100=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-5gmodem=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-5gmodem-zh-cn=y$' .config
+          grep -q '^CONFIG_BUSYBOX_CONFIG_FLOCK=y$' .config
+
+      - name: Build
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" V=s 2>&1 | tee build.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds100-build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Collect firmware
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for variant in 128m 256m; do
+            for f in \
+              bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*sysupgrade*.bin \
+              bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*.manifest \
+              bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*.buildinfo; do
+              [ -f "$f" ] && cp -v "$f" out/
+            done
+          done
+          test -n "$(ls -A out 2>/dev/null)"
+          grep -q 'luci-app-5gmodem' out/*128m*.manifest
+          grep -q 'luci-app-5gmodem' out/*256m*.manifest
+          grep -q '^ds100 ' out/*128m*.manifest
+          grep -q '^ds100 ' out/*256m*.manifest
+          mkdir -p out/packages
+          find bin -type f \( -name '*5gmodem*.ipk' -o -name '*5gmodem*.apk' \) \
+            -exec cp -v {} out/packages/ \; || true
+          ls -lh out
+          (cd out && sha256sum * > sha256sums)
+
+      - name: Upload firmware artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds100-firmware-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
