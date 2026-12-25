@@ -24,7 +24,7 @@ define Device/asus_rt-n65u
   IMAGE_SIZE := 16064k
   DEVICE_VENDOR := ASUS
   DEVICE_MODEL := RT-N65U
-  DEVICE_PACKAGES := kmod-usb3 kmod-usb-ledtrig-usbport kmod-switch-rtl8367b
+  DEVICE_PACKAGES := kmod-rt2800-eth kmod-usb3 kmod-usb-ledtrig-usbport kmod-switch-rtl8367b
 endef
 TARGET_DEVICES += asus_rt-n65u
 
