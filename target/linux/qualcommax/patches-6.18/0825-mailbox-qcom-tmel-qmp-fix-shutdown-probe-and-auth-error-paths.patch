@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 25 Dec 2026 18:00:00 +0300
+Subject: [PATCH] mailbox: qcom-tmel-qmp: fix shutdown, probe, and auth error paths
+
+Fix three bugs in qcom-tmel-qmp:
+
+1. tmel_mbox_ctrl_init() stores struct tmel * in chan->con_priv, and
+   tmel_qmp_startup() dereferences it via tdev->mdev. tmel_qmp_shutdown()
+   instead casts chan->con_priv directly to struct qmp_device *,
+   corrupting memory on channel shutdown.
+2. In tmel_qmp_probe(), when tmel_init() fails, tdev is an ERR_PTR so
+   dereferencing tdev->dev causes an oops; moreover both dev_err_probe()
+   calls pass ret (still 0) instead of PTR_ERR(tdev) / PTR_ERR(mdev).
+3. In tmel_secboot_sec_auth(), smsg is not checked for NULL after
+   kzalloc(), and if dma_alloc_coherent() fails, the __free destructor
+   calls dma_free_coherent() with uninitialized smsg->dev and NULL
+   elf_buf.
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+--- a/drivers/mailbox/qcom-tmel-qmp.c
++++ b/drivers/mailbox/qcom-tmel-qmp.c
+@@ -617,13 +617,19 @@ static inline int tmel_process_request(s
+ void tmel_secboot_sec_free(void *ptr)
+ {
+ 	struct tmel_secboot_sec *smsg = ptr;
+-	void *elf_buf = smsg->elf_buf;
++	void *elf_buf;
+ 	dma_addr_t elf_buf_phys;
+ 	u32 size;
+ 
+-	elf_buf_phys = smsg->msg.req.elf_buf.buf;
+-	size = smsg->msg.req.elf_buf.buf_len;
+-	dma_free_coherent(smsg->dev, size, elf_buf, elf_buf_phys);
++	if (!smsg)
++		return;
++
++	elf_buf = smsg->elf_buf;
++	if (elf_buf) {
++		elf_buf_phys = smsg->msg.req.elf_buf.buf;
++		size = smsg->msg.req.elf_buf.buf_len;
++		dma_free_coherent(smsg->dev, size, elf_buf, elf_buf_phys);
++	}
+ 	kfree(smsg);
+ }
+ 
+@@ -647,6 +653,8 @@ static inline int tmel_secboot_sec_auth(
+ 		return -EINVAL;
+ 
+ 	smsg = kzalloc(sizeof(*smsg), GFP_KERNEL);
++	if (!smsg)
++		return -ENOMEM;
+ 
+ 	elf_buf = dma_alloc_coherent(dev, size, &elf_buf_phys, GFP_KERNEL);
+ 	if (!elf_buf)
+@@ -790,7 +798,8 @@ static inline int tmel_qmp_startup(struc
+  */
+ static inline void tmel_qmp_shutdown(struct mbox_chan *chan)
+ {
+-	struct qmp_device *mdev = chan->con_priv;
++	struct tmel *tdev = chan->con_priv;
++	struct qmp_device *mdev = tdev->mdev;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&mdev->tx_lock, flags);
+@@ -903,11 +912,13 @@ static inline int tmel_qmp_probe(struct
+ 
+ 	tdev = tmel_init(pdev);
+ 	if (IS_ERR(tdev))
+-		return dev_err_probe(tdev->dev, ret, "tmel device init failed\n");
++		return dev_err_probe(&pdev->dev, PTR_ERR(tdev),
++				     "tmel device init failed\n");
+ 
+ 	mdev = qmp_init(pdev);
+ 	if (IS_ERR(mdev))
+-		return dev_err_probe(tdev->dev, ret, "qmp device init failed\n");
++		return dev_err_probe(&pdev->dev, PTR_ERR(mdev),
++				     "qmp device init failed\n");
+ 
+ 	tdev->mdev = mdev;
+ 
