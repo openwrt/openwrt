@@ -3204,6 +3204,26 @@ define Device/netcraze_nc-3411
 endef
 TARGET_DEVICES += netcraze_nc-3411
 
+define Device/netcraze_nc-3910
+  DEVICE_VENDOR := Netcraze
+  DEVICE_MODEL := NC-3910
+  DEVICE_DTS := mt7981b-netcraze-nc-3910
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware kmod-phy-airoha-en8811h
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 6144k
+  IMAGE_SIZE := 108544k
+  KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb | \
+	append-squashfs4-fakeroot
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-kernel | pad-to $$(KERNEL_SIZE) | \
+	append-ubi | check-size | zyimage -d 0xC03910 -v "NC-3910"
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += netcraze_nc-3910
+
 define Device/netcraze_nc-4410
   DEVICE_VENDOR := Netcraze
   DEVICE_MODEL := Buddy 6 SE
