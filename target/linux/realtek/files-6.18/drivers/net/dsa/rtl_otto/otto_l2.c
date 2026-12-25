@@ -746,7 +746,7 @@ static void otto_l2_839x_fill_entry(u32 r[], struct otto_l2_entry *e)
 			if (e->next_hop) {
 				pr_debug("Found next hop entry, need to read data\n");
 				e->nh_vlan_target = !!(r[2] & BIT(15));
-				e->nh_route_id = (r[2] >> 4) & 0x1ff;
+				e->nh_route_id = (r[2] >> 4) & 0x7ff;
 				e->vid = e->rvid;
 			}
 			e->age = (r[2] >> 21) & 0x7;
@@ -762,7 +762,7 @@ static void otto_l2_839x_fill_entry(u32 r[], struct otto_l2_entry *e)
 			e->vid = e->rvid;
 		}
 	} else { /* IPv4 and IPv6 multicast */
-		e->vid = e->rvid = (r[0] << 20) & 0xfff;
+		e->vid = e->rvid = (r[0] >> 20) & 0xfff;
 		e->mc_gip = r[1];
 		e->mc_portmask_index = (r[2] >> 6) & 0xfff;
 	}
