@@ -152,7 +152,7 @@ jobs:
               bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*sysupgrade*.bin \
               bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*.manifest \
               bin/targets/mediatek/filogic/*dinstar_ds100-${variant}*.buildinfo; do
-              [ -f "$f" ] && cp -v "$f" out/
+              if [ -f "$f" ]; then cp -v "$f" out/; fi
             done
           done
           test -n "$(ls -A out 2>/dev/null)"
@@ -164,7 +164,9 @@ jobs:
           find bin -type f \( -name '*5gmodem*.ipk' -o -name '*5gmodem*.apk' \) \
             -exec cp -v {} out/packages/ \; || true
           ls -lh out
-          (cd out && sha256sum * > sha256sums)
+          (cd out && find . -maxdepth 1 -type f ! -name sha256sums -printf '%f\n' \
+            | sort | xargs -r sha256sum > sha256sums)
+          (cd out/packages && sha256sum * > sha256sums 2>/dev/null || true)
 
       - name: Upload firmware artifact
         if: success()
