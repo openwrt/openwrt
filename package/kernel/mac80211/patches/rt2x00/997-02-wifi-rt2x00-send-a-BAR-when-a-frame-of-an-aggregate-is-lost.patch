@@ -1,0 +1,65 @@
+From 7facb49758c8141507f24059d0aa3ae5f1a00990 Mon Sep 17 00:00:00 2001
+From: "Josef H.B. Schneider" <git@netpage.dk>
+Date: Fri, 25 Dec 2026 04:51:09 +0100
+Subject: [PATCH 2/2] wifi: rt2x00: send a BAR when a frame of an aggregate is lost
+
+When the hardware gives up on a frame of a block ack session, the receiver
+does not know about it. It keeps all later frames in its reorder buffer
+until the missing one arrives or a timeout of 100 ms or more expires.
+
+mac80211 sends a BAR to move the window of the receiver, but only if the
+driver sets IEEE80211_TX_STAT_AMPDU_NO_BACK for the lost frame. rt2x00
+never did that. Set it if the hardware reported the loss. Frames that were
+given up because no status arrived do not count.
+
+Assisted-by: LLM
+Signed-off-by: Josef H.B. Schneider <git@netpage.dk>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2x00dev.c   | 10 ++++++++++
+ drivers/net/wireless/ralink/rt2x00/rt2x00queue.h |  2 ++
+ 2 files changed, 12 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
+@@ -371,6 +371,15 @@ static void rt2x00lib_fill_tx_status(str
+ 				  IEEE80211_TX_CTL_AMPDU;
+ 		tx_info->status.ampdu_len = 1;
+ 		tx_info->status.ampdu_ack_len = success ? 1 : 0;
++
++		/*
++		 * The receiver keeps all later frames back until it gets the
++		 * missing one. Let mac80211 send a BAR, so that it goes on.
++		 * Without a status nobody knows whether the frame is lost.
++		 */
++		if (!success && !test_bit(TXDONE_NO_STATUS, &txdesc->flags) &&
++		    !(tx_info->flags & IEEE80211_TX_CTL_NO_ACK))
++			tx_info->flags |= IEEE80211_TX_STAT_AMPDU_NO_BACK;
+ 	}
+ 
+ 	if (rate_flags & IEEE80211_TX_RC_USE_RTS_CTS) {
+@@ -620,6 +629,7 @@ void rt2x00lib_txdone_noinfo(struct queu
+ 
+ 	txdesc.flags = 0;
+ 	__set_bit(status, &txdesc.flags);
++	__set_bit(TXDONE_NO_STATUS, &txdesc.flags);
+ 	txdesc.retry = 0;
+ 
+ 	rt2x00lib_txdone(entry, &txdesc);
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
+@@ -214,6 +214,7 @@ struct rxdone_entry_desc {
+  * in conjunction with &TXDONE_FAILURE.
+  *
+  * @TXDONE_UNKNOWN: Hardware could not determine success of transmission.
++ * @TXDONE_NO_STATUS: Hardware did not report a status for the frame.
+  * @TXDONE_SUCCESS: Frame was successfully send
+  * @TXDONE_FALLBACK: Hardware used fallback rates for retries
+  * @TXDONE_FAILURE: Frame was not successfully send
+@@ -222,6 +223,7 @@ struct rxdone_entry_desc {
+  */
+ enum txdone_entry_desc_flags {
+ 	TXDONE_UNKNOWN,
++	TXDONE_NO_STATUS,
+ 	TXDONE_SUCCESS,
+ 	TXDONE_FALLBACK,
+ 	TXDONE_FAILURE,
