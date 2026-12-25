@@ -864,9 +864,10 @@ static int uniphy_link_up_usxgmii(struct phylink_pcs *pcs, int speed)
 	clk_set_rate(uniphy->clks[port_rx_clk_idx(upcs)].clk, uniphy_rate);
 	clk_set_rate(uniphy->clks[port_tx_clk_idx(upcs)].clk, uniphy_rate);
 
-	/* Configure XPCS speed */
+	/* Configure XPCS speed and duplex */
 	ret = regmap_update_bits(uniphy->regmap, XPCS_MII_CTRL,
-				 XPCS_SPEED_MASK, val | XPCS_DUPLEX_FULL);
+				 XPCS_SPEED_MASK | XPCS_DUPLEX_FULL,
+				 val | XPCS_DUPLEX_FULL);
 	if (ret)
 		return ret;
 
