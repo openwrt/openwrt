@@ -60,6 +60,7 @@
 
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
+#define RTL931X_PIE_ENTRY_WORDS 22
 
 static int otto_pie_find_free_slot(struct otto_dsa_priv *priv, int block)
 {
@@ -1088,6 +1089,9 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 	if (pr->dport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	if (pr->icmp_igmp_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ICMP_IGMP))
+		return -1;
+
 	for (int w = 0; w < 2; w++)
 		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
 		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SPM0 + w))
@@ -1580,8 +1584,9 @@ static void otto_pie_839x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->dport_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ICMP_IGMP:
-			data = pr->icmp_igmp;
-			data_m = pr->icmp_igmp_m;
+			/* The RTL839x holds the type in the low byte */
+			data = swab16(pr->icmp_igmp);
+			data_m = swab16(pr->icmp_igmp_m);
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -1745,8 +1750,8 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->dport_m = data_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ICMP_IGMP:
-			pr->icmp_igmp = data;
-			pr->icmp_igmp_m = data_m;
+			pr->icmp_igmp = swab16(data);
+			pr->icmp_igmp_m = swab16(data_m);
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -2041,6 +2046,9 @@ static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->dport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_DPORT))
+		return -1;
+
+	if (pr->icmp_igmp_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ICMP_IGMP))
 		return -1;
 
 	for (int w = 0; w < 4; w++)
@@ -2478,8 +2486,9 @@ static void otto_pie_930x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->tos_proto_m;
 			break;
 		case RTL930X_TEMPLATE_FIELD_L4_SPORT:
-			data = pr->sport;
-			data_m = pr->sport_m;
+			/* Also the ICMP field of the RTL930x; an ICMP rule has no ports */
+			data = pr->icmp_igmp_m ? pr->icmp_igmp : pr->sport;
+			data_m = pr->icmp_igmp_m ? pr->icmp_igmp_m : pr->sport_m;
 			break;
 		case RTL930X_TEMPLATE_FIELD_L4_DPORT:
 			data = pr->dport;
@@ -2742,6 +2751,9 @@ static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
 		return -1;
 
 	if (pr->dport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_DPORT))
+		return -1;
+
+	if (pr->icmp_igmp_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
 		return -1;
 
 	/* TODO: Check more */
@@ -3181,8 +3193,9 @@ static int otto_pie_931x_data_fill(enum rtl931x_template_field_id field_type, st
 		*data_m = pr->tos_proto_m;
 		break;
 	case RTL931X_TEMPLATE_FIELD_L4_SPORT:
-		*data = pr->sport;
-		*data_m = pr->sport_m;
+		/* Also the ICMP field of the RTL931x; an ICMP rule has no ports */
+		*data = pr->icmp_igmp_m ? pr->icmp_igmp : pr->sport;
+		*data_m = pr->icmp_igmp_m ? pr->icmp_igmp_m : pr->sport_m;
 		break;
 	case RTL931X_TEMPLATE_FIELD_L4_DPORT:
 		*data = pr->dport;
@@ -3207,30 +3220,24 @@ static int otto_pie_931x_data_fill(enum rtl931x_template_field_id field_type, st
 	return 0;
 }
 
-/* Reads the intermediate representation of the templated match-fields of the
- * PIE rule in the pie_rule structure and fills in the raw data fields in the
- * raw register space r[].
- * The register space configuration size is identical for the RTL8380/90 and RTL9300,
- * however the RTL931X has 2 more registers / fields and the physical field-ids are different
- * on all SoCs
- * On the RTL9300 the mask fields are not word-aligend!
+/* The entry is a 704-bit vector, held in r[] from its most significant word down */
+static void otto_pie_931x_set_u16(u32 r[], unsigned int bit, u16 val)
+{
+	r[RTL931X_PIE_ENTRY_WORDS - 1 - bit / 32] |= (u32)val << (bit % 32);
+}
+
+/* Fills in the templated match fields of the entry from the pie_rule. The RTL931X has 14 of
+ * them, two more than the other SoCs: field i takes bits 480 + 16 * i of the entry, and its
+ * mask bits 240 + 16 * i.
  */
 static void otto_pie_931x_write_templated(u32 r[], struct pie_rule *pr, enum rtl931x_template_field_id t[])
 {
-	for (int i = 0; i < N_FIXED_FIELDS; i++) {
+	for (int i = 0; i < N_FIXED_FIELDS_RTL931X; i++) {
 		u16 data, data_m;
 
 		otto_pie_931x_data_fill(t[i], pr, &data, &data_m);
-
-		/* On the RTL9300, the mask fields are not word aligned! */
-		if (!(i % 2)) {
-			r[5 - i / 2] = data;
-			r[12 - i / 2] |= ((u32)data_m << 8);
-		} else {
-			r[5 - i / 2] |= ((u32)data) << 16;
-			r[12 - i / 2] |= ((u32)data_m) << 24;
-			r[11 - i / 2] |= ((u32)data_m) >> 8;
-		}
+		otto_pie_931x_set_u16(r, 480 + 16 * i, data);
+		otto_pie_931x_set_u16(r, 240 + 16 * i, data_m);
 	}
 }
 
@@ -3318,23 +3325,17 @@ static void otto_pie_931x_rule_dump_raw(u32 r[])
 		 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
 	pr_debug("r 8 - 15: %08x %08x %08x %08x %08x %08x %08x %08x\n",
 		 r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
-	pr_debug("r 16 - 18: %08x %08x %08x\n", r[16], r[17], r[18]);
-	pr_debug("Match  : %08x %08x %08x %08x %08x %08x\n", r[0], r[1], r[2], r[3], r[4], r[5]);
-	pr_debug("Fixed  : %06x\n", r[6] >> 8);
-	pr_debug("Match M: %08x %08x %08x %08x %08x %08x\n",
-		 (r[6] << 24) | (r[7] >> 8), (r[7] << 24) | (r[8] >> 8), (r[8] << 24) | (r[9] >> 8),
-		 (r[9] << 24) | (r[10] >> 8), (r[10] << 24) | (r[11] >> 8),
-		 (r[11] << 24) | (r[12] >> 8));
-	pr_debug("R[13]:   %08x\n", r[13]);
-	pr_debug("Fixed M: %06x\n", ((r[12] << 16) | (r[13] >> 16)) & 0xffffff);
-	pr_debug("Valid / not / and1 / and2 : %1x\n", (r[13] >> 12) & 0xf);
-	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
+	pr_debug("r 16 - 21: %08x %08x %08x %08x %08x %08x\n",
+		 r[16], r[17], r[18], r[19], r[20], r[21]);
+	pr_debug("Fixed  : %04x\n", r[7] >> 16);
+	pr_debug("Fixed M: %04x\n", r[14] & 0xffff);
+	pr_debug("Valid / not / and1 / and2 : %1x\n", r[15] >> 28);
 }
 
 static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL9310_TBL_IACL);
-	u32 r[22];
+	u32 r[RTL931X_PIE_ENTRY_WORDS];
 	int block = idx / PIE_BLOCK_SIZE;
 	u32 t_select;
 
@@ -3342,7 +3343,7 @@ static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 
 	pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 
-	for (int i = 0; i < 22; i++)
+	for (int i = 0; i < RTL931X_PIE_ENTRY_WORDS; i++)
 		r[i] = 0;
 
 	if (!pr->valid) {
@@ -3420,6 +3421,9 @@ static int otto_pie_931x_verify_template(struct otto_dsa_priv *priv,
 	if (pr->dport_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_DPORT))
 		return -1;
 
+	if (pr->icmp_igmp_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_SPORT))
+		return -1;
+
 	/* TODO: Check more */
 
 	return otto_pie_find_free_slot(priv, block);
@@ -3431,6 +3435,10 @@ static int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	int idx, block, j;
 	int min_block = 0;
 	int max_block = priv->pie->n_blocks / 2;
+
+	/* RTL931x does not yet encode the ingress port in PIE rules. */
+	if (pr->icmp_igmp_m && pr->spn_m)
+		return -EOPNOTSUPP;
 
 	if (pr->is_egress) {
 		min_block = max_block;

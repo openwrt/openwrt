@@ -64,6 +64,20 @@
 		pinctrl-0 = <&pinmux_disable_sys_led>;
 	};
 
+	led_set {
+		compatible = "realtek,rtl8380-leds";
+
+		/*
+		 * The serial LED chain has slots for all of ports 24-27, although
+		 * only 24 and 26 are SFP ports. Without them the LEDs shift.
+		 */
+		realtek,led-port-mask = <0x0f00ff00>;
+
+		/* Two LEDs per port; values from Teltonika's GPL source. */
+		led_set0 = <RTL838X_LED_LINK_ACT RTL838X_LED_LINK_1G>;
+		led_set1 = <RTL838X_LED_LINK_ACT RTL838X_LED_LINK_ACT>;
+	};
+
 	keys {
 		compatible = "gpio-keys";
 

@@ -1235,10 +1235,9 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, val | RTETH_TX_TRIGGER(ctrl, ring));
 
-	dev->stats.tx_packets++;
-	dev->stats.tx_bytes += len - ETH_FCS_LEN;
-
 	spin_unlock(&ctrl->tx_lock);
+
+	dev_sw_netstats_tx_add(dev, 1, len - ETH_FCS_LEN);
 
 	return NETDEV_TX_OK;
 }
@@ -1401,11 +1400,18 @@ recycle:
 
 	spin_lock(&ctrl->rx_lock);
 	ctrl->cfg->update_counter(ctrl, rx_info->id, work_done);
-	dev->stats.rx_packets += rx_packets;
 	dev->stats.rx_dropped += rx_dropped;
 	dev->stats.rx_errors += rx_errors;
-	dev->stats.rx_bytes += rx_bytes;
 	spin_unlock(&ctrl->rx_lock);
+
+	if (rx_packets) {
+		struct pcpu_sw_netstats *tstats = this_cpu_ptr(dev->tstats);
+
+		u64_stats_update_begin(&tstats->syncp);
+		u64_stats_add(&tstats->rx_bytes, rx_bytes);
+		u64_stats_add(&tstats->rx_packets, rx_packets);
+		u64_stats_update_end(&tstats->syncp);
+	}
 
 	rx_info->skb = skb;
 	rx_info->more = more;
@@ -1878,6 +1884,7 @@ static int rteth_probe(struct platform_device *pdev)
 	dev->features = NETIF_F_RXCSUM;
 	dev->hw_features = NETIF_F_RXCSUM;
 	dev->netdev_ops = &rteth_netdev_ops;
+	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
 
 	/* Obtain device IRQ number */
 	dev->irq = platform_get_irq(pdev, 0);
