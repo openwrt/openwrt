@@ -116,3 +116,15 @@ define Device/sercomm_ad1018
   SERCOMM_SWVER := 3013
 endef
 TARGET_DEVICES += sercomm_ad1018
+
+define Device/zoom_x7n
+  $(Device/bcm63xx-cfe)
+  DEVICE_VENDOR := Zoom
+  DEVICE_MODEL := ADSL X7N
+  CHIP_ID := 6328
+  CFE_BOARD_ID := 963281TAN
+  FLASH_MB := 8
+  DEVICE_PACKAGES += $(B43_PACKAGES) broadcom-43227-sprom \
+    kmod-leds-bcm6328
+endef
+TARGET_DEVICES += zoom_x7n
