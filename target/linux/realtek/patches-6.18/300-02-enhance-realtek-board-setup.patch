@@ -21,7 +21,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -11,6 +11,303 @@
+@@ -11,6 +11,284 @@
  #include <asm/fw/fw.h>
  #include <asm/machine.h>
  
@@ -58,25 +58,6 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +};
 +
 +struct rtl83xx_soc_info soc_info;
-+
-+static unsigned int __init realtek_measure_hpt_freq(void)
-+{
-+	struct device_node *np;
-+	u32 freq = 500000000;
-+
-+	np = of_find_node_by_name(NULL, "cpus");
-+	if (!np) {
-+		pr_err("Missing 'cpus' DT node, using default frequency.");
-+	} else {
-+		if (of_property_read_u32(np, "frequency", &freq) < 0)
-+			pr_err("No 'frequency' property in DT, using default.");
-+		else
-+			pr_info("CPU frequency from device tree: %dMHz", freq / 1000000);
-+		of_node_put(np);
-+	}
-+
-+	return freq / 2;
-+}
 +
 +static void __init rtl931x_apply_early_quirks(const void *fdt)
 +{
@@ -325,7 +306,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  static __init int realtek_add_initrd(void *fdt)
  {
  	int node, err;
-@@ -55,9 +352,22 @@ static __init const void *realtek_fixup_
+@@ -55,9 +333,22 @@ static __init const void *realtek_fixup_
  	static unsigned char fdt_buf[16 << 10] __initdata;
  	int err;
  
@@ -348,7 +329,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +378,78 @@ static __init const void *realtek_fixup_
+@@ -68,8 +359,73 @@ static __init const void *realtek_fixup_
  
  }
  
@@ -423,8 +404,3 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	{}
  };
  
- MIPS_MACHINE(realtek) = {
- 	.matches = realtek_of_match,
- 	.fixup_fdt = realtek_fixup_fdt,
-+	.measure_hpt_freq = realtek_measure_hpt_freq,
- };
