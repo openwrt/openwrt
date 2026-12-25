@@ -625,6 +625,7 @@ static int otto_lag_83xx_setup_algomask(struct otto_dsa_priv *priv, int group,
 }
 
 static int otto_lag_93xx_set_group2ports(struct otto_dsa_priv *priv, int group,
+					 u64 members,
 					 struct netdev_lag_upper_info *info)
 {
 	DECLARE_BITMAP(ports, ARRAY_SIZE(priv->ports));
@@ -641,8 +642,7 @@ static int otto_lag_93xx_set_group2ports(struct otto_dsa_priv *priv, int group,
 	__otto_table_read(tbl, group, &data);
 
 	bitmap_clear(ports, 0, ARRAY_SIZE(priv->ports));
-	bitmap_from_arr64(ports, &priv->lags_port_members[group],
-			  ARRAY_SIZE(priv->ports));
+	bitmap_from_arr64(ports, &members, ARRAY_SIZE(priv->ports));
 
 	priv->lag->fill_data(data, &e);
 
@@ -734,20 +734,20 @@ static int otto_lag_93xx_set_port_members(struct otto_dsa_priv *priv, int group,
 	size_t port;
 	int ret;
 
+	/* apply global group and port settings */
+	ret = otto_lag_93xx_set_group2ports(priv, group, members, info);
+	if (ret)
+		return ret;
+
 	/* calculate modifications of the LAG group */
 	old_members = priv->lags_port_members[group];
 	priv->lags_port_members[group] = members;
 
-	affected = old_members | priv->lags_port_members[group];
+	affected = old_members | members;
 
 	bitmap_from_arr64(affected_members, &affected, ARRAY_SIZE(priv->ports));
 
-	valid_group = __sw_hweight64(priv->lags_port_members[group]);
-
-	/* apply global group and port settings */
-	ret = otto_lag_93xx_set_group2ports(priv, group, info);
-	if (ret)
-		return ret;
+	valid_group = __sw_hweight64(members);
 
 	for_each_set_bit(port, affected_members, ARRAY_SIZE(priv->ports)) {
 		bool valid = priv->lags_port_members[group] & BIT_ULL(port);
