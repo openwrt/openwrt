@@ -63,14 +63,14 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/5gmodem.tar.gz" \
             "https://codeload.github.com/tuqipei/luci-app-5gmodem/tar.gz/$MODEM_REF"
           tar -xzf "$RUNNER_TEMP/5gmodem.tar.gz" -C "$src" --strip-components=1
-          # luci-app-5gmodem ships static QMI connector sources.  The release
-          # build normally generates the per-architecture binaries with zig;
-          # do the same here before copying the package into OpenWrt.
-          (cd "$src" && sh .github/scripts/build-qmi-connectors.sh)
+          # The package's src/Makefile compiles qmi-connect for the OpenWrt
+          # target (aarch64 musl) when no prebuilt qmi-connectors directory
+          # exists.  Let the normal package build do that instead of fetching
+          # the external zig toolchain in this workflow.
           cp -a "$src/luci-app-5gmodem" package/luci-app-5gmodem
-          test -d package/luci-app-5gmodem/src/qmi-connectors
-          test -f package/luci-app-5gmodem/src/fg360-mipc
-          ls -1 package/luci-app-5gmodem/src/qmi-connectors | wc -l
+          test ! -d package/luci-app-5gmodem/src/qmi-connectors
+          test ! -f package/luci-app-5gmodem/src/fg360-mipc
+          ls package/luci-app-5gmodem/src
 
       - name: Update feeds
         run: |
