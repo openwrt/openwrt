@@ -1,0 +1,48 @@
+From be3b1d4eaf34e72ec67ffeb8221268d33400dcd4 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 25 Dec 2026 14:29:03 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: clear the trunk flag when
+ loading a static address
+
+mv88e6xxx_port_db_load_purge() starts from the ATU entry that is already
+there for the address. If that was learned on a LAG, its trunk flag is
+set and its port vector holds the trunk ID. Loading a static unicast
+address on a port that is not in a LAG, such as with "bridge fdb
+replace", overrides the port vector but keeps the flag, so the switch
+takes the new port vector for a trunk ID and sends frames for the
+address to the wrong ports.
+
+Clear the flag along with overriding the port vector.
+
+Found by code inspection, and reproduced on a Linksys WRT3200ACM
+(88E6352) running 6.18 with this driver change backported. A bridge has
+bond0, a balance-xor bond with lan1 as its only port, and wan as ports.
+An address is learned on bond0, and then moved with:
+
+  bridge fdb replace 02:00:00:00:00:77 dev wan master static
+
+Of 20 frames sent to it from lan1, none leave wan without this change,
+and all 20 do with it. All 20 also do without it for an address that was
+not learned on the LAG before.
+
+Fixes: 57e661aae6a8 ("net: dsa: mv88e6xxx: Link aggregation support")
+Link: https://lore.kernel.org/netdev/20261225225030.435296-4-rosenp@gmail.com/
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -2306,10 +2306,12 @@ static int mv88e6xxx_port_db_load_purge(
+ 		if (!entry.portvec)
+ 			entry.state = 0;
+ 	} else {
+-		if (state == MV88E6XXX_G1_ATU_DATA_STATE_UC_STATIC)
++		if (state == MV88E6XXX_G1_ATU_DATA_STATE_UC_STATIC) {
+ 			entry.portvec = BIT(port);
+-		else
++			entry.trunk = false;
++		} else {
+ 			entry.portvec |= BIT(port);
++		}
+ 
+ 		entry.state = state;
+ 	}

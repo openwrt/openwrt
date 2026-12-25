@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 25 Dec 2026 12:00:00 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: keep host addresses on every CPU port
+
+When the user ports of a bridge are assigned to different CPU ports, DSA
+adds each host address, such as the MAC address of the bridge, to every
+CPU port in use. Loading a static unicast entry overrides the port
+vector, so only the last CPU port added stays in it. User ports assigned
+to another CPU port may not send to that one, and cannot reach the host.
+
+Keep the CPU ports that are already in a static entry when adding
+another one. The port based VLAN map of a local user port only has its
+own CPU port, so frames are still received once. An address on a user
+port still replaces the entry, as it can only be behind one port.
+
+In a tree of several switches, frames from another switch may reach
+every CPU port, and are then received once per CPU port in the entry.
+This is already the case for flooded frames.
+
+Reported-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -2287,6 +2287,7 @@ static int mv88e6xxx_port_db_load_purge(
+ 					u8 state)
+ {
+ 	struct mv88e6xxx_atu_entry entry;
++	u16 cpu_ports = 0;
+ 	u16 fid;
+ 	int err;
+ 
+@@ -2307,7 +2308,17 @@ static int mv88e6xxx_port_db_load_purge(
+ 			entry.state = 0;
+ 	} else {
+ 		if (state == MV88E6XXX_G1_ATU_DATA_STATE_UC_STATIC) {
+-			entry.portvec = BIT(port);
++			/* A unicast address is behind a single port, except
++			 * for a host address, which is behind every CPU port
++			 * it was added to. The port based VLAN map of a local
++			 * user port only has one of them.
++			 */
++			if (dsa_is_cpu_port(chip->ds, port) &&
++			    entry.state == state && !entry.trunk)
++				cpu_ports = entry.portvec &
++					    dsa_cpu_ports(chip->ds);
++
++			entry.portvec = BIT(port) | cpu_ports;
+ 			entry.trunk = false;
+ 		} else {
+ 			entry.portvec |= BIT(port);
