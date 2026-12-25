@@ -553,10 +553,6 @@ function generate(config) {
 	if (config.ieee80211ax || config.ieee80211be)
 		append_vars(config, [ 'mbssid' ]);
 
-	/* 6G power mode */
-	if (config.band != '6g')
-		append_vars(config, [ 'reg_power_type' ]);
-
 	/* raw options */
 	for (let raw in config.hostapd_options)
 		append_raw(raw);
