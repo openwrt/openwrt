@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "rtl838x.dtsi"
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "ruijie,nbs3100-8gt2sfp", "realtek,rtl838x-soc";
+	model = "Ruijie RG-NBS3100-8GT2SFP";
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	aliases {
+		led-boot = &led_sys;
+		led-failsafe = &led_sys;
+		led-running = &led_sys;
+		led-upgrade = &led_sys;
+	};
+
+	/* 248 MiB usable, matching the bootloader's reported DRAM size. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0f800000>;
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		pinctrl-names = "default";
+		pinctrl-0 = <&reset_button_pins>;
+		poll-interval = <20>;
+
+		reset {
+			label = "reset";
+			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/* Use the SYS_LED pin as GPIO A0 for the system LED. */
+	leds {
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinmux_disable_sys_led>;
+		compatible = "gpio-leds";
+
+		led_sys: led-0 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	port-leds {
+		compatible = "realtek,rtl8380-leds";
+		realtek,led-mode = <RTL_LED_MODE_SERIAL>;
+		realtek,led-combo-mode = <RTL838X_LED_COMBO_NONE>;
+		realtek,led-port-mask = <0x0500ff00>;
+		led_set0 = <RTL838X_LED_LINK_ACT>;
+		led_set1 = <RTL838X_LED_LINK_ACT>;
+	};
+
+	/* The external watchdog is driven by edges on GPIO A3. */
+	watchdog-gpio {
+		compatible = "linux,wdt-gpio";
+		gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
+		hw_algo = "toggle";
+		hw_margin_ms = <300>;
+		always-running;
+	};
+};
+
+&pinmux {
+	reset_button_pins: reset-button-pins {
+		pinctrl-single,bits = <0x0 0x8 0xc>;
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+
+		/*
+		 * Layout taken verbatim from the vendor bootloader:
+		 * mtdparts=rspi_flash:1024k@0K(u-boot),64k@1024k(u-boot-env),
+		 *   64k@1088k(product_info),64k@1152k(kdump),
+		 *   128k@1216k(factory_test0),-(firmware)
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x0 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "u-boot-env";
+				reg = <0x100000 0x10000>;
+			};
+
+			partition@110000 {
+				label = "product_info";
+				reg = <0x110000 0x10000>;
+				read-only;
+			};
+
+			partition@120000 {
+				label = "kdump";
+				reg = <0x120000 0x10000>;
+			};
+
+			partition@130000 {
+				label = "factory_test0";
+				reg = <0x130000 0x20000>;
+				read-only;
+			};
+
+			partition@150000 {
+				label = "firmware";
+				reg = <0x150000 0xeb0000>;
+				compatible = "openwrt,uimage", "denx,uimage";
+			};
+		};
+	};
+};
+
+&mdio_bus0 {
+	PHY_C22(8, 8)
+	PHY_C22(9, 9)
+	PHY_C22(10, 10)
+	PHY_C22(11, 11)
+	PHY_C22(12, 12)
+	PHY_C22(13, 13)
+	PHY_C22(14, 14)
+	PHY_C22(15, 15)
+};
+
+&switch0 {
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		SWITCH_PORT(8, 1, internal)
+		SWITCH_PORT(9, 2, internal)
+		SWITCH_PORT(10, 3, internal)
+		SWITCH_PORT(11, 4, internal)
+		SWITCH_PORT(12, 5, internal)
+		SWITCH_PORT(13, 6, internal)
+		SWITCH_PORT(14, 7, internal)
+		SWITCH_PORT(15, 8, internal)
+
+		/* The SFP cages use the integrated SerDes in 1000BASE-X mode. */
+		port@18 {
+			reg = <24>;
+			label = "lan9";
+			pcs-handle = <&serdes4 0>;
+			phy-mode = "1000base-x";
+			managed = "in-band-status";
+		};
+
+		port@1a {
+			reg = <26>;
+			label = "lan10";
+			pcs-handle = <&serdes5 0>;
+			phy-mode = "1000base-x";
+			managed = "in-band-status";
+		};
+
+		port@1c {
+			ethernet = <&ethernet0>;
+			reg = <28>;
+			phy-mode = "internal";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};

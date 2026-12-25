@@ -314,6 +314,12 @@ realtek_setup_macs()
 		lan_mac_start=$lan_mac
 		eth0_mac=$lan_mac
 		;;
+	ruijie,nbs3100-8gt2sfp)
+		lan_mac=$(mtd_get_mac_ascii u-boot-env ethaddr)
+		eth0_mac=$lan_mac
+		lan_mac_start=$lan_mac
+		label_mac=$lan_mac
+		;;
 	xikestor,sks8300-8x)
 		lan_mac=$(mtd_get_mac_binary board-info 0x1f1)
 		lan_mac_start=$lan_mac

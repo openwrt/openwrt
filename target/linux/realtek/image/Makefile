@@ -41,6 +41,7 @@ DEVICE_VARS += \
         H3C_PRODUCT_ID \
 	HASIVO_MODEL \
 	LINKSYS_HEADER \
+	RT_LOADER_WDT_A3 \
 	ZYNFW_BOARD \
 	ZYNFW_ALIGN \
 	ZYXEL_VERS
@@ -57,10 +58,12 @@ define Build/rt-loader
 endef
 
 define Build/rt-loader-no-uimage
-        $(MAKE) all clean -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
-                KERNEL_ADDR="$(KERNEL_LOADADDR)" KERNEL_IMG_IN="$@" \
-                KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
-        mv "$@.new" "$@"
+	$(MAKE) all -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
+		KERNEL_ADDR="$(KERNEL_LOADADDR)" KERNEL_IMG_IN="$@" \
+		BOARD_WDT_A3="$(or $(RT_LOADER_WDT_A3),0)" MEM_LIMIT="$(or $(1),0x10000000)" \
+		KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
+	mv "$@.new" "$@"
+	$(MAKE) clean -C rt-loader BUILD_DIR="$@.build"
 endef
 
 define Build/rt-loader-standalone
