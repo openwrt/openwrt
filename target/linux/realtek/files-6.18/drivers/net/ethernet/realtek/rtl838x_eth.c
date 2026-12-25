@@ -687,6 +687,17 @@ static unsigned int rteth_rx_headroom(struct rteth_ctrl *ctrl, int mtu)
 	return RTETH_SKB_HEADROOM_ALIGNED;
 }
 
+/* Frames the switch dropped as the CPU queue feeding this ring was full. Wraps at 16 bits. */
+static u16 rteth_read_rx_drops(struct rteth_ctrl *ctrl, int ring)
+{
+	u32 drops = 0;
+
+	if (ctrl->cfg->stat_cpu_queue_drops)
+		regmap_read(ctrl->map, ctrl->cfg->stat_cpu_queue_drops + ring * 4, &drops);
+
+	return drops;
+}
+
 static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 {
 	struct rteth_frag *frag;
@@ -739,6 +750,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 		ctrl->rx_info[r].slot = 0;
 		ctrl->rx_info[r].skb = NULL;
 		ctrl->rx_info[r].more = false;
+		ctrl->rx_info[r].drops = rteth_read_rx_drops(ctrl, r);
 		ctrl->rx_data[r].ring[RTETH_RX_RING_SIZE - 1] |= RTETH_RING_WRAP;
 	}
 
@@ -1314,6 +1326,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 	struct rteth_frag *frag;
 	struct page *new_page;
 	dma_addr_t packet_dma;
+	u16 drops;
 
 	while (work_done < budget) {
 		slot = rx_info->slot;
@@ -1398,10 +1411,14 @@ recycle:
 		rx_info->slot = (slot + 1) % RTETH_RX_RING_SIZE;
 	}
 
+	/* A full queue holds frames. They reach the ring after the drop, so a poll follows. */
+	drops = rteth_read_rx_drops(ctrl, rx_info->id);
+
 	spin_lock(&ctrl->rx_lock);
 	ctrl->cfg->update_counter(ctrl, rx_info->id, work_done);
 	dev->stats.rx_dropped += rx_dropped;
 	dev->stats.rx_errors += rx_errors;
+	dev->stats.rx_missed_errors += (u16)(drops - rx_info->drops);
 	spin_unlock(&ctrl->rx_lock);
 
 	if (rx_packets) {
@@ -1413,6 +1430,7 @@ recycle:
 		u64_stats_update_end(&tstats->syncp);
 	}
 
+	rx_info->drops = drops;
 	rx_info->skb = skb;
 	rx_info->more = more;
 
@@ -1709,6 +1727,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_930X_MAC_L2_PORT_CTRL,
 	.rma_ctrl_base		= RTETH_930X_RMA_CTRL_0,
+	.stat_cpu_queue_drops	= RTETH_930X_STAT_CPU_QUEUE_DROPS,
 	.qm_rsn2cpuqid_ctrl	= RTETH_930X_QM_RSN2CPUQID_CTRL_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_930X_QM_RSN2CPUQID_CTRL_CNT,
 	.dma_if_ctrl		= RTETH_930X_DMA_IF_CTRL,
