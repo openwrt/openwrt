@@ -341,7 +341,7 @@ nand_upgrade_tar() {
 			# These devices brick if the kernel partition is erased.
 			# Hence only invalidate kernel for now.
 			dd if=/dev/zero bs=4096 count=1 2> /dev/null | \
-				mtd write - "$CI_KERNPART"
+				mtd write - "$CI_KERNPART" || return 1
 		else
 			ubi_kernel_length="$kernel_length"
 		fi
@@ -350,31 +350,45 @@ nand_upgrade_tar() {
 	local has_env=0
 	nand_upgrade_prepare_ubi "$rootfs_length" "$rootfs_type" "$ubi_kernel_length" "$has_env" || return 1
 
+	local rc=0
+	set -o pipefail
 	if [ "$rootfs_length" ]; then
 		local ubidev="$( nand_find_ubi "${CI_ROOT_UBIPART:-$CI_UBIPART}" )"
 		local root_ubivol="$( nand_find_volume $ubidev "$CI_ROOTPART" )"
-		$cmd < "$tar_file" | tar xOf - "$board_dir/root" | \
-			ubiupdatevol /dev/$root_ubivol -s "$rootfs_length" -
+		if [ -z "$root_ubivol" ]; then
+			echo "cannot find rootfs volume"
+			rc=1
+		else
+			$cmd < "$tar_file" | tar xOf - "$board_dir/root" | \
+				ubiupdatevol /dev/$root_ubivol -s "$rootfs_length" - || rc=$?
+		fi
 	fi
-	if [ "$kernel_length" ]; then
+	if [ "$rc" -eq 0 ] && [ "$kernel_length" ]; then
 		if [ "$kernel_mtd" ]; then
 			if [ "$jffs2_markers" = 1 ]; then
-				flash_erase -j "/dev/mtd${kernel_mtd}" 0 0
-				$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | \
-					nandwrite "/dev/mtd${kernel_mtd}" -
+				flash_erase -j "/dev/mtd${kernel_mtd}" 0 0 || rc=$?
+				if [ "$rc" -eq 0 ]; then
+					$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | \
+						nandwrite "/dev/mtd${kernel_mtd}" - || rc=$?
+				fi
 			else
 				$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | \
-					mtd write - "$CI_KERNPART"
+					mtd write - "$CI_KERNPART" || rc=$?
 			fi
 		else
 			local ubidev="$( nand_find_ubi "${CI_KERN_UBIPART:-$CI_UBIPART}" )"
 			local kern_ubivol="$( nand_find_volume $ubidev "$CI_KERNPART" )"
-			$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | \
-				ubiupdatevol /dev/$kern_ubivol -s "$kernel_length" -
+			if [ -z "$kern_ubivol" ]; then
+				echo "cannot find kernel volume"
+				rc=1
+			else
+				$cmd < "$tar_file" | tar xOf - "$board_dir/kernel" | \
+					ubiupdatevol /dev/$kern_ubivol -s "$kernel_length" - || rc=$?
+			fi
 		fi
 	fi
-
-	return 0
+	set +o pipefail
+	return "$rc"
 }
 
 nand_verify_if_gzip_file() {
@@ -475,6 +489,7 @@ nand_do_upgrade_failed() {
 	# Should we reboot or bring up some failsafe mode instead?
 	umount -a
 	reboot -f
+	exit 1
 }
 
 # Check if passed file is a valid one for NAND sysupgrade.
