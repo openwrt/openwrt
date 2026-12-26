@@ -208,6 +208,7 @@ struct otto_l3_ctrl {
 	struct device *dev;
 	struct otto_dsa_priv *priv;
 	struct notifier_block fib_nb;
+	struct task_struct *fib_dump_task;	/* in register_fib_notifier() */
 	struct notifier_block ne_nb;
 	struct notifier_block nd_nb;
 	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */

@@ -186,6 +186,7 @@ struct otto_l3_fib_event_work {
 	unsigned int members;
 	unsigned long event;
 	bool ipv6;
+	bool dump;	/* IPv4 only: the route was there already, nothing has changed */
 };
 
 struct otto_l3_walk_data {
@@ -4314,6 +4315,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	int port, vlan, err;
 	struct in6_addr gw;
 	struct fib_nh *nh;
+	bool skip;
 
 	/* A route through a nexthop object has no nexthop array to read, a
 	 * blackhole, unreachable or prohibit route has no device behind its
@@ -4342,9 +4344,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	nh = fib_info_nh(info->fi, 0);
 	ndev = nh->fib_nh_dev;
 	vlan = otto_vlan_l3_vid(ctrl->priv, ndev);
-
-	if (otto_l3_fib_check_v4(ctrl, info, FIB_EVENT_ENTRY_ADD))
-		return 0;
+	skip = otto_l3_fib_check_v4(ctrl, info, FIB_EVENT_ENTRY_ADD);
 
 	/* Every add that reaches the driver arrives as a replace, so a route
 	 * for this destination may already be programmed. Take it out first,
@@ -4357,11 +4357,18 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 		dev_dbg(ctrl->dev, "replacing route %pI4/%d, id %d\n",
 			&info->dst, info->dst_len, route->id);
 		/* A route to the same destination takes the entry over: a
-		 * main /32 kept out of it stays out while it changes hands
+		 * main /32 kept out of it stays out while it changes hands.
+		 * One the driver skips does not, so that the main /32 gets it.
 		 */
-		route->replaced = true;
+		route->replaced = !skip;
 		otto_l3_route_teardown(ctrl, route);
 	}
+
+	/* To the table this is a delete, which 1 tells the caller. An old
+	 * route that found no row is not in the list, so assume there was one.
+	 */
+	if (skip)
+		return !!info->dst_len;
 
 	/* A route through a device outside the switch is the CPU's, and so is
 	 * an address of the box on such a device. Neither is a failure:
@@ -5757,9 +5764,11 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		 * row that traps and the CPU routes it. Anything else means
 		 * the hardware would not take what the driver did want.
 		 */
-		if (err && err != -ENODEV && err != -EOPNOTSUPP)
+		if (err > 0 && !fib_work->dump)
+			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP4UC);
+		else if (err < 0 && err != -ENODEV && err != -EOPNOTSUPP)
 			dev_err(ctrl->dev, "fib_add() failed: %d\n", err);
-		else if (err)
+		else if (err < 0)
 			dev_dbg(ctrl->dev, "route left to the CPU: %d\n", err);
 
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen_info.info);
@@ -5888,6 +5897,7 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 			 * freed while work is queued. Release it afterwards.
 			 */
 			fib_info_hold(fib_work->fen_info.fi);
+			fib_work->dump = READ_ONCE(ctrl->fib_dump_task) == current;
 			INIT_WORK(&fib_work->work, otto_l3_fib_event_work_do);
 		} else if (info->family == AF_INET6 && IS_REACHABLE(CONFIG_IPV6)) {
 			struct fib6_entry_notifier_info *fen6_info = ptr;
@@ -6918,7 +6928,10 @@ static int otto_l3_fib_register(struct otto_l3_ctrl *ctrl)
 	int err;
 
 	ctrl->fib_nb.notifier_call = otto_l3_fib_notifier;
+	/* The dump comes from this task, a change of an IPv4 route from another */
+	WRITE_ONCE(ctrl->fib_dump_task, current);
 	err = register_fib_notifier(&init_net, &ctrl->fib_nb, otto_l3_fib_dump_flush, NULL);
+	WRITE_ONCE(ctrl->fib_dump_task, NULL);
 	if (err)
 		ctrl->fib_nb.notifier_call = NULL;
 
