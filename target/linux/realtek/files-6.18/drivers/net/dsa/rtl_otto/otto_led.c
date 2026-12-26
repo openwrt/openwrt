@@ -35,13 +35,12 @@
 #define RTL931X_LED_PORT_NUM_CTRL		0x0604
 #define RTL931X_LED_SET0_0_CTRL			0x0630
 
-static void otto_led_930x_write_masks(struct otto_dsa_priv *priv, u64 copper, u64 fiber)
+static void otto_led_930x_write_masks(struct otto_dsa_priv *priv,
+				      const struct otto_led_masks *masks)
 {
-	u32 mask = copper | fiber;
-
-	regmap_write(priv->map, RTL930X_LED_PORT_COPR_MASK_CTRL, mask);
-	regmap_write(priv->map, RTL930X_LED_PORT_FIB_MASK_CTRL, mask);
-	regmap_write(priv->map, RTL930X_LED_PORT_COMBO_MASK_CTRL, mask);
+	regmap_write(priv->map, RTL930X_LED_PORT_COPR_MASK_CTRL, masks->copper);
+	regmap_write(priv->map, RTL930X_LED_PORT_FIB_MASK_CTRL, masks->fiber);
+	regmap_write(priv->map, RTL930X_LED_PORT_COMBO_MASK_CTRL, masks->combo);
 }
 
 static void otto_led_931x_write_mask(struct otto_dsa_priv *priv, u32 reg, u64 mask)
@@ -50,11 +49,12 @@ static void otto_led_931x_write_mask(struct otto_dsa_priv *priv, u32 reg, u64 ma
 	regmap_write(priv->map, reg + 4, upper_32_bits(mask));
 }
 
-static void otto_led_931x_write_masks(struct otto_dsa_priv *priv, u64 copper, u64 fiber)
+static void otto_led_931x_write_masks(struct otto_dsa_priv *priv,
+				      const struct otto_led_masks *masks)
 {
-	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_COPR_MASK_CTRL, copper);
-	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_FIB_MASK_CTRL, fiber);
-	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_COMBO_MASK_CTRL, copper | fiber);
+	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_COPR_MASK_CTRL, masks->copper);
+	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_FIB_MASK_CTRL, masks->fiber);
+	otto_led_931x_write_mask(priv, RTL931X_LED_PORT_COMBO_MASK_CTRL, masks->combo);
 }
 
 struct device_node *otto_led_find_node(struct otto_dsa_priv *priv)
@@ -65,23 +65,48 @@ struct device_node *otto_led_find_node(struct otto_dsa_priv *priv)
 	return of_find_compatible_node(NULL, NULL, priv->led->compatible);
 }
 
+/* Number of LEDs in LED set @set, or -EINVAL if a port cannot use the set */
+static int otto_led_set_size(const struct device_node *node, u32 set)
+{
+	char name[sizeof("led_set4294967295")];
+	int count;
+
+	if (set >= OTTO_LED_SETS)
+		return -EINVAL;
+
+	snprintf(name, sizeof(name), "led_set%u", set);
+	count = of_property_count_u32_elems(node, name);
+	if (count < 1 || count > OTTO_LEDS_PER_SET)
+		return -EINVAL;
+
+	return count;
+}
+
 int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
 			const struct device_node *dn, unsigned int port)
 {
 	struct otto_led_port *led = &priv->ports[port].led;
-	char name[sizeof("led_set4294967295")];
 
-	if (!node || !priv->led->per_port_sets)
+	/* The CPU port has no LEDs */
+	if (!node || !priv->led->per_port_sets || port == priv->r->cpu_port)
 		return 0;
 
 	if (of_property_read_u32(dn, "led-set", &led->set))
 		led->set = 0;
 
-	snprintf(name, sizeof(name), "led_set%u", led->set);
-	led->count = of_property_count_u32_elems(node, name);
-	if (led->count > OTTO_LEDS_PER_SET) {
-		dev_err(priv->dev, "%s for port %u configuration is invalid\n", name, port);
-		return -ENODEV;
+	led->count = otto_led_set_size(node, led->set);
+	if (led->count < 0) {
+		dev_err(priv->dev, "invalid led-set %u for port %u\n", led->set, port);
+		return led->count;
+	}
+
+	/* Both media of a port have the same number of LEDs */
+	if (of_property_read_u32(dn, "realtek,led-set-fiber", &led->set_fiber))
+		led->set_fiber = led->set;
+	if (otto_led_set_size(node, led->set_fiber) != led->count) {
+		dev_err(priv->dev, "invalid realtek,led-set-fiber %u for port %u\n",
+			led->set_fiber, port);
+		return -EINVAL;
 	}
 
 	return 0;
@@ -155,23 +180,38 @@ static void otto_led_sets_init(struct otto_dsa_priv *priv, const struct device_n
 	}
 }
 
+/* Read an optional port mask without the bits beyond the last port, or leave @mask as it is */
+static int otto_led_mask_read(struct otto_dsa_priv *priv, const struct device_node *node,
+			      const char *name, u64 *mask)
+{
+	u32 low = 0;
+	u64 val;
+	int err;
+
+	if (priv->led->wide_mask) {
+		err = of_property_read_u64(node, name, &val);
+	} else {
+		err = of_property_read_u32(node, name, &low);
+		val = low;
+	}
+	if (err)
+		return err;
+
+	*mask = val & GENMASK_ULL(priv->r->cpu_port - 1, 0);
+
+	return 0;
+}
+
 static void otto_led_get_forced(struct otto_dsa_priv *priv, const struct device_node *node,
 				const u8 *counts, u8 *forced)
 {
 	for (int set = 0; set < OTTO_LED_SETS; set++) {
 		char name[36];
 		u64 mask;
-		u32 val;
 
 		snprintf(name, sizeof(name), "realtek,led-set%d-force-port-mask", set);
-		if (priv->led->wide_mask) {
-			if (of_property_read_u64(node, name, &mask))
-				continue;
-		} else {
-			if (of_property_read_u32(node, name, &val))
-				continue;
-			mask = val;
-		}
+		if (otto_led_mask_read(priv, node, name, &mask))
+			continue;
 
 		for (int port = 0; port < priv->r->cpu_port; port++)
 			if (mask & BIT_ULL(port))
@@ -295,8 +335,8 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 {
 	const struct otto_led_cfg *cfg = priv->led;
 	u8 forced[OTTO_DSA_MAX_PORTS] = {};
+	struct otto_led_masks masks = {};
 	u8 counts[OTTO_LED_SETS] = {};
-	u64 copper = 0, fiber = 0;
 	u32 mode = 1;
 
 	otto_led_clock_set(priv, node);
@@ -308,7 +348,6 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 		int shift = (i % 16) * 2;
 		u32 mask = GENMASK(1, 0) << shift;
 		u32 offset = (i / 16) * 4;
-		u32 set = (p->led.set & 3) << shift;
 
 		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask, 0);
 		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, 0);
@@ -323,13 +362,15 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 		regmap_write_bits(priv->map, cfg->port_num + offset, mask,
 				  (((u32)p->led.count - 1) & 3) << shift);
 
-		if (p->phy)
-			copper |= BIT_ULL(i);
-		else
-			fiber |= BIT_ULL(i);
+		if (p->phy || !cfg->split_masks)
+			masks.copper |= BIT_ULL(i);
+		if (!p->phy || !cfg->split_masks)
+			masks.fiber |= BIT_ULL(i);
+		masks.combo |= BIT_ULL(i);
 
-		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, set);
-		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask, set);
+		regmap_write_bits(priv->map, cfg->copr_sel + offset, mask, p->led.set << shift);
+		regmap_write_bits(priv->map, cfg->fib_sel + offset, mask,
+				  p->led.set_fiber << shift);
 	}
 
 	of_property_read_u32(node, "realtek,led-mode", &mode);
@@ -341,7 +382,11 @@ static void otto_led_93xx_init(struct otto_dsa_priv *priv, const struct device_n
 	regmap_write_bits(priv->map, cfg->glb_ctrl, cfg->active_low,
 			  of_property_read_bool(node, "active-low") ? 0 : cfg->active_low);
 
-	cfg->write_masks(priv, copper, fiber);
+	/* The masks lay out the serial LED chain. A board can describe them itself. */
+	otto_led_mask_read(priv, node, "realtek,led-copper-port-mask", &masks.copper);
+	otto_led_mask_read(priv, node, "realtek,led-fiber-port-mask", &masks.fiber);
+	otto_led_mask_read(priv, node, "realtek,led-combo-port-mask", &masks.combo);
+	cfg->write_masks(priv, &masks);
 
 	for (int i = 0; i < cfg->debug_regs; i++) {
 		u32 reg = cfg->glb_ctrl + 4 * i;
@@ -379,6 +424,7 @@ const struct otto_led_cfg otto_led_930x_cfg = {
 	.port_num = RTL930X_LED_PORT_NUM_CTRL,
 	.set_ctrl = RTL930X_LED_SET0_0_CTRL,
 	.per_port_sets = true,
+	.split_masks = false,
 	.validate_mode = false,
 	.wide_mask = false,
 
@@ -397,6 +443,7 @@ const struct otto_led_cfg otto_led_931x_cfg = {
 	.port_num = RTL931X_LED_PORT_NUM_CTRL,
 	.set_ctrl = RTL931X_LED_SET0_0_CTRL,
 	.per_port_sets = true,
+	.split_masks = true,
 	.validate_mode = true,
 	.wide_mask = true,
 
