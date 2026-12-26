@@ -43,6 +43,19 @@ define Build/bcm4908img
 	mv $@.new $@
 endef
 
+# Wrap the BCM4908 image for the TP-Link stock updater.  The stock
+# checker only verifies the legacy salted MD5 for non-Cloud fw-types;
+# fw-type:Cloud additionally requires a vendor RSA signature.
+#
+# TODO: replace with firmware-utils tplink-safeloader once its Cloud
+# metadata image support is merged (openwrt/firmware-utils#102).
+define Build/tplink-cloud
+	python3 $(TOPDIR)/target/linux/bcm4908/image/tplink-cloud.py \
+		-B $(word 1,$(1)) $(if $(word 2,$(1)),--fw-type $(word 2,$(1))) \
+		-i $@ -o $@.new
+	mv $@.new $@
+endef
+
 define Build/bcm4908kernel
 	$(STAGING_DIR_HOST)/bin/bcm4908kernel -i $@ -o $@.new
 	mv $@.new $@
@@ -107,6 +120,17 @@ define Device/netgear_r8000p
   NETGEAR_REGION := 1
 endef
 TARGET_DEVICES += netgear_r8000p
+
+define Device/tplink_archer-a20-v1
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer A20
+  DEVICE_VARIANT := v1
+  DEVICE_DTS := broadcom/bcmbca/bcm4908-tplink-archer-a20-v1
+  IMAGES := bin factory.bin
+  IMAGE/bin := append-ubi | bcm4908img
+  IMAGE/factory.bin := append-ubi | bcm4908img | tplink-cloud archer-a20-v1 OpenWrt
+endef
+TARGET_DEVICES += tplink_archer-a20-v1
 
 define Device/tplink_archer-c2300-v1
   DEVICE_VENDOR := TP-Link
