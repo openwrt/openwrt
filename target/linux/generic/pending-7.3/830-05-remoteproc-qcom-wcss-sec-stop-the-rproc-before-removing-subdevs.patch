@@ -1,0 +1,39 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Subject: remoteproc: qcom: wcss-sec: stop the rproc before removing its subdevices
+
+wcss_sec_probe() registers the rproc with devm_rproc_add(), so
+rproc_del() runs from devres only after wcss_sec_remove() has returned.
+wcss_sec_remove() takes the glink and ssr subdevices off rproc->subdevs
+first, so the rproc_stop() that rproc_del() does for a running WCSS
+walks an empty list: the glink edge is never unregistered and the SSR
+notifier chain never gets QCOM_SSR_BEFORE_SHUTDOWN or
+QCOM_SSR_AFTER_SHUTDOWN.
+
+Register with rproc_add() and call rproc_del() first in remove(), as
+qcom_q6v5_pas.c does.
+
+Carried on top of v14 of the series until a new version fixes it; the
+hosted Sashiko review reported it on v14:
+https://lore.kernel.org/all/20260803110655.590AD1F000E9@smtp.kernel.org/
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -313,7 +313,7 @@ static int wcss_sec_probe(struct platfor
+ 	rproc->dump_conf = RPROC_COREDUMP_INLINE;
+ 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
+ 
+-	ret = devm_rproc_add(&pdev->dev, rproc);
++	ret = rproc_add(rproc);
+ 	if (ret) {
+ 		qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);
+ 		qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
+@@ -331,6 +331,7 @@ static void wcss_sec_remove(struct platf
+ 	struct rproc *rproc = platform_get_drvdata(pdev);
+ 	struct wcss_sec *wcss = rproc->priv;
+ 
++	rproc_del(rproc);
+ 	qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);
+ 	qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
+ 	qcom_q6v5_deinit(&wcss->q6);
