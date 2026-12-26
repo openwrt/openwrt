@@ -340,6 +340,16 @@ define Device/nicgiga_s100-0800s-m
 endef
 TARGET_DEVICES += nicgiga_s100-0800s-m
 
+define Device/nicgiga_s25-2402p
+  SOC := rtl9302
+  UIMAGE_MAGIC := 0x93000000
+  DEVICE_VENDOR := NicGiga
+  DEVICE_MODEL := S25-2402P
+  IMAGE_SIZE := 13312k
+  $(Device/kernel-lzma)
+endef
+TARGET_DEVICES += nicgiga_s25-2402p
+
 define Device/plasmacloud-common
   SOC := rtl9302
   UIMAGE_MAGIC := 0x93000000

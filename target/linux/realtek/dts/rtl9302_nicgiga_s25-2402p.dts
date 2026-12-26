@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+
+#include "rtl930x.dtsi"
+
+/ {
+	compatible = "nicgiga,s25-2402p", "realtek,rtl9302-soc";
+	model = "NicGiga S25-2402P";
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x10000000>, /* first 256 MiB */
+		      <0x20000000 0x10000000>; /* remaining 256 MiB */
+	};
+
+	chosen {
+		/* Sirivision boards hang on a SoC reset; reboot with a CPU reset */
+		bootargs = "earlycon reboot=warm";
+		stdout-path = "serial0:115200n8";
+	};
+
+	aliases {
+		label-mac-device = &ethernet0;
+	};
+
+	led_set {
+		compatible = "realtek,rtl9300-leds";
+		active-low;
+
+		/* Copper: green at 2.5G, amber at 1G and below */
+		led_set0 = <(RTL93XX_LED_SET_1G | RTL93XX_LED_SET_100M | RTL93XX_LED_SET_10M |
+			     RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)
+			    (RTL93XX_LED_SET_10G | RTL93XX_LED_SET_5G | RTL93XX_LED_SET_2P5G |
+			     RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)>;
+
+		/* SFP+: one LED for link/activity at any speed, one for 2.5G and faster */
+		led_set1 = <(RTL93XX_LED_SET_10G | RTL93XX_LED_SET_5G | RTL93XX_LED_SET_2P5G |
+			     RTL93XX_LED_SET_1G | RTL93XX_LED_SET_100M | RTL93XX_LED_SET_10M |
+			     RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)
+			    (RTL93XX_LED_SET_10G | RTL93XX_LED_SET_5G | RTL93XX_LED_SET_2P5G |
+			     RTL93XX_LED_SET_LINK)>;
+	};
+
+	/* No MOD_ABS, LOS or TX_DISABLE line reaches the SoC GPIOs */
+	sfp0: sfp-p25 {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c_sda6>;
+		maximum-power-milliwatt = <1500>;
+	};
+
+	sfp1: sfp-p26 {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c_sda7>;
+		maximum-power-milliwatt = <1500>;
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x0 0xe0000>;
+				read-only;
+			};
+
+			partition@e0000 {
+				label = "u-boot-env";
+				reg = <0xe0000 0x10000>;
+			};
+
+			partition@f0000 {
+				label = "u-boot-env2";
+				reg = <0xf0000 0x10000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "jffs";
+				reg = <0x100000 0x100000>;
+			};
+
+			partition@200000 {
+				label = "jffs2";
+				reg = <0x200000 0x100000>;
+			};
+
+			partition@300000 {
+				label = "firmware";
+				reg = <0x300000 0xd00000>;
+				compatible = "openwrt,uimage", "denx,uimage";
+				openwrt,ih-magic = <0x93000000>;
+			};
+		};
+	};
+};
+
+#define RTL8224_PACKAGE(base, p0, p1, p2, p3) \
+	ethernet-phy-package@base { \
+		reg = <base>; \
+		#address-cells = <1>; \
+		#size-cells = <0>; \
+		PHY_C45(p0, p0) \
+		PHY_C45(p1, p1) \
+		PHY_C45(p2, p2) \
+		PHY_C45(p3, p3) \
+	};
+
+&mdio_bus0 {
+	RTL8224_PACKAGE(0, 0, 1, 2, 3)
+	RTL8224_PACKAGE(4, 4, 5, 6, 7)
+};
+
+&mdio_bus1 {
+	RTL8224_PACKAGE(8, 8, 9, 10, 11)
+	RTL8224_PACKAGE(12, 12, 13, 14, 15)
+};
+
+&mdio_bus2 {
+	RTL8224_PACKAGE(16, 16, 17, 18, 19)
+	RTL8224_PACKAGE(20, 20, 21, 22, 23)
+};
+
+&i2c_mst1 {
+	status = "okay";
+
+	i2c_sda6: i2c@6 { reg = <6>; };
+	i2c_sda7: i2c@7 { reg = <7>; };
+};
+
+&watchdog0 {
+	realtek,reset-mode = "cpu";
+};
+
+&switch0 {
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		SWITCH_PORT_SDS(0, 1, 2, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(1, 2, 2, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(2, 3, 2, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(3, 4, 2, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SDS(4, 5, 3, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(5, 6, 3, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(6, 7, 3, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(7, 8, 3, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SDS(8, 9, 4, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(9, 10, 4, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(10, 11, 4, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(11, 12, 4, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SDS(12, 13, 5, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(13, 14, 5, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(14, 15, 5, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(15, 16, 5, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SDS(16, 17, 6, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(17, 18, 6, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(18, 19, 6, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(19, 20, 6, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SDS(20, 21, 7, 0, 10g-qxgmii)
+		SWITCH_PORT_SDS(21, 22, 7, 1, 10g-qxgmii)
+		SWITCH_PORT_SDS(22, 23, 7, 2, 10g-qxgmii)
+		SWITCH_PORT_SDS(23, 24, 7, 3, 10g-qxgmii)
+
+		SWITCH_PORT_SFP(26, 25, 8, 1, 0)
+		SWITCH_PORT_SFP(27, 26, 9, 1, 1)
+
+		port@28 {
+			ethernet = <&ethernet0>;
+			reg = <28>;
+			phy-mode = "internal";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};
