@@ -491,7 +491,6 @@ ucidef_set_led_gpio() {
 
 	_ucidef_set_led_common "$1" "$2" "$3"
 
-	json_add_string trigger "$trigger"
 	json_add_string type gpio
 	json_add_int gpio "$gpio"
 	json_add_boolean inverted "$inverted"
@@ -545,7 +544,6 @@ ucidef_set_led_rssi() {
 	_ucidef_set_led_common "$1" "$2" "$3"
 
 	json_add_string type rssi
-	json_add_string name "$name"
 	json_add_string iface "$iface"
 	json_add_string minq "$minq"
 	json_add_string maxq "$maxq"
