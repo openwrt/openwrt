@@ -256,6 +256,14 @@ define Device/lunzn_fastrhino-r66s
 endef
 TARGET_DEVICES += lunzn_fastrhino-r66s
 
+define Device/nlnet_xiguapi-v3
+  $(Device/rk3568)
+  DEVICE_VENDOR := NLnet
+  DEVICE_MODEL := XiGuaPi V3
+  DEVICE_PACKAGES := kmod-button-hotplug kmod-hwmon-pwmfan kmod-input-adc-keys
+endef
+TARGET_DEVICES += nlnet_xiguapi-v3
+
 define Device/pine64_rock64
   $(Device/rk3328)
   DEVICE_VENDOR := Pine64
