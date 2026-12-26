@@ -28,7 +28,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void mtk_flow_offload_cleanup(struct mtk_eth *eth, struct list_head *list);
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.c
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
-@@ -1136,6 +1136,52 @@ out:
+@@ -1151,6 +1151,52 @@ out:
  	spin_unlock_bh(&ppe_lock);
  }
  
@@ -83,7 +83,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!ppe)
 --- a/drivers/net/ethernet/mediatek/mtk_ppe.h
 +++ b/drivers/net/ethernet/mediatek/mtk_ppe.h
-@@ -424,6 +424,8 @@ int mtk_foe_entry_commit(struct mtk_ppe
+@@ -426,6 +426,8 @@ int mtk_foe_entry_commit(struct mtk_ppe
  void mtk_foe_entry_clear(struct mtk_ppe *ppe, struct mtk_flow_entry *entry);
  void mtk_foe_entry_unbind(struct mtk_ppe *ppe, struct mtk_flow_entry *entry,
  			  bool rx, const struct mtk_flow_match *match);
