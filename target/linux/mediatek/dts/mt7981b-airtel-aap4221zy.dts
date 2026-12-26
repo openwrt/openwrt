@@ -64,11 +64,11 @@
 			gpios = <&pio 6 GPIO_ACTIVE_LOW>;
 		};
 
-		led-wifi-blue {
+		led_internet_blue: led-internet-blue {
 			color = <LED_COLOR_ID_BLUE>;
-			function = LED_FUNCTION_WLAN;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
 			gpios = <&pio 7 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "network";
 		};
 
 		led_internet_amber: led-internet-amber {
@@ -368,18 +368,12 @@
 
 			partition@580000 {
 				label = "ubi";
-				reg = <0x580000 0x8000000>;
+				reg = <0x580000 0x1c680000>;
 			};
 
-			partition@8580000 {
-				label = "ubi2";
-				reg = <0x8580000 0x8000000>;
-				read-only;
-			};
-
-			partition@10580000 {
+			partition@1cc00000 {
 				label = "zyubi";
-				reg = <0x10580000 0xda80000>;
+				reg = <0x1cc00000 0x1400000>;
 			};
 		};
 	};
