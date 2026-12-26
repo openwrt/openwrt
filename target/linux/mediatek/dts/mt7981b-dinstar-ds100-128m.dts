@@ -1,11 +1,11 @@
 /dts-v1/;
 
 /*
- * Dinstar DS100 V2 - 128 MiB SPI-NAND variant
+ * Dinstar DS100 V3 - 128 MiB SPI-NAND variant
  *
- * Based on the vendor firmware.dts recovered from the DS100. Four LAN
- * ports (lan1..lan4) are provided by the MT7531 switch. lan1 is used as
- * the default WAN and lan2..lan4 form the LAN bridge.
+ * Based on the vendor firmware.dts recovered from the DS100. Four RJ45
+ * ports are provided by the MT7531 switch: the first is wan, the rest
+ * are numbered lan1, lan2 and lan3 in port order.
  */
 
 #include <dt-bindings/gpio/gpio.h>
@@ -19,7 +19,7 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 	compatible = "dinstar,ds100-128m", "dinstar,mt7981-spim-snand-ds100", "mediatek,mt7981";
-	model = "Dinstar DS100 V2 128MiB SPI-NAND";
+	model = "Dinstar DS100 V3 128MiB SPI-NAND";
 	interrupt-parent = <&gic>;
 
 	aliases {
@@ -721,22 +721,22 @@
 
 						port@0 {
 							reg = <0>;
-							label = "lan1";
+							label = "wan";
 						};
 
 						port@1 {
 							reg = <1>;
-							label = "lan2";
+							label = "lan1";
 						};
 
 						port@2 {
 							reg = <2>;
-							label = "lan3";
+							label = "lan2";
 						};
 
 						port@3 {
 							reg = <3>;
-							label = "lan4";
+							label = "lan3";
 						};
 
 						port@6 {
