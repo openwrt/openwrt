@@ -34,7 +34,14 @@ export VERBOSE=1
 export SAVE_CONFIG=1
 export IGNORE_MINOR_COMPAT=0
 export FORCE=0
-export CONFFILES=/tmp/sysupgrade.conffiles
+CONFFILES=$(mktemp -t sysupgrade.conffiles.XXXXXX) || {
+	echo "Failed to create temporary conffiles list." >&2
+	exit 1
+}
+export CONFFILES
+trap 'rm -f "$CONFFILES"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # parse options
 while [ -n "$1" ]; do
@@ -348,7 +355,7 @@ create_backup_archive() {
 	set +o pipefail
 
 	if [ "$err" -ne 0 ]; then
-		echo "Failed to create the configuration backup."
+		echo "Failed to create the configuration backup." >&2
 		[ -f "$conf_tar" ] && rm -f "$conf_tar"
 	fi
 
