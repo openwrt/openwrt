@@ -1,0 +1,199 @@
+From e98ed990257527d5a076a1030625d4a9e97d8283 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:08:54 +0000
+Subject: [PATCH] clk: sunxi-ng: de2: Add support for the A733 DE 3.52
+
+The clock and reset unit of the A733 display engine follows the H616
+DE33 layout with the second mixer at bit 4 and the write-back unit at
+bit 16 of the gate and reset registers. Bit 4 of the bus gate register
+is a reset of the memory bus interface, which is released at probe as
+all users of the unit depend on it. The gates take their parents from
+the clocks of the device tree node, as the main clock controller of
+the A733 does not use the clock names the older descriptions rely on.
+
+The unit also holds the routing registers of the engine: the channel to
+mixer and blender port to channel muxes at 0x28 to 0x34, the mixer to
+TCON mux at 0x10, the line buffer split at 0x50 and the memory bus
+urgency at 0x80. Export them through a regmap for the planes and mixer
+drivers the way the H616 mapping registers are.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun8i-de2.c | 105 +++++++++++++++++++++++++--
+ 1 file changed, 99 insertions(+), 6 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun8i-de2.c
++++ b/drivers/clk/sunxi-ng/ccu-sun8i-de2.c
+@@ -44,6 +44,15 @@ static SUNXI_CCU_GATE(mixer1_h616_clk,	"
+ static SUNXI_CCU_GATE(wb_h616_clk,	"wb",		"de",
+ 		      0x04, BIT(4), CLK_SET_RATE_PARENT);
+ 
++static SUNXI_CCU_GATE_FW(mixer0_a733_clk, "mixer0",	"mod",
++			 0x04, BIT(0), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE_FW(mixer1_a733_clk, "mixer1",	"mod",
++			 0x04, BIT(4), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE_FW(wb_a733_clk,	  "wb",		"mod",
++			 0x04, BIT(16), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE_FW(bus_mixer0_a733_clk, "bus-mixer0", "bus",
++			 0x08, BIT(0), 0);
++
+ static SUNXI_CCU_M(mixer0_div_clk, "mixer0-div", "de", 0x0c, 0, 4,
+ 		   CLK_SET_RATE_PARENT);
+ static SUNXI_CCU_M(mixer1_div_clk, "mixer1-div", "de", 0x0c, 4, 4,
+@@ -90,6 +99,11 @@ static struct ccu_common *sun8i_de2_ccu_
+ 	&mixer1_h616_clk.common,
+ 	&wb_h616_clk.common,
+ 
++	&mixer0_a733_clk.common,
++	&mixer1_a733_clk.common,
++	&wb_a733_clk.common,
++	&bus_mixer0_a733_clk.common,
++
+ 	&bus_mixer0_h616_clk.common
+ };
+ 
+@@ -175,6 +189,17 @@ static struct clk_hw_onecell_data sun50i
+ 	.num	= CLK_NUMBER_WITHOUT_ROT,
+ };
+ 
++static struct clk_hw_onecell_data sun60i_a733_de352_hw_clks = {
++	.hws	= {
++		[CLK_MIXER0]		= &mixer0_a733_clk.common.hw,
++		[CLK_MIXER1]		= &mixer1_a733_clk.common.hw,
++		[CLK_WB]		= &wb_a733_clk.common.hw,
++
++		[CLK_BUS_MIXER0]	= &bus_mixer0_a733_clk.common.hw,
++	},
++	.num	= CLK_NUMBER_WITHOUT_ROT,
++};
++
+ static const struct ccu_reset_map sun8i_a83t_de2_resets[] = {
+ 	[RST_MIXER0]	= { 0x08, BIT(0) },
+ 	/*
+@@ -214,6 +239,12 @@ static const struct ccu_reset_map sun50i
+ 	[RST_WB]	= { 0x00, BIT(4) },
+ };
+ 
++static const struct ccu_reset_map sun60i_a733_de352_resets[] = {
++	[RST_MIXER0]	= { 0x00, BIT(0) },
++	[RST_MIXER1]	= { 0x00, BIT(4) },
++	[RST_WB]	= { 0x00, BIT(16) },
++};
++
+ static const struct sunxi_ccu_desc sun8i_a83t_de2_clk_desc = {
+ 	.ccu_clks	= sun8i_de2_ccu_clks,
+ 	.num_ccu_clks	= ARRAY_SIZE(sun8i_de2_ccu_clks),
+@@ -284,6 +315,16 @@ static const struct sunxi_ccu_desc sun50
+ 	.num_resets	= ARRAY_SIZE(sun50i_h616_de33_resets),
+ };
+ 
++static const struct sunxi_ccu_desc sun60i_a733_de352_clk_desc = {
++	.ccu_clks	= sun8i_de2_ccu_clks,
++	.num_ccu_clks	= ARRAY_SIZE(sun8i_de2_ccu_clks),
++
++	.hw_clks	= &sun60i_a733_de352_hw_clks,
++
++	.resets		= sun60i_a733_de352_resets,
++	.num_resets	= ARRAY_SIZE(sun60i_a733_de352_resets),
++};
++
+ /*
+  * Add a regmap for the DE33 plane driver to access plane
+  * mapping registers.
+@@ -314,12 +355,59 @@ static const struct regmap_config sun8i_
+ 	.rd_table	= &sun8i_de2_ccu_regmap_accessible_table,
+ };
+ 
++#define SUN60I_DE352_MBUS_REG		0x08
++#define SUN60I_DE352_MBUS_RST		BIT(4)
++#define SUN60I_DE352_DE2TCON_MUX_REG	0x10
++#define SUN60I_DE352_VCH2CORE_MUX_REG	0x28
++#define SUN60I_DE352_PORT12CHN_MUX_REG	0x34
++#define SUN60I_DE352_BUF_DEPTH0_REG	0x50
++#define SUN60I_DE352_BUF_DEPTH1_REG	0x54
++#define SUN60I_DE352_URGENCY_REG	0x80
++
++static const struct regmap_range sun60i_de352_ccu_regmap_accessible_ranges[] = {
++	regmap_reg_range(SUN60I_DE352_DE2TCON_MUX_REG,
++			 SUN60I_DE352_DE2TCON_MUX_REG),
++	regmap_reg_range(SUN60I_DE352_VCH2CORE_MUX_REG,
++			 SUN60I_DE352_PORT12CHN_MUX_REG),
++	regmap_reg_range(SUN60I_DE352_BUF_DEPTH0_REG,
++			 SUN60I_DE352_BUF_DEPTH1_REG),
++	regmap_reg_range(SUN60I_DE352_URGENCY_REG, SUN60I_DE352_URGENCY_REG),
++};
++
++static const struct regmap_access_table sun60i_de352_ccu_regmap_accessible_table = {
++	.yes_ranges = sun60i_de352_ccu_regmap_accessible_ranges,
++	.n_yes_ranges = ARRAY_SIZE(sun60i_de352_ccu_regmap_accessible_ranges),
++};
++
++static const struct regmap_config sun60i_de352_ccu_regmap_config = {
++	.reg_bits	= 32,
++	.val_bits	= 32,
++	.reg_stride	= 4,
++	.max_register	= SUN60I_DE352_URGENCY_REG,
++	.wr_table	= &sun60i_de352_ccu_regmap_accessible_table,
++	.rd_table	= &sun60i_de352_ccu_regmap_accessible_table,
++};
++
++static const struct regmap_config *
++sunxi_de2_clk_regmap_config(struct device_node *np)
++{
++	if (of_device_is_compatible(np, "allwinner,sun50i-h616-de33-clk"))
++		return &sun8i_de2_ccu_regmap_config;
++
++	if (of_device_is_compatible(np, "allwinner,sun60i-a733-de352-clk"))
++		return &sun60i_de352_ccu_regmap_config;
++
++	return NULL;
++}
++
+ static int sunxi_de2_clk_probe(struct platform_device *pdev)
+ {
++	const struct regmap_config *regmap_config;
+ 	struct clk *bus_clk, *mod_clk;
+ 	struct reset_control *rstc;
+ 	void __iomem *reg;
+ 	const struct sunxi_ccu_desc *ccu_desc;
++	struct regmap *regmap;
+ 	int ret;
+ 
+ 	ccu_desc = of_device_get_match_data(&pdev->dev);
+@@ -370,18 +458,19 @@ static int sunxi_de2_clk_probe(struct pl
+ 	 * The DE33 requires these additional plane mapping registers set
+ 	 * during initialisation.
+ 	 */
+-	if (of_device_is_compatible(pdev->dev.of_node,
+-				    "allwinner,sun50i-h616-de33-clk")) {
+-		struct regmap *regmap;
+-
+-		regmap = devm_regmap_init_mmio(&pdev->dev, reg,
+-					       &sun8i_de2_ccu_regmap_config);
++	regmap_config = sunxi_de2_clk_regmap_config(pdev->dev.of_node);
++	if (regmap_config) {
++		regmap = devm_regmap_init_mmio(&pdev->dev, reg, regmap_config);
+ 		if (IS_ERR(regmap)) {
+ 			ret = PTR_ERR(regmap);
+ 			goto err_assert_reset;
+ 		}
+ 	}
+ 
++	if (ccu_desc == &sun60i_a733_de352_clk_desc)
++		writel(readl(reg + SUN60I_DE352_MBUS_REG) | SUN60I_DE352_MBUS_RST,
++		       reg + SUN60I_DE352_MBUS_REG);
++
+ 	ret = devm_sunxi_ccu_probe(&pdev->dev, reg, ccu_desc);
+ 	if (ret)
+ 		goto err_assert_reset;
+@@ -430,6 +519,10 @@ static const struct of_device_id sunxi_d
+ 		.compatible = "allwinner,sun50i-h616-de33-clk",
+ 		.data = &sun50i_h616_de33_clk_desc,
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-de352-clk",
++		.data = &sun60i_a733_de352_clk_desc,
++	},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sunxi_de2_clk_ids);

@@ -813,6 +813,23 @@ endef
 $(eval $(call KernelPackage,sound-soc-es8328))
 
 
+define KernelPackage/sound-soc-es8389
+  TITLE:=Everest Semi ES8389 codec support
+  KCONFIG:=CONFIG_SND_SOC_ES8389
+  FILES:=$(LINUX_DIR)/sound/soc/codecs/snd-soc-es8389.ko
+  DEPENDS:=+kmod-sound-soc-core +kmod-i2c-core +kmod-regmap-i2c
+  AUTOLOAD:=$(call AutoProbe,snd-soc-es8389)
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-es8389/description
+ Support for the Everest Semi ES8389 audio codec, as found on the
+ Xunlong Orange Pi 4 Pro.
+endef
+
+$(eval $(call KernelPackage,sound-soc-es8389))
+
+
 define KernelPackage/sound-soc-simple-amplifier
   TITLE:=ASoC simple amplifier support
   KCONFIG:=CONFIG_SND_SOC_SIMPLE_AMPLIFIER

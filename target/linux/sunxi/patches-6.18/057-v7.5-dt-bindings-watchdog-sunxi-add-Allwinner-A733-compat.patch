@@ -1,0 +1,36 @@
+From 555bbf2ef1d5cfe87a301614f7a9f6acb227297b Mon Sep 17 00:00:00 2001
+From: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Date: Sun, 29 Nov 2026 23:21:18 +0700
+Subject: [PATCH] dt-bindings: watchdog: sunxi: add Allwinner A733 compatible
+ string
+
+The Allwinner A733 SoC has a watchdog compatible with the one in the
+A523: the control, configuration and mode registers sit at the same
+offsets, with the same key fields and timeout encoding, and the same
+choice between a clock derived from the high-frequency oscillator and
+the 32 kHz one.
+
+Add the A733 compatible string, with the A523 one as a fallback. The
+A523 entry is already in the list of IPs with two clock inputs, which
+the A733 watchdog has as well.
+
+Signed-off-by: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+Link: https://patch.msgid.link/20261129162118.4157045-1-tien.nguyenminh@embeddedlinux.blog
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ .../devicetree/bindings/watchdog/allwinner,sun4i-a10-wdt.yaml  | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/Documentation/devicetree/bindings/watchdog/allwinner,sun4i-a10-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/allwinner,sun4i-a10-wdt.yaml
+@@ -33,6 +33,9 @@ properties:
+           - const: allwinner,sun20i-d1-wdt-reset
+           - const: allwinner,sun20i-d1-wdt
+       - const: allwinner,sun55i-a523-wdt
++      - items:
++          - const: allwinner,sun60i-a733-wdt
++          - const: allwinner,sun55i-a523-wdt
+ 
+   reg:
+     maxItems: 1

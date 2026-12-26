@@ -1,0 +1,39 @@
+From ef229cdad3780a1b551eceb8bb211c6051fd11c9 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:03:33 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add UART1 pin groups on port G
+
+UART1 can be routed to PG6 (TX) and PG7 (RX), with RTS on PG8 and CTS
+on PG9, all on function 2. Boards use this routing for the Bluetooth
+half of an SDIO wireless module on the neighbouring MMC1 pins. Add the
+data and the flow control pins as two groups, so that a board without
+hardware flow control can take the data pins alone.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -219,6 +219,20 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			uart1_pg_pins: uart1-pg-pins {
++				pins = "PG6", "PG7";
++				function = "uart1";
++				allwinner,pinmux = <2>;
++			};
++
++			/omit-if-no-ref/
++			uart1_pg_rts_cts_pins: uart1-pg-rts-cts-pins {
++				pins = "PG8", "PG9";
++				function = "uart1";
++				allwinner,pinmux = <2>;
++			};
++
++			/omit-if-no-ref/
+ 			gmac0_rgmii_pins: gmac0-rgmii-pins {
+ 				pins = "PH0", "PH1", "PH2", "PH3",
+ 				       "PH4", "PH5", "PH6", "PH7",

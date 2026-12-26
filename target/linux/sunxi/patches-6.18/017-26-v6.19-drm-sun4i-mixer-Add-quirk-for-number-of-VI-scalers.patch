@@ -1,0 +1,157 @@
+From 5a96ae801f0ac39f85491d81b4f02e1a613107cd Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Tue, 4 Nov 2025 19:09:38 +0100
+Subject: [PATCH] drm/sun4i: mixer: Add quirk for number of VI scalers
+
+On DE2 and DE3, UI scalers are located right after VI scalers. So in
+order to calculate proper UI scaler base address, number of VI scalers
+must be known. In practice, it is same as number of VI channels, but it
+doesn't need to be.
+
+Let's make a quirk for this number. Code for configuring channels and
+associated functions won't have access to vi_num quirk anymore after
+rework for independent planes.
+
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Tested-by: Ryan Walklin <ryan@testtoast.com>
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20251104180942.61538-27-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c     | 11 +++++++++++
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |  2 ++
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.c | 10 +++++-----
+ 3 files changed, 18 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -705,6 +705,7 @@ static void sun8i_mixer_remove(struct pl
+ static const struct sun8i_mixer_cfg sun8i_a83t_mixer0_cfg = {
+ 	.ccsc		= CCSC_MIXER0_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0xf,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -715,6 +716,7 @@ static const struct sun8i_mixer_cfg sun8
+ static const struct sun8i_mixer_cfg sun8i_a83t_mixer1_cfg = {
+ 	.ccsc		= CCSC_MIXER1_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0x3,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -726,6 +728,7 @@ static const struct sun8i_mixer_cfg sun8
+ 	.ccsc		= CCSC_MIXER0_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 432000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0xf,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -737,6 +740,7 @@ static const struct sun8i_mixer_cfg sun8
+ 	.ccsc		= CCSC_MIXER0_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0xf,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -748,6 +752,7 @@ static const struct sun8i_mixer_cfg sun8
+ 	.ccsc		= CCSC_MIXER1_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0x3,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -759,6 +764,7 @@ static const struct sun8i_mixer_cfg sun8
+ 	.de_type = SUN8I_MIXER_DE2,
+ 	.vi_num = 2,
+ 	.ui_num = 1,
++	.vi_scaler_num	= 2,
+ 	.scaler_mask = 0x3,
+ 	.scanline_yuv = 2048,
+ 	.ccsc = CCSC_MIXER0_LAYOUT,
+@@ -769,6 +775,7 @@ static const struct sun8i_mixer_cfg sun2
+ 	.ccsc		= CCSC_D1_MIXER0_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0x3,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -780,6 +787,7 @@ static const struct sun8i_mixer_cfg sun2
+ 	.ccsc		= CCSC_MIXER1_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0x1,
+ 	.scanline_yuv	= 1024,
+ 	.de2_fcc_alpha	= 1,
+@@ -791,6 +799,7 @@ static const struct sun8i_mixer_cfg sun5
+ 	.ccsc		= CCSC_MIXER0_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0xf,
+ 	.scanline_yuv	= 4096,
+ 	.de2_fcc_alpha	= 1,
+@@ -802,6 +811,7 @@ static const struct sun8i_mixer_cfg sun5
+ 	.ccsc		= CCSC_MIXER1_LAYOUT,
+ 	.de_type	= SUN8I_MIXER_DE2,
+ 	.mod_rate	= 297000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0x3,
+ 	.scanline_yuv	= 2048,
+ 	.de2_fcc_alpha	= 1,
+@@ -812,6 +822,7 @@ static const struct sun8i_mixer_cfg sun5
+ static const struct sun8i_mixer_cfg sun50i_h6_mixer0_cfg = {
+ 	.de_type	= SUN8I_MIXER_DE3,
+ 	.mod_rate	= 600000000,
++	.vi_scaler_num	= 1,
+ 	.scaler_mask	= 0xf,
+ 	.scanline_yuv	= 4096,
+ 	.ui_num		= 3,
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -167,6 +167,7 @@ enum sun8i_mixer_type {
+  * struct sun8i_mixer_cfg - mixer HW configuration
+  * @vi_num: number of VI channels
+  * @ui_num: number of UI channels
++ * @vi_scaler_num: Number of VI scalers. Used on DE2 and DE3.
+  * @scaler_mask: bitmask which tells which channel supports scaling
+  *	First, scaler supports for VI channels is defined and after that, scaler
+  *	support for UI channels. For example, if mixer has 2 VI channels without
+@@ -183,6 +184,7 @@ enum sun8i_mixer_type {
+ struct sun8i_mixer_cfg {
+ 	int		vi_num;
+ 	int		ui_num;
++	unsigned int	vi_scaler_num;
+ 	int		scaler_mask;
+ 	int		ccsc;
+ 	unsigned long	mod_rate;
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
+@@ -91,16 +91,16 @@ static const u32 lan2coefftab16[240] = {
+ 
+ static u32 sun8i_ui_scaler_base(struct sun8i_mixer *mixer, int channel)
+ {
+-	int vi_num = mixer->cfg->vi_num;
++	int offset = mixer->cfg->vi_scaler_num;
+ 
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		return DE3_VI_SCALER_UNIT_BASE +
+-		       DE3_VI_SCALER_UNIT_SIZE * vi_num +
+-		       DE3_UI_SCALER_UNIT_SIZE * (channel - vi_num);
++		       DE3_VI_SCALER_UNIT_SIZE * offset +
++		       DE3_UI_SCALER_UNIT_SIZE * (channel - offset);
+ 	else
+ 		return DE2_VI_SCALER_UNIT_BASE +
+-		       DE2_VI_SCALER_UNIT_SIZE * vi_num +
+-		       DE2_UI_SCALER_UNIT_SIZE * (channel - vi_num);
++		       DE2_VI_SCALER_UNIT_SIZE * offset +
++		       DE2_UI_SCALER_UNIT_SIZE * (channel - offset);
+ }
+ 
+ static int sun8i_ui_scaler_coef_index(unsigned int step)

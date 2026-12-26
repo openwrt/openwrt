@@ -1,0 +1,38 @@
+From b1051922c3fe1ad2002950080ab8fb914fe89a7d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:04:57 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add I2S4 pin groups on port K
+
+I2S4 can be routed to PK0 (BCLK), PK2 (LRCK), PK3 (DIN0) and PK4
+(DOUT0) on function 4, with the master clock output on PK1. Add the
+bus pins and the master clock pin as two groups, so that a board whose
+codec runs from its own oscillator can take the bus pins alone.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -194,6 +194,20 @@
+ 				allwinner,pinmux = <6>;
+ 			};
+ 
++			/omit-if-no-ref/
++			i2s4_pk_pins: i2s4-pk-pins {
++				pins = "PK0", "PK2", "PK3", "PK4";
++				function = "i2s4";
++				allwinner,pinmux = <4>;
++			};
++
++			/omit-if-no-ref/
++			i2s4_pk_mclk_pin: i2s4-pk-mclk-pin {
++				pins = "PK1";
++				function = "i2s4";
++				allwinner,pinmux = <4>;
++			};
++
+ 			mmc0_pins: mmc0-pins {
+ 				pins = "PF0", "PF1", "PF2", "PF3", "PF4", "PF5";
+ 				function = "mmc0";

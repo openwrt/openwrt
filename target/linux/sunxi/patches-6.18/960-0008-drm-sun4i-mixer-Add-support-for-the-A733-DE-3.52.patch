@@ -1,0 +1,63 @@
+From fc37cc063610844f3bdd7a93e98b93e00e705632 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:12:00 +0000
+Subject: [PATCH] drm/sun4i: mixer: Add support for the A733 DE 3.52
+
+The mixers of the A733 display engine work like the H616 DE33 ones,
+except that the engine itself selects the TCON a mixer feeds, where the
+H616 leaves that to the TCON TOP. Take the mux value from the number of
+the output endpoint and hand it to the planes driver, which owns the
+routing registers. That call does nothing on the H616.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -477,6 +477,20 @@ static int sun8i_mixer_of_get_id(struct
+ 	return of_ep.id;
+ }
+ 
++static int sun8i_mixer_of_get_output_id(struct device_node *node)
++{
++	struct of_endpoint of_ep;
++	struct device_node *ep;
++
++	ep = of_graph_get_endpoint_by_regs(node, 1, -1);
++	if (!ep)
++		return -EINVAL;
++
++	of_graph_parse_endpoint(ep, &of_ep);
++	of_node_put(ep);
++	return of_ep.id;
++}
++
+ static void sun8i_mixer_init(struct sun8i_mixer *mixer)
+ {
+ 	unsigned int base = sun8i_blender_base(mixer);
+@@ -691,6 +705,12 @@ static int sun8i_mixer_bind(struct devic
+ 		}
+ 		if (ret)
+ 			goto err_put_device;
++
++		ret = sun50i_planes_set_output(mixer->planes_dev,
++					       mixer->engine.id,
++					       sun8i_mixer_of_get_output_id(dev->of_node));
++		if (ret)
++			goto err_put_device;
+ 	}
+ 
+ 	list_add_tail(&mixer->engine.list, &drv->engine_list);
+@@ -983,6 +1003,10 @@ static const struct of_device_id sun8i_m
+ 		.compatible = "allwinner,sun50i-h616-de33-mixer-0",
+ 		.data = &sun50i_h616_mixer0_cfg,
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-de352-mixer-0",
++		.data = &sun50i_h616_mixer0_cfg,
++	},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sun8i_mixer_of_table);

@@ -1,0 +1,46 @@
+From 73c392daa7a4e4ddb7a3548a3ebb89fb6e2a7da0 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:52:26 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable CPU frequency
+ scaling
+
+Include the CPU operating points, let the CPU rails go up to the 1.05 V
+the highest operating points need, and describe the 1280 uV/us ramp of
+the AXP318 DCDCs, so that the kernel waits for the voltage before it
+raises the clock.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts      | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -6,6 +6,7 @@
+ /dts-v1/;
+ 
+ #include "sun60i-a733.dtsi"
++#include "sun60i-a733-cpu-opp.dtsi"
+ 
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+@@ -454,7 +455,8 @@
+ 			reg_dcdc3: dcdc3 {
+ 				regulator-name = "vdd-cpub";
+ 				regulator-min-microvolt = <800000>;
+-				regulator-max-microvolt = <1000000>;
++				regulator-max-microvolt = <1050000>;
++				regulator-ramp-delay = <1280>;
+ 				regulator-always-on;
+ 			};
+ 
+@@ -469,7 +471,8 @@
+ 			reg_dcdc5: dcdc5 {
+ 				regulator-name = "vdd-cpul";
+ 				regulator-min-microvolt = <800000>;
+-				regulator-max-microvolt = <1000000>;
++				regulator-max-microvolt = <1050000>;
++				regulator-ramp-delay = <1280>;
+ 				regulator-always-on;
+ 			};
+ 

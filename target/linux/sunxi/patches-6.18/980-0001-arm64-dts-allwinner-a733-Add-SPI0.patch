@@ -1,0 +1,59 @@
+From 250b8af199846e4d289c974f6d041ae609254968 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:36:48 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add SPI0
+
+Describe the first SPI controller of the A733 with its DMA request
+line, and the port C pins that carry its clock, data and first chip
+select signals.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -253,6 +253,20 @@
+ 				allwinner,pinmux = <3>;
+ 			};
+ 
++			/omit-if-no-ref/
++			spi0_pc_pins: spi0-pc-pins {
++				pins = "PC2", "PC4", "PC12";
++				function = "spi0";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
++			spi0_pc_cs0_pin: spi0-pc-cs0-pin {
++				pins = "PC3";
++				function = "spi0";
++				allwinner,pinmux = <5>;
++			};
++
+ 			uart0_pb_pins: uart0-pb-pins {
+ 				pins = "PB9", "PB10";
+ 				function = "uart0";
+@@ -589,6 +603,21 @@
+ 			status = "disabled";
+ 		};
+ 
++		spi0: spi@2540000 {
++			compatible = "allwinner,sun60i-a733-spi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x02540000 0x1000>;
++			interrupts = <GIC_SPI 24 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_SPI0>, <&ccu CLK_SPI0>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 23>, <&dma 23>;
++			dma-names = "rx", "tx";
++			resets = <&ccu RST_BUS_SPI0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		syscon: syscon@3000000 {
+ 			compatible = "allwinner,sun60i-a733-system-control";
+ 			reg = <0x03000000 0x1000>;

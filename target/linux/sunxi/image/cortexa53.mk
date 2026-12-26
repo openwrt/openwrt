@@ -52,6 +52,11 @@ define Device/sun55i-t527
   $(Device/sun55i)
 endef
 
+define Device/sun60i-a733
+  SOC := sun60i-a733
+  $(Device/sun55i)
+endef
+
 define Device/friendlyarm_nanopi-neo-plus2
   DEVICE_VENDOR := FriendlyARM
   DEVICE_MODEL := NanoPi NEO Plus2
@@ -128,6 +133,14 @@ define Device/radxa_cubie-a5e
   SUPPORTED_DEVICES += cubie-a5e
 endef
 TARGET_DEVICES += radxa_cubie-a5e
+
+define Device/xunlong_orangepi-4-pro
+  DEVICE_VENDOR := Xunlong
+  DEVICE_MODEL := Orange Pi 4 Pro
+  DEVICE_PACKAGES := kmod-rtc-hym8563
+  $(Device/sun60i-a733)
+endef
+TARGET_DEVICES += xunlong_orangepi-4-pro
 
 define Device/xunlong_orangepi-one-plus
   $(Device/sun50i-h6)

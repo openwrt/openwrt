@@ -1,0 +1,78 @@
+From 22011879e1740823be3b144efe00844ea06b4c7d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 20:39:47 +0000
+Subject: [PATCH 4/5] arm64: dts: allwinner: a733: Add IOMMUs
+
+Add both IOMMU instances. The first one serves USB on port 0, the camera
+interface and ISP on ports 1 and 2 in the VI power domain and the video
+encoder on port 3 in the VE_ENC domain. The second one serves the video
+decoder on ports 0 and 1 in the VE_DEC domain and the display engine,
+deinterlacer, G2D and e-ink controller on ports 2 to 5 in the DE_SYS
+domain. Each port also gets the memory bus gate of its master, which
+its registers need in order to be accessible.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 51 +++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -789,6 +789,57 @@
+ 			};
+ 		};
+ 
++		iommu0: iommu@3900000 {
++			compatible = "allwinner,sun60i-a733-iommu";
++			reg = <0x03900000 0x10000>;
++			interrupts = <GIC_SPI 170 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_IOMMU0_SYS>,
++				 <&ccu CLK_APB_IOMMU0_SYS>,
++				 <&ccu CLK_MBUS_IOMMU0_SYS>,
++				 <&ccu CLK_MBUS_IOMMU0>,
++				 <&ccu CLK_MBUS_MSI_LITE2>,
++				 <&ccu CLK_MBUS_VID_IN>,
++				 <&ccu CLK_MBUS_VID_IN>,
++				 <&ccu CLK_MBUS_VE_ENC0_GATE>;
++			clock-names = "ahb", "apb", "mbus-sys", "mbus",
++				      "port0", "port1", "port2", "port3";
++			resets = <&ccu RST_BUS_IOMMU0_SYS>;
++			power-domains = <&pck600 PD_VI>,
++					<&pck600 PD_VI>,
++					<&pck600 PD_VE_ENC>;
++			power-domain-names = "port1", "port2", "port3";
++			#iommu-cells = <1>;
++		};
++
++		iommu1: iommu@3910000 {
++			compatible = "allwinner,sun60i-a733-iommu";
++			reg = <0x03910000 0x10000>;
++			interrupts = <GIC_SPI 171 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_AHB_IOMMU1_SYS>,
++				 <&ccu CLK_APB_IOMMU1_SYS>,
++				 <&ccu CLK_MBUS_IOMMU1_SYS>,
++				 <&ccu CLK_MBUS_IOMMU1>,
++				 <&ccu CLK_MBUS_VE_DEC0_GATE>,
++				 <&ccu CLK_MBUS_VE_DEC0_GATE>,
++				 <&ccu CLK_MBUS_DESYS>,
++				 <&ccu CLK_MBUS_DESYS>,
++				 <&ccu CLK_MBUS_DESYS>,
++				 <&ccu CLK_MBUS_DESYS>;
++			clock-names = "ahb", "apb", "mbus-sys", "mbus",
++				      "port0", "port1", "port2", "port3",
++				      "port4", "port5";
++			resets = <&ccu RST_BUS_IOMMU1_SYS>;
++			power-domains = <&pck600 PD_VE_DEC>,
++					<&pck600 PD_VE_DEC>,
++					<&pck600 PD_DE_SYS>,
++					<&pck600 PD_DE_SYS>,
++					<&pck600 PD_DE_SYS>,
++					<&pck600 PD_DE_SYS>;
++			power-domain-names = "port0", "port1", "port2",
++					     "port3", "port4", "port5";
++			#iommu-cells = <1>;
++		};
++
+ 		mmc0: mmc@4020000 {
+ 			compatible = "allwinner,sun60i-a733-mmc",
+ 				     "allwinner,sun20i-d1-mmc";

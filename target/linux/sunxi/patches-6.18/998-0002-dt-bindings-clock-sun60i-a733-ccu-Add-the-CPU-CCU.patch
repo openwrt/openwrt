@@ -1,0 +1,124 @@
+From 8f93d0d41df13bb14b61f58d7992df7d4b128ec8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:50:34 +0000
+Subject: [PATCH] dt-bindings: clock: sun60i-a733-ccu: Add the CPU CCU
+
+The A733 has a separate clock unit for the PLLs and clock muxes of its
+two CPU clusters and the DSU. Describe it as a further compatible of
+the A733 CCU binding. It provides no resets.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../clock/allwinner,sun60i-a733-ccu.yaml      | 49 +++++++++++++++++--
+ .../clock/allwinner,sun60i-a733-cpu-ccu.h     | 13 +++++
+ 2 files changed, 59 insertions(+), 3 deletions(-)
+ create mode 100644 include/dt-bindings/clock/allwinner,sun60i-a733-cpu-ccu.h
+
+--- a/Documentation/devicetree/bindings/clock/allwinner,sun60i-a733-ccu.yaml
++++ b/Documentation/devicetree/bindings/clock/allwinner,sun60i-a733-ccu.yaml
+@@ -13,17 +13,18 @@ properties:
+   compatible:
+     enum:
+       - allwinner,sun60i-a733-ccu
++      - allwinner,sun60i-a733-cpu-ccu
+       - allwinner,sun60i-a733-r-ccu
+ 
+   reg:
+     maxItems: 1
+ 
+   clocks:
+-    minItems: 4
++    minItems: 3
+     maxItems: 7
+ 
+   clock-names:
+-    minItems: 4
++    minItems: 3
+     maxItems: 7
+ 
+   "#clock-cells":
+@@ -38,13 +39,26 @@ required:
+   - clocks
+   - clock-names
+   - "#clock-cells"
+-  - "#reset-cells"
+ 
+ allOf:
+   - if:
+       properties:
+         compatible:
+           enum:
++            - allwinner,sun60i-a733-cpu-ccu
++
++    then:
++      properties:
++        "#reset-cells": false
++
++    else:
++      required:
++        - "#reset-cells"
++
++  - if:
++      properties:
++        compatible:
++          enum:
+             - allwinner,sun60i-a733-ccu
+ 
+     then:
+@@ -67,6 +81,26 @@ allOf:
+       properties:
+         compatible:
+           enum:
++            - allwinner,sun60i-a733-cpu-ccu
++
++    then:
++      properties:
++        clocks:
++          items:
++            - description: High Frequency Oscillator (19.2MHz, 24MHz, or 26MHz)
++            - description: Low Frequency Oscillator (usually at 32kHz)
++            - description: Internal Oscillator
++
++        clock-names:
++          items:
++            - const: hosc
++            - const: losc
++            - const: iosc
++
++  - if:
++      properties:
++        compatible:
++          enum:
+             - allwinner,sun60i-a733-r-ccu
+ 
+     then:
+@@ -104,4 +138,13 @@ examples:
+       #reset-cells = <1>;
+     };
+ 
++  - |
++    clock-controller@8870000 {
++      compatible = "allwinner,sun60i-a733-cpu-ccu";
++      reg = <0x08870000 0x4000>;
++      clocks = <&osc>, <&rtc 0>, <&rtc 2>;
++      clock-names = "hosc", "losc", "iosc";
++      #clock-cells = <1>;
++    };
++
+ ...
+--- /dev/null
++++ b/include/dt-bindings/clock/allwinner,sun60i-a733-cpu-ccu.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Copyright (C) 2026 Daniel Golle <daniel@makrotopia.org>
++ */
++
++#ifndef _DT_BINDINGS_CLK_ALLWINNER_SUN60I_A733_CPU_CCU_H_
++#define _DT_BINDINGS_CLK_ALLWINNER_SUN60I_A733_CPU_CCU_H_
++
++#define CLK_CPU_L		0
++#define CLK_CPU_B		1
++#define CLK_CPU_DSU		2
++
++#endif /* _DT_BINDINGS_CLK_ALLWINNER_SUN60I_A733_CPU_CCU_H_ */

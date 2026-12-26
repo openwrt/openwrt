@@ -1,0 +1,67 @@
+From 28b1c7cea53d020f68905d79f86ea8a0acd9e1a6 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 23:16:50 +0000
+Subject: [PATCH] dmaengine: sun6i-dma: Set the DMA mask to the address width
+
+The A100 and A733 configurations, used by the A100, D1, H616, A523 and
+A733, write the high bits of the source and destination addresses into
+the para word of each LLI, but the driver never sets a DMA mask. The
+device keeps the default 32-bit mask, so every buffer above 4 GiB is
+bounced through swiotlb, which maps at most 256 KiB at once
+(IO_TLB_SEGSIZE slots of 2 KiB). On the Orange Pi 4 Pro, whose RAM
+extends above 4 GiB, SPI NOR reads with larger buffers fail with -EIO.
+
+Set the streaming mask to 32 bits plus the width of the narrower high
+address field: GENMASK(17, 16) and GENMASK(19, 18) give 34 bits,
+GENMASK(13, 11) and GENMASK(17, 15) give 35 bits, and configurations
+without the fields stay at 32 bits. The coherent mask stays at its
+32-bit default, which keeps the LLIs reachable through the 32-bit link
+address the driver programs.
+
+Fixes: ec31c5c59492 ("dmaengine: sun6i: Add support for 34-bit physical addresses")
+---
+Tool use: the cause analysis and the patch were produced with an AI
+coding assistant (Claude Code). One session traced the failing SPI NOR
+reads on the Orange Pi 4 Pro to swiotlb bouncing; this one was asked to
+let the driver declare its address width. The widths are taken from the
+high address field masks in the driver. Compile-tested for arm64
+(defconfig, W=1). Tested on the Orange Pi 4 Pro (A733, 4 GiB of RAM,
+1 GiB of it above 4 GiB) on 6.18.68: full-chip SPI NOR reads with
+512 KiB and 1 MiB buffers, which failed with -EIO before, now complete
+and match.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/dma/sun6i-dma.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/drivers/dma/sun6i-dma.c
++++ b/drivers/dma/sun6i-dma.c
+@@ -1381,6 +1381,14 @@ static const struct of_device_id sun6i_d
+ };
+ MODULE_DEVICE_TABLE(of, sun6i_dma_match);
+ 
++static u64 sun6i_dma_addr_mask(const struct sun6i_dma_config *cfg)
++{
++	unsigned int src_bits = hweight32(cfg->src_high_addr_mask);
++	unsigned int dst_bits = hweight32(cfg->dst_high_addr_mask);
++
++	return DMA_BIT_MASK(32 + min(src_bits, dst_bits));
++}
++
+ static int sun6i_dma_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *np = pdev->dev.of_node;
+@@ -1436,6 +1444,12 @@ static int sun6i_dma_probe(struct platfo
+ 
+ 	dma_set_max_seg_size(&pdev->dev, SZ_32M - 1);
+ 
++	ret = dma_set_mask(&pdev->dev, sun6i_dma_addr_mask(sdc->cfg));
++	if (ret) {
++		dev_err(&pdev->dev, "Failed to set DMA mask\n");
++		return ret;
++	}
++
+ 	dma_cap_set(DMA_PRIVATE, sdc->slave.cap_mask);
+ 	dma_cap_set(DMA_MEMCPY, sdc->slave.cap_mask);
+ 	dma_cap_set(DMA_SLAVE, sdc->slave.cap_mask);

@@ -1,0 +1,242 @@
+From 8fd5397fd226aac7b462322a716ed9f1034f2e3e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:31:10 +0000
+Subject: [PATCH] drm/sun4i: vi_scaler: Add support for ASU scalers
+
+The first video channel of the DE 3.52 scales with an ASU unit. It
+filters like the DE3 video scaler, with eight taps horizontally and
+four vertically and the same coefficient tables, but its registers sit
+at other offsets, luma and chroma have an enable bit each, and it has
+a global alpha register. Take the offsets of the coefficient tables
+from a table and program the remaining registers in a function of its
+own.
+
+Subsampled formats use the edge directed mode when both directions are
+scaled up and the source is at most 2048 pixels wide, which is what
+that mode has line buffers for. The direction thresholds are those of
+the vendor BSP.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |  2 +
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 99 +++++++++++++++++++++++--
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h | 29 ++++++++
+ 3 files changed, 123 insertions(+), 7 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -174,6 +174,7 @@ enum sun8i_mixer_type {
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @scaline_yuv: size of a scanline for VI scaler for YUV formats.
+  * @scanline_rgb: size of a scanline for UI scaler, 0 if it is not limited.
++ * @asu: scalers are ASU units, which have a register layout of their own.
+  * @vsu8: scalers are VSU8 units, which filter with 4 taps horizontally and
+  *	have no vertical chroma filter.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+@@ -187,6 +188,7 @@ struct sun8i_layer_cfg {
+ 	unsigned int	scanline_yuv;
+ 	unsigned int	scanline_rgb;
+ 	unsigned int	de2_fcc_alpha : 1;
++	unsigned int	asu : 1;
+ 	unsigned int	vsu8 : 1;
+ };
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -898,7 +898,35 @@ static void sun8i_vi_scaler_set_coeff_vs
+ 			     ch[offset + i]);
+ }
+ 
++struct sun8i_vi_scaler_coeff_regs {
++	u32 yh0;
++	u32 yh1;
++	u32 yv;
++	u32 ch0;
++	u32 ch1;
++	u32 cv;
++};
++
++static const struct sun8i_vi_scaler_coeff_regs sun8i_vsu_coeff_regs = {
++	.yh0 = 0x200,
++	.yh1 = 0x300,
++	.yv = 0x400,
++	.ch0 = 0x600,
++	.ch1 = 0x700,
++	.cv = 0x800,
++};
++
++static const struct sun8i_vi_scaler_coeff_regs sun60i_asu_coeff_regs = {
++	.yh0 = 0x100,
++	.yh1 = 0x200,
++	.yv = 0x300,
++	.ch0 = 0x400,
++	.ch1 = 0x500,
++	.cv = 0x600,
++};
++
+ static void sun8i_vi_scaler_set_coeff(struct regmap *map, u32 base,
++				      const struct sun8i_vi_scaler_coeff_regs *regs,
+ 				      u32 hstep, u32 vstep,
+ 				      const struct drm_format_info *format)
+ {
+@@ -918,29 +946,29 @@ static void sun8i_vi_scaler_set_coeff(st
+ 	offset = sun8i_vi_scaler_coef_index(hstep) *
+ 			SUN8I_VI_SCALER_COEFF_COUNT;
+ 	for (i = 0; i < SUN8I_VI_SCALER_COEFF_COUNT; i++) {
+-		regmap_write(map, SUN8I_SCALER_VSU_YHCOEFF0(base, i),
++		regmap_write(map, base + regs->yh0 + 4 * i,
+ 			     lan3coefftab32_left[offset + i]);
+-		regmap_write(map, SUN8I_SCALER_VSU_YHCOEFF1(base, i),
++		regmap_write(map, base + regs->yh1 + 4 * i,
+ 			     lan3coefftab32_right[offset + i]);
+ 	}
+ 	offset = sun8i_vi_scaler_coef_index(vstep) *
+ 			SUN8I_VI_SCALER_COEFF_COUNT;
+ 	for (i = 0; i < SUN8I_VI_SCALER_COEFF_COUNT; i++)
+-		regmap_write(map, SUN8I_SCALER_VSU_YVCOEFF(base, i),
++		regmap_write(map, base + regs->yv + 4 * i,
+ 			     lan2coefftab32[offset + i]);
+ 
+ 	offset = sun8i_vi_scaler_coef_index(hstep / format->hsub) *
+ 			SUN8I_VI_SCALER_COEFF_COUNT;
+ 	for (i = 0; i < SUN8I_VI_SCALER_COEFF_COUNT; i++) {
+-		regmap_write(map, SUN8I_SCALER_VSU_CHCOEFF0(base, i),
++		regmap_write(map, base + regs->ch0 + 4 * i,
+ 			     ch_left[offset + i]);
+-		regmap_write(map, SUN8I_SCALER_VSU_CHCOEFF1(base, i),
++		regmap_write(map, base + regs->ch1 + 4 * i,
+ 			     ch_right[offset + i]);
+ 	}
+ 	offset = sun8i_vi_scaler_coef_index(vstep / format->vsub) *
+ 			SUN8I_VI_SCALER_COEFF_COUNT;
+ 	for (i = 0; i < SUN8I_VI_SCALER_COEFF_COUNT; i++)
+-		regmap_write(map, SUN8I_SCALER_VSU_CVCOEFF(base, i),
++		regmap_write(map, base + regs->cv + 4 * i,
+ 			     cy[offset + i]);
+ }
+ 
+@@ -950,7 +978,11 @@ void sun8i_vi_scaler_enable(struct sun8i
+ 
+ 	base = sun8i_vi_scaler_base(layer);
+ 
+-	if (enable && layer->cfg->vsu8)
++	if (enable && layer->cfg->asu)
++		val = SUN60I_SCALER_ASU_CTRL_Y_EN |
++		      SUN60I_SCALER_ASU_CTRL_C_EN |
++		      SUN60I_SCALER_ASU_CTRL_WIN_EN;
++	else if (enable && layer->cfg->vsu8)
+ 		val = SUN8I_SCALER_VSU_CTRL_EN;
+ 	else if (enable)
+ 		val = SUN8I_SCALER_VSU_CTRL_EN |
+@@ -962,6 +994,51 @@ void sun8i_vi_scaler_enable(struct sun8i
+ 		     SUN8I_SCALER_VSU_CTRL(base), val);
+ }
+ 
++static void sun8i_vi_scaler_setup_asu(struct sun8i_layer *layer, u32 base,
++				      u32 src_w, u32 src_h, u32 outsize,
++				      u32 hscale, u32 vscale,
++				      u32 hphase, u32 vphase,
++				      u32 chphase, u32 cvphase,
++				      const struct drm_format_info *format)
++{
++	u32 one = 1UL << SUN8I_VI_SCALER_SCALE_FRAC;
++	struct regmap *regs = layer->regs;
++	u32 mode;
++
++	if (format->hsub == 1 && format->vsub == 1)
++		mode = SUN60I_SCALER_ASU_SCALE_MODE_UI;
++	else if (src_w <= SUN60I_SCALER_ASU_ED_WIDTH_MAX &&
++		 hscale < one && vscale < one)
++		mode = SUN60I_SCALER_ASU_SCALE_MODE_ED_SCALE;
++	else
++		mode = SUN60I_SCALER_ASU_SCALE_MODE_NORMAL;
++
++	regmap_write(regs, SUN60I_SCALER_ASU_SCALE_MODE(base), mode);
++	regmap_write(regs, SUN60I_SCALER_ASU_DIR_THR(base),
++		     SUN60I_SCALER_ASU_DIR_THR_DEF);
++	regmap_write(regs, SUN60I_SCALER_ASU_GLB_ALPHA(base),
++		     layer->plane.state->alpha >> 8);
++	regmap_write(regs, SUN60I_SCALER_ASU_OUTSIZE(base), outsize);
++	regmap_write(regs, SUN60I_SCALER_ASU_YINSIZE(base),
++		     SUN8I_VI_SCALER_SIZE(src_w, src_h));
++	regmap_write(regs, SUN60I_SCALER_ASU_YHSTEP(base), hscale);
++	regmap_write(regs, SUN60I_SCALER_ASU_YVSTEP(base), vscale);
++	regmap_write(regs, SUN60I_SCALER_ASU_YHPHASE(base), hphase);
++	regmap_write(regs, SUN60I_SCALER_ASU_YVPHASE(base), vphase);
++	regmap_write(regs, SUN60I_SCALER_ASU_CINSIZE(base),
++		     SUN8I_VI_SCALER_SIZE(src_w / format->hsub,
++					  src_h / format->vsub));
++	regmap_write(regs, SUN60I_SCALER_ASU_CHSTEP(base),
++		     hscale / format->hsub);
++	regmap_write(regs, SUN60I_SCALER_ASU_CVSTEP(base),
++		     vscale / format->vsub);
++	regmap_write(regs, SUN60I_SCALER_ASU_CHPHASE(base), chphase);
++	regmap_write(regs, SUN60I_SCALER_ASU_CVPHASE(base), cvphase);
++
++	sun8i_vi_scaler_set_coeff(regs, base, &sun60i_asu_coeff_regs,
++				  hscale, vscale, format);
++}
++
+ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+@@ -995,6 +1072,13 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 		cvphase = vphase;
+ 	}
+ 
++	if (layer->cfg->asu) {
++		sun8i_vi_scaler_setup_asu(layer, base, src_w, src_h, outsize,
++					  hscale, vscale, hphase, vphase,
++					  chphase, cvphase, format);
++		return;
++	}
++
+ 	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+ 		u32 val;
+ 
+@@ -1038,6 +1122,7 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 
+ 	if (!layer->cfg->vsu8) {
+ 		sun8i_vi_scaler_set_coeff(layer->regs, base,
++					  &sun8i_vsu_coeff_regs,
+ 					  hscale, vscale, format);
+ 		return;
+ 	}
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -54,6 +54,35 @@
+ #define SUN8I_SCALER_VSU_CHCOEFF1(base, i)	((base) + 0x700 + 0x4 * (i))
+ #define SUN8I_SCALER_VSU_CVCOEFF(base, i)	((base) + 0x800 + 0x4 * (i))
+ 
++#define SUN60I_SCALER_ASU_CTRL(base)		((base) + 0x0)
++#define SUN60I_SCALER_ASU_GLB_ALPHA(base)	((base) + 0x4)
++#define SUN60I_SCALER_ASU_SCALE_MODE(base)	((base) + 0x10)
++#define SUN60I_SCALER_ASU_DIR_THR(base)		((base) + 0x20)
++#define SUN60I_SCALER_ASU_OUTSIZE(base)		((base) + 0x40)
++#define SUN60I_SCALER_ASU_YINSIZE(base)		((base) + 0x50)
++#define SUN60I_SCALER_ASU_YHSTEP(base)		((base) + 0x54)
++#define SUN60I_SCALER_ASU_YVSTEP(base)		((base) + 0x58)
++#define SUN60I_SCALER_ASU_YHPHASE(base)		((base) + 0x60)
++#define SUN60I_SCALER_ASU_YVPHASE(base)		((base) + 0x64)
++#define SUN60I_SCALER_ASU_CINSIZE(base)		((base) + 0x70)
++#define SUN60I_SCALER_ASU_CHSTEP(base)		((base) + 0x74)
++#define SUN60I_SCALER_ASU_CVSTEP(base)		((base) + 0x78)
++#define SUN60I_SCALER_ASU_CHPHASE(base)		((base) + 0x80)
++#define SUN60I_SCALER_ASU_CVPHASE(base)		((base) + 0x84)
++
++#define SUN60I_SCALER_ASU_CTRL_Y_EN		BIT(0)
++#define SUN60I_SCALER_ASU_CTRL_C_EN		BIT(4)
++#define SUN60I_SCALER_ASU_CTRL_WIN_EN		BIT(8)
++
++#define SUN60I_SCALER_ASU_SCALE_MODE_UI		0
++#define SUN60I_SCALER_ASU_SCALE_MODE_NORMAL	1
++#define SUN60I_SCALER_ASU_SCALE_MODE_ED_SCALE	2
++
++/* switch, sub and flat thresholds of the vendor BSP */
++#define SUN60I_SCALER_ASU_DIR_THR_DEF		0x280414
++/* widest source the edge directed mode has line buffers for */
++#define SUN60I_SCALER_ASU_ED_WIDTH_MAX		2048
++
+ #define SUN8I_SCALER_VSU_CTRL_EN		BIT(0)
+ #define SUN8I_SCALER_VSU_CTRL_COEFF_RDY		BIT(4)
+ 

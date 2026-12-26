@@ -1,0 +1,42 @@
+From 31fa920c87ea6f985ed034dfff5515d80918c4e5 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 13:00:51 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the deskew step advance check
+
+pmu_cal_lane_deskew_step_advance() reads the error status of the lane
+twice, first for phase 1 and then for the requested phase, and returns
+whether the lane's bit of the deskew direction byte is below the phase.
+The PHY firmware in the vendor boot0 reads the error status once, for
+the requested phase, and otherwise returns the lane's bit of the result
+of comparing the direction byte with the phase.
+
+Do what the vendor firmware does.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_deskew.c | 12 ++++--------
+ 1 file changed, 4 insertions(+), 8 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/pmu_deskew.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_deskew.c
+@@ -65,16 +65,12 @@ noinline u32 pmu_cal_lane_error_status_c
+  */
+ static noinline u32 pmu_cal_lane_deskew_step_advance(u32 lane, u32 phase)
+ {
+-	u32 err = pmu_cal_lane_error_status_check(lane, 1U);
++	u32 dir = *(const u8 *)PMU_DMEM_DESKEW_DIR;
+ 
+-	if (err != 0U)
+-		return err;
+-	err = pmu_cal_lane_error_status_check(lane, phase);
+-	if (err != 0U)
+-		return err;
++	if (pmu_cal_lane_error_status_check(lane, phase) != 0U)
++		return 1U;
+ 
+-	return pmu_lane_mask_bit_get(*(const u8 *)PMU_DMEM_DESKEW_DIR, lane) <
+-	       (phase & 0xffU);
++	return pmu_lane_mask_bit_get((dir < phase) ? 1U : 0U, lane) != 0U;
+ }
+ 
+ /**

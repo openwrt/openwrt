@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 6 Dec 2026 12:44:57 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable the stacked USB
+ ports
+
+The stacked Type-A connector has a USB 3.0 port, with its SuperSpeed
+lanes on Combo PHY 0 and its High-Speed pair on USB0, and a USB 2.0
+port on the USB 2.0 PHY of the USB 3.1 controller. Enable that
+controller and its PHYs in host mode. Both ports draw VBUS from one
+switch which PB7 turns off when driven high; describe it as an
+always-on regulator, as no driver switches the VBUS supply of the
+controller.
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -74,6 +74,16 @@
+ 		vin-supply = <&reg_vcc5v>;
+ 	};
+ 
++	reg_usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpio = <&pio 1 7 GPIO_ACTIVE_LOW>; /* PB7 */
++		vin-supply = <&reg_vcc5v>;
++		regulator-always-on;
++	};
++
+ 	sound {
+ 		compatible = "simple-audio-card";
+ 		simple-audio-card,name = "ES8389";
+@@ -139,6 +149,10 @@
+ 	};
+ };
+ 
++&combophy0 {
++	status = "okay";
++};
++
+ &combophy1 {
+ 	status = "okay";
+ };
+@@ -179,6 +193,12 @@
+ 	status = "okay";
+ };
+ 
++&dwc3 {
++	vbus-supply = <&reg_usb_vbus>;
++	dr_mode = "host";
++	status = "okay";
++};
++
+ &ehci0 {
+ 	status = "okay";
+ };
+@@ -595,6 +615,10 @@
+ 	};
+ };
+ 
++&u2phy {
++	status = "okay";
++};
++
+ &uart0 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&uart0_pb_pins>;
+@@ -609,5 +633,6 @@
+ };
+ 
+ &usbphy {
++	usb0_vbus-supply = <&reg_usb_vbus>;
+ 	status = "okay";
+ };

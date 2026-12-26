@@ -1,0 +1,98 @@
+From c91d61f68440579b3cf7d802e939217c336ac938 Mon Sep 17 00:00:00 2001
+From: Pablo Mazzini <pmazzini@gmail.com>
+Date: Thu, 10 Dec 2026 18:26:17 +0000
+Subject: [PATCH] pinctrl: sunxi: dt: number the IRQ banks from the first one
+ that has IRQs
+
+prepare_function_table() starts counting the IRQ banks at bank 0, so
+on SoCs without PortA the first IRQ bank gets number 1. On the A523
+and A733 this numbers PB to PK as 1 to 10, and PK is written past the
+end of irq_array. Start counting at -1 instead, so that the IRQ banks
+match the interrupts in the DT.
+
+irq_bank_map then maps them to the hardware, and both SoCs need one
+for different reasons. The A523 does not implement PortA, but has IRQ
+registers for it, which its map skips. The A733 uses the NCAT3 layout,
+where the IRQ registers are part of the GPIO bank registers, so its
+map gives the GPIO bank. Apply the map to that layout too, which so
+far ignored it.
+
+Fixes: f5e2cd34b12f ("pinctrl: sunxi: allow reading mux values from DT")
+Fixes: 3fa025dfe1e7 ("pinctrl: sunxi: support A733 generation MMIO register layout")
+Signed-off-by: Pablo Mazzini <pmazzini@gmail.com>
+Tested-by: Norman Herms <dockseed@proton.me> # Radxa Cubie A7S (A733)
+Reviewed-by: Alastair D'Silva <alastair@d-silva.org>
+Tested-by: Alastair D'Silva <alastair@d-silva.org> # OrangePi 4 Pro
+Reviewed-by: Andre Przywara <andre.przywara@arm.com>
+Tested-by: Andre Przywara <andre.przywara@arm.com>
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/pinctrl/sunxi/pinctrl-sun55i-a523.c | 6 +++++-
+ drivers/pinctrl/sunxi/pinctrl-sun60i-a733.c | 6 +++++-
+ drivers/pinctrl/sunxi/pinctrl-sunxi-dt.c    | 4 ++--
+ drivers/pinctrl/sunxi/pinctrl-sunxi.h       | 7 ++++---
+ 4 files changed, 16 insertions(+), 7 deletions(-)
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sun55i-a523.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sun55i-a523.c
+@@ -17,7 +17,11 @@ static const u8 a523_nr_bank_pins[SUNXI_
+ /*	  PA  PB  PC  PD  PE  PF  PG  PH  PI  PJ  PK */
+ 	{  0, 15, 17, 24, 16,  7, 15, 20, 17, 28, 24 };
+ 
+-static const unsigned int a523_irq_bank_map[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
++/*
++ * The A523 does not implement PortA, but has IRQ registers for it, so
++ * the map has to skip them.
++ */
++static const unsigned int a523_irq_bank_map[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+ 
+ static const u8 a523_irq_bank_muxes[SUNXI_PINCTRL_MAX_BANKS] =
+ /*	  PA  PB  PC  PD  PE  PF  PG  PH  PI  PJ  PK */
+--- a/drivers/pinctrl/sunxi/pinctrl-sun60i-a733.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sun60i-a733.c
+@@ -21,8 +21,12 @@ static const u8 a733_irq_bank_muxes[SUNX
+ /*	  PA  PB  PC  PD  PE  PF  PG  PH  PI  PJ  PK */
+ 	{  0, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14};
+ 
++/* Maps from the interrupts in the DT to the GPIO banks. */
++static const unsigned int a733_irq_bank_map[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
++
+ static struct sunxi_pinctrl_desc a733_pinctrl_data = {
+-	.irq_banks = 10,
++	.irq_banks = ARRAY_SIZE(a733_irq_bank_map),
++	.irq_bank_map = a733_irq_bank_map,
+ 	.io_bias_cfg_variant = BIAS_VOLTAGE_PIO_POW_AUTO,
+ };
+ 
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi-dt.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi-dt.c
+@@ -208,8 +208,8 @@ static int prepare_function_table(struct
+ 	 * Assign the function's memory and fill in GPIOs, IRQ and a sentinel.
+ 	 * The extra functions will be filled in later.
+ 	 */
+-	irq_bank = 0;
+-	last_bank = 0;
++	irq_bank = -1;
++	last_bank = -1;
+ 	for (i = 0; i < npins; i++) {
+ 		struct sunxi_desc_pin *pin = &pins[i];
+ 		int bank = (pin->pin.number - pin_base) / PINS_PER_BANK;
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.h
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.h
+@@ -259,12 +259,13 @@ static inline u32 sunxi_irq_hw_bank_num(
+ 
+ static inline u32 sunxi_irq_base_reg(const struct sunxi_pinctrl *pctl, u16 bank)
+ {
++	u32 hw_bank = sunxi_irq_hw_bank_num(pctl->desc, bank);
++
+ 	if (pctl->flags & SUNXI_PINCTRL_NCAT3_REG_LAYOUT)
+-		return pctl->bank_offset + bank * pctl->bank_mem_size +
++		return pctl->bank_offset + hw_bank * pctl->bank_mem_size +
+ 		       A733_IRQ_REGS_OFFSET;
+ 
+-	return IRQ_REGS_OFFSET +
+-	       sunxi_irq_hw_bank_num(pctl->desc, bank) * IRQ_MEM_SIZE;
++	return IRQ_REGS_OFFSET + hw_bank * IRQ_MEM_SIZE;
+ }
+ 
+ static inline u32 sunxi_irq_cfg_reg(const struct sunxi_pinctrl *pctl,

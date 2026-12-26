@@ -1,0 +1,27 @@
+From 485ef19f17e2e42e5eb4c16f19d58d83ad2b8e0f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 13:15:24 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Enable DSU frequency
+ scaling
+
+The DSU is supplied by DCDC5, together with the Cortex-A55 cores.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -194,6 +194,11 @@
+ 	status = "okay";
+ };
+ 
++&dsu {
++	dsu-supply = <&reg_dcdc5>;
++	status = "okay";
++};
++
+ &dwc3 {
+ 	vbus-supply = <&reg_usb_vbus>;
+ 	dr_mode = "host";

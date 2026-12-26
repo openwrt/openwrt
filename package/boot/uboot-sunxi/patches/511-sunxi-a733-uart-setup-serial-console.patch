@@ -1,0 +1,68 @@
+From 66ae42fdd1fe310d2f02f6ef44796452490d68cc Mon Sep 17 00:00:00 2001
+From: Yixun Lan <dlan@gentoo.org>
+Date: Fri, 13 Nov 2026 13:32:21 +1100
+Subject: [PATCH] sunxi: a733: uart: setup serial console
+
+Set up the UART stride, R_UART base address, and SPL UART0 serial
+console pinmux (PB9/PB10 by default, or PB0/PB1 when CONFIG_UART0_PORT_B0
+is enabled) for the Allwinner A733 SoC.
+
+Link: https://lore.kernel.org/r/20260113-01-a733-soc-support-v3-3-f19dcd098f60@gentoo.org
+Signed-off-by: Yixun Lan <dlan@gentoo.org>
+[Alastair: add 0x1000 UART stride, R_UART base, and PB0/PB1 UART0 support]
+Co-developed-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ arch/arm/include/asm/arch-sunxi/serial.h | 15 ++++++++++++---
+ arch/arm/mach-sunxi/board.c              | 10 ++++++++++
+ 2 files changed, 22 insertions(+), 3 deletions(-)
+
+--- a/arch/arm/include/asm/arch-sunxi/serial.h
++++ b/arch/arm/include/asm/arch-sunxi/serial.h
+@@ -17,6 +17,9 @@
+ #elif defined(CONFIG_MACH_SUNIV)
+ #define SUNXI_UART0_BASE		0x01c25000
+ #define SUNXI_R_UART_BASE		0
++#elif defined(CONFIG_MACH_SUN60I_A733)
++#define SUNXI_UART0_BASE		0x02500000
++#define SUNXI_R_UART_BASE		0x07080000
+ #elif defined(CONFIG_SUNXI_GEN_NCAT2)
+ #define SUNXI_UART0_BASE		0x02500000
+ #define SUNXI_R_UART_BASE		0		// 0x07080000 (?>
+@@ -26,8 +29,14 @@
+ #define SUNXI_R_UART_BASE		0x01f02800
+ #endif
+ 
+-#define SUNXI_UART1_BASE		(SUNXI_UART0_BASE + 0x400)
+-#define SUNXI_UART2_BASE		(SUNXI_UART0_BASE + 0x800)
+-#define SUNXI_UART3_BASE		(SUNXI_UART0_BASE + 0xc00)
++#ifdef CONFIG_MACH_SUN60I_A733
++#define SUNXI_UART_STRIDE		0x1000
++#else
++#define SUNXI_UART_STRIDE		0x400
++#endif
++
++#define SUNXI_UART1_BASE		(SUNXI_UART0_BASE + SUNXI_UART_STRIDE)
++#define SUNXI_UART2_BASE		(SUNXI_UART0_BASE + 2 * SUNXI_UART_STRIDE)
++#define SUNXI_UART3_BASE		(SUNXI_UART0_BASE + 3 * SUNXI_UART_STRIDE)
+ 
+ #endif /* SUNXI_SERIAL_MEMMAP_H */
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -145,6 +145,16 @@ static int gpio_init(void)
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPB(9), 2);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPB(10), 2);
+ 	sunxi_gpio_set_pull(SUNXI_GPB(10), SUNXI_GPIO_PULL_UP);
++#elif CONFIG_CONS_INDEX == 1 && defined(CONFIG_MACH_SUN60I_A733)
++#if IS_ENABLED(CONFIG_UART0_PORT_B0)
++	sunxi_gpio_set_cfgpin(SUNXI_GPB(0), SUN60I_A733_GPB0_UART0);
++	sunxi_gpio_set_cfgpin(SUNXI_GPB(1), SUN60I_A733_GPB0_UART0);
++	sunxi_gpio_set_pull(SUNXI_GPB(1), SUNXI_GPIO_PULL_UP);
++#else
++	sunxi_gpio_set_cfgpin(SUNXI_GPB(9), SUN60I_A733_GPB9_UART0);
++	sunxi_gpio_set_cfgpin(SUNXI_GPB(10), SUN60I_A733_GPB9_UART0);
++	sunxi_gpio_set_pull(SUNXI_GPB(10), SUNXI_GPIO_PULL_UP);
++#endif
+ #elif CONFIG_CONS_INDEX == 1 && defined(CONFIG_MACH_SUN8I_A83T)
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPB(9), SUN8I_A83T_GPB_UART0);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPB(10), SUN8I_A83T_GPB_UART0);

@@ -8,7 +8,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_VERSION:=2.14
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_HASH:=14fb6101f2ef424ec84c0296c3cbdeb7f79b22f5fbb46529bea0e362d0fab0d5
 
@@ -32,6 +32,11 @@ define Trusted-Firmware-A/sunxi-a523
 	BUILD_SUBTARGET:=cortexa53
 endef
 
+define Trusted-Firmware-A/sunxi-a733
+	NAME:=Allwinner A733
+	PLAT:=sun60i_a733
+endef
+
 define Trusted-Firmware-A/sunxi-a64
 	NAME:=Allwinner A64
 	PLAT:=sun50i_a64
@@ -49,6 +54,7 @@ endef
 
 TFA_TARGETS:= \
 	sunxi-a523 \
+	sunxi-a733 \
 	sunxi-a64 \
 	sunxi-h6 \
 	sunxi-h616

@@ -1,0 +1,106 @@
+From cdff9d11359b87a5ec36acfb48fcc70f0201ca23 Mon Sep 17 00:00:00 2001
+From: Yixun Lan <dlan@gentoo.org>
+Date: Fri, 13 Nov 2026 13:32:20 +1100
+Subject: [PATCH] sunxi: mmc: enable support for A733
+
+Add MMC clock and SPL bus-gate/reset support for the Allwinner A733 MMC
+controllers, where SMHC0_CLK_REG starts at CCU offset 0x0d00 with a
+per-channel stride of 0x10 bytes and MMC2 uses PLL_PERIPH0_800M.
+
+Link: https://lore.kernel.org/r/20260113-01-a733-soc-support-v3-8-f19dcd098f60@gentoo.org
+Signed-off-by: Yixun Lan <dlan@gentoo.org>
+[Alastair: add MMC2 800 MHz factor and 8-bit SPL support, preserve SUN9I]
+Co-developed-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/mmc/sunxi_mmc.c | 36 +++++++++++++++++++++++-------------
+ 1 file changed, 23 insertions(+), 13 deletions(-)
+
+--- a/drivers/mmc/sunxi_mmc.c
++++ b/drivers/mmc/sunxi_mmc.c
+@@ -101,13 +101,14 @@ static int mmc_set_mod_clk(struct sunxi_
+ 			pll_hz /= 2;
+ 
+ 		/*
+-		 * The A523/T527 uses PERIPH0_400M as the MMC0/1 input clock,
+-		 * and PERIPH0_800M for MMC2. There is also the hidden divider
+-		 * of 2. The clock code reports 600 MHz for PERIPH0.
++		 * The A523/T527 and A733 use PERIPH0_400M as the MMC0/1 input
++		 * clock, and PERIPH0_800M for MMC2. There is also the hidden
++		 * divider of 2. The clock code reports 600 MHz for PERIPH0.
+ 		 * Adjust the calculation accordingly: 600 * hidden2 / 3 for
+ 		 * MMC0/1, and 600 * hidden2 / 3 * 2 for MMC2.
+ 		 */
+-		if (IS_ENABLED(CONFIG_MACH_SUN55I_A523)) {
++		if (IS_ENABLED(CONFIG_MACH_SUN55I_A523) ||
++		    IS_ENABLED(CONFIG_MACH_SUN60I_A733)) {
+ 			pll_hz /= 3;
+ 			if (priv->mmc_no == 2)
+ 				pll_hz *= 2;
+@@ -166,8 +167,9 @@ static int mmc_set_mod_clk(struct sunxi_
+ 			CCM_MMC_CTRL_SCLK_DLY(sclk_dly);
+ 	}
+ 
+-	/* The A523 has a second divider, not a shift. */
+-	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523))
++	/* The A523 and A733 have a second divider, not a shift. */
++	if (IS_ENABLED(CONFIG_MACH_SUN55I_A523) ||
++	    IS_ENABLED(CONFIG_MACH_SUN60I_A733))
+ 		n = (1U << n) - 1;
+ 
+ 	writel(CCM_MMC_CTRL_ENABLE| pll | CCM_MMC_CTRL_N(n) |
+@@ -585,7 +587,8 @@ struct mmc *sunxi_mmc_init(int sdc_no)
+ 
+ 	if ((IS_ENABLED(CONFIG_MACH_SUN50I) || IS_ENABLED(CONFIG_MACH_SUN8I) ||
+ 	    IS_ENABLED(CONFIG_MACH_SUN9I) || IS_ENABLED(CONFIG_SUN50I_GEN_H6) ||
+-	    IS_ENABLED(CONFIG_MACH_SUN55I_A523)) && (sdc_no == 2))
++	    IS_ENABLED(CONFIG_MACH_SUN55I_A523) ||
++	    IS_ENABLED(CONFIG_MACH_SUN60I_A733)) && (sdc_no == 2))
+ 		cfg->host_caps = MMC_MODE_8BIT;
+ 
+ 	cfg->host_caps |= MMC_MODE_HS_52MHz | MMC_MODE_HS;
+@@ -611,6 +614,10 @@ struct mmc *sunxi_mmc_init(int sdc_no)
+ 	writel(SUNXI_MMC_COMMON_CLK_GATE | SUNXI_MMC_COMMON_RESET,
+ 	       SUNXI_MMC_COMMON_BASE + 4 * sdc_no);
+ #endif
++#elif defined(CONFIG_MACH_SUN60I_A733)
++	/* A733 has individual BGR registers per MMC channel */
++	setbits_le32(ccm + CCU_A733_MMC_BGR_REG(sdc_no),
++		     BIT(GATE_SHIFT) | BIT(RESET_SHIFT));
+ #else /* CONFIG_SUN50I_GEN_H6 */
+ 	setbits_le32(ccm + CCU_H6_MMC_GATE_RESET, 1 << sdc_no);
+ 	/* unassert reset */
+@@ -669,16 +676,19 @@ static const struct dm_mmc_ops sunxi_mmc
+ 	.get_cd		= sunxi_mmc_getcd,
+ };
+ 
+-static unsigned get_mclk_offset(void)
++static unsigned int get_mclk_offset(unsigned int mmc_no)
+ {
++	if (IS_ENABLED(CONFIG_MACH_SUN60I_A733))
++		return 0xd00 + mmc_no * 0x10;
++
+ 	if (IS_ENABLED(CONFIG_MACH_SUN9I))
+-		return 0x410;
++		return 0x410 + mmc_no * 4;
+ 
+ 	if (IS_ENABLED(CONFIG_SUN50I_GEN_H6) || IS_ENABLED(CONFIG_SUNXI_GEN_NCAT2))
+-		return 0x830;
++		return 0x830 + mmc_no * 4;
+ 
+-	return 0x88;
+-};
++	return 0x88 + mmc_no * 4;
++}
+ 
+ static int sunxi_mmc_probe(struct udevice *dev)
+ {
+@@ -715,7 +725,7 @@ static int sunxi_mmc_probe(struct udevic
+ 	ccu_reg = (u32 *)(uintptr_t)ofnode_get_addr(args.node);
+ 
+ 	priv->mmc_no = ((uintptr_t)priv->reg - SUNXI_MMC0_BASE) / 0x1000;
+-	priv->mclkreg = (void *)ccu_reg + get_mclk_offset() + priv->mmc_no * 4;
++	priv->mclkreg = (void *)ccu_reg + get_mclk_offset(priv->mmc_no);
+ 
+ 	ret = clk_get_by_name(dev, "ahb", &gate_clk);
+ 	if (!ret)

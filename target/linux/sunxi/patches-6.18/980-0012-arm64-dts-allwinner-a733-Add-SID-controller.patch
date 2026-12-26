@@ -1,0 +1,34 @@
+From 3a25741c107abbacb6a9c6c7ae84489fd9308348 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:48:31 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add SID controller
+
+Describe the SID controller holding the efuses of the A733, with the
+cell that carries the calibration data of the thermal sensors.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -626,6 +626,18 @@
+ 			ranges;
+ 		};
+ 
++		sid: efuse@3006000 {
++			compatible = "allwinner,sun60i-a733-sid",
++				     "allwinner,sun50i-a64-sid";
++			reg = <0x03006000 0x1000>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			ths_calibration: ths-calibration@44 {
++				reg = <0x44 0xa>;
++			};
++		};
++
+ 		gic: interrupt-controller@3400000 {
+ 			compatible = "arm,gic-v3";
+ 			reg = <0x03400000 0x10000>, <0x03460000 0x100000>;

@@ -1,0 +1,380 @@
+From 9bd7f90b193c041724f5eaea9113c54dd7f558cd Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:50:34 +0000
+Subject: [PATCH] clk: sunxi-ng: Add the A733 CPU CCU
+
+The CPU clock unit of the A733 holds one PLL each for the Cortex-A55
+cluster, the Cortex-A76 cluster and the DSU, an output divider per PLL
+and a glitch-free mux that selects between the PLL and a slow clock.
+
+Model the PLLs as plain multipliers of the oscillator with their
+pre-dividers held at 1, and park each mux on the slow clock while its
+PLL relocks, so that cpufreq can change the cluster clocks at run time.
+The driver follows Andre Przywara's A523 CPU CCU driver.
+
+Link: https://lore.kernel.org/r/20260925225112.14081-4-andre.przywara@arm.com
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/Kconfig               |   5 +
+ drivers/clk/sunxi-ng/Makefile              |   2 +
+ drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.c | 294 +++++++++++++++++++++
+ drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.h |  23 ++
+ 4 files changed, 324 insertions(+)
+ create mode 100644 drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.c
+ create mode 100644 drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.h
+
+--- a/drivers/clk/sunxi-ng/Kconfig
++++ b/drivers/clk/sunxi-ng/Kconfig
+@@ -72,6 +72,11 @@ config SUN60I_A733_CCU
+ 	default ARCH_SUNXI
+ 	depends on ARM64 || COMPILE_TEST
+ 
++config SUN60I_A733_CPU_CCU
++	tristate "Support for the Allwinner A733 CPU CCU"
++	default ARCH_SUNXI
++	depends on ARM64 || COMPILE_TEST
++
+ config SUN60I_A733_DPSS_TOP_CCU
+ 	tristate "Support for the Allwinner A733 display subsystem top clocks"
+ 	default ARCH_SUNXI
+--- a/drivers/clk/sunxi-ng/Makefile
++++ b/drivers/clk/sunxi-ng/Makefile
+@@ -37,6 +37,7 @@ obj-$(CONFIG_SUN55I_A523_CCU)	+= sun55i-
+ obj-$(CONFIG_SUN55I_A523_MCU_CCU)	+= sun55i-a523-mcu-ccu.o
+ obj-$(CONFIG_SUN55I_A523_R_CCU)	+= sun55i-a523-r-ccu.o
+ obj-$(CONFIG_SUN60I_A733_CCU)	+= sun60i-a733-ccu.o
++obj-$(CONFIG_SUN60I_A733_CPU_CCU)	+= sun60i-a733-cpu-ccu.o
+ obj-$(CONFIG_SUN60I_A733_DPSS_TOP_CCU)	+= sun60i-a733-dpss-top-ccu.o
+ obj-$(CONFIG_SUN60I_A733_R_CCU)	+= sun60i-a733-r-ccu.o
+ obj-$(CONFIG_SUN4I_A10_CCU)	+= sun4i-a10-ccu.o
+@@ -68,6 +69,7 @@ sun55i-a523-ccu-y		+= ccu-sun55i-a523.o
+ sun55i-a523-mcu-ccu-y		+= ccu-sun55i-a523-mcu.o
+ sun55i-a523-r-ccu-y		+= ccu-sun55i-a523-r.o
+ sun60i-a733-ccu-y		+= ccu-sun60i-a733.o
++sun60i-a733-cpu-ccu-y		+= ccu-sun60i-a733-cpu.o
+ sun60i-a733-dpss-top-ccu-y	+= ccu-sun60i-a733-dpss-top.o
+ sun60i-a733-r-ccu-y		+= ccu-sun60i-a733-r.o
+ sun4i-a10-ccu-y			+= ccu-sun4i-a10.o
+--- /dev/null
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.c
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (C) 2026 Daniel Golle <daniel@makrotopia.org>
++ * Based on the A523 CPU CCU driver:
++ *   Copyright (C) 2023-2025 Arm Ltd.
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++
++#include <dt-bindings/clock/allwinner,sun60i-a733-cpu-ccu.h>
++
++#include "ccu_common.h"
++
++#include "ccu_div.h"
++#include "ccu_mult.h"
++#include "ccu_mux.h"
++#include "ccu_nm.h"
++
++#include "ccu-sun60i-a733-cpu.h"
++
++static const struct clk_parent_data hosc[] = {
++	{ .fw_name = "hosc" },
++};
++
++/*
++ * The PLLs multiply hosc by N; P, M0 and M1 are held at 1 because
++ * moving a running one would change the CPU rate.
++ */
++#define SUN60I_A733_CPU_PLL_CPU_L_REG	0x1000
++static struct ccu_nm pll_cpu_l_clk = {
++	.enable		= BIT(27),
++	.lock		= BIT(28),
++	.n		= _SUNXI_CCU_MULT_OFFSET_MIN_MAX(8, 8, 0, 12, 255),
++	.m		= _SUNXI_CCU_DIV_MAX(0, 4, 1),
++	.min_rate	= 480000000,
++	.max_rate	= 2260000000,
++	.common		= {
++		.reg		= SUN60I_A733_CPU_PLL_CPU_L_REG,
++		.update_bits	= BIT(26),
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-cpu-l", hosc,
++							   &ccu_nm_ops,
++							   CLK_SET_RATE_UNGATE |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++#define SUN60I_A733_CPU_PLL_CPU_B_REG	0x2000
++static struct ccu_nm pll_cpu_b_clk = {
++	.enable		= BIT(27),
++	.lock		= BIT(28),
++	.n		= _SUNXI_CCU_MULT_OFFSET_MIN_MAX(8, 8, 0, 12, 255),
++	.m		= _SUNXI_CCU_DIV_MAX(0, 4, 1),
++	.min_rate	= 480000000,
++	.max_rate	= 2260000000,
++	.common		= {
++		.reg		= SUN60I_A733_CPU_PLL_CPU_B_REG,
++		.update_bits	= BIT(26),
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-cpu-b", hosc,
++							   &ccu_nm_ops,
++							   CLK_SET_RATE_UNGATE |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++#define SUN60I_A733_CPU_PLL_CPU_DSU_REG	0x3000
++static struct ccu_nm pll_cpu_dsu_clk = {
++	.enable		= BIT(27),
++	.lock		= BIT(28),
++	.n		= _SUNXI_CCU_MULT_OFFSET_MIN_MAX(8, 8, 0, 12, 255),
++	.m		= _SUNXI_CCU_DIV_MAX(0, 4, 1),
++	.min_rate	= 480000000,
++	.max_rate	= 2260000000,
++	.common		= {
++		.reg		= SUN60I_A733_CPU_PLL_CPU_DSU_REG,
++		.update_bits	= BIT(26),
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-cpu-dsu", hosc,
++							   &ccu_nm_ops,
++							   CLK_SET_RATE_UNGATE |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++static struct clk_div_table pll_cpu_p_div_table[] = {
++	{ .val = 0, .div = 1 },
++	{ .val = 1, .div = 2 },
++	{ .val = 2, .div = 4 },
++	{ /* Sentinel */ }
++};
++
++static SUNXI_CCU_DIV_TABLE_HW(pll_cpu_l_div_clk, "pll-cpu-l-div",
++			      &pll_cpu_l_clk.common.hw, 0x101c, 16, 2,
++			      pll_cpu_p_div_table, CLK_SET_RATE_PARENT);
++static SUNXI_CCU_DIV_TABLE_HW(pll_cpu_b_div_clk, "pll-cpu-b-div",
++			      &pll_cpu_b_clk.common.hw, 0x201c, 16, 2,
++			      pll_cpu_p_div_table, CLK_SET_RATE_PARENT);
++static SUNXI_CCU_DIV_TABLE_HW(pll_cpu_dsu_div_clk, "pll-cpu-dsu-div",
++			      &pll_cpu_dsu_clk.common.hw, 0x301c, 16, 2,
++			      pll_cpu_p_div_table, CLK_SET_RATE_PARENT);
++
++static const struct clk_parent_data cpu_slow_parents[] = {
++	{ .fw_name = "hosc" },
++	{ .fw_name = "losc" },
++	{ .fw_name = "iosc" },
++};
++
++static SUNXI_CCU_MUX_DATA(cpu_slow_clk, "cpu-slow", cpu_slow_parents,
++			  0x3034, 0, 2, 0);
++
++static const u8 cpu_mux_table[] = { 0, 3 };
++
++static const struct clk_parent_data cpu_l_parents[] = {
++	{ .hw = &cpu_slow_clk.common.hw },
++	{ .hw = &pll_cpu_l_div_clk.common.hw },
++};
++
++static struct ccu_mux cpu_l_clk = {
++	.mux		= _SUNXI_CCU_MUX_TABLE(24, 3, cpu_mux_table),
++	.common	= {
++		.reg		= 0x101c,
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("cpu-l",
++							   cpu_l_parents,
++							   &ccu_mux_ops,
++							   CLK_SET_RATE_PARENT |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++static const struct clk_parent_data cpu_b_parents[] = {
++	{ .hw = &cpu_slow_clk.common.hw },
++	{ .hw = &pll_cpu_b_div_clk.common.hw },
++};
++
++static struct ccu_mux cpu_b_clk = {
++	.mux		= _SUNXI_CCU_MUX_TABLE(24, 3, cpu_mux_table),
++	.common	= {
++		.reg		= 0x201c,
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("cpu-b",
++							   cpu_b_parents,
++							   &ccu_mux_ops,
++							   CLK_SET_RATE_PARENT |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++static const struct clk_parent_data cpu_dsu_parents[] = {
++	{ .hw = &cpu_slow_clk.common.hw },
++	{ .hw = &pll_cpu_dsu_div_clk.common.hw },
++};
++
++static struct ccu_mux cpu_dsu_clk = {
++	.mux		= _SUNXI_CCU_MUX_TABLE(24, 3, cpu_mux_table),
++	.common	= {
++		.reg		= 0x301c,
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("cpu-dsu",
++							   cpu_dsu_parents,
++							   &ccu_mux_ops,
++							   CLK_SET_RATE_PARENT |
++							   CLK_IS_CRITICAL),
++	},
++};
++
++static struct ccu_common *sun60i_a733_cpu_ccu_clks[] = {
++	&cpu_slow_clk.common,
++	&pll_cpu_l_clk.common,
++	&pll_cpu_b_clk.common,
++	&pll_cpu_dsu_clk.common,
++	&pll_cpu_l_div_clk.common,
++	&pll_cpu_b_div_clk.common,
++	&pll_cpu_dsu_div_clk.common,
++	&cpu_l_clk.common,
++	&cpu_b_clk.common,
++	&cpu_dsu_clk.common,
++};
++
++static struct clk_hw_onecell_data sun60i_a733_cpu_hw_clks = {
++	.hws	= {
++		[CLK_CPU_L]		= &cpu_l_clk.common.hw,
++		[CLK_CPU_B]		= &cpu_b_clk.common.hw,
++		[CLK_CPU_DSU]		= &cpu_dsu_clk.common.hw,
++		[CLK_CPU_SLOW]		= &cpu_slow_clk.common.hw,
++		[CLK_PLL_CPU_L]	= &pll_cpu_l_clk.common.hw,
++		[CLK_PLL_CPU_B]	= &pll_cpu_b_clk.common.hw,
++		[CLK_PLL_CPU_DSU]	= &pll_cpu_dsu_clk.common.hw,
++		[CLK_PLL_CPU_L_DIV]	= &pll_cpu_l_div_clk.common.hw,
++		[CLK_PLL_CPU_B_DIV]	= &pll_cpu_b_div_clk.common.hw,
++		[CLK_PLL_CPU_DSU_DIV]	= &pll_cpu_dsu_div_clk.common.hw,
++	},
++	.num	= CLK_NUMBER,
++};
++
++static const struct sunxi_ccu_desc sun60i_a733_cpu_ccu_desc = {
++	.ccu_clks	= sun60i_a733_cpu_ccu_clks,
++	.num_ccu_clks	= ARRAY_SIZE(sun60i_a733_cpu_ccu_clks),
++
++	.hw_clks	= &sun60i_a733_cpu_hw_clks,
++};
++
++static struct ccu_nm *const cpu_plls[] = {
++	&pll_cpu_l_clk,
++	&pll_cpu_b_clk,
++	&pll_cpu_dsu_clk,
++};
++
++/* The mux switches glitch-free, so reparenting needs no settle delay. */
++static struct ccu_mux_nb sun60i_a733_cpu_l_nb = {
++	.common		= &cpu_l_clk.common,
++	.cm		= &cpu_l_clk.mux,
++	.bypass_index	= 0,
++};
++static struct ccu_mux_nb sun60i_a733_cpu_b_nb = {
++	.common		= &cpu_b_clk.common,
++	.cm		= &cpu_b_clk.mux,
++	.bypass_index	= 0,
++};
++static struct ccu_mux_nb sun60i_a733_cpu_dsu_nb = {
++	.common		= &cpu_dsu_clk.common,
++	.cm		= &cpu_dsu_clk.mux,
++	.bypass_index	= 0,
++};
++
++static int sun60i_a733_cpu_start_pll(struct ccu_nm *pll)
++{
++	void __iomem *reg = pll->common.base + pll->common.reg;
++	u32 val = readl(reg);
++
++	if ((val & GENMASK(31, 28)) == GENMASK(31, 28)) {
++		if (!(val & (GENMASK(21, 16) | GENMASK(3, 0))))
++			return 0;
++
++		return -EEXIST;
++	}
++
++	val |= BIT(31) | BIT(30) | BIT(29) | BIT(26);
++	val &= ~(GENMASK(21, 16) | GENMASK(3, 0));
++	writel(val, reg);
++
++	ccu_helper_wait_for_lock(&pll->common, pll->lock);
++
++	return 0;
++}
++
++static int sun60i_a733_cpu_ccu_probe(struct platform_device *pdev)
++{
++	void __iomem *reg;
++	int i, ret;
++
++	reg = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(reg))
++		return PTR_ERR(reg);
++
++	ret = devm_sunxi_ccu_probe(&pdev->dev, reg,
++				   &sun60i_a733_cpu_ccu_desc);
++	if (ret)
++		return ret;
++
++	/* the CCF enable is the output gate, so the PLL core keeps running */
++	for (i = 0; i < ARRAY_SIZE(cpu_plls); i++) {
++		ret = sun60i_a733_cpu_start_pll(cpu_plls[i]);
++		if (ret)
++			return ret;
++	}
++
++	ccu_mux_notifier_register(pll_cpu_l_clk.common.hw.clk,
++				  &sun60i_a733_cpu_l_nb);
++	ccu_mux_notifier_register(pll_cpu_b_clk.common.hw.clk,
++				  &sun60i_a733_cpu_b_nb);
++	ccu_mux_notifier_register(pll_cpu_dsu_clk.common.hw.clk,
++				  &sun60i_a733_cpu_dsu_nb);
++
++	return ret;
++}
++
++static const struct of_device_id sun60i_a733_cpu_ccu_ids[] = {
++	{ .compatible = "allwinner,sun60i-a733-cpu-ccu" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, sun60i_a733_cpu_ccu_ids);
++
++static struct platform_driver sun60i_a733_cpu_ccu_driver = {
++	.probe	= sun60i_a733_cpu_ccu_probe,
++	.driver	= {
++		.name			= "sun60i-a733-cpu-ccu",
++		.suppress_bind_attrs	= true,
++		.of_match_table		= sun60i_a733_cpu_ccu_ids,
++	},
++};
++module_platform_driver(sun60i_a733_cpu_ccu_driver);
++
++MODULE_IMPORT_NS("SUNXI_CCU");
++MODULE_DESCRIPTION("Support for the Allwinner A733 CPU CCU");
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733-cpu.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Copyright (C) 2026 Daniel Golle <daniel@makrotopia.org>
++ */
++
++#ifndef _CCU_SUN60I_A733_CPU_H
++#define _CCU_SUN60I_A733_CPU_H
++
++#include <dt-bindings/clock/allwinner,sun60i-a733-cpu-ccu.h>
++
++/* The clocks below are internal and not exported to the DT. */
++
++#define CLK_CPU_SLOW		3
++#define CLK_PLL_CPU_L		4
++#define CLK_PLL_CPU_B		5
++#define CLK_PLL_CPU_DSU		6
++#define CLK_PLL_CPU_L_DIV	7
++#define CLK_PLL_CPU_B_DIV	8
++#define CLK_PLL_CPU_DSU_DIV	9
++
++#define CLK_NUMBER	(CLK_PLL_CPU_DSU_DIV + 1)
++
++#endif /* _CCU_SUN60I_A733_CPU_H */

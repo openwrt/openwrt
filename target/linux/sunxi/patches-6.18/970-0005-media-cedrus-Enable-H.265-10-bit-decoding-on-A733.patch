@@ -1,0 +1,27 @@
+From 45f0636bdc62442fbaa5205bf6e6f9dc139daec8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:07:54 +0000
+Subject: [PATCH] media: cedrus: Enable H.265 10 bit decoding on A733
+
+The H.265 engine of the A733 decodes Main 10 streams. Advertise the
+capability, which makes the driver accept 10 bit sequence parameter
+sets and reserve room for the two extra bits per sample behind the
+8 bit picture.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -657,7 +657,8 @@ static const struct cedrus_variant sun60
+ 	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+ 			  CEDRUS_CAPABILITY_MPEG2_DEC |
+ 			  CEDRUS_CAPABILITY_H264_DEC |
+-			  CEDRUS_CAPABILITY_H265_DEC,
++			  CEDRUS_CAPABILITY_H265_DEC |
++			  CEDRUS_CAPABILITY_H265_10_DEC,
+ 	.mod_rate	= 600000000,
+ 	.no_sram	= true,
+ };

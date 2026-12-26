@@ -1,0 +1,39 @@
+From b3f05a99de8189bd1d3d503afa2f3ec5cc8c316e Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Fri, 27 Nov 2026 11:37:35 +0100
+Subject: [PATCH] mfd: axp20x: Constify axp313 and axp717 cells
+
+mfd_cells array should generally be const and there does not seem to be
+anything against it for the axp313 and axp717.
+
+Constify the mfd_cells array for the axp313 and axp717 to be consistent
+with the other supported chips
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Acked-by: Chen-Yu Tsai <wens@kernel.org>
+Tested-by: Alastair D'Silva <alastair@d-silva.org> # OrangePi 4 Pro
+Tested-by: Norman Herms <dockseed@proton.me> # Radxa Cubie A7S (A733)
+Link: https://patch.msgid.link/20261127-axp318-regulator-v9-1-986b68f3c4a0@baylibre.com
+Signed-off-by: Lee Jones <lee@kernel.org>
+---
+ drivers/mfd/axp20x.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1052,13 +1052,13 @@ static const struct mfd_cell axp152_cell
+ 	},
+ };
+ 
+-static struct mfd_cell axp313a_cells[] = {
++static const struct mfd_cell axp313a_cells[] = {
+ 	/* AXP323 is sometimes paired with AXP717 as sub-PMIC */
+ 	MFD_CELL_BASIC("axp20x-regulator", NULL, NULL, 0, 1),
+ 	MFD_CELL_RES("axp313a-pek", axp313a_pek_resources),
+ };
+ 
+-static struct mfd_cell axp717_cells[] = {
++static const struct mfd_cell axp717_cells[] = {
+ 	MFD_CELL_NAME("axp20x-regulator"),
+ 	MFD_CELL_RES("axp20x-pek", axp717_pek_resources),
+ 	MFD_CELL_OF("axp717-adc",

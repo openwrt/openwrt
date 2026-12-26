@@ -1,0 +1,46 @@
+From d67514a94c838596c3a54d3224bc34d19194f3e6 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:12 +1100
+Subject: [PATCH] power: pmic: axp: Fix AXP318W sysreset shutdown register
+
+AXP318W moves the PMIC poweroff control bit (BIT(7)) to register 0x55
+because register 0x32 is repurposed as the CLDO4 voltage control
+register. Define AXP318_SHUTDOWN (0x55) in axp_pmic.h and select it in
+axp_sysreset_request() when driving AXP318_ID.
+
+Fixes: 71f07932756f ("power: regulator: add AXP318W support")
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/power/pmic/axp.c | 4 +++-
+ include/axp_pmic.h       | 2 ++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+--- a/drivers/power/pmic/axp.c
++++ b/drivers/power/pmic/axp.c
+@@ -10,12 +10,14 @@
+ #if CONFIG_IS_ENABLED(SYSRESET)
+ static int axp_sysreset_request(struct udevice *dev, enum sysreset_t type)
+ {
++	ulong id = dev_get_driver_data(dev->parent);
++	u8 reg = (id == AXP318_ID) ? AXP318_SHUTDOWN : AXP152_SHUTDOWN;
+ 	int ret;
+ 
+ 	if (type != SYSRESET_POWER_OFF)
+ 		return -EPROTONOSUPPORT;
+ 
+-	ret = pmic_clrsetbits(dev->parent, AXP152_SHUTDOWN, 0, AXP152_POWEROFF);
++	ret = pmic_clrsetbits(dev->parent, reg, 0, AXP152_POWEROFF);
+ 	if (ret < 0)
+ 		return ret;
+ 
+--- a/include/axp_pmic.h
++++ b/include/axp_pmic.h
+@@ -26,6 +26,8 @@
+ #define AXP_PMIC_SEC_DEVICE_ADDR	0x745
+ #define AXP_PMIC_SEC_RUNTIME_ADDR	0x3a
+ 
++#define AXP318_SHUTDOWN			0x55
++
+ enum {
+ 	AXP152_ID,
+ 	AXP202_ID,

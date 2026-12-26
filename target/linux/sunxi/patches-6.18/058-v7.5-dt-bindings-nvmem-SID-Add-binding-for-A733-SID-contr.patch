@@ -1,0 +1,30 @@
+From ad8096772db6cf3d1b2453f5b0dfba630779e25b Mon Sep 17 00:00:00 2001
+From: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Date: Tue, 1 Dec 2026 23:27:36 +0000
+Subject: [PATCH] dt-bindings: nvmem: SID: Add binding for A733 SID controller
+
+The SID controller of the Allwinner A733 is compatible with the A64 one:
+the eFuse values start at offset 0x200, and the fields in use (the chip
+ID, the CPU speed bin and the UFS calibration words) all lie within the
+256 bytes the A64 variant exposes.
+
+Add the A733 to the SoCs that use allwinner,sun50i-a64-sid as a fallback.
+
+Signed-off-by: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Signed-off-by: Srinivas Kandagatla <srini@kernel.org>
+Link: https://patch.msgid.link/20261201232736.537847-9-srini@kernel.org
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ .../devicetree/bindings/nvmem/allwinner,sun4i-a10-sid.yaml       | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/nvmem/allwinner,sun4i-a10-sid.yaml
++++ b/Documentation/devicetree/bindings/nvmem/allwinner,sun4i-a10-sid.yaml
+@@ -28,6 +28,7 @@ properties:
+               - allwinner,sun50i-a100-sid
+               - allwinner,sun50i-h616-sid
+               - allwinner,sun55i-a523-sid
++              - allwinner,sun60i-a733-sid
+           - const: allwinner,sun50i-a64-sid
+       - const: allwinner,sun50i-h5-sid
+       - const: allwinner,sun50i-h6-sid

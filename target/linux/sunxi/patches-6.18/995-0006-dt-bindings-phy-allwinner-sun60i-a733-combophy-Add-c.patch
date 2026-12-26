@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 11:57:35 +0000
+Subject: [PATCH] dt-bindings: phy: allwinner,sun60i-a733-combophy: Add clock
+
+The A733 DWC3 reads its ID register at probe through the bus gates of
+the USB 3.1 controller in the SerDes top register block, before it
+initialises any PHY. Combo PHY 0 holds the SerDes syscon, clocks and
+reset those gates need. Let it provide the gates as a clock, so that
+the controller lists it among its clocks and cannot probe before it.
+---
+ .../bindings/phy/allwinner,sun60i-a733-combophy.yaml   | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-combophy.yaml
++++ b/Documentation/devicetree/bindings/phy/allwinner,sun60i-a733-combophy.yaml
+@@ -69,6 +69,12 @@ properties:
+       PHY type from <dt-bindings/phy/phy.h> (e.g. PHY_TYPE_USB3 for
+       combophy0, PHY_TYPE_PCIE for combophy1).
+ 
++  "#clock-cells":
++    const: 0
++    description:
++      Combo PHY 0 provides the bus gates of the USB 3.1 controller in the
++      SerDes subsystem as a clock.
++
+ allOf:
+   - if:
+       properties:
+@@ -78,6 +84,10 @@ allOf:
+       properties:
+         orientation-switch: false
+         port: false
++        "#clock-cells": false
++    else:
++      required:
++        - "#clock-cells"
+ 
+ required:
+   - compatible

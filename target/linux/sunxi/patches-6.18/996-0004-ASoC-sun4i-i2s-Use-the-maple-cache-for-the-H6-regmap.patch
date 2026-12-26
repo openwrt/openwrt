@@ -1,0 +1,33 @@
+From aa029beec562d402c1bd71f804282f0a2983be47 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 30 Nov 2026 15:06:26 +0000
+Subject: [PATCH] ASoC: sun4i-i2s: Use the maple cache for the H6 regmap
+
+The H6 regmap has readable, non-volatile registers without a default:
+the TX channel select and map registers of lanes 1 to 3, and with the
+R329 layout also RX channel maps 2 and 3. With REGCACHE_FLAT, the
+regcache_sync() in runtime resume reads their zero-initialised cache
+slots, which regmap reports as "using zero-initialized flat cache, this
+may cause unexpected behavior", and writes those zeros to the hardware.
+
+Use REGCACHE_MAPLE instead. It only holds registers that have a default
+or have been written, so a sync restores exactly those, and a read of
+any other register goes to the hardware.
+
+Fixes: 73adf87b7a58 ("ASoC: sun4i-i2s: Add support for H6 I2S")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ sound/soc/sunxi/sun4i-i2s.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/sound/soc/sunxi/sun4i-i2s.c
++++ b/sound/soc/sunxi/sun4i-i2s.c
+@@ -1285,7 +1285,7 @@ static const struct regmap_config sun50i
+ 	.reg_stride	= 4,
+ 	.val_bits	= 32,
+ 	.max_register	= SUN50I_R329_I2S_RX_CHAN_MAP3_REG,
+-	.cache_type	= REGCACHE_FLAT,
++	.cache_type	= REGCACHE_MAPLE,
+ 	.reg_defaults	= sun50i_h6_i2s_reg_defaults,
+ 	.num_reg_defaults	= ARRAY_SIZE(sun50i_h6_i2s_reg_defaults),
+ 	.writeable_reg	= sun4i_i2s_wr_reg,

@@ -1,0 +1,92 @@
+From f240bdee7ea178fe96d6d8510b9a9fac4d50ed88 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Thu, 19 Nov 2026 18:54:33 +0100
+Subject: [PATCH] drm/sun4i: Reject fractional source coordinates without
+ scaler
+
+The layer code programs the scaler whenever the source rectangle has a
+fractional offset, since only the scaler can apply a sub-pixel phase.
+drm_atomic_helper_check_plane_state() with DRM_PLANE_NO_SCALING doesn't
+catch that: it only compares the scaling factor, which may still be
+exactly 1.0 with fractional source coordinates.
+
+Channels without a scaler would thus have the non-existent scaler
+programmed instead of an error being returned. Reject fractional source
+coordinates on such channels.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Fixes: b862a648de3b ("drm/sun4i: Add support for HW scaling to DE2")
+Link: https://patch.msgid.link/20261119175437.2520400-2-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 24 ++++++++++++++++++++----
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 24 ++++++++++++++++++++----
+ 2 files changed, 40 insertions(+), 8 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -179,10 +179,26 @@ static int sun8i_ui_layer_atomic_check(s
+ 		max_scale = SUN8I_UI_SCALER_SCALE_MAX;
+ 	}
+ 
+-	return drm_atomic_helper_check_plane_state(new_plane_state,
+-						   crtc_state,
+-						   min_scale, max_scale,
+-						   true, true);
++	ret = drm_atomic_helper_check_plane_state(new_plane_state,
++						  crtc_state,
++						  min_scale, max_scale,
++						  true, true);
++	if (ret)
++		return ret;
++
++	/*
++	 * Fractional source coordinates can only be handled by the scaler,
++	 * so reject them on channels without one.
++	 */
++	if (new_plane_state->visible &&
++	    !(layer->cfg->scaler_mask & BIT(layer->channel)) &&
++	    ((new_plane_state->src.x1 | new_plane_state->src.y1 |
++	      new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)) {
++		DRM_DEBUG_DRIVER("Fractional source coordinates need scaler\n");
++		return -EINVAL;
++	}
++
++	return 0;
+ }
+ 
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -259,10 +259,26 @@ static int sun8i_vi_layer_atomic_check(s
+ 		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
+ 	}
+ 
+-	return drm_atomic_helper_check_plane_state(new_plane_state,
+-						   crtc_state,
+-						   min_scale, max_scale,
+-						   true, true);
++	ret = drm_atomic_helper_check_plane_state(new_plane_state,
++						  crtc_state,
++						  min_scale, max_scale,
++						  true, true);
++	if (ret)
++		return ret;
++
++	/*
++	 * Fractional source coordinates can only be handled by the scaler,
++	 * so reject them on channels without one.
++	 */
++	if (new_plane_state->visible &&
++	    !(layer->cfg->scaler_mask & BIT(layer->channel)) &&
++	    ((new_plane_state->src.x1 | new_plane_state->src.y1 |
++	      new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)) {
++		DRM_DEBUG_DRIVER("Fractional source coordinates need scaler\n");
++		return -EINVAL;
++	}
++
++	return 0;
+ }
+ 
+ static void sun8i_vi_layer_atomic_update(struct drm_plane *plane,

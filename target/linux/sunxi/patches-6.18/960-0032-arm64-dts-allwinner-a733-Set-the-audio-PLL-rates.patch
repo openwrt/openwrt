@@ -1,0 +1,28 @@
+From f57fa5e9e2c2a162104a3b51a90da08eb5bf10f6 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:29:25 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Set the audio PLL rates
+
+The audio clocks are divided down from PLL_AUDIO0 for the 44.1 kHz
+sample rate family and from PLL_AUDIO1 for the 48 kHz one. PLL_AUDIO0
+does not come up at its family rate. Set 22.5792 MHz times four on its
+4X output and 3072 MHz on PLL_AUDIO1, of which the /5 output gives
+24.576 MHz times 25.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -281,6 +281,9 @@
+ 			clocks = <&hosc>, <&rtc CLK_OSC32K>, <&rtc CLK_IOSC>,
+ 				 <&rtc CLK_OSC32K_FANOUT>;
+ 			clock-names = "hosc", "losc", "iosc", "losc-fanout";
++			assigned-clocks = <&ccu CLK_PLL_AUDIO0_4X>,
++					  <&ccu CLK_PLL_AUDIO1>;
++			assigned-clock-rates = <90316800>, <3072000000>;
+ 			#clock-cells = <1>;
+ 			#reset-cells = <1>;
+ 		};

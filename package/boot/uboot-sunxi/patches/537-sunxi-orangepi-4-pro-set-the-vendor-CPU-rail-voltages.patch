@@ -1,0 +1,31 @@
+From 09e674687ac798cc5422c76e40ef93c38a2ea9cf Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 12 Dec 2026 18:08:46 +0000
+Subject: [PATCH] sunxi: orangepi-4-pro: set the vendor CPU rail voltages
+
+The SPL sets DCDC5 (A55 cluster and DSU) to 1.0 V and DCDC3 (A76
+cluster) to 1.05 V, more than the CPU clocks need, which leaves the
+board to heat up quickly under load with nothing in place to throttle
+it. Set them to the voltages the A733 vendor kernel tables give for
+the SPL's clocks in every speed bin: 850 mV for the A55 cluster at
+1200 MHz and the DSU, and 800 mV for the A76 cluster at 1200 MHz.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ configs/orangepi_4_pro_defconfig | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/configs/orangepi_4_pro_defconfig
++++ b/configs/orangepi_4_pro_defconfig
+@@ -22,9 +22,9 @@ CONFIG_PHY_SUN60I_COMBOPHY=y
+ CONFIG_REGULATOR_AXP=y
+ CONFIG_AXP_DCDC1_VOLT=3300
+ CONFIG_AXP_DCDC2_VOLT=800
+-CONFIG_AXP_DCDC3_VOLT=1050
++CONFIG_AXP_DCDC3_VOLT=800
+ CONFIG_AXP_DCDC4_VOLT=800
+-CONFIG_AXP_DCDC5_VOLT=1000
++CONFIG_AXP_DCDC5_VOLT=850
+ CONFIG_AXP_DCDC6_VOLT=560
+ CONFIG_AXP_DCDC7_VOLT=1080
+ CONFIG_AXP_BLDO1_VOLT=1800

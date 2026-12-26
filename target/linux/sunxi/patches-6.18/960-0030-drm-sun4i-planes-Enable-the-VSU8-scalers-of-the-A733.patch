@@ -1,0 +1,41 @@
+From ae10df983a7bd220ae969724201eea10bbe1c4c7 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:27:54 +0000
+Subject: [PATCH] drm/sun4i: planes: Enable the VSU8 scalers of the A733
+
+Video channels 1 and 2 and the four UI channels of the A733 have VSU8
+scalers, which makes scaling and, on the video channels, the YUV
+formats available. The smallest line buffer among them holds 2048
+pixels. Video channel 0 has a scaler of another type and stays limited
+to unscaled RGB.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -112,6 +112,9 @@ static void sun60i_a733_planes_init_mapp
+ 				      SUNXI_DE352_URGENCY_DEPTH));
+ }
+ 
++/* video channels 1 and 2 and all UI channels; video channel 0 has an ASU */
++#define SUN60I_A733_VSU8_CHANNELS	(BIT(1) | BIT(2) | GENMASK(9, 6))
++
+ static const struct sun50i_planes_quirks sun60i_a733_planes_quirks = {
+ 	.def_map = {
+ 		{
+@@ -125,8 +128,10 @@ static const struct sun50i_planes_quirks
+ 	},
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+-		.scaler_mask    = 0,
+-		.scanline_yuv	= 4096,
++		.scaler_mask    = SUN60I_A733_VSU8_CHANNELS,
++		.scanline_yuv	= 2048,
++		.scanline_rgb	= 2048,
++		.vsu8		= 1,
+ 	},
+ 	.init_mapping = sun60i_a733_planes_init_mapping,
+ 	.has_tcon_mux = true,

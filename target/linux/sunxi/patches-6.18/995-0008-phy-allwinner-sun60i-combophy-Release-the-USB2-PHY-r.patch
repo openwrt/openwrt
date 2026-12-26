@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 11:57:58 +0000
+Subject: [PATCH] phy: allwinner: sun60i-combophy: Release the USB2 PHY reset
+
+The reset of the USB 2.0 PHY of the A733 USB 3.1 controller sits in the
+SerDes top register block, which only Combo PHY 0 of the USB 3.1 nodes
+maps. Release it in the Combo PHY 0 init and assert it again in exit.
+The DWC3 initialises the USB 2.0 PHY first, so its SIDDQ is cleared
+before the reset is released, which the PHY needs to start.
+---
+ drivers/phy/allwinner/phy-sun60i-combophy.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/phy/allwinner/phy-sun60i-combophy.c
++++ b/drivers/phy/allwinner/phy-sun60i-combophy.c
+@@ -57,6 +57,8 @@
+ #define SERDES_USB3_PIPE_CLK_MAP_REG	0x6100
+ #define SERDES_USB3_PIPE_RXD_MAP_REG	0x6104
+ #define SERDES_USB3_PIPE_MAP		GENMASK(3, 0)
++#define SERDES_USB3_BGR_REG		0x0008
++#define SERDES_USB3_U2PHY_RST_N		BIT(4)
+ 
+ /* Combo PHY 1 top register offsets (within SerDes syscon) */
+ #define COMBOPHY_TOP_OFFSET		0x2000
+@@ -403,6 +405,8 @@ static int sun60i_combophy0_exit(struct
+ {
+ 	struct sun60i_combophy *combophy = phy_get_drvdata(phy);
+ 
++	regmap_clear_bits(combophy->serdes, SERDES_USB3_BGR_REG,
++			  SERDES_USB3_U2PHY_RST_N);
+ 	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL0_REG,
+ 			  COMBOPHY0_DP_LINK_RST_N | COMBOPHY0_PIPE_LINK_RST_N |
+ 			  COMBOPHY0_RST_N);
+@@ -434,6 +438,10 @@ static int sun60i_combophy0_init(struct
+ 	if (ret)
+ 		return ret;
+ 
++	/* The USB 2.0 PHY starts only if its SIDDQ is cleared before this. */
++	regmap_set_bits(combophy->serdes, SERDES_USB3_BGR_REG,
++			SERDES_USB3_U2PHY_RST_N);
++
+ 	regmap_clear_bits(combophy->serdes, COMBOPHY0_LINK_CTRL2_REG,
+ 			  COMBOPHY0_IDDQ_EN);
+ 	regmap_set_bits(combophy->serdes, COMBOPHY0_LINK_CTRL1_REG,
