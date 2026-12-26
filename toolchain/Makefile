@@ -92,6 +92,81 @@ $(TOOLCHAIN_DIR)/stamp/.gcc_final_installed:
 endif
 
 $(curdir)/install: $(curdir)/compile
+ifeq ($(CONFIG_EXTERNAL_TOOLCHAIN),)
+ifneq ($(CONFIG_USE_ICECC),)
+	@set -e; \
+	mkdir -p "$(TOOLCHAIN_DIR)/icecc-bin"; \
+	TOOLS=""; \
+	for tool in gcc g++; do \
+		BIN="$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)$$tool"; \
+		REAL="$${BIN}.real"; \
+		[ -e "$$BIN" ] || continue; \
+		ln -sf "$(STAGING_DIR_HOST)/bin/icecc" "$(TOOLCHAIN_DIR)/icecc-bin/$(TARGET_CROSS)$$tool"; \
+		if file -b "$$BIN" | grep -q ELF; then \
+			mv -f "$$BIN" "$$REAL"; \
+		fi; \
+		TOOLS="$$TOOLS $$REAL"; \
+	done; \
+	if [ ! -f "$(TOOLCHAIN_DIR)/.icecc-env" ] || [ "$(TOOLCHAIN_DIR)/stamp/.gcc_final_installed" -nt "$(TOOLCHAIN_DIR)/.icecc-env" ]; then \
+		rm -f "$(TOOLCHAIN_DIR)"/icecc-env-*.tar.gz; \
+		TMP_ICECC=$$(mktemp -d); \
+		(cd "$$TMP_ICECC" && "$(STAGING_DIR_HOST)/bin/icecc-create-env" --gcc $$TOOLS); \
+		TAR_NAME=$$(basename "$$TMP_ICECC"/*.tar.gz); \
+		mv -f "$$TMP_ICECC/$$TAR_NAME" "$(TOOLCHAIN_DIR)/icecc-env-$$TAR_NAME"; \
+		echo "$(TOOLCHAIN_DIR)/icecc-env-$$TAR_NAME" > "$(TOOLCHAIN_DIR)/.icecc-env"; \
+		rm -rf "$$TMP_ICECC"; \
+	fi; \
+	ICECC_TAR=$$(cat "$(TOOLCHAIN_DIR)/.icecc-env"); \
+	CXX_LINE=""; \
+	[ -x "$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)g++.real" ] && \
+		CXX_LINE='export ICECC_CXX="$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)g++.real"'; \
+	ZERO_INIT_CASE=""; \
+	ICECC_VER=$$("$(STAGING_DIR_HOST)/bin/icecc" --version 2>/dev/null | awk '{print $$2}'); \
+	case "$$ICECC_VER" in \
+		""|0.*|1.[0-3]|1.[0-3].*) \
+			ZERO_INIT_CASE="		-fzero-init-padding-bits=*) use_icecc=0; set -- \"\$$@\" \"\$$arg\" ;;";; \
+	esac; \
+	for tool in gcc g++; do \
+		BIN="$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)$$tool"; \
+		REAL="$${BIN}.real"; \
+		[ -f "$$REAL" ] || continue; \
+		{ \
+			printf '%s\n' \
+				'#!/bin/sh' \
+				'export STAGING_DIR="$${STAGING_DIR:-$(STAGING_DIR)}"' \
+				'export ICECC_VERSION="'"$$ICECC_TAR"'"' \
+				'export ICECC_CC="$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)gcc.real"'; \
+			[ -n "$$CXX_LINE" ] && printf '%s\n' "$$CXX_LINE"; \
+			printf '%s\n' \
+				'export ICECC_CARET_WORKAROUND=0' \
+				'first=1; prev_G=0; use_icecc=1' \
+				'for arg in "$$@"; do' \
+				'	[ "$$first" -eq 1 ] && { set --; first=0; }' \
+				'	[ "$$prev_G" -eq 1 ] && { set -- "$$@" "-G$$arg"; prev_G=0; continue; }' \
+				'	case "$$arg" in' \
+				'		-G) prev_G=1 ;;'; \
+			[ -n "$$ZERO_INIT_CASE" ] && printf '%s\n' "$$ZERO_INIT_CASE"; \
+			printf '%s\n' \
+				'		*) set -- "$$@" "$$arg" ;;' \
+				'	esac' \
+				'done' \
+				'if [ "$$use_icecc" -eq 1 ]; then' \
+				'	exec "$(TOOLCHAIN_DIR)/icecc-bin/$(TARGET_CROSS)'"$$tool"'" "$$@"' \
+				'else' \
+				'	exec "'"$$REAL"'" "$$@"' \
+				'fi'; \
+		} > "$$BIN"; \
+		chmod +x "$$BIN"; \
+	done
+else
+	@for tool in gcc g++; do \
+		BIN="$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)$$tool"; \
+		REAL="$${BIN}.real"; \
+		[ -f "$$REAL" ] && mv -f "$$REAL" "$$BIN"; \
+	done; \
+	rm -rf "$(TOOLCHAIN_DIR)/icecc-bin" "$(TOOLCHAIN_DIR)/.icecc-env" "$(TOOLCHAIN_DIR)"/icecc-env-*.tar.gz
+endif
+endif
 
 $(eval $(call stampfile,$(curdir),toolchain,compile,$(TOOLCHAIN_DIR)/stamp/.gcc_final_installed,,$(TOOLCHAIN_DIR)))
 $(eval $(call stampfile,$(curdir),toolchain,check,$(TMP_DIR)/.build))
