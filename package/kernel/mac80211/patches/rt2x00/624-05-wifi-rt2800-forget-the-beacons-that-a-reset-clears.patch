@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Sat, 26 Dec 2026 23:55:00 +0000
+Subject: [PATCH] wifi: rt2800: forget the beacons that a reset clears
+
+A hardware restart clears the beacons in the device and frees all beacon
+entries, and mac80211 adds the interfaces back in order, each with the
+first free one. If an interface with an earlier entry has been removed
+before, the later ones move up, and an old entry that no interface gets
+again keeps ENTRY_BCN_ENABLED on PCI and SoC devices.
+rt2800_update_beacons_setup() then counts it as one more beacon to send,
+although the device has none there. No visible effect is known. USB
+devices are not affected, since rt2x00usb_clear_entry() clears all flags.
+
+Clear the flags together with the beacons. rt2800_pre_reset_hw() would be
+too early: the beacon tasklets can still run then and set them again.
+
+Fixes: 09db3b000619 ("rt2800: add pre_reset_hw callback")
+Assisted-by: Claude:claude-opus-5-6
+Assisted-by: Codex:gpt-6.3-astra
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -6378,8 +6378,11 @@ static int rt2800_init_registers(struct
+ 	/*
+ 	 * Clear all beacons
+ 	 */
+-	for (i = 0; i < 8; i++)
++	for (i = 0; i < 8; i++) {
+ 		rt2800_clear_beacon_register(rt2x00dev, i);
++		__clear_bit(ENTRY_BCN_ENABLED,
++			    &rt2x00dev->bcn->entries[i].flags);
++	}
+ 
+ 	if (rt2x00_is_usb(rt2x00dev)) {
+ 		reg = rt2800_register_read(rt2x00dev, US_CYC_CNT);
