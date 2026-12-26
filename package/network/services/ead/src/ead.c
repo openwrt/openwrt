@@ -147,6 +147,8 @@ ead_open_pcap(const char *ifname, char *errbuf, bool rx)
 	pcap_set_timeout(p, PCAP_TIMEOUT);
 	pcap_set_protocol_linux(p, (rx ? htons(ETH_P_IP) : 0));
 	pcap_set_buffer_size(p, (rx ? 10 : 1) * PCAP_MRU);
+	/* RX only: TX must stay buffered or sendpacket() breaks */
+	pcap_set_immediate_mode(p, (rx ? 1 : 0));
 	pcap_activate(p);
 	set_recv_type(p, rx);
 out:
