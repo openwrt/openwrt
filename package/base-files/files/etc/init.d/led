@@ -208,6 +208,9 @@ blink() {
 }
 
 start() {
+	# from now on, new LEDs are set up by /etc/hotplug.d/leds/00-init
+	touch /var/run/led.ready
+
 	[ "$(uci -q get system.@system[-1].leds_off)" = '1' ] && {
 		turnoff
 		exit 0
