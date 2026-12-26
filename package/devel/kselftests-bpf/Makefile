@@ -10,24 +10,39 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=kselftests-bpf
 PKG_VERSION:=$(LINUX_VERSION)
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_MAINTAINER:=Tony Ambardar <itugrok@yahoo.com>
 
 PKG_BUILD_FLAGS:=no-lto
 PKG_BUILD_PARALLEL:=1
 PKG_FLAGS:=nonshared
+PKG_BUILD_DEPENDS:=!LINUX_6_18:bpftool/host
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/nls.mk
+
+# Linux 6.18 does not need clang for the targets built here.
+ifeq ($(CONFIG_LINUX_6_18),)
+  include $(INCLUDE_DIR)/bpf.mk
+endif
 
 define Package/kselftests-bpf
   SECTION:=devel
   CATEGORY:=Development
   DEPENDS:= \
 	+libelf +zlib +libpthread +librt +libpcap @!IN_SDK \
-	@KERNEL_DEBUG_FS @KERNEL_DEBUG_INFO_BTF @KERNEL_BPF_EVENTS
+	@KERNEL_DEBUG_FS @KERNEL_DEBUG_INFO_BTF @KERNEL_BPF_EVENTS \
+	@(LINUX_6_18||HAS_BPF_TOOLCHAIN)
   TITLE:=Linux Kernel Selftests (BPF)
   URL:=https://www.kernel.org
+endef
+
+define Package/kselftests-bpf/config
+	config KSELFTESTS_BPF_CLANG
+		bool
+		depends on PACKAGE_kselftests-bpf && !LINUX_6_18
+		select NEED_BPF_TOOLCHAIN
+		default y
 endef
 
 define Package/kselftests-bpf/description
@@ -54,6 +69,14 @@ MAKE_VARS:= \
 	LDLIBS="$(TARGET_LDFLAGS)" \
 	TOOLCHAIN_INCLUDE="$(TOOLCHAIN_INC_DIRS)" \
 	KBUILD_OUTPUT="$(LINUX_DIR)"
+
+# Use our host bpftool, as Linux 7.3 builds its own with SAN_CFLAGS.
+ifeq ($(CONFIG_LINUX_6_18),)
+  MAKE_VARS+= \
+	BPFTOOL="$(STAGING_DIR_HOST)/usr/sbin/bpftool" \
+	CLANG="$(CLANG)" \
+	LLVM_STRIP="$(LLVM_STRIP)"
+endif
 
 MAKE_FLAGS:= \
 	$(if $(findstring c,$(OPENWRT_VERBOSE)),V=1,V='') \
