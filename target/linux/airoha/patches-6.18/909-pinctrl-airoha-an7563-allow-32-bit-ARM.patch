@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Fri, 18 Dec 2026 12:00:00 +0100
+Subject: [PATCH] pinctrl: airoha: allow the AN7563 pin controller on 32-bit ARM
+
+AN7563 runs the kernel as 32-bit ARM (the airoha target is ARCH=arm), but
+the pin controller option of the backported driver depends on ARM64 only,
+so it can not be selected there.  The an7581 and an7583 sub-targets are
+ARM64 and keep working as before.
+
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/drivers/pinctrl/airoha/Kconfig
++++ b/drivers/pinctrl/airoha/Kconfig
+@@ -25,7 +25,7 @@ config PINCTRL_AIROHA
+ 
+ config PINCTRL_AIROHA_AN7563
+ 	tristate "AN7563 pinctrl"
+-	depends on ARM64 || COMPILE_TEST
++	depends on ARM || ARM64 || COMPILE_TEST
+ 	depends on PINCTRL_AIROHA
+ 	help
+ 	  Say yes here to support pin controller and gpio driver
