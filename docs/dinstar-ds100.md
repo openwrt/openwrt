@@ -1,7 +1,7 @@
 # Dinstar DS100 128/256 MiB OpenWrt 固件
 
 DS100 是独立的新板级支持，不复用 C8-660 的 DTS、镜像 profile 或板级包。
-当前固件版本：V1（下一次更新使用 V2）。
+当前固件版本：V2（下一次更新使用 V3）。
 
 ## 硬件
 
@@ -56,15 +56,17 @@ BOARD=ds100 VERSION=2025 VARIANT=default \
 ```
 
 本次交付的 FIP 由 `tuqipei/bl-mt798x-dhcpd` 的 `ds100-fip` 分支、提交
-`dd0bd06f18d02c9223b5f1ba97defbf11dbe55d5` 构建（本仓库 Actions run
-`51899805791`，工作流 `build-ds100-fip.yml`），大小 984,812 字节，SHA-256
-`8399f40c062adea649e3f7be1c6ffdd4700153fb92edf66c64367613b91a5dae`。
+`40985beb00542033e6139c83a3d53fc3f42582ca` 构建（本仓库 Actions run
+`51909069248`，工作流 `build-ds100-fip.yml`），大小 984,988 字节，SHA-256
+`a6d046e33627bf9f4bcddb561f738a90c531e8a962002dce1b87b54571856c81`。
 其 U-Boot DTS 以原版 FIP（备份中的 `mtd4-FIP.bin`）内嵌的 U-Boot DTB 为
 基线重建，保留原版 U-Boot 的时钟、pinctrl、SPI-NAND、GPT timer 和 MT7531
 Ethernet 绑定，并补充：
 
 - CPU 节点的 `mediatek,hwver = <&hwver>` 与 `0x08000000` hwver syscon；
 - `psci`、`tick-timer`、`bootph-all`、`u-boot,bootconf` 等 U-Boot 2025.07 所需属性；
+- `topmisc@11d10000`（`mediatek,mt7981-topmisc`）和 Ethernet 节点的
+  `mediatek,infracfg` 引用，修复 `Unable to get reset ctrl for frame engine`；
 - `/mtd-layout` 的 `128m`/`256m` 两个条目。
 
 原版 DTB 已包含 `gpt_dummy20m`、`timer@10008000` 和 `tick-timer`，因此不再
@@ -98,15 +100,15 @@ GitHub Actions 工作流：`.github/workflows/build-ds100.yml`。
 生成文件位于 `bin/targets/mediatek/filogic/`，名称包含
 `dinstar_ds100-128m` 或 `dinstar_ds100-256m`。
 
-本次交付的成功构建为 Actions run `51899864177`，构建提交
-`7df2af92f5e49ef4f23b4270889ee31120b5801d`。生成的 sysupgrade 大小均为
+本次交付的成功构建为 Actions run `51909117515`，构建提交
+`0298b68f3ef5fd961cc3b716f181dc963b61d8ed`。生成的 sysupgrade 大小均为
 16,496,910 字节，SHA-256 分别为：
 
-- `dinstar_ds100-128m`：`985aec157c87f849104182e2ba8428e4d3b8c71e21996af8cf9edf40855b8647`
-- `dinstar_ds100-256m`：`3387811a165a7d1800ef54f3976a33f9a88ab55489f51588a40834521d6b2ab5`
+- `dinstar_ds100-128m`：`c04b000735820d039170c9fdecb60dcf8ad9352fe7c1e0ffc95798964d3aaaf4`
+- `dinstar_ds100-256m`：`33ee2c40b1715fb83d948a39aa4c52571ed6fae04eb5ac46d1d80030c98455bc`
 
-本版为 V1：DTS 的 model 为 `Dinstar DS100 V1 ...`，rootfs 内含
-`/etc/ds100-release`，内容为 `DS100_FIRMWARE_VERSION=V1`；下一次更新使用 V2。
+本版为 V2：DTS 的 model 为 `Dinstar DS100 V2 ...`，rootfs 内含
+`/etc/ds100-release`，内容为 `DS100_FIRMWARE_VERSION=V2`；下一次更新使用 V3。
 
 manifest 共 262 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` 和
 `luci-i18n-5gmodem-zh-cn 4.2.32-r1`；rootfs 中包含 qmi-connector（aarch64）
