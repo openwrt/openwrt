@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+Date: Thu, 5 Nov 2026 15:04:26 +0800
+Subject: [PATCH] net: dsa: tag_8021q: allow keeping standalone TX VIDs
+
+Allow a switch to retain the per-port management VID while using a
+shared bridge VID for forwarding offload. The dedicated VID still
+steers TX directly to the selected user port. Restore its PVID when
+the port leaves the bridge.
+
+Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+---
+ include/net/dsa.h   |    2 ++
+ net/dsa/tag_8021q.c |    9 +++++++--
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -485,6 +485,8 @@ struct dsa_switch {
+ 
+ 	/* Storage for drivers using tag_8021q */
+ 	struct dsa_8021q_context *tag_8021q_ctx;
++	/* Retain per-port TX VLANs while also using a bridge TX VLAN. */
++	bool tag_8021q_keep_standalone;
+ 
+ 	/* devlink used to represent this switch device */
+ 	struct devlink		*devlink;
+--- a/net/dsa/tag_8021q.c
++++ b/net/dsa/tag_8021q.c
+@@ -314,7 +314,8 @@ int dsa_tag_8021q_bridge_join(struct dsa
+ 	if (err)
+ 		return err;
+ 
+-	dsa_port_tag_8021q_vlan_del(dp, standalone_vid, false);
++	if (!ds->tag_8021q_keep_standalone)
++		dsa_port_tag_8021q_vlan_del(dp, standalone_vid, false);
+ 
+ 	*tx_fwd_offload = true;
+ 
+@@ -335,7 +336,11 @@ void dsa_tag_8021q_bridge_leave(struct d
+ 	standalone_vid = dsa_tag_8021q_standalone_vid(dp);
+ 	bridge_vid = dsa_tag_8021q_bridge_vid(bridge.num);
+ 
+-	err = dsa_port_tag_8021q_vlan_add(dp, standalone_vid, false);
++	if (ds->tag_8021q_keep_standalone)
++		err = dsa_port_do_tag_8021q_vlan_add(dp, standalone_vid,
++				BRIDGE_VLAN_INFO_UNTAGGED | BRIDGE_VLAN_INFO_PVID);
++	else
++		err = dsa_port_tag_8021q_vlan_add(dp, standalone_vid, false);
+ 	if (err) {
+ 		dev_err(ds->dev,
+ 			"Failed to delete tag_8021q standalone VLAN %d from port %d: %pe\n",

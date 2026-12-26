@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+Date: Thu, 5 Nov 2026 15:04:26 +0800
+Subject: [PATCH] net: dsa: tag_8021q: match bridge ports by customer VID
+
+When a bridge management tag encloses a customer VLAN, constrain
+bridge-port selection to a member of that VLAN on VLAN-aware
+bridges. Frames carrying an explicit ingress port retain the
+existing port selection path.
+
+Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+---
+ net/dsa/tag_8021q.c |   23 +++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+
+--- a/net/dsa/tag_8021q.c
++++ b/net/dsa/tag_8021q.c
+@@ -495,7 +495,7 @@ struct sk_buff *dsa_8021q_xmit(struct sk
+ EXPORT_SYMBOL_GPL(dsa_8021q_xmit);
+ 
+ static struct net_device *
+-dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid)
++dsa_tag_8021q_find_port_by_vbid(struct net_device *conduit, int vbid, int vid)
+ {
+ 	struct dsa_port *cpu_dp = conduit->dsa_ptr;
+ 	struct dsa_switch_tree *dst = cpu_dp->dst;
+@@ -515,8 +515,23 @@ dsa_tag_8021q_find_port_by_vbid(struct n
+ 		if (dp->cpu_dp != cpu_dp)
+ 			continue;
+ 
+-		if (dsa_port_bridge_num_get(dp) == vbid)
+-			return dp->user;
++		if (dsa_port_bridge_num_get(dp) != vbid)
++			continue;
++		/* An outer bridge tag may enclose a customer VLAN. Select a
++		 * member of that VLAN within the same bridge.
++		 */
++		if (vid >= 0 && br_vlan_enabled(dsa_port_bridge_dev_get(dp))) {
++			struct bridge_vlan_info vinfo;
++
++			int err;
++
++			rcu_read_lock();
++			err = br_vlan_get_info_rcu(dp->user, vid, &vinfo);
++			rcu_read_unlock();
++			if (err)
++				continue;
++		}
++		return dp->user;
+ 	}
+ 
+ 	return NULL;
+@@ -530,7 +545,7 @@ struct net_device *dsa_tag_8021q_find_us
+ 	if (source_port != -1 && switch_id != -1)
+ 		return dsa_conduit_find_user(conduit, switch_id, source_port);
+ 	else if (vbid >= 1)
+-		return dsa_tag_8021q_find_port_by_vbid(conduit, vbid);
++		return dsa_tag_8021q_find_port_by_vbid(conduit, vbid, vid);
+ 
+ 	return dsa_find_designated_bridge_port_by_vid(conduit, vid);
+ }
