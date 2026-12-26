@@ -52,6 +52,6 @@ platform_copy_config() {
 platform_restore_backup() {
 	local TAR_V=$1
 
-	tar -C / -x${TAR_V}zf "$CONF_RESTORE"
+	tar -C / -x${TAR_V}zf "$CONF_RESTORE" || return $?
 	bcm27xx_set_root_part
 }
