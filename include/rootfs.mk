@@ -62,8 +62,12 @@ endif
 
 TARGET_DIR_ORIG := $(TARGET_ROOTFS_DIR)/root.orig-$(BOARD)
 
-ifdef CONFIG_CLEAN_IPKG
-  define clean_ipkg
+define clean_apk
+	rm -rf $(1)/etc/apk $(1)/lib/apk/db
+endef
+
+define clean_ipkg
+	-rm -f $(1)/etc/opkg/distfeeds.conf
 	-find $(1)/usr/lib/opkg/info -type f -and -not -name '*.control' -delete
 	-sed -i -ne '/^Require-User: /p' $(1)/usr/lib/opkg/info/*.control
 	awk ' \
@@ -74,8 +78,7 @@ ifdef CONFIG_CLEAN_IPKG
 	' $(1)/usr/lib/opkg/status >$(1)/usr/lib/opkg/status.new
 	mv $(1)/usr/lib/opkg/status.new $(1)/usr/lib/opkg/status
 	-find $(1)/usr/lib/opkg -empty -delete
-  endef
-endif
+endef
 
 define prepare_rootfs
 	$(if $(2),@if [ -d '$(2)' ]; then \
@@ -130,7 +133,12 @@ define prepare_rootfs
 		$(1)/usr/lib/opkg/info/*.postinst* \
 		$(1)/usr/lib/opkg/lists/* \
 		$(1)/var/lock/*.lock
-	$(call clean_ipkg,$(1))
+	$(if $(CONFIG_USE_APK), \
+		$(if $(CONFIG_CLEAN_APK),$(call clean_apk,$(1)), \
+			if [ ! -x $(1)/usr/bin/apk ]; then $(call clean_apk,$(1)); fi), \
+		$(if $(CONFIG_CLEAN_IPKG),$(call clean_ipkg,$(1)), \
+			if [ ! -x $(1)/bin/opkg ]; then $(call clean_ipkg,$(1)); fi) \
+	)
 	$(call mklibs,$(1))
 	$(if $(SOURCE_DATE_EPOCH),find $(1)/ -mindepth 1 -execdir touch -hcd "@$(SOURCE_DATE_EPOCH)" "{}" +)
 	$(if $(SOURCE_DATE_EPOCH),touch -hcd "@$(SOURCE_DATE_EPOCH)" $(1))
