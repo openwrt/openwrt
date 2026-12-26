@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Sat, 26 Dec 2026 22:30:00 +0300
+Subject: [PATCH] wifi: ath11k: register all cooling devices without HWMON
+
+ath11k_thermal_register() registers a cooling device and a hwmon device
+for every radio in a loop. When CONFIG_HWMON is not reachable, it returns
+from inside that loop right after the first cooling device, so on devices
+with more than one radio the remaining radios get no cooling device.
+
+Skip only the hwmon registration and continue with the next radio.
+
+ath11k_thermal_unregister() is also the error path of the registration.
+It walks all radios, including those that have no cooling device yet, and
+leaves ar->thermal.cdev pointing to the unregistered device, so a later
+call would pass a stale pointer to thermal_cooling_device_unregister().
+Skip radios without a cooling device and clear the pointer once the
+device is unregistered.
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+ drivers/net/wireless/ath/ath11k/thermal.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/thermal.c
++++ b/drivers/net/wireless/ath/ath11k/thermal.c
+@@ -192,7 +192,7 @@ int ath11k_thermal_register(struct ath11
+ 		}
+ 
+ 		if (!IS_REACHABLE(CONFIG_HWMON))
+-			return 0;
++			continue;
+ 
+ 		hwmon_dev = devm_hwmon_device_register_with_groups(&ar->hw->wiphy->dev,
+ 								   "ath11k_hwmon", ar,
+@@ -221,10 +221,11 @@ void ath11k_thermal_unregister(struct at
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		pdev = &ab->pdevs[i];
+ 		ar = pdev->ar;
+-		if (!ar)
++		if (!ar || !ar->thermal.cdev)
+ 			continue;
+ 
+ 		sysfs_remove_link(&ar->hw->wiphy->dev.kobj, "cooling_device");
+ 		thermal_cooling_device_unregister(ar->thermal.cdev);
++		ar->thermal.cdev = NULL;
+ 	}
+ }
