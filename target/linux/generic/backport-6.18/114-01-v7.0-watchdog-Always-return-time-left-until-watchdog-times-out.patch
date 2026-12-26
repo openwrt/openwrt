@@ -1,0 +1,99 @@
+From 27c41c744d5d7b49856e8c3ab31ffbd5699a9f0a Mon Sep 17 00:00:00 2001
+From: Guenter Roeck <linux@roeck-us.net>
+Date: Tue, 18 Nov 2025 13:04:07 -0800
+Subject: [PATCH] watchdog: Always return time left until watchdog times out
+
+The watchdog core knows when the most recent keepalive was sent. It also
+knows the configured timeout. With that, it can always calculate and
+return the time left until a watchdog times out, even if its driver does
+not support it.
+
+Convert watchdog_get_timeleft() into a void function. It never returns an
+error after this patch is applied, so the error checks in the calling code
+are now pointless and can be removed.
+
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+Reviewed-by: Wim Van Sebroeck <wim@linux-watchdog.org>
+Signed-off-by: Wim Van Sebroeck <wim@linux-watchdog.org>
+
+(cherry picked from commit b0fd1f580bd1eaea1074408dd8ebbc6d3a1ba03c)
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/watchdog/watchdog_dev.c | 35 ++++++++++++++-------------------
+ 1 file changed, 15 insertions(+), 20 deletions(-)
+
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -424,20 +424,22 @@ static int watchdog_set_pretimeout(struc
+  *
+  * Get the time before a watchdog will reboot (if not pinged).
+  * The caller must hold wd_data->lock.
+- *
+- * Return: 0 if successful, error otherwise.
+  */
+-static int watchdog_get_timeleft(struct watchdog_device *wdd,
+-							unsigned int *timeleft)
++static void watchdog_get_timeleft(struct watchdog_device *wdd,
++				  unsigned int *timeleft)
+ {
+ 	*timeleft = 0;
+ 
+-	if (!wdd->ops->get_timeleft)
+-		return -EOPNOTSUPP;
++	if (wdd->ops->get_timeleft) {
++		*timeleft = wdd->ops->get_timeleft(wdd);
++	} else {
++		struct watchdog_core_data *wd_data = wdd->wd_data;
++		s64 last_keepalive_ms = ktime_ms_delta(ktime_get(), wd_data->last_keepalive);
++		s64 last_keepalive = DIV_ROUND_UP_ULL(last_keepalive_ms, 1000);
+ 
+-	*timeleft = wdd->ops->get_timeleft(wdd);
+-
+-	return 0;
++		if (wdd->timeout > last_keepalive)
++			*timeleft = wdd->timeout - last_keepalive;
++	}
+ }
+ 
+ #ifdef CONFIG_WATCHDOG_SYSFS
+@@ -499,16 +501,13 @@ static ssize_t timeleft_show(struct devi
+ {
+ 	struct watchdog_device *wdd = dev_get_drvdata(dev);
+ 	struct watchdog_core_data *wd_data = wdd->wd_data;
+-	ssize_t status;
+ 	unsigned int val;
+ 
+ 	mutex_lock(&wd_data->lock);
+-	status = watchdog_get_timeleft(wdd, &val);
++	watchdog_get_timeleft(wdd, &val);
+ 	mutex_unlock(&wd_data->lock);
+-	if (!status)
+-		status = sysfs_emit(buf, "%u\n", val);
+ 
+-	return status;
++	return sysfs_emit(buf, "%u\n", val);
+ }
+ static DEVICE_ATTR_RO(timeleft);
+ 
+@@ -624,9 +623,7 @@ static umode_t wdt_is_visible(struct kob
+ 	struct watchdog_device *wdd = dev_get_drvdata(dev);
+ 	umode_t mode = attr->mode;
+ 
+-	if (attr == &dev_attr_timeleft.attr && !wdd->ops->get_timeleft)
+-		mode = 0;
+-	else if (attr == &dev_attr_pretimeout.attr && !watchdog_have_pretimeout(wdd))
++	if (attr == &dev_attr_pretimeout.attr && !watchdog_have_pretimeout(wdd))
+ 		mode = 0;
+ 	else if ((attr == &dev_attr_pretimeout_governor.attr ||
+ 		  attr == &dev_attr_pretimeout_available_governors.attr) &&
+@@ -825,9 +822,7 @@ static long watchdog_ioctl(struct file *
+ 		err = put_user(wdd->timeout, p);
+ 		break;
+ 	case WDIOC_GETTIMELEFT:
+-		err = watchdog_get_timeleft(wdd, &val);
+-		if (err < 0)
+-			break;
++		watchdog_get_timeleft(wdd, &val);
+ 		err = put_user(val, p);
+ 		break;
+ 	case WDIOC_SETPRETIMEOUT:

@@ -1,0 +1,42 @@
+From 0beacfd411e4512ebbe7ac366151f10e83089290 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 15 Dec 2026 06:04:46 +0300
+Subject: [PATCH] driver core: provide a supplier readiness check for device
+ links
+
+A supplier may drop the device lock to detach consumers while its
+driver is still bound. Allow a probing consumer that holds the
+supplier lock to check for completed binding and exclude ongoing
+unbind without inspecting driver core bookkeeping itself.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ include/linux/device.h | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/include/linux/device.h
++++ b/include/linux/device.h
+@@ -1315,6 +1315,23 @@ void device_links_supplier_sync_state_pa
+ void device_links_supplier_sync_state_resume(void);
+ void device_link_wait_removal(void);
+ 
++/**
++ * device_link_supplier_ready - Check whether a supplier accepts new consumers
++ * @supplier: Device to be used as a supplier in a managed link
++ *
++ * The caller must hold the supplier's device lock across this check and
++ * device_link_add(). A driver can still be bound while its consumers
++ * are being detached.
++ *
++ * Return: true if the supplier has completed binding and is not unbinding.
++ */
++static inline bool device_link_supplier_ready(struct device *supplier)
++{
++	device_lock_assert(supplier);
++
++	return supplier->links.status == DL_DEV_DRIVER_BOUND;
++}
++
+ static inline bool device_link_test(const struct device_link *link, u32 flags)
+ {
+ 	return !!(link->flags & flags);

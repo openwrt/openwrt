@@ -1,0 +1,25 @@
+From 8d5adbdbf26782158c064465c57dafd31f99d6db Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 10 Dec 2026 22:11:16 +0300
+Subject: [PATCH] reset: cortina: Limit CS7542 reset controller availability
+
+Match the Cortina clock provider by making the reset controller
+available on Cortina platforms and for compile testing.
+
+Link: https://lore.kernel.org/all/9aae27518dced240b9bc4264c7fff88856043300.camel@pengutronix.de/
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/reset/Kconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/reset/Kconfig
++++ b/drivers/reset/Kconfig
+@@ -75,6 +75,7 @@ config RESET_BRCMSTB_RESCAL
+ 
+ config RESET_CS7542
+ 	tristate "Cortina Systems CS7542 reset controller"
++	depends on ARCH_CORTINA_ACCESS || COMPILE_TEST
+ 	depends on OF && HAS_IOMEM
+ 	select MFD_SYSCON
+ 	help

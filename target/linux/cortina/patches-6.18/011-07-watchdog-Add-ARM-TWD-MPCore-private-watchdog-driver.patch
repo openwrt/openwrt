@@ -1,0 +1,625 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Wed, 30 Sep 2026 08:15:57 +0300
+Subject: [PATCH] watchdog: Add ARM TWD (MPCore private) watchdog driver
+
+ARM11 MPCore, Cortex-A5 and Cortex-A9 MPCore systems have a watchdog
+next to the local timer of every CPU, banked at the same address. The
+binding "arm,cortex-a9-twd-wdt" exists, but there has been no driver
+since mpcore_wdt was removed in v3.11, among other reasons because it
+only ever programmed the CPU that ran the ioctl.
+
+Use the watchdog of CPU0 as the system watchdog: start, stop, ping and
+get_timeleft run there through smp_call_function_single(). CPU0 cannot
+be taken offline on 32-bit ARM unless the platform allows it, the driver
+does not probe then. The watchdogs of the other CPUs are left alone. The
+watchdog interrupt is not needed.
+
+Bootloaders such as the one of the Securifi Almond+ start the watchdog
+before booting the kernel. A running watchdog is marked WDOG_HW_RUNNING
+and taken over with the driver's timeout without being stopped, unless
+it runs with a different prescaler: the prescaler cannot be changed in
+watchdog mode. Once the watchdog mode is set it can only be left through
+the disable register sequence, which is what stop does.
+
+The TWD clock follows the CPU clock on many systems, so rate changes are
+followed through a clock notifier, or a CPU frequency transition
+notifier when no clock is supplied. If CPU0 lost its watchdog in a deep
+idle state it is set up again on CPU PM exit. An atomic expiration time
+keeps clock rate changes and CPU idle exit from extending the timeout.
+Timeout changes are serialized with the frequency notifiers, and the
+expiration time is published before the CPU PM notifier can see the
+watchdog as armed.
+
+For system sleep, stop the hardware and save the remaining timeout.
+Restore the expiration time from that interval at device resume:
+monotonic time can advance during suspend-to-idle and device PM, so
+reusing the old absolute deadline could cause an immediate reset before
+the core post-resume keepalive. An already expired timeout is not
+revived. The core still stops its ping worker and refreshes the deadline
+normally with its explicit PM keepalives.
+
+When no clock is supplied, calibrate PERIPHCLK against monotonic time on
+CPU0 and use cpufreq to track subsequent rate changes. Use a fixed
+calibration reference so repeated transitions do not accumulate rounding
+error, and invalidate measurements if a transition races with
+calibration. Wait for any transition that began before notifier
+registration, whose PRE notification could not have been observed. The
+fallback assumes a constant PERIPHCLK-to-CPU clock ratio; platforms with
+independently changing dividers need a clock provider. Calibration only
+observes an enabled counter and does not stop or reload a running
+watchdog. Bound the maximum timeout at the hardware maximum CPU
+frequency. Preserve actual clock provider errors, including deferred
+probe.
+
+The watchdog is also registered as a restart handler with the default
+priority, for systems that have no other way to restart: the CPU that
+restarts the system, the only one left running, lets its own watchdog
+expire right away.
+
+AI assistance: Codex implemented the cpufreq fallback, this PM fix and
+the host regression tests.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+Link: https://git.kernel.org/pub/scm/linux/kernel/git/groeck/linux-staging.git/commit/?id=52d91ea73e05c349669fe5c87a09df9476bbbf55
+Link: https://lore.kernel.org/all/20261124-arm-twd-clock-notifier-v1-1-62933570ae27@gmail.com/
+---
+ MAINTAINERS                    |   6 +
+ drivers/watchdog/Kconfig       |  14 +
+ drivers/watchdog/Makefile      |   1 +
+ drivers/watchdog/arm_twd_wdt.c | 501 +++++++++++++++++++++++++++++++++
+ 4 files changed, 522 insertions(+)
+ create mode 100644 drivers/watchdog/arm_twd_wdt.c
+
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -2255,6 +2255,12 @@ T:	git git://git.kernel.org/pub/scm/linu
+ F:	arch/arm/mach-*/
+ F:	arch/arm/plat-*/
+ 
++ARM TWD WATCHDOG DRIVER
++M:	Fil Dunsky <filipp.dunsky@gmail.com>
++L:	linux-watchdog@vger.kernel.org
++S:	Maintained
++F:	drivers/watchdog/arm_twd_wdt.c
++
+ ARM/ACTIONS SEMI ARCHITECTURE
+ M:	Andreas Färber <afaerber@suse.de>
+ M:	Manivannan Sadhasivam <mani@kernel.org>
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -436,6 +436,20 @@ config ARM_SP805_WATCHDOG
+ 	  ARM Primecell SP805 Watchdog timer. This will reboot your system when
+ 	  the timeout is reached.
+ 
++config ARM_TWD_WATCHDOG
++	tristate "ARM TWD watchdog on Cortina CS7542"
++	depends on ARCH_CORTINA_ACCESS || COMPILE_TEST
++	depends on OF && HAS_IOMEM && COMMON_CLK
++	select WATCHDOG_CORE
++	help
++	  Use the private watchdog of CPU0 on a Cortina CS7542. Its input
++	  clock has a fixed rate independent of CPU frequency. The watchdog
++	  must remain permanently attached and CPU0 must stay online while
++	  it is armed.
++
++	  To compile this driver as a module, choose M here. The module
++	  will be called arm_twd_wdt.
++
+ config ARM_SBSA_WATCHDOG
+ 	tristate "ARM SBSA Generic Watchdog"
+ 	depends on ARM64
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -39,6 +39,7 @@ obj-$(CONFIG_USBPCWATCHDOG) += pcwd_usb.
+ # ARM Architecture
+ obj-$(CONFIG_ARM_SP805_WATCHDOG) += sp805_wdt.o
+ obj-$(CONFIG_ARM_SBSA_WATCHDOG) += sbsa_gwdt.o
++obj-$(CONFIG_ARM_TWD_WATCHDOG) += arm_twd_wdt.o
+ obj-$(CONFIG_ARMADA_37XX_WATCHDOG) += armada_37xx_wdt.o
+ obj-$(CONFIG_AIROHA_WATCHDOG) += airoha_wdt.o
+ obj-$(CONFIG_ASM9260_WATCHDOG) += asm9260_wdt.o
+--- /dev/null
++++ b/drivers/watchdog/arm_twd_wdt.c
+@@ -0,0 +1,501 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * ARM Cortex-A9 private watchdog on the Cortina CS7542
++ *
++ * Every CPU has its own watchdog, banked at the same address, and any of
++ * them can reset the system. Keep CPU0 online while its watchdog is
++ * armed and route all normal accesses to that CPU.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/clk.h>
++#include <linux/cpu.h>
++#include <linux/cpu_pm.h>
++#include <linux/cpuhotplug.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/kexec.h>
++#include <linux/minmax.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/smp.h>
++#include <linux/stringify.h>
++#include <linux/suspend.h>
++#include <linux/watchdog.h>
++
++#define TWD_WDT_LOAD		0x00
++#define TWD_WDT_COUNTER		0x04
++#define TWD_WDT_CONTROL		0x08
++#define TWD_WDT_RESET_STATUS	0x10
++#define TWD_WDT_DISABLE		0x14
++
++#define TWD_WDT_CTRL_ENABLE	BIT(0)
++#define TWD_WDT_CTRL_WD_MODE	BIT(3)
++#define TWD_WDT_CTRL_PRESCALER	GENMASK(15, 8)
++
++#define TWD_WDT_RESET_FLAG	BIT(0)
++
++#define TWD_WDT_DISABLE_KEY1	0x12345678
++#define TWD_WDT_DISABLE_KEY2	0x87654321
++
++/* Largest prescaler, the counter clock is the input clock divided by 256 */
++#define TWD_WDT_PRESCALE	255
++#define TWD_WDT_DEFAULT_TIMEOUT	30
++
++/* The CPU whose watchdog is used */
++#define TWD_WDT_CPU		0
++
++static bool nowayout = WATCHDOG_NOWAYOUT;
++module_param(nowayout, bool, 0);
++MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started (default="
++		 __stringify(WATCHDOG_NOWAYOUT) ")");
++
++static unsigned int timeout;
++module_param(timeout, uint, 0);
++MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds");
++
++struct twd_wdt {
++	struct watchdog_device wdd;
++	void __iomem *base;
++	struct clk *clk;
++	struct notifier_block pm_nb;
++	struct notifier_block sleep_nb;
++	/* Serialize system sleep with watchdog operations. */
++	struct mutex lock;
++	unsigned long rate;
++	int hp_state;
++	bool armed;
++	bool suspended;
++	bool rearm;
++	bool boot_enabled;
++	bool registered;
++};
++
++/* The watchdog core splits long timeouts into hardware heartbeats. */
++static u32 twd_wdt_ticks(struct twd_wdt *wdt)
++{
++	unsigned int seconds = min(wdt->wdd.timeout, TWD_WDT_PRESCALE + 1U);
++
++	return DIV_ROUND_UP_ULL((u64)wdt->rate * seconds, TWD_WDT_PRESCALE + 1);
++}
++
++/* TWD registers are banked. Only CPU0 can service this watchdog. */
++static int twd_wdt_call(struct twd_wdt *wdt, smp_call_func_t func)
++{
++	return smp_call_function_single(TWD_WDT_CPU, func, wdt, 1);
++}
++
++static void twd_wdt_cpu_stop(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	writel(TWD_WDT_DISABLE_KEY1, wdt->base + TWD_WDT_DISABLE);
++	writel(TWD_WDT_DISABLE_KEY2, wdt->base + TWD_WDT_DISABLE);
++	writel(0, wdt->base + TWD_WDT_CONTROL);
++	WRITE_ONCE(wdt->armed, false);
++}
++
++static void twd_wdt_cpu_ping(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	writel(twd_wdt_ticks(wdt), wdt->base + TWD_WDT_LOAD);
++}
++
++static void twd_wdt_cpu_start(void *data)
++{
++	struct twd_wdt *wdt = data;
++	u32 ctrl = readl(wdt->base + TWD_WDT_CONTROL);
++
++	/* The prescaler is read-only in watchdog mode. */
++	if ((ctrl & TWD_WDT_CTRL_WD_MODE) &&
++	    FIELD_GET(TWD_WDT_CTRL_PRESCALER, ctrl) != TWD_WDT_PRESCALE)
++		twd_wdt_cpu_stop(wdt);
++
++	twd_wdt_cpu_ping(wdt);
++	writel(FIELD_PREP(TWD_WDT_CTRL_PRESCALER, TWD_WDT_PRESCALE) |
++	       TWD_WDT_CTRL_WD_MODE | TWD_WDT_CTRL_ENABLE,
++	       wdt->base + TWD_WDT_CONTROL);
++	WRITE_ONCE(wdt->armed, true);
++}
++
++static void twd_wdt_cpu_probe(void *data)
++{
++	struct twd_wdt *wdt = data;
++	u32 ctrl = readl(wdt->base + TWD_WDT_CONTROL);
++
++	wdt->boot_enabled = (ctrl & TWD_WDT_CTRL_WD_MODE) &&
++			    (ctrl & TWD_WDT_CTRL_ENABLE);
++	if (readl(wdt->base + TWD_WDT_RESET_STATUS) & TWD_WDT_RESET_FLAG)
++		wdt->wdd.bootstatus = WDIOF_CARDRESET;
++}
++
++static void twd_wdt_cpu_ack_reset(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	writel(TWD_WDT_RESET_FLAG, wdt->base + TWD_WDT_RESET_STATUS);
++}
++
++static int twd_wdt_offline(unsigned int cpu)
++{
++	/* ARM kexec must be able to shut down every secondary CPU. */
++	if (cpu == TWD_WDT_CPU && !kexec_is_in_progress())
++		return -EBUSY;
++
++	return 0;
++}
++
++static int twd_wdt_keep_cpu_online(void)
++{
++	guard(cpus_read_lock)();
++
++	/* A partially online CPU may not have reached our hotplug state. */
++	if (!cpu_active(TWD_WDT_CPU))
++		return -ENXIO;
++
++	return cpuhp_setup_state_nocalls_cpuslocked(CPUHP_AP_ONLINE_DYN,
++						  "watchdog/arm_twd:online",
++						  NULL, twd_wdt_offline);
++}
++
++static void twd_wdt_release(struct twd_wdt *wdt)
++{
++	clk_rate_exclusive_put(wdt->clk);
++	cpuhp_remove_state_nocalls(wdt->hp_state);
++}
++
++static int twd_wdt_rearm(struct twd_wdt *wdt)
++{
++	int ret;
++
++	ret = twd_wdt_call(wdt, twd_wdt_cpu_start);
++	if (!ret)
++		wdt->rearm = false;
++
++	return ret;
++}
++
++static int twd_wdt_start(struct watchdog_device *wdd)
++{
++	struct twd_wdt *wdt = watchdog_get_drvdata(wdd);
++	int ret;
++
++	guard(mutex)(&wdt->lock);
++
++	if (wdt->suspended)
++		return -EBUSY;
++	if (wdt->rearm)
++		return twd_wdt_rearm(wdt);
++	if (wdt->armed)
++		return twd_wdt_call(wdt, twd_wdt_cpu_ping);
++
++	ret = twd_wdt_keep_cpu_online();
++	if (ret < 0)
++		return ret;
++	wdt->hp_state = ret;
++
++	ret = clk_rate_exclusive_get(wdt->clk);
++	if (ret) {
++		cpuhp_remove_state_nocalls(wdt->hp_state);
++		return ret;
++	}
++
++	wdt->rate = clk_get_rate(wdt->clk);
++	if (!wdt->rate) {
++		twd_wdt_release(wdt);
++		return -EINVAL;
++	}
++
++	ret = twd_wdt_call(wdt, twd_wdt_cpu_start);
++	if (ret)
++		twd_wdt_release(wdt);
++	return ret;
++}
++
++static int twd_wdt_stop(struct watchdog_device *wdd)
++{
++	struct twd_wdt *wdt = watchdog_get_drvdata(wdd);
++	int ret;
++
++	guard(mutex)(&wdt->lock);
++
++	if (wdt->rearm) {
++		wdt->rearm = false;
++		twd_wdt_release(wdt);
++		return 0;
++	}
++	if (!wdt->armed)
++		return 0;
++
++	ret = twd_wdt_call(wdt, twd_wdt_cpu_stop);
++	if (!ret)
++		twd_wdt_release(wdt);
++	return ret;
++}
++
++static int twd_wdt_ping(struct watchdog_device *wdd)
++{
++	struct twd_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	guard(mutex)(&wdt->lock);
++
++	/* The core can still send a final ping on entry to sleep. */
++	if (wdt->rearm)
++		return wdt->suspended ? 0 : twd_wdt_rearm(wdt);
++	if (!wdt->armed)
++		return -EIO;
++
++	return twd_wdt_call(wdt, twd_wdt_cpu_ping);
++}
++
++static int twd_wdt_cpu_pm_notify(struct notifier_block *nb,
++				 unsigned long action, void *data)
++{
++	struct twd_wdt *wdt = container_of(nb, struct twd_wdt, pm_nb);
++
++	/* A powered-down CPU cannot enforce a watchdog deadline. */
++	if (action == CPU_PM_ENTER && smp_processor_id() == TWD_WDT_CPU &&
++	    READ_ONCE(wdt->armed))
++		return NOTIFY_BAD;
++
++	return NOTIFY_DONE;
++}
++
++static int twd_wdt_restart(struct watchdog_device *wdd, unsigned long action,
++			   void *data)
++{
++	struct twd_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	/*
++	 * Only this CPU is still running, and it may not be TWD_WDT_CPU. The
++	 * watchdog of any CPU resets the system: let its own expire right away.
++	 */
++	writel(1, wdt->base + TWD_WDT_LOAD);
++	writel(TWD_WDT_CTRL_WD_MODE | TWD_WDT_CTRL_ENABLE,
++	       wdt->base + TWD_WDT_CONTROL);
++	mdelay(500);
++
++	return 0;
++}
++
++static const struct watchdog_ops twd_wdt_ops = {
++	.owner		= THIS_MODULE,
++	.start		= twd_wdt_start,
++	.stop		= twd_wdt_stop,
++	.ping		= twd_wdt_ping,
++	.restart	= twd_wdt_restart,
++};
++
++static const struct watchdog_info twd_wdt_info = {
++	.options	= WDIOF_SETTIMEOUT | WDIOF_KEEPALIVEPING |
++			  WDIOF_MAGICCLOSE | WDIOF_CARDRESET,
++	.identity	= "ARM TWD watchdog",
++};
++
++static void twd_wdt_disable(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	if (wdt->boot_enabled) {
++		if (twd_wdt_call(wdt, twd_wdt_cpu_stop))
++			dev_crit(wdt->wdd.parent, "could not stop firmware watchdog\n");
++		return;
++	}
++
++	if (wdt->registered && test_bit(WDOG_NO_WAY_OUT, &wdt->wdd.status)) {
++		if (wdt->armed || wdt->rearm) {
++			dev_crit(wdt->wdd.parent, "removing an active nowayout watchdog\n");
++			twd_wdt_release(wdt);
++		}
++		return;
++	}
++
++	if (twd_wdt_stop(&wdt->wdd)) {
++		dev_warn(wdt->wdd.parent, "could not stop CPU0 watchdog\n");
++		twd_wdt_release(wdt);
++	}
++}
++
++static void twd_wdt_remove_pm_notifier(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	cpu_pm_unregister_notifier(&wdt->pm_nb);
++}
++
++static int twd_wdt_suspend(struct twd_wdt *wdt)
++{
++	int ret;
++
++	guard(mutex)(&wdt->lock);
++
++	if (wdt->armed) {
++		ret = twd_wdt_call(wdt, twd_wdt_cpu_stop);
++		if (ret)
++			return ret;
++		wdt->rearm = true;
++	}
++	wdt->suspended = true;
++
++	return 0;
++}
++
++static int twd_wdt_resume(struct twd_wdt *wdt)
++{
++	guard(mutex)(&wdt->lock);
++
++	wdt->suspended = false;
++	return wdt->rearm ? twd_wdt_rearm(wdt) : 0;
++}
++
++static int twd_wdt_sleep_notify(struct notifier_block *nb,
++				unsigned long action, void *data)
++{
++	struct twd_wdt *wdt = container_of(nb, struct twd_wdt, sleep_nb);
++
++	switch (action) {
++	case PM_HIBERNATION_PREPARE:
++	case PM_RESTORE_PREPARE:
++	case PM_SUSPEND_PREPARE:
++		return notifier_from_errno(twd_wdt_suspend(wdt));
++	case PM_POST_HIBERNATION:
++	case PM_POST_RESTORE:
++	case PM_POST_SUSPEND:
++		if (twd_wdt_resume(wdt))
++			dev_crit(wdt->wdd.parent, "failed to restart CPU0 watchdog\n");
++		break;
++	}
++
++	return NOTIFY_DONE;
++}
++
++static void twd_wdt_remove_sleep_notifier(void *data)
++{
++	struct twd_wdt *wdt = data;
++
++	unregister_pm_notifier(&wdt->sleep_nb);
++}
++
++static int twd_wdt_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct twd_wdt *wdt;
++	int ret;
++
++	/*
++	 * Other integrations can share a CPU clock or lose the private
++	 * bank in idle. Only claim the static, fixed-rate CS7542 device.
++	 */
++	if (!of_machine_is_compatible("cortina,cs7542") || !dev->of_node ||
++	    of_node_check_flag(dev->of_node, OF_DYNAMIC))
++		return -ENODEV;
++
++	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
++	if (!wdt)
++		return -ENOMEM;
++
++	ret = devm_mutex_init(dev, &wdt->lock);
++	if (ret)
++		return ret;
++
++	wdt->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(wdt->base))
++		return PTR_ERR(wdt->base);
++
++	wdt->clk = devm_clk_get_enabled(dev, NULL);
++	if (IS_ERR(wdt->clk))
++		return dev_err_probe(dev, PTR_ERR(wdt->clk), "failed to get input clock\n");
++
++	wdt->wdd.info = &twd_wdt_info;
++	wdt->wdd.ops = &twd_wdt_ops;
++	wdt->wdd.parent = dev;
++	wdt->wdd.min_timeout = 1;
++	/* A 32-bit counter can cover 256 seconds even at U32_MAX Hz. */
++	wdt->wdd.max_hw_heartbeat_ms = (TWD_WDT_PRESCALE + 1) * MSEC_PER_SEC;
++	wdt->wdd.timeout = TWD_WDT_DEFAULT_TIMEOUT;
++	watchdog_init_timeout(&wdt->wdd, timeout, dev);
++	watchdog_set_nowayout(&wdt->wdd, nowayout);
++	watchdog_stop_on_reboot(&wdt->wdd);
++	watchdog_stop_on_unregister(&wdt->wdd);
++	watchdog_stop_ping_on_suspend(&wdt->wdd);
++	watchdog_set_drvdata(&wdt->wdd, wdt);
++
++	ret = twd_wdt_call(wdt, twd_wdt_cpu_probe);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot access CPU0 watchdog\n");
++
++	ret = devm_add_action_or_reset(dev, twd_wdt_disable, wdt);
++	if (ret)
++		return ret;
++
++	wdt->pm_nb.notifier_call = twd_wdt_cpu_pm_notify;
++	ret = cpu_pm_register_notifier(&wdt->pm_nb);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, twd_wdt_remove_pm_notifier, wdt);
++	if (ret)
++		return ret;
++
++	/* Cover the entire interval when the watchdog core stops pinging. */
++	wdt->sleep_nb.notifier_call = twd_wdt_sleep_notify;
++	wdt->sleep_nb.priority = 1;
++	ret = register_pm_notifier(&wdt->sleep_nb);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, twd_wdt_remove_sleep_notifier, wdt);
++	if (ret)
++		return ret;
++
++	if (wdt->boot_enabled) {
++		ret = twd_wdt_start(&wdt->wdd);
++		if (ret)
++			return dev_err_probe(dev, ret, "watchdog takeover failed\n");
++		wdt->boot_enabled = false;
++		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++	}
++
++	ret = devm_watchdog_register_device(dev, &wdt->wdd);
++	if (ret)
++		return ret;
++
++	wdt->registered = true;
++	if (wdt->wdd.bootstatus) {
++		ret = twd_wdt_call(wdt, twd_wdt_cpu_ack_reset);
++		if (ret)
++			dev_warn(dev, "could not clear CPU0 reset status: %d\n", ret);
++	}
++
++	return 0;
++}
++
++static const struct of_device_id twd_wdt_of_match[] = {
++	{ .compatible = "arm,cortex-a9-twd-wdt" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, twd_wdt_of_match);
++
++static struct platform_driver twd_wdt_driver = {
++	.probe = twd_wdt_probe,
++	.driver = {
++		.name = "arm-twd-wdt",
++		/*
++		 * Sysfs can enable nowayout after probe. Manual unbind would
++		 * release the clock and CPU PM notifier of a running watchdog.
++		 */
++		.suppress_bind_attrs = true,
++		.of_match_table = twd_wdt_of_match,
++	},
++};
++module_platform_driver(twd_wdt_driver);
++
++MODULE_AUTHOR("Fil Dunsky <filipp.dunsky@gmail.com>");
++MODULE_DESCRIPTION("ARM TWD (MPCore private) watchdog driver");
++MODULE_LICENSE("GPL");

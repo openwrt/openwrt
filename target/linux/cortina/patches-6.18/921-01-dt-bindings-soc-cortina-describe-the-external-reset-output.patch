@@ -1,0 +1,29 @@
+From cf8dfc41972bef3e2cfd98da15a71e5d6cfd1fa5 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 3 Dec 2026 11:23:00 +0300
+Subject: [PATCH] dt-bindings: soc: cortina: Describe the CS7542 external reset
+ connection
+
+The CS7542 global control block has an external reset output. Add an
+optional property for boards that connect it to external reset circuitry.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../bindings/soc/cortina/cortina,cs7542-syscon.yaml         | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/Documentation/devicetree/bindings/soc/cortina/cortina,cs7542-syscon.yaml
++++ b/Documentation/devicetree/bindings/soc/cortina/cortina,cs7542-syscon.yaml
+@@ -38,6 +38,12 @@ properties:
+   "#reset-cells":
+     const: 1
+ 
++  cortina,external-reset-wired:
++    type: boolean
++    description:
++      The global control block's external reset output is connected to
++      external reset circuitry on the board.
++
+   pinctrl:
+     type: object
+     $ref: /schemas/pinctrl/cortina,cs7542-pinctrl.yaml#

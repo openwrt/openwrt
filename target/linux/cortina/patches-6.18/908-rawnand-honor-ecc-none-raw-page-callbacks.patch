@@ -1,0 +1,39 @@
+From 9cf32c1cedab598cc3cc0ad2df927f35d627a402 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 3 Dec 2026 14:53:08 +0300
+Subject: [PATCH] mtd: rawnand: Honor controller raw page callbacks in ECC_NONE
+
+The ECC_NONE path installs the generic raw page helpers unconditionally.
+These helpers split main and OOB accesses and split the program
+transaction. Controllers which require a single transaction provide
+monolithic raw callbacks, but the ECC_NONE path discards them.
+
+Keep the controller callbacks when supplied and install the normal
+generic fallbacks otherwise. Use those same raw callbacks for page I/O
+when ECC is disabled. Preserve the existing OOB helpers and geometry.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_base.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -6300,11 +6300,13 @@ static int nand_scan_tail(struct nand_ch
+ 
+ 	case NAND_ECC_ENGINE_TYPE_NONE:
+ 		pr_warn("NAND_ECC_ENGINE_TYPE_NONE selected by board driver. This is not recommended!\n");
+-		ecc->read_page = nand_read_page_raw;
+-		ecc->write_page = nand_write_page_raw;
++		if (!ecc->read_page_raw)
++			ecc->read_page_raw = nand_read_page_raw;
++		if (!ecc->write_page_raw)
++			ecc->write_page_raw = nand_write_page_raw;
++		ecc->read_page = ecc->read_page_raw;
++		ecc->write_page = ecc->write_page_raw;
+ 		ecc->read_oob = nand_read_oob_std;
+-		ecc->read_page_raw = nand_read_page_raw;
+-		ecc->write_page_raw = nand_write_page_raw;
+ 		ecc->write_oob = nand_write_oob_std;
+ 		ecc->size = mtd->writesize;
+ 		ecc->bytes = 0;
