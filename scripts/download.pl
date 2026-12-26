@@ -243,7 +243,7 @@ sub download
 		$sum = $1;
 
 		if ($sum ne $file_hash) {
-			print STDERR "Hash of the downloaded file does not match (file: $sum, requested: $file_hash) - deleting download.\n";
+			print STDERR "Hash mismatch for $filename: got $sum, expected $file_hash (deleting downloaded file)\n";
 			cleanup();
 			return;
 		}
@@ -316,7 +316,7 @@ if (-f "$target/$filename") {
 		exit 0 if $sum eq $file_hash;
 
 		unlink "$target/$filename";
-		die "Hash of the local file $filename does not match (file: $sum, requested: $file_hash) - deleting download.\n";
+		die "Hash mismatch for $filename: got $sum, expected $file_hash (removing local copy)\n";
 	};
 }
 
