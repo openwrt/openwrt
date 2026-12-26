@@ -49,13 +49,13 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 @@ -76,6 +80,8 @@ enum rtpse_mcu_cmd {
  	RTPSE_MCU_CMD_GET_SYSTEM_INFO,
  	RTPSE_MCU_CMD_GET_EXT_CONFIG,
- 	RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE,
+ 	RTPSE_MCU_CMD_SET_POWER_MGMT_MODE,
 +	RTPSE_MCU_CMD_GET_POWER_STATUS,
 +	RTPSE_MCU_CMD_SET_GLOBAL_BUDGET,
  
  	RTPSE_MCU_CMD_PORT_ENABLE,
  	RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE,
-@@ -393,6 +399,118 @@ static int rtpse_mcu_set_power_managemen
+@@ -393,6 +399,118 @@ static int rtpse_mcu_set_power_mgmt_mode
  	return (resp.payload[0] == 0x0) ? 0 : -EIO;
  }
  
@@ -198,9 +198,9 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  	/*
  	 * Release the MCU from reset before the first transaction; the
  	 * boot-retry loop in discover() waits for it to answer.
-@@ -866,19 +994,32 @@ int rtpse_mcu_register(struct rtpse_mcu_
- 	if (ret)
- 		dev_warn_probe(pse->dev, ret, "failed to set power management mode\n");
+@@ -867,19 +995,32 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 		return dev_err_probe(pse->dev, PTR_ERR(gpiod),
+ 				     "failed to get disable-ports gpio\n");
  
 +	if (vmain) {
 +		ret = rtpse_mcu_apply_global_budget(pse, vmain,
@@ -235,7 +235,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  		}
  	}
  
-@@ -899,7 +1040,18 @@ int rtpse_mcu_register(struct rtpse_mcu_
+@@ -900,7 +1041,18 @@ int rtpse_mcu_register(struct rtpse_mcu_
  	pse->pcdev.pis_prio_max = RTPSE_MCU_PORT_MAX_PRIORITY;
  	pse->pcdev.supp_budget_eval_strategies = PSE_BUDGET_EVAL_STRAT_DYNAMIC;
  
@@ -255,19 +255,19 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  }
  EXPORT_SYMBOL_GPL(rtpse_mcu_register);
  
-@@ -974,6 +1126,8 @@ static const struct rtpse_mcu_dialect rt
+@@ -975,6 +1127,8 @@ static const struct rtpse_mcu_dialect rt
  		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x40),
  		[RTPSE_MCU_CMD_GET_EXT_CONFIG]		= RTPSE_MCU_OP(0x4a),
- 		[RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE] = RTPSE_MCU_OP(0x10),
+ 		[RTPSE_MCU_CMD_SET_POWER_MGMT_MODE]	= RTPSE_MCU_OP(0x10),
 +		[RTPSE_MCU_CMD_GET_POWER_STATUS]	= RTPSE_MCU_OP(0x41),
 +		[RTPSE_MCU_CMD_SET_GLOBAL_BUDGET]	= RTPSE_MCU_OP(0x04),
  
  		[RTPSE_MCU_CMD_PORT_ENABLE]		= RTPSE_MCU_OP(0x01),
  		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE] = RTPSE_MCU_OP(0x12),
-@@ -995,6 +1149,8 @@ static const struct rtpse_mcu_dialect rt
+@@ -996,6 +1150,8 @@ static const struct rtpse_mcu_dialect rt
  		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x20),
  		[RTPSE_MCU_CMD_GET_EXT_CONFIG]		= RTPSE_MCU_OP(0x2b),
- 		[RTPSE_MCU_CMD_SET_POWER_MANAGEMENT_MODE] = RTPSE_MCU_OP(0x17),
+ 		[RTPSE_MCU_CMD_SET_POWER_MGMT_MODE]	= RTPSE_MCU_OP(0x17),
 +		[RTPSE_MCU_CMD_GET_POWER_STATUS]	= RTPSE_MCU_OP(0x23),
 +		[RTPSE_MCU_CMD_SET_GLOBAL_BUDGET]	= RTPSE_MCU_OP(0x18),
  
