@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Henry Sihombing <blinkstar88@gmail.com>
+Date: Thu, 10 Dec 2026 17:38:00 +0700
+Subject: [PATCH] pinctrl: qcom: ipq8064: allow selecting GSBI6 pin copy
+
+GSBI6 can be routed either to gpio27-30 (copy A, shared with RGMII2) or
+to gpio55-58 (copy B) via TLMM register 0x2088. MikroTik RB3011 uses
+copy B for the LCD SPI (RouterOS GPL: msm_gpiomux_gsbi_select_copy(
+IPQ806X_GSBI6_PORT_SEL_BASE, GPIOMUX_COPY_B)).
+
+Add an optional "qcom,gsbi6-port-sel" property (0 = A, 1 = B) to the
+TLMM node and program the register before the pinctrl core probes.
+---
+ drivers/pinctrl/qcom/pinctrl-ipq8064.c | 35 ++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+--- a/drivers/pinctrl/qcom/pinctrl-ipq8064.c
++++ b/drivers/pinctrl/qcom/pinctrl-ipq8064.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2014, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -615,8 +616,42 @@ static const struct msm_pinctrl_soc_data ipq8064_pinctrl = {
+ 	.ngpios = NUM_GPIO_PINGROUPS,
+ };
+ 
++/*
++ * GSBI6 can be routed to two pin sets: copy A (gpio27-30, shared with
++ * RGMII2) or copy B (gpio55-58). The selection is a TLMM register that
++ * no other driver touches, e.g. MikroTik RB3011 wires its LCD SPI to
++ * copy B. Set it from the optional "qcom,gsbi6-port-sel" property.
++ */
++#define IPQ8064_GSBI6_PORT_SEL	0x2088
++
++static void ipq8064_gsbi6_port_sel(struct platform_device *pdev)
++{
++	struct resource *res;
++	void __iomem *reg;
++	u32 val;
++
++	if (of_property_read_u32(pdev->dev.of_node, "qcom,gsbi6-port-sel", &val))
++		return;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res || resource_size(res) < IPQ8064_GSBI6_PORT_SEL + 4)
++		return;
++
++	reg = ioremap(res->start + IPQ8064_GSBI6_PORT_SEL, 4);
++	if (!reg)
++		return;
++
++	writel(val & 1, reg);
++	iounmap(reg);
++
++	dev_info(&pdev->dev, "GSBI6 routed to pin copy %c\n",
++		 (val & 1) ? 'B' : 'A');
++}
++
+ static int ipq8064_pinctrl_probe(struct platform_device *pdev)
+ {
++	ipq8064_gsbi6_port_sel(pdev);
++
+ 	return msm_pinctrl_probe(pdev, &ipq8064_pinctrl);
+ }
+ 
