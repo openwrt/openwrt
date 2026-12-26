@@ -110,11 +110,26 @@ define prepare_rootfs
 				}1' $(1)/usr/lib/opkg/status) ; \
 			$(if $(SOURCE_DATE_EPOCH),sed -i "s/Installed-Time: .*/Installed-Time: $(SOURCE_DATE_EPOCH)/" $(1)/usr/lib/opkg/status ;) \
 		fi; \
+		disabled_services=""; \
+		for service in $(1)/usr/lib/opkg/info/*.disabled; do \
+			[ -f "$$service" ] || continue; \
+			p=$$(basename $$service .disabled); \
+			disabled_services="$$disabled_services $$(grep -s '^/etc/init.d/' $(1)/usr/lib/opkg/info/$$p.list | cut -d/ -f4 | tr '\n' ' ')"; \
+		done; \
+		for service in $(1)/lib/apk/packages/*.disabled; do \
+			[ -f "$$service" ] || continue; \
+			p=$$(basename $$service .disabled); \
+			disabled_services="$$disabled_services $$(grep -s '^/etc/init.d/' $(1)/lib/apk/packages/$$p.list | cut -d/ -f4 | tr '\n' ' ')"; \
+		done; \
 		for script in ./etc/init.d/*; do \
 			grep '#!/bin/sh /etc/rc.common' $$script >/dev/null || continue; \
 			if ! echo " $(3) " | grep -q " $$(basename $$script) "; then \
-				IPKG_INSTROOT=$(1) $$(command -v bash) ./etc/rc.common $$script enable; \
-				echo "Enabling" $$(basename $$script); \
+				if echo " $$disabled_services " | grep -q " $$(basename $$script) "; then \
+					echo "Skipping" $$(basename $$script); \
+				else \
+					IPKG_INSTROOT=$(1) $$(command -v bash) ./etc/rc.common $$script enable; \
+					echo "Enabling" $$(basename $$script); \
+				fi; \
 			else \
 				IPKG_INSTROOT=$(1) $$(command -v bash) ./etc/rc.common $$script disable; \
 				echo "Disabling" $$(basename $$script); \

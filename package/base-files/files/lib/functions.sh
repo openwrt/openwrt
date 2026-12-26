@@ -356,6 +356,11 @@ default_postinst() {
 	[ -z "$pkgname" ] && local pkgname="$(basename ${1%.*})"
 	local filelist="${root}/usr/lib/opkg/info/${pkgname}.list"
 	[ -f "$root/lib/apk/packages/${pkgname}.list" ] && filelist="$root/lib/apk/packages/${pkgname}.list"
+
+	local enable_services=1
+	[ -f "$root/usr/lib/opkg/info/${pkgname}.disabled" ] && enable_services=0
+	[ -f "$root/lib/apk/packages/${pkgname}.disabled" ] && enable_services=0
+
 	local ret=0
 
 	if [ -e "${root}/usr/lib/opkg/info/${pkgname}.list" ]; then
@@ -404,9 +409,11 @@ default_postinst() {
 	local shell="$(command -v bash)"
 	for i in $(grep -s "^/etc/init.d/" "$filelist"); do
 		if [ -n "$root" ]; then
+			[ "$enable_services" = 1 ] || continue
 			${shell:-/bin/sh} "$root/etc/rc.common" "$root$i" enable
 		else
 			if [ "$PKG_UPGRADE" != "1" ]; then
+				[ "$enable_services" = 1 ] || continue
 				"$i" enable
 			elif ! "$i" enabled; then
 				continue

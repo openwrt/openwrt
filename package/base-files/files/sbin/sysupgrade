@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=busybox
 
 . /lib/functions.sh
 . /lib/functions/system.sh
@@ -290,12 +291,14 @@ create_backup_archive() {
 
 		if [ $ret -eq 0 ]; then
 			for service in /etc/init.d/*; do
-				if ! $service enabled >/dev/null 2>&1; then
-				disabled="$disabled$service disable\n"
-				fi
+				local action=
+				"$service" enabled && action=enable || action=disable
+				service_actions="${service_actions}${service} ${action}\n"
 			done
-			disabled="$disabled\nexit 0"
-			tar_print_member "/etc/uci-defaults/10_disable_services" "$(echo -e $disabled)" "$(date -r /etc/rc.d "+%s")" || ret=1
+
+			service_actions="$service_actions\nexit 0"
+			tar_print_member "/etc/uci-defaults/10_disable_services" \
+				"$(echo -e "$service_actions")" "$(date -r /etc/rc.d "+%s")" || ret=1
 		fi
 
 		# Part of archive with installed packages info

@@ -479,6 +479,18 @@ endif
 	$(if $(PROVIDES),@for pkg in $(call SanitizeProvides,$(1),$(PROVIDES)); do cp $(PKG_INFO_DIR)/$(1).provides $(PKG_INFO_DIR)/$$$$pkg.provides; done)
 	$(CheckDependencies)
 
+ifeq ($$(CONFIG_USE_APK),)
+	$(if $(filter 0,$(ENABLE_SERVICES)), \
+		mkdir -p $$(IDIR_$(1))/usr/lib/opkg/info && \
+		touch $$(IDIR_$(1))/usr/lib/opkg/info/$(1).disabled \
+	)
+else
+	$(if $(filter 0,$(ENABLE_SERVICES)), \
+		mkdir -p $$(IDIR_$(1))/lib/apk/packages && \
+		touch $$(IDIR_$(1))/lib/apk/packages/$(1).disabled \
+	)
+endif
+
 	$(RSTRIP) $$(IDIR_$(1))
 
     ifneq ($$(CONFIG_IPK_FILES_CHECKSUMS),)
