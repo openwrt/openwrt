@@ -29,3 +29,20 @@ define KernelPackage/phy-sf21-usb/description
 endef
 
 $(eval $(call KernelPackage,phy-sf21-usb))
+
+define KernelPackage/pwm-sf21
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=Siflower SF21 PWM support
+  DEPENDS:=@TARGET_siflower_sf21
+  KCONFIG:= \
+	CONFIG_PWM=y \
+	CONFIG_PWM_SAMSUNG
+  FILES:=$(LINUX_DIR)/drivers/pwm/pwm-samsung.ko
+  AUTOLOAD:=$(call AutoProbe,pwm-samsung)
+endef
+
+define KernelPackage/pwm-sf21/description
+  Support for the PWM controllers of the Siflower SF21 SoCs.
+endef
+
+$(eval $(call KernelPackage,pwm-sf21))
