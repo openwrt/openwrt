@@ -280,7 +280,7 @@ _proto_mbim_setup() {
 
 			json_add_array ip6addr
 			for address in $ipv6address; do
-				json_add_string "" "$address"
+				json_add_string "" "${address%/*}/128"
 			done
 			json_close_array
 
@@ -290,7 +290,7 @@ _proto_mbim_setup() {
 			done
 			json_close_array
 
-			json_add_string ip6gw $(_proto_mbim_get_field ipv6gateway "$mbimconfig")
+			json_add_string ip6gw "::"
 
 		elif [ "$dhcpv6" != 0 ]; then
 			echo "mbim[$$]" "Starting DHCPv6 on $ifname"
