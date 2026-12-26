@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+case "$INTERFACE:$ACTION" in
+loopback:ifup|wan:ifup|wan:ifdown|wan6:ifup|wan6:ifdown)
+	[ "$(board_name)" = "tplink,archer-c2300-v1" ] || return 0
+	. /lib/functions/c2300-leds.sh
+	c2300_wan_led
+	;;
+esac

@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+# Build the unit-specific words of the BCM4360 fallback SPROM in RAM.
+# bcma reads big-endian words, then applies the board constants from DT.
+
+c2300_sprom() {
+	local mac="$1" data="$2" words
+
+	[ "${#mac}" = 12 ] || return 1
+	case "$mac" in
+		*[!0-9a-fA-F]*|000000000000|ffffffffffff) return 1 ;;
+	esac
+	# 2.4 GHz is immediately below the LAN address in TP-Link's block.
+	mac="$(printf '%012x' "$((0x$mac - 1))")"
+	words="$(awk -F= -v mac="$mac" '
+		function hex(s, i, v, n) {
+			s = tolower(s)
+			sub(/^0x/, "", s)
+			if (!length(s) || length(s) > 4 || s ~ /[^0-9a-f]/) {
+				bad = 1
+				return 0
+			}
+			for (i = 1; i <= length(s); i++) {
+				n = index("0123456789abcdef", substr(s, i, 1)) - 1
+				v = v * 16 + n
+			}
+			return v
+		}
+		/^2:pa2ga[0-2]=/ {
+			if (seen[$1]++ || NF != 2 || split($2, a, ",") != 3)
+				bad = 1
+			start = 109 + 20 * substr($1, 8, 1)
+			for (i = 0; i < 3; i++)
+				w[start + i] = hex(a[i + 1])
+			chains++
+		}
+		/^2:rpcal2g=/ {
+			if (seen[$1]++ || NF != 2) bad = 1
+			w[182] = hex($2)
+		}
+		END {
+			for (i = 0; i < 3; i++)
+				w[72 + i] = hex(substr(mac, 1 + 4*i, 4))
+			if (bad || chains != 3 || !(182 in w) || int(w[72]/256) % 2)
+				exit 1
+			w[233] = 11
+			for (i = 0; i < 234; i++)
+				printf "\\0%03o\\0%03o", int(w[i]/256), w[i]%256
+		}
+	' "$data")" || return 1
+	printf '%b' "$words"
+}
+
+tp_data_sprom() {
+	[ -s /tmp/tp_data_mac ] && [ -s /tmp/tp_data_2g ] || return 0
+	local mac="$(tr -d ':\n' < /tmp/tp_data_mac)"
+	if c2300_sprom "$mac" /tmp/tp_data_2g > /tmp/c2300.sprom.new &&
+	   [ "$(wc -c < /tmp/c2300.sprom.new)" -eq 468 ]; then
+		mv /tmp/c2300.sprom.new /tmp/c2300.sprom
+	else
+		rm -f /tmp/c2300.sprom.new
+		echo "C2300: invalid BCM4360 factory data" > /dev/kmsg
+	fi
+}
+
+boot_hook_add preinit_main tp_data_sprom

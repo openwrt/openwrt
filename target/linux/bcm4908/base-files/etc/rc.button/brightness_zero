@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$ACTION" = released ] || exit 0
+. /lib/functions.sh
+[ "$(board_name)" = "tplink,archer-c2300-v1" ] || exit 0
+. /lib/functions/c2300-leds.sh
+
+# This button controls the front panel for the current boot only.
+if [ -e /var/run/c2300-leds-off ]; then
+	rm -f /var/run/c2300-leds-off
+	[ "$(uci -q get system.@system[-1].leds_off)" = 1 ] && exit 0
+	for led in blue:usb2 blue:usb3; do
+		led_set_attr "$led" trigger usbport
+	done
+	/etc/init.d/led start
+	c2300_wan_led
+else
+	touch /var/run/c2300-leds-off
+	for led in blue:power white:backlight blue:2ghz blue:5ghz blue:lan \
+		   amber:wan blue:wan blue:wps blue:usb2 blue:usb3; do
+		led_off "$led"
+	done
+fi
