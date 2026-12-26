@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0200
+Subject: [PATCH] dmaengine: dw: don't use memset() on uncached descriptors
+
+dwc_desc_get() gets a zeroed descriptor from a DMA pool for every block of a
+transfer. The pool can be uncached memory, where memset() on PowerPC 4xx
+raises an alignment exception for each cache line it clears with dcbz.
+
+Clear the descriptor with plain word stores.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+ drivers/dma/dw/core.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/dma/dw/core.c
++++ b/drivers/dma/dw/core.c
+@@ -81,10 +81,15 @@ static struct dw_desc *dwc_desc_get(struct dw_dma_chan *dwc)
+ 	struct dw_desc *desc;
+ 	dma_addr_t phys;
+ 
+-	desc = dma_pool_zalloc(dw->desc_pool, GFP_ATOMIC, &phys);
++	desc = dma_pool_alloc(dw->desc_pool, GFP_ATOMIC, &phys);
+ 	if (!desc)
+ 		return NULL;
+ 
++	/* The descriptor can be in uncached memory. On PowerPC 4xx memset()
++	 * uses dcbz, which traps there and is emulated for each cache line.
++	 */
++	memset_p((void **)desc, NULL, sizeof(*desc) / sizeof(void *));
++
+ 	dwc->descs_allocated++;
+ 	INIT_LIST_HEAD(&desc->tx_list);
+ 	dma_async_tx_descriptor_init(&desc->txd, &dwc->chan);
