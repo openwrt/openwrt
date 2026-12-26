@@ -1,0 +1,70 @@
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 21 Dec 2026 00:00:00 -0800
+Subject: [PATCH] net: ag71xx: set up the RGMII clock on AR7242
+
+The first MAC of the AR7242 has an RGMII interface that is clocked by a
+register in the PLL block at 0x2c, with the layout of ETH_XMII_CONTROL
+on AR934x. The driver leaves it as the bootloader set it up, which only
+works at the link speed the bootloader used.
+
+Give the AR7242 its own configuration with the register, so that it is
+set on link up when the MAC has the "qca,pll" syscon. The second MAC is
+on the internal switch and does not use it. The GMAC block setup is for
+the later SoCs only, so keep it off the AR7242.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/ethernet/atheros/ag71xx.c
++++ b/drivers/net/ethernet/atheros/ag71xx.c
+@@ -102,7 +102,7 @@
+ #define QCA955X_SGMII_DEBUG_TX_STATE	GENMASK(7, 0)
+ #define QCA955X_SGMII_RESET_TRIES	20
+ 
+-/* ETH_XMII_CONTROL in the PLL block of AR934x and QCA955x */
++/* ETH_XMII_CONTROL in the PLL block of AR7242, AR934x and QCA955x */
+ #define ETH_XMII_TX_INVERT		BIT(31)
+ #define ETH_XMII_GIGE_QUAD		BIT(30)
+ #define ETH_XMII_RX_DELAY		GENMASK(29, 28)
+@@ -2007,7 +2007,7 @@ static int ag71xx_gmac_init(struct ag71x
+ 	u32 mask = 0, val = 0;
+ 	int err;
+ 
+-	if (!dcfg->xmii_reg && !dcfg->phy_swap)
++	if (ag71xx_is(ag, AR7240) || (!dcfg->xmii_reg && !dcfg->phy_swap))
+ 		return 0;
+ 
+ 	ag->gmac = syscon_regmap_lookup_by_phandle_optional(np, "qca,gmac");
+@@ -2064,7 +2064,7 @@ static int ag71xx_xmii_init(struct ag71x
+ 
+ 	if (ag->phy_if_mode == PHY_INTERFACE_MODE_SGMII)
+ 		ag->xmii_reg = ag->dcfg->sgmii_reg;
+-	else if (!ag71xx_is(ag, AR9340) || ag->mac_idx == 0)
++	else if (ag71xx_is(ag, QCA9550) || ag->mac_idx == 0)
+ 		ag->xmii_reg = ag->dcfg->xmii_reg;
+ 
+ 	if (!ag->xmii_reg)
+@@ -2294,6 +2294,15 @@ static const struct ag71xx_dcfg ag71xx_d
+ 	.tx_hang_workaround = true,
+ };
+ 
++static const struct ag71xx_dcfg ag71xx_dcfg_ar7242 = {
++	.type = AR7240,
++	.xmii_reg = 0x2c,
++	.fifodata = ar71xx_fifo_ar7100,
++	.max_frame_len = 1540,
++	.desc_pktlen_mask = SZ_4K - 1,
++	.tx_hang_workaround = true,
++};
++
+ static const struct ag71xx_dcfg ag71xx_dcfg_ar9130 = {
+ 	.type = AR9130,
+ 	.fifodata = ar71xx_fifo_ar9130,
+@@ -2357,7 +2366,7 @@ static const struct of_device_id ag71xx_
+ 	{ .compatible = "qca,ar7100-eth", .data = &ag71xx_dcfg_ar7100 },
+ 	{ .compatible = "qca,ar7240-eth", .data = &ag71xx_dcfg_ar7240 },
+ 	{ .compatible = "qca,ar7241-eth", .data = &ag71xx_dcfg_ar7240 },
+-	{ .compatible = "qca,ar7242-eth", .data = &ag71xx_dcfg_ar7240 },
++	{ .compatible = "qca,ar7242-eth", .data = &ag71xx_dcfg_ar7242 },
+ 	{ .compatible = "qca,ar9130-eth", .data = &ag71xx_dcfg_ar9130 },
+ 	{ .compatible = "qca,ar9330-eth", .data = &ag71xx_dcfg_ar9330 },
+ 	{ .compatible = "qca,ar9340-eth", .data = &ag71xx_dcfg_ar9340 },

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "ar7242.dtsi"
+#include "ar7242_ag71xx.dtsi"
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
@@ -53,9 +54,11 @@
 };
 
 &eth0 {
+	qca,pll = <&pll>;
+	tx-internal-delay-ps = <800>;
+
 	phy-mode = "rgmii-id";
 	phy-handle = <&phy24>;
-	pll-data = <0x06000000 0x00000101 0x00001616>;
 	nvmem-cells = <&macaddr_uboot_ethaddr>;
 	nvmem-cell-names = "mac-address";
 
@@ -63,8 +66,6 @@
 };
 
 &mdio0 {
-	status = "okay";
-
 	phy24: ethernet-phy@18 {
 		reg = <0x18>;
 	};
