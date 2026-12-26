@@ -1,0 +1,21 @@
+From f4310e5835d4d25dd54c00270c35036db30e0f7c Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: use plain module init without a platform device
+
+The VRX320 is a PCIe device and has no platform device or device tree
+node for the MEI driver to bind to, so platform_driver_probe() fails
+with -ENODEV and the module does not load. Use the plain module init
+and exit functions in that configuration, as the vendor code does for
+old kernels.
+
+--- a/src/drv_mei_cpe_linux.c
++++ b/src/drv_mei_cpe_linux.c
+@@ -4223,7 +4223,7 @@
+ /*
+    register module init and exit
+ */
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,10,0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3,10,0)) && (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+ module_platform_driver_probe(ltq_dsl_cpe_mei_driver, ltq_dsl_cpe_mei_probe);
+ #else
+ module_init (MEI_module_init);

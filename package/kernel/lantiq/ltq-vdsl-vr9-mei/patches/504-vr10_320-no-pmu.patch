@@ -1,0 +1,29 @@
+From 4bb0fd4e689052dbf0c13ef41d4d5e814ba1e58c Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: skip the on-SoC PMU power calls
+
+The on-SoC DFE power domain (PMU) does not exist when the DSL PHY is a
+PCIe-attached VRX320; the EP is powered via PCIe.
+
+--- a/src/drv_mei_cpe_linux.c
++++ b/src/drv_mei_cpe_linux.c
+@@ -2604,7 +2604,9 @@
+       return -1;
+    clk_enable(clk);
+ #else
++#if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+    ltq_pmu_enable(PMU_DFE);
++#endif
+ #endif
+ 
+    return 0;
+@@ -2618,7 +2620,9 @@
+    clk_disable(clk);
+    clk_put(clk);
+ #else
++#if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+    ltq_pmu_disable(PMU_DFE);
++#endif
+ #endif
+ 
+    return 0;

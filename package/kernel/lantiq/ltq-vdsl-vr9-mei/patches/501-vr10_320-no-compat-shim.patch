@@ -1,0 +1,27 @@
+From 68ca0543db180b58d38e88440d993d617012a17c Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: do not build the ifx_mei_* compat shim
+
+The ifx_mei_* compat shim is for the lantiq ltq-atm/ltq-ptm drivers;
+the VRX320 TC driver exports the real ppa_callback_get() and
+ppa_callback_set() instead, so the local shim (and its conflicting
+ppa_callback_get definition) must not be built.
+
+--- a/src/drv_mei_cpe_api_atm_ptm_intern.c
++++ b/src/drv_mei_cpe_api_atm_ptm_intern.c
+@@ -312,6 +312,7 @@
+     return IFX_SUCCESS;
+ }
+ 
++#if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+ #if MEI_MAX_DFE_CHAN_DEVICES > 1
+ #error "Compat functions do not support MEI_MAX_DFE_CHAN_DEVICES > 1 yet"
+ #else
+@@ -360,6 +361,7 @@
+ EXPORT_SYMBOL(ifx_mei_atm_showtime_exit);
+ EXPORT_SYMBOL(ifx_mei_atm_showtime_check);
+ #endif
++#endif /* MEI_SUPPORT_DEVICE_VR10_320 != 1 */
+ 
+ EXPORT_SYMBOL (MEI_InternalXtmSwhowtimeEntrySignal);
+ EXPORT_SYMBOL (MEI_InternalXtmSwhowtimeExitSignal);
