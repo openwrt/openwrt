@@ -73,7 +73,7 @@ sub config_add($$$) {
 		my %cfg = %$_;
 		
 		foreach my $config (keys %cfg) {
-			if ($mod_plus and $config{$config}) {
+			if ($mod_plus and defined($config{$config})) {
 				next if $config{$config} eq "y";
 				next if $cfg{$config} eq '#undef';
 			}
