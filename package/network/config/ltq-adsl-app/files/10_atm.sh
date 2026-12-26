@@ -2,7 +2,7 @@
 
 [ "$DSL_NOTIFICATION_TYPE" = "DSL_STATUS" ] && \
 [ "$DSL_TC_LAYER_STATUS" = "ATM" ] && \
-! grep -q "ltq_atm_ar9\|ltq_atm_ase\|ltq_atm_danube" /proc/modules || exit 0
+! grep -q "ltq_atm_ar9\|ltq_atm_danube" /proc/modules || exit 0
 
 logger -p daemon.notice -t "dsl-notify" "Switching to TC-Layer ATM"
 

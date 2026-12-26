@@ -84,18 +84,6 @@ define Build/asus-trx
 	mv $@.new $@
 endef
 
-define Build/edimax-bin
-	$(STAGING_DIR_HOST)/bin/trx2edips $@ $@.new
-	mv $@.new $@
-endef
-
-define Build/huawei-bin
-	dd if=/dev/zero of=$@.new bs=92 count=1
-	echo -ne 'HDR0\x08\x00\x00\x00' >> $@.new
-	cat $@ >> $@.new
-	mv $@.new $@
-endef
-
 define Build/linksys-bin
 	$(STAGING_DIR_HOST)/bin/addpattern -4 -p $(DEVICE_ID) -v v$(VERSION) $(if $(SERIAL),-s $(SERIAL)) -i $@ -o $@.new
 	mv $@.new $@
@@ -105,24 +93,10 @@ define Build/linksys-pattern-partition
 	$(STAGING_DIR_HOST)/bin/addpattern -5 -p $(DEVICE_ID) -v v$(VERSION) $(if $(SERIAL),-s $(SERIAL)) -i /dev/null -o $@.pattern
 endef
 
-define Build/motorola-bin
-	$(STAGING_DIR_HOST)/bin/motorola-bin -$(MOTOROLA_DEVICE) $@ $@.new
-	mv $@.new $@
-endef
-
 define Build/prepend-with-elf
 	mv $@ $@.old
 	dd if=$(KDIR)/loader.elf of=$@ bs=131072 conv=sync
 	cat $@.old >> $@
-endef
-
-define Build/tailed-bin
-	echo $(BIN_TAIL) >> $@
-endef
-
-define Build/usrobotics-bin
-	$(STAGING_DIR_HOST)/bin/trx2usr $@ $@.new
-	mv $@.new $@
 endef
 
 #################################################
@@ -132,8 +106,6 @@ endef
 DEVICE_VARS += PRODUCTID
 DEVICE_VARS += DEVICE_ID VERSION SERIAL
 DEVICE_VARS += NETGEAR_BOARD_ID NETGEAR_REGION
-DEVICE_VARS += MOTOROLA_DEVICE
-DEVICE_VARS += BIN_TAIL
 
 define Device/Default
 	KERNEL := kernel-bin
@@ -174,12 +146,6 @@ define Device/linksys
 	DEVICE_VENDOR := Linksys
 	IMAGES := bin
 	IMAGE/bin := append-rootfs | trx-with-loader | linksys-bin
-endef
-
-define Device/motorola
-	DEVICE_VENDOR := Motorola
-	IMAGES := bin
-	IMAGE/bin := append-rootfs | trx-with-loader | motorola-bin
 endef
 
 define Device/netgear
