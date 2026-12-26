@@ -106,6 +106,17 @@ define Device/datto_l8
 endef
 TARGET_DEVICES += datto_l8
 
+define Device/datto_l24
+  $(Device/uimage-rt-loader)
+  SOC := rtl8382
+  DEVICE_VENDOR := Datto
+  DEVICE_MODEL := L24
+  DEVICE_PACKAGES += kmod-hwmon-lm63 kmod-pse-realtek-mcu-i2c i2c-tools
+  UIMAGE_MAGIC := 0x00702400
+  IMAGE_SIZE := 13504k
+endef
+TARGET_DEVICES += datto_l24
+
 define Device/engenius_ews2910p-v1
   $(Device/engenius_ews2910p)
   SOC := rtl8380
