@@ -961,6 +961,17 @@ static int rtl8214qf_get_features(struct phy_device *phydev)
 	return 0;
 }
 
+/*
+ * Neither the SerDes reset of the chip setup nor leaving power-down restarts autonegotiation: BMSR
+ * then never reports a completed one, or keeps the old result. Restart it even if the port is
+ * already powered up, as it is after the chip setup.
+ */
+static int rtl8214qf_resume(struct phy_device *phydev)
+{
+	return phy_modify(phydev, MII_BMCR, BMCR_PDOWN,
+			  phydev->autoneg == AUTONEG_ENABLE ? BMCR_ANRESTART : 0);
+}
+
 static int rtl8214qf_read_status(struct phy_device *phydev)
 {
 	bool changed;
@@ -1750,7 +1761,7 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.probe		= rtl8214qf_probe,
 		.read_page	= rtl821x_read_page,
 		.read_status	= rtl8214qf_read_status,
-		.resume		= genphy_resume,
+		.resume		= rtl8214qf_resume,
 		.suspend	= genphy_suspend,
 		.write_page	= rtl821x_write_page,
 	},
