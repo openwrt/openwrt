@@ -104,7 +104,7 @@ if [ -f "$rootfs" ]; then
     rootfs_len=$(stat -c '%s' "$rootfs")
 fi
 
-[ "$PAD_ROOTFS_OFFSET_TO" -gt "$header_plus_kernel_len" ] || die "kernel is too large"
+[ "$PAD_ROOTFS_OFFSET_TO" -ge "$header_plus_kernel_len" ] || die "kernel is too large"
 
 padding_len=$(($PAD_ROOTFS_OFFSET_TO - $header_plus_kernel_len))
 
