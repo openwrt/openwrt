@@ -143,6 +143,39 @@ function bss_info_get(daemon, ifname, timed_out) {
 	return bss_info;
 }
 
+const BSS_STATUS_AUTHENTICATED = nl80211.const.NL80211_BSS_STATUS_AUTHENTICATED ?? 0;
+const BSS_STATUS_ASSOCIATED = nl80211.const.NL80211_BSS_STATUS_ASSOCIATED ?? 1;
+const BSS_STATUS_IBSS_JOINED = nl80211.const.NL80211_BSS_STATUS_IBSS_JOINED ?? 2;
+
+function get_bssid(iface) {
+	switch (iface.iftype) {
+	case nl80211.const.NL80211_IFTYPE_ADHOC:
+	case nl80211.const.NL80211_IFTYPE_STATION:
+	case nl80211.const.NL80211_IFTYPE_P2P_CLIENT:
+		if (iface.bss_info?.bssid && iface.bss_info.bssid != '00:00:00:00:00:00')
+			return iface.bss_info.bssid;
+
+		let scan = nl80211.request(nl80211.const.NL80211_CMD_GET_SCAN, nl80211.const.NLM_F_DUMP, { dev: iface.ifname });
+		let auth_bssid = null;
+
+		for (let entry in scan) {
+			let bss = entry.bss;
+			if (!bss?.bssid || bss.status == null)
+				continue;
+
+			if (bss.status == BSS_STATUS_ASSOCIATED || bss.status == BSS_STATUS_IBSS_JOINED)
+				return bss.bssid;
+
+			if (bss.status == BSS_STATUS_AUTHENTICATED && !auth_bssid)
+				auth_bssid = bss.bssid;
+		}
+
+		return auth_bssid ?? '00:00:00:00:00:00';
+	}
+
+	return iface.mac;
+}
+
 export function update() {
 	let timed_out = {};
 
@@ -165,6 +198,7 @@ export function update() {
 		iface.bss_info = bss_info_get('hostapd', v.ifname, timed_out);
 		if (!iface.bss_info)
 			iface.bss_info = bss_info_get('wpa_supplicant', v.ifname, timed_out);
+		iface.bssid = get_bssid(iface);
 	}
 
 	for (let radio, data in wireless_status)
@@ -174,6 +208,7 @@ export function update() {
 
 			ifaces[v.ifname].ssid = v.config.ssid || v.config.mesh_id;
 			ifaces[v.ifname].radio = data.config;
+			ifaces[v.ifname].config = v.config;
 
 			let bss_info = ifaces[v.ifname].bss_info;
 			let owe_transition_ifname = bss_info?.owe_transition_ifname;
@@ -481,6 +516,45 @@ export function freqlist(name) {
 	return channels;
 };
 
+function valid_cipher(cipher) {
+	return (cipher && cipher != 'NONE' && cipher != 'UNKNOWN') ? cipher : null;
+}
+
+function format_encryption(data) {
+	let bss = data.bss_info;
+	if (!bss)
+		return 'unknown';
+
+	if (bss.wpa_key_mgmt && bss.wpa_pairwise)
+		return `${replace(bss.wpa_key_mgmt, ' ', ' / ')} (${bss.wpa_pairwise})`;
+
+	if (bss.key_mgmt) {
+		let cipher = valid_cipher(bss.pairwise_cipher) ?? valid_cipher(bss.group_cipher);
+
+		if (bss.key_mgmt == 'NONE')
+			return cipher ? `WEP (${cipher})` : 'none';
+
+		if (bss.mode == 'mesh' && bss.key_mgmt == 'UNKNOWN') {
+			if (data.config && (!data.config.encryption || data.config.encryption == 'none'))
+				return 'none';
+			return `SAE (${cipher ?? 'CCMP'})`;
+		}
+
+		if (bss.key_mgmt != 'UNKNOWN')
+			return cipher ? `${bss.key_mgmt} (${cipher})` : bss.key_mgmt;
+
+		return 'unknown';
+	}
+
+	if (bss.wpa_state)
+		return 'unknown';
+
+	if (data.owe_transition_ifname)
+		return 'none (OWE transition)';
+
+	return 'none';
+}
+
 export function info(name) {
 	let order = [];
 	for (let iface, data in ifaces) 
@@ -494,7 +568,7 @@ export function info(name) {
 		let dev = {
 			iface,
 			ssid: data.ssid,
-			mac: data.mac,
+			mac: data.bssid ?? data.mac,
 			mode: data.mode,
 			channel: format_channel(data.wiphy_freq),
 			freq: format_frequency(data.wiphy_freq),
@@ -505,7 +579,7 @@ export function info(name) {
 			noise: data.noise,
 			signal: 0,
 			bitrate: 0,
-			encryption: 'unknown',
+			encryption: format_encryption(data),
 			hwmode: hwmodelist(iface),
 			phy: 'phy' + data.wiphy,
 			vaps: 'no',
@@ -519,15 +593,6 @@ export function info(name) {
 		for (let limit in phy.interface_combinations?.[0]?.limits)
 			if (limit.types?.ap && limit.max > 1)
 				dev.vaps = 'yes';
-
-		if (data.bss_info) {
-			if (data.bss_info.wpa_key_mgmt && data.bss_info.wpa_pairwise)
-				dev.encryption = `${replace(data.bss_info.wpa_key_mgmt, ' ', ' / ')} (${data.bss_info.wpa_pairwise})`;
-			else if (data.owe_transition_ifname)
-				dev.encryption = 'none (OWE transition)';
-			else
-				dev.encryption = 'none';
-		}
 
 		let stations = assoclist(iface);
 		for (let k, station in stations) {
