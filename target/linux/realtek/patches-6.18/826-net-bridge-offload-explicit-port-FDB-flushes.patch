@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Tue, 22 Dec 2026 14:20:49 +0900
+Subject: [PATCH] net: bridge: notify DSA of explicit port FDB flushes
+
+A topology change may require a bridge port to forget learned MACs
+while remaining in the forwarding state. The brport/flush sysfs
+attribute and IFLA_BRPORT_FLUSH clear the software FDB, but the
+switch can continue to use its own learned entries.
+
+Notify switchdev synchronously under RTNL for both requests. Have
+DSA call port_fast_age on each port offloading the bridge port,
+including the members of a LAG. The callback returns void, so driver
+errors cannot be reported to the caller.
+
+Always flush the software FDB. Do not reflect a flush notification
+from the switch back to the switch.
+
+Assisted-by: Codex:gpt-6
+Signed-off-by: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+---
+
+--- a/include/net/switchdev.h
++++ b/include/net/switchdev.h
+@@ -32,6 +32,7 @@ enum switchdev_attr_id {
+ 	SWITCHDEV_ATTR_ID_BRIDGE_MST,
+ 	SWITCHDEV_ATTR_ID_MRP_PORT_ROLE,
+ 	SWITCHDEV_ATTR_ID_VLAN_MSTI,
++	SWITCHDEV_ATTR_ID_PORT_FDB_FLUSH,
+ };
+ 
+ struct switchdev_mst_state {
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -865,6 +865,23 @@ int br_fdb_delete_bulk(struct nlmsghdr *
+ 	return 0;
+ }
+ 
++/* Only explicit port flushes come here, under RTNL. A flush reported
++ * by the switch must not be sent back to the switch.
++ */
++int br_fdb_flush_port(struct net_bridge_port *p, struct netlink_ext_ack *extack)
++{
++	struct switchdev_attr attr = {
++		.orig_dev = p->dev,
++		.id = SWITCHDEV_ATTR_ID_PORT_FDB_FLUSH,
++	};
++	int err;
++
++	err = switchdev_port_attr_set(p->dev, &attr, extack);
++	br_fdb_delete_by_port(p->br, p, 0, 0);
++
++	return err == -EOPNOTSUPP ? 0 : err;
++}
++
+ /* Flush all entries referring to a specific port.
+  * if do_all is set also flush static entries
+  * if vid is set delete all entries that match the vlan_id
+--- a/net/bridge/br_netlink.c
++++ b/net/bridge/br_netlink.c
+@@ -1027,8 +1027,11 @@ static int br_setport(struct net_bridge_
+ 			return err;
+ 	}
+ 
+-	if (tb[IFLA_BRPORT_FLUSH])
+-		br_fdb_delete_by_port(p->br, p, 0, 0);
++	if (tb[IFLA_BRPORT_FLUSH]) {
++		err = br_fdb_flush_port(p, extack);
++		if (err)
++			return err;
++	}
+ 
+ #ifdef CONFIG_BRIDGE_IGMP_SNOOPING
+ 	if (tb[IFLA_BRPORT_MULTICAST_ROUTER]) {
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -850,6 +850,7 @@ void br_fdb_change_mac_address(struct ne
+ void br_fdb_cleanup(struct work_struct *work);
+ int br_fdb_toggle_local_vlan_0(struct net_bridge *br, bool on,
+ 			       struct netlink_ext_ack *extack);
++int br_fdb_flush_port(struct net_bridge_port *p, struct netlink_ext_ack *extack);
+ void br_fdb_delete_by_port(struct net_bridge *br,
+ 			   const struct net_bridge_port *p, u16 vid, int do_all);
+ struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br,
+--- a/net/bridge/br_sysfs_if.c
++++ b/net/bridge/br_sysfs_if.c
+@@ -193,8 +193,7 @@ static BRPORT_ATTR(hold_timer, 0444, sho
+ 
+ static int store_flush(struct net_bridge_port *p, unsigned long v)
+ {
+-	br_fdb_delete_by_port(p->br, p, 0, 0); // Don't delete local entry
+-	return 0;
++	return br_fdb_flush_port(p, NULL);
+ }
+ static BRPORT_ATTR(flush, 0200, NULL, store_flush);
+ 
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -595,6 +595,13 @@ static int dsa_user_port_attr_set(struct
+ 		return 0;
+ 
+ 	switch (attr->id) {
++	case SWITCHDEV_ATTR_ID_PORT_FDB_FLUSH:
++		if (!dsa_port_offloads_bridge_port(dp, attr->orig_dev) ||
++		    !dp->ds->ops->port_fast_age)
++			return -EOPNOTSUPP;
++
++		dp->ds->ops->port_fast_age(dp->ds, dp->index);
++		return 0;
+ 	case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
+ 		if (!dsa_port_offloads_bridge_port(dp, attr->orig_dev))
+ 			return -EOPNOTSUPP;
