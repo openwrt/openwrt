@@ -1,0 +1,61 @@
+From c29aac4d14f1c8c801369dd703225ed014924cfe Mon Sep 17 00:00:00 2001
+From: Andrey Vdovicenko <andrey.vd@gmail.com>
+Date: Thu, 24 Dec 2026 17:47:24 +0300
+Subject: [PATCH] leds: trigger: netdev: restrict notifier to init_net
+
+set_device_name() resolves the monitored interface exclusively in
+&init_net via dev_get_by_name(&init_net, device_name), but
+netdev_trig_activate() registers a global netdevice notifier that
+receives events from all network namespaces.
+
+When a container runtime (e.g. Podman, Docker, LXC) or `ip netns`
+creates a virtual interface inside a non-init namespace whose name
+matches a monitored host interface (commonly "eth0"), the NETDEV_REGISTER
+or NETDEV_CHANGENAME event matches trigger_data->device_name and
+replaces trigger_data->net_dev with the container's interface.
+
+This breaks hardware-offloaded LED validation (validate_net_dev()),
+overwrites supported_link_modes so link speed sysfs attributes
+disappear, and when the container stops, NETDEV_UNREGISTER clears
+trigger_data->net_dev to NULL, leaving the host LED permanently off
+until device_name is rewritten.
+
+Use register_netdevice_notifier_net(&init_net, ...) and
+unregister_netdevice_notifier_net(&init_net, ...) so the trigger only
+receives events for devices in init_net, matching the existing
+dev_get_by_name(&init_net, ...) lookup and avoiding unnecessary
+notifier callbacks for container namespaces.
+
+When a monitored device is moved out of init_net into another
+namespace via dev_change_net_namespace(), the kernel emits
+NETDEV_UNREGISTER in the old namespace (init_net) before moving it, so
+trigger_data->net_dev is still released cleanly.
+
+Cc: stable@vger.kernel.org
+Fixes: 06f502f57d0d ("leds: trigger: Introduce a NETDEV trigger")
+Link: https://lore.kernel.org/linux-leds/CAH5G9bCRmYMA0jY1VQhjWw=K5yW33NRJkvViuZyJ0feXJqO7SA@mail.gmail.com/
+Signed-off-by: Andrey Vdovicenko <andrey.vd@gmail.com>
+---
+ drivers/leds/trigger/ledtrig-netdev.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -770,7 +770,7 @@ static int netdev_trig_activate(struct l
+ 	if (rc)
+ 		goto err_free;
+ 
+-	rc = register_netdevice_notifier(&trigger_data->notifier);
++	rc = register_netdevice_notifier_net(&init_net, &trigger_data->notifier);
+ 	if (rc)
+ 		goto err_remove_group;
+ 
+@@ -789,7 +789,7 @@ static void netdev_trig_deactivate(struc
+ {
+ 	struct led_netdev_data *trigger_data = led_get_trigger_data(led_cdev);
+ 
+-	unregister_netdevice_notifier(&trigger_data->notifier);
++	unregister_netdevice_notifier_net(&init_net, &trigger_data->notifier);
+ 
+ 	sysfs_remove_group(&led_cdev->dev->kobj,
+ 			   &netdev_trig_link_speed_attrs_group);
