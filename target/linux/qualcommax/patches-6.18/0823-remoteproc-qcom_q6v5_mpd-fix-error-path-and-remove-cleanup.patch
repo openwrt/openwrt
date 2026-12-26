@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 25 Dec 2026 19:00:00 +0300
+Subject: [PATCH] remoteproc: qcom_q6v5_mpd: fix error paths and remove cleanup
+
+Fix resource leaks and improper teardown in qcom_q6v5_mpd:
+
+1. In q6_get_inbound_irq(), record *pirq only after
+   devm_request_threaded_irq() succeeds so partial registration errors
+   only release IRQs that were actually requested.
+2. In q6_register_userpd() and q6_release_resources(), release all
+   registered SMP2P IRQs via devm_free_irq() before freeing rproc (closing
+   any IRQ handler use-after-free window), clear dev->driver before
+   calling of_platform_device_destroy() so the child does not invoke the
+   parent's q6_wcss_remove() callback, and replace kfree(rproc) with
+   rproc_free(rproc).
+3. In q6_wcss_probe(), use devm_clk_bulk_get_all_enabled() so clocks are
+   disabled on error and remove, jump to free_rproc on clock failure, and
+   unwind userpd_np, rproc_del(), qcom_q6v5_deinit(), and rproc_free()
+   when rproc_add() or q6_register_userpd() fails.
+4. In q6_wcss_probe() unwind (deinit_q6), q6_release_resources(), and
+   q6_wcss_remove(), remove registered glink and SSR subdevs via
+   qcom_remove_glink_subdev()/qcom_remove_ssr_subdev() and call
+   rproc_del() before tearing down subdevs and qcom_q6v5_deinit().
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+--- a/drivers/remoteproc/qcom_q6v5_mpd.c
++++ b/drivers/remoteproc/qcom_q6v5_mpd.c
+@@ -590,21 +590,21 @@ static int q6_get_inbound_irq(struct qco
+ 	if (irq < 0)
+ 		return irq;
+ 
+-	*pirq = irq;
+-
+ 	interrupt = devm_kzalloc(&pdev->dev, BUF_SIZE, GFP_KERNEL);
+ 	if (!interrupt)
+ 		return -ENOMEM;
+ 
+ 	snprintf(interrupt, BUF_SIZE, "q6v5_wcss_userpd%d_%s", upd->pd_asid, tmp);
+ 
+-	ret = devm_request_threaded_irq(&pdev->dev, *pirq,
++	ret = devm_request_threaded_irq(&pdev->dev, irq,
+ 					NULL, handler,
+ 					IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+ 					interrupt, q6);
+ 	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret,
+ 				     "failed to acquire %s irq\n", interrupt);
++
++	*pirq = irq;
+ 	return 0;
+ }
+ 
+@@ -681,9 +681,25 @@ static int init_irq(struct qcom_q6v5 *q6
+ 	return 0;
+ }
+ 
++static void q6_free_userpd_irqs(struct userpd *upd)
++{
++	struct qcom_q6v5 *q6 = &upd->q6;
++	struct device *dev = upd->dev;
++
++	if (q6->fatal_irq > 0)
++		devm_free_irq(dev, q6->fatal_irq, q6);
++	if (q6->ready_irq > 0)
++		devm_free_irq(dev, q6->ready_irq, q6);
++	if (q6->stop_irq > 0)
++		devm_free_irq(dev, q6->stop_irq, q6);
++	if (q6->spawn_irq > 0)
++		devm_free_irq(dev, q6->spawn_irq, q6);
++}
++
+ static void q6_release_resources(struct q6_wcss *wcss)
+ {
+ 	struct userpd *upd;
++	struct device *dev;
+ 	int i;
+ 
+ 	/* Release userpd resources */
+@@ -692,7 +708,13 @@ static void q6_release_resources(struct
+ 		if (!upd)
+ 			continue;
+ 
++		dev = upd->dev;
++		wcss->upd[i] = NULL;
+ 		rproc_del(upd->q6.rproc);
++		qcom_remove_ssr_subdev(upd->q6.rproc, &upd->ssr_subdev);
++		q6_free_userpd_irqs(upd);
++		dev->driver = NULL;
++		of_platform_device_destroy(dev, NULL);
+ 		rproc_free(upd->q6.rproc);
+ 	}
+ }
+@@ -736,7 +758,7 @@ static int q6_register_userpd(struct q6_
+ 			    firmware_name, sizeof(*upd));
+ 	if (!rproc) {
+ 		ret = -ENOMEM;
+-		goto free_rproc;
++		goto destroy_pdev;
+ 	}
+ 
+ 	upd = rproc->priv;
+@@ -768,7 +790,12 @@ static int q6_register_userpd(struct q6_
+ 	return 0;
+ 
+ free_rproc:
+-	kfree(rproc);
++	q6_free_userpd_irqs(upd);
++destroy_pdev:
++	userpd_pdev->dev.driver = NULL;
++	of_platform_device_destroy(&userpd_pdev->dev, NULL);
++	if (rproc)
++		rproc_free(rproc);
+ 	return ret;
+ }
+ 
+@@ -805,15 +832,12 @@ static int q6_wcss_probe(struct platform
+ 	if (ret)
+ 		goto free_rproc;
+ 
+-	wcss->num_clks = devm_clk_bulk_get_all(wcss->dev, &wcss->clks);
+-	if (wcss->num_clks < 0)
+-		return dev_err_probe(wcss->dev, wcss->num_clks,
+-				     "failed to acquire clocks\n");
+-
+-	ret = clk_bulk_prepare_enable(wcss->num_clks, wcss->clks);
+-	if (ret)
+-		return dev_err_probe(wcss->dev, ret,
+-				     "failed to enable clocks\n");
++	wcss->num_clks = devm_clk_bulk_get_all_enabled(wcss->dev, &wcss->clks);
++	if (wcss->num_clks < 0) {
++		ret = dev_err_probe(wcss->dev, wcss->num_clks,
++				    "failed to acquire and enable clocks\n");
++		goto free_rproc;
++	}
+ 
+ 	ret = qcom_q6v5_init(&wcss->q6, pdev, rproc,
+ 			     WCSS_CRASH_REASON, NULL, NULL);
+@@ -826,7 +850,7 @@ static int q6_wcss_probe(struct platform
+ 	rproc->auto_boot = false;
+ 	ret = rproc_add(rproc);
+ 	if (ret)
+-		goto free_rproc;
++		goto deinit_q6;
+ 
+ 	platform_set_drvdata(pdev, rproc);
+ 
+@@ -836,13 +860,20 @@ static int q6_wcss_probe(struct platform
+ 		if (ret) {
+ 			/* release resources of successfully allocated userpd rproc's */
+ 			q6_release_resources(wcss);
+-			return dev_err_probe(&pdev->dev, ret,
+-					     "Failed to register userpd(%s)\n",
+-					     userpd_np->name);
++			ret = dev_err_probe(&pdev->dev, ret,
++					    "Failed to register userpd(%s)\n",
++					    userpd_np->name);
++			of_node_put(userpd_np);
++			rproc_del(rproc);
++			goto deinit_q6;
+ 		}
+ 	}
+ 	return 0;
+ 
++deinit_q6:
++	qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);
++	qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
++	qcom_q6v5_deinit(&wcss->q6);
+ free_rproc:
+ 	rproc_free(rproc);
+ 
+@@ -854,9 +885,11 @@ static void q6_wcss_remove(struct platfo
+ 	struct rproc *rproc = platform_get_drvdata(pdev);
+ 	struct q6_wcss *wcss = rproc->priv;
+ 
+-	qcom_q6v5_deinit(&wcss->q6);
+-
++	q6_release_resources(wcss);
+ 	rproc_del(rproc);
++	qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);
++	qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
++	qcom_q6v5_deinit(&wcss->q6);
+ 	rproc_free(rproc);
+ }
+ 
