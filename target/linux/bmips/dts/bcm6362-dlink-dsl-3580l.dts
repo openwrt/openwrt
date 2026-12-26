@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "bcm6362.dtsi"
+
+/ {
+	model = "D-Link DSL-3580L";
+	compatible = "dlink,dsl-3580l", "brcm,bcm6362";
+
+	aliases {
+		led-boot = &led_power_green;
+		led-failsafe = &led_power_red;
+		led-running = &led_power_green;
+		led-upgrade = &led_power_green;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x04000000>;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		/* wired to the ext_irq0..3 pins */
+		reset {
+			label = "reset";
+			gpios = <&gpio 24 GPIO_ACTIVE_LOW>;
+			interrupt-parent = <&ext_intc>;
+			interrupts = <0 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		wps {
+			label = "wps";
+			gpios = <&gpio 25 GPIO_ACTIVE_LOW>;
+			interrupt-parent = <&ext_intc>;
+			interrupts = <1 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		wlan_5g {
+			label = "wlan_5g";
+			gpios = <&gpio 26 GPIO_ACTIVE_LOW>;
+			interrupt-parent = <&ext_intc>;
+			interrupts = <2 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
+
+		wlan_2g {
+			label = "wlan_2g";
+			gpios = <&gpio 27 GPIO_ACTIVE_LOW>;
+			interrupt-parent = <&ext_intc>;
+			interrupts = <3 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_WLAN>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-0 {
+			function = LED_FUNCTION_USB;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			trigger-sources = <&ehci_port1>, <&ohci_port1>;
+			linux,default-trigger = "usbport";
+		};
+
+		led-1 {
+			function = LED_FUNCTION_WPS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+		};
+
+		led_power_green: led-12 {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 12 GPIO_ACTIVE_LOW>;
+		};
+
+		led_power_red: led-13 {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+			panic-indicator;
+		};
+
+		led-14 {
+			function = "dsl";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led-16 {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+		};
+
+		led-17 {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 17 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	bcm6362-sprom {
+		compatible = "brcm,bcma-sprom";
+
+		bcma-bus = <&wlan>;
+
+		nvmem-cells = <&macaddr_cfe_6a0 1>;
+		nvmem-cell-names = "mac-address";
+
+		brcm,sprom = "brcm/bcm6362-sprom.bin";
+		brcm,sprom-fixups =
+			<0x30 0x435f>,
+			<0x60 0x204a>, <0x61 0xff71>, <0x62 0x1740>, <0x63 0xfb17>,
+			<0x66 0xfe35>, <0x67 0x10cf>, <0x68 0xfb89>,
+			<0x69 0xfeac>, <0x6a 0x12dd>, <0x6b 0xfb7f>,
+			<0x6c 0xfe4a>, <0x6d 0x10fe>, <0x6e 0xfb95>,
+			<0x70 0x204a>, <0x71 0xff81>, <0x72 0x1784>, <0x73 0xfb1b>,
+			<0x76 0xfedc>, <0x77 0x1246>, <0x78 0xfbc4>,
+			<0x79 0xff44>, <0x7a 0x135b>, <0x7b 0xfbfd>,
+			<0x7c 0xfebb>, <0x7d 0x127b>, <0x7e 0xfba3>,
+			<0xa0 0x0000>, <0xa1 0x4444>, <0xa2 0x4444>,
+			<0xa9 0x6666>, <0xaa 0x6666>, <0xab 0x6666>,
+			<0xac 0x6666>, <0xad 0x6666>, <0xae 0x6666>,
+			<0xaf 0x6666>, <0xb0 0x6666>;
+	};
+
+	bcm4352-sprom {
+		compatible = "brcm,bcma-sprom";
+
+		pci-bus = <1>;
+		pci-dev = <0>;
+
+		nvmem-cells = <&macaddr_cfe_6a0 2>;
+		nvmem-cell-names = "mac-address";
+
+		/* BCM4352 is a cut-down BCM4360 */
+		brcm,sprom = "brcm/bcm4360-sprom.bin";
+		brcm,sprom-fixups =
+			<0x02 0x0668>,
+			<0x30 0x43b3>,
+			<0x48 0x0090>, <0x49 0x4c0d>, <0x4a 0xdb00>,
+			<0x50 0x0300>, <0x54 0x0033>,
+			<0x68 0x0000>, <0x69 0x0000>, <0x6a 0x0000>,
+			<0x74 0xff4d>, <0x75 0x1690>, <0x76 0xfd24>,
+			<0x77 0xff59>, <0x78 0x1710>, <0x79 0xfd28>,
+			<0x7a 0xff52>, <0x7b 0x16fd>, <0x7c 0xfd27>,
+			<0x7d 0xff55>, <0x7e 0x1711>, <0x7f 0xfd20>,
+			<0x88 0xff3f>, <0x89 0x1607>, <0x8a 0xfd1f>,
+			<0x8b 0xff42>, <0x8c 0x1690>, <0x8d 0xfd21>,
+			<0x8e 0xff55>, <0x8f 0x1772>, <0x90 0xfd1e>,
+			<0x91 0xff5d>, <0x92 0x178d>, <0x93 0xfd1e>,
+			<0xe9 0x2f0b>;
+	};
+};
+
+&ehci {
+	status = "okay";
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	ehci_port1: port@1 {
+		reg = <1>;
+		#trigger-source-cells = <0>;
+	};
+};
+
+&ethernet {
+	status = "okay";
+
+	nvmem-cells = <&macaddr_cfe_6a0 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&hsspi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <16666667>;
+		spi-tx-bus-width = <2>;
+		spi-rx-bus-width = <2>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				reg = <0x000000 0x010000>;
+				label = "cfe";
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					macaddr_cfe_6a0: macaddr@6a0 {
+						compatible = "mac-base";
+						reg = <0x6a0 0x6>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@10000 {
+				compatible = "brcm,bcm963xx-imagetag";
+				reg = <0x010000 0x8b0000>;
+				label = "firmware";
+			};
+
+			partition@8c0000 {
+				reg = <0x8c0000 0x010000>;
+				label = "psi_marker";
+				read-only;
+			};
+
+			partition@8e0000 {
+				reg = <0x8e0000 0x710000>;
+				label = "scratch";
+			};
+
+			partition@ff0000 {
+				reg = <0xff0000 0x008000>;
+				label = "nvram_pad";
+				read-only;
+			};
+
+			partition@ff8000 {
+				reg = <0xff8000 0x008000>;
+				label = "nvram";
+				read-only;
+			};
+		};
+	};
+};
+
+&lsspi {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_spi_cs2>;
+
+	switch@2 {
+		compatible = "brcm,bcm53125";
+		reg = <2>;
+		spi-max-frequency = <781000>;
+
+		dsa,member = <1 0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				label = "wan";
+			};
+
+			port@1 {
+				reg = <1>;
+				label = "lan4";
+			};
+
+			port@2 {
+				reg = <2>;
+				label = "lan3";
+			};
+
+			port@3 {
+				reg = <3>;
+				label = "lan2";
+			};
+
+			port@4 {
+				reg = <4>;
+				label = "lan1";
+			};
+
+			port@8 {
+				reg = <8>;
+
+				phy-mode = "rgmii-id";
+				ethernet = <&switch0port4>;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+		};
+	};
+};
+
+&ohci {
+	status = "okay";
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	ohci_port1: port@1 {
+		reg = <1>;
+		#trigger-source-cells = <0>;
+	};
+};
+
+&pcie {
+	status = "okay";
+};
+
+&switch0 {
+	dsa,member = <0 0>;
+
+	ports {
+		switch0port4: port@4 {
+			reg = <4>;
+			label = "extsw";
+
+			phy-mode = "rgmii-id";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&usbh {
+	status = "okay";
+};
+
+&wlan {
+	status = "okay";
+};
