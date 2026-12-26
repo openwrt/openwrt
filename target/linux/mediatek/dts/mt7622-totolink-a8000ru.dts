@@ -65,7 +65,7 @@
 		};
 	};
 
-	reg_1p8v: regulator-1p8v {
+	regulator-1p8v {
 		compatible = "regulator-fixed";
 		regulator-name = "fixed-1.8V";
 		regulator-min-microvolt = <1800000>;
@@ -99,9 +99,12 @@
 };
 
 &slot0 {
-	wmac1: wifi@0,0 {
+	wifi@0,0 {
 		compatible = "mediatek,mt76";
 		reg = <0x0000 0 0 0 0>;
+		nvmem-cells = <&eeprom_factory_5000>;
+		nvmem-cell-names = "eeprom";
+		ieee80211-freq-limit = <5490000 6000000>;
 	};
 };
 
@@ -112,9 +115,12 @@
 };
 
 &slot1 {
-	wmac2: wifi@0,0 {
+	wifi@0,0 {
 		compatible = "mediatek,mt76";
 		reg = <0x0000 0 0 0 0>;
+		nvmem-cells = <&eeprom_factory_10000>;
+		nvmem-cell-names = "eeprom";
+		ieee80211-freq-limit = <5000000 5490000>;
 	};
 };
 
@@ -162,7 +168,7 @@
 	uart0_pins: uart0-pins {
 		mux {
 			function = "uart";
-			groups = "uart0_0_tx_rx" ;
+			groups = "uart0_0_tx_rx";
 		};
 	};
 
@@ -202,7 +208,7 @@
 		};
 	};
 
-	mdio: mdio-bus {
+	mdio-bus {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -421,16 +427,4 @@
 
 	nvmem-cells = <&eeprom_factory_0>;
 	nvmem-cell-names = "eeprom";
-};
-
-&wmac1 {
-	nvmem-cells = <&eeprom_factory_5000>;
-	nvmem-cell-names = "eeprom";
-	ieee80211-freq-limit = <5490000 6000000>;
-};
-
-&wmac2 {
-	nvmem-cells = <&eeprom_factory_10000>;
-	nvmem-cell-names = "eeprom";
-	ieee80211-freq-limit = <5000000 5490000>;
 };
