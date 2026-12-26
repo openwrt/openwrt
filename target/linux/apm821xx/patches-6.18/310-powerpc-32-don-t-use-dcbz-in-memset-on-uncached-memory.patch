@@ -1,0 +1,88 @@
+From 319e84a3affe6068aaf6355bfb6f031f9c7c1d57 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 26 Dec 2026 15:49:46 -0800
+Subject: [PATCH] powerpc/32: don't use dcbz in memset() on uncached memory
+
+Zeroing with memset() uses dcbz, which takes an alignment exception on
+uncached memory. The kernel emulates it, one exception per cache line,
+and warns:
+
+  WARNING: CPU: 0 PID: 22 at fix_alignment+0x13c/0x164
+  NIP [c001443c] memset+0x60/0xc0
+  LR [c00a6e2c] dma_alloc_from_pool+0x124/0x270
+
+Platforms with CONFIG_NOT_COHERENT_CACHE map DMA coherent memory
+uncached. Using memset() on it is valid: dma_alloc_coherent() itself
+does so, and so do drivers.
+
+This worked until memset() took over cacheable_memzero(), which only
+callers that knew their buffer was cached used to call. The first
+version of that change checked the address. The check was dropped on the
+assumption that memset() is never used on uncached memory [1], which
+does not hold for coherent memory [2]. Working around it in dma-direct
+was rejected because it doesn't help the other callers [3].
+
+Coherent memory is remapped in the vmalloc area, and the linear mapping
+is always cached. So check for lowmem before using dcbz, and otherwise
+use the same loop as for values other than 0. The check is only made if
+there is at least one complete cache line to clear, and is not built for
+platforms with coherent DMA. high_memory is 0 until setup_arch(), so
+dcbz isn't used before that either.
+
+Cached memory in the vmalloc area no longer uses dcbz either.
+
+On a Meraki MX60 (APM82181, 464 core at 800 MHz), old -> new:
+
+  memset(0), 4096 bytes            time           exceptions
+  coherent                 163 us -> 20.8 us      127 -> 0
+  lowmem                  0.56 us -> 0.56 us        0
+  vmalloc                 0.56 us -> 2.6 us         0
+
+[1] https://lore.kernel.org/linuxppc-dev/1431634680.3868.200.camel@freescale.com/
+[2] https://lore.kernel.org/linuxppc-dev/20240822071443.GA6395@lst.de/
+[3] https://lore.kernel.org/all/d6366078-3eb9-4445-9f91-27e1dc15970e@arm.com/
+
+Fixes: 5b2a32e80634 ("powerpc/32: memset(0): use cacheable_memzero")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ arch/powerpc/lib/copy_32.S | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+--- a/arch/powerpc/lib/copy_32.S
++++ b/arch/powerpc/lib/copy_32.S
+@@ -62,6 +62,26 @@ CACHELINE_BYTES = L1_CACHE_BYTES
+ LG_CACHELINE_BYTES = L1_CACHE_SHIFT
+ CACHELINE_MASK = (L1_CACHE_BYTES-1)
+ 
++/*
++ * dcbz takes an alignment exception on uncached memory. Platforms without
++ * coherent DMA map DMA coherent memory uncached, in the vmalloc area, and
++ * memset() and friends may be used on it. The linear mapping is always cached,
++ * so only use dcbz there. cmp_lowmem sets cr7 for branch_if_not_lowmem.
++ */
++.macro	cmp_lowmem dest, tmp
++#ifdef CONFIG_NOT_COHERENT_CACHE
++	lis	\tmp,high_memory@ha
++	lwz	\tmp,high_memory@l(\tmp)
++	cmplw	cr7,\dest,\tmp
++#endif
++.endm
++
++.macro	branch_if_not_lowmem label
++#ifdef CONFIG_NOT_COHERENT_CACHE
++	bge	cr7,\label
++#endif
++.endm
++
+ #ifndef CONFIG_KASAN
+ _GLOBAL(memset16)
+ 	rlwinm.	r0 ,r5, 31, 1, 31
+@@ -112,6 +132,8 @@ _GLOBAL_KASAN(memset)
+ 	srwi	r9,r8,LG_CACHELINE_BYTES
+ 	addic.	r9,r9,-1	/* total number of complete cachelines */
+ 	ble	2f
++	cmp_lowmem r3, r10
++	branch_if_not_lowmem 2f
+ 	xori	r0,r7,CACHELINE_MASK & ~3
+ 	srwi.	r0,r0,2
+ 	beq	3f

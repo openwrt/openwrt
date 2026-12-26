@@ -1,0 +1,49 @@
+From a48299ef3a46c04b646335a28ed195b16c54b8c6 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 26 Dec 2026 15:49:46 -0800
+Subject: [PATCH] powerpc/32: don't use dcbz in __copy_tofrom_user() on
+ uncached memory
+
+copy_from_user() to DMA coherent memory has the same problem as memset()
+and memcpy() on platforms with CONFIG_NOT_COHERENT_CACHE: the dcbz on the
+destination takes an alignment exception for each cache line.
+
+Skip it if the destination is not in lowmem. User addresses are below
+the kernel's, so nothing changes for copy_to_user().
+
+On a Meraki MX60 (APM82181, 464 core at 800 MHz), old -> new:
+
+  __copy_tofrom_user(), 4096 bytes  time          exceptions
+  to coherent              181 us -> 20.8 us      128 -> 0
+  to lowmem               3.75 us -> 3.76 us        0
+  to vmalloc              3.75 us -> 2.96 us        0
+
+64 KiB copies to vmalloc took 1.1 to 2.4 times as long, depending on the
+run.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ arch/powerpc/lib/copy_32.S | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/arch/powerpc/lib/copy_32.S
++++ b/arch/powerpc/lib/copy_32.S
+@@ -380,6 +380,7 @@ _GLOBAL(__copy_tofrom_user)
+ 	clrlwi	r5,r5,32-LG_CACHELINE_BYTES
+ 	li	r11,4
+ 	beq	63f
++	cmp_lowmem r3, r9
+ 
+ 	/* Here we decide how far ahead to prefetch the source */
+ 	li	r3,4
+@@ -408,8 +409,10 @@ _GLOBAL(__copy_tofrom_user)
+ 	mtctr	r8
+ 
+ 53:	dcbt	r3,r4
++	branch_if_not_lowmem 55f
+ 54:	dcbz	r11,r6
+ 	EX_TABLE(54b,105f)
++55:
+ /* the main body of the cacheline loop */
+ 	COPY_16_BYTES_WITHEX(0)
+ #if L1_CACHE_BYTES >= 32
