@@ -42,7 +42,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  #include <drm/display/drm_scdc_helper.h>
 @@ -381,14 +382,6 @@ static void vc4_hdmi_handle_hotplug(stru
  
- 	drm_atomic_helper_connector_hdmi_hotplug(connector, status);
+ 	drm_atomic_helper_connector_hdmi_hotplug(connector, ctx, status);
  
 -	if (status == connector_status_disconnected) {
 -		cec_phys_addr_invalidate(vc4_hdmi->cec_adap);
@@ -55,7 +55,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	if (status != connector_status_connected)
  		return;
  
-@@ -2411,8 +2404,8 @@ static irqreturn_t vc4_cec_irq_handler_r
+@@ -2495,8 +2488,8 @@ static irqreturn_t vc4_cec_irq_handler_r
  	struct vc4_hdmi *vc4_hdmi = priv;
  
  	if (vc4_hdmi->cec_rx_msg.len)
@@ -66,7 +66,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  
  	return IRQ_HANDLED;
  }
-@@ -2422,15 +2415,17 @@ static irqreturn_t vc4_cec_irq_handler_t
+@@ -2506,15 +2499,17 @@ static irqreturn_t vc4_cec_irq_handler_t
  	struct vc4_hdmi *vc4_hdmi = priv;
  
  	if (vc4_hdmi->cec_tx_ok) {
@@ -88,7 +88,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	}
  	return IRQ_HANDLED;
  }
-@@ -2587,9 +2582,9 @@ static irqreturn_t vc4_cec_irq_handler(i
+@@ -2671,9 +2666,9 @@ static irqreturn_t vc4_cec_irq_handler(i
  	return ret;
  }
  
@@ -100,7 +100,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	struct drm_device *drm = vc4_hdmi->connector.dev;
  	/* clock period in microseconds */
  	const u32 usecs = 1000000 / CEC_CLOCK_FREQ;
-@@ -2654,9 +2649,9 @@ static int vc4_hdmi_cec_enable(struct ce
+@@ -2738,9 +2733,9 @@ static int vc4_hdmi_cec_enable(struct ce
  	return 0;
  }
  
@@ -112,7 +112,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	struct drm_device *drm = vc4_hdmi->connector.dev;
  	unsigned long flags;
  	int idx;
-@@ -2690,17 +2685,17 @@ static int vc4_hdmi_cec_disable(struct c
+@@ -2774,17 +2769,17 @@ static int vc4_hdmi_cec_disable(struct c
  	return 0;
  }
  
@@ -135,7 +135,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	struct drm_device *drm = vc4_hdmi->connector.dev;
  	unsigned long flags;
  	int idx;
-@@ -2726,10 +2721,10 @@ static int vc4_hdmi_cec_adap_log_addr(st
+@@ -2810,10 +2805,10 @@ static int vc4_hdmi_cec_adap_log_addr(st
  	return 0;
  }
  
@@ -148,7 +148,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	struct drm_device *dev = vc4_hdmi->connector.dev;
  	unsigned long flags;
  	u32 val;
-@@ -2772,84 +2767,65 @@ static int vc4_hdmi_cec_adap_transmit(st
+@@ -2856,84 +2851,65 @@ static int vc4_hdmi_cec_adap_transmit(st
  	return 0;
  }
  
@@ -260,7 +260,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  	 * There's still a problematic sequence: if we unregister our
  	 * CEC adapter, but the userspace keeps a handle on the CEC
  	 * adapter but not the DRM device for some reason. In such a
-@@ -2860,19 +2836,14 @@ static int vc4_hdmi_cec_init(struct vc4_
+@@ -2944,19 +2920,14 @@ static int vc4_hdmi_cec_init(struct vc4_
  	 * the CEC framework already handles this too, by calling
  	 * cec_is_registered() in cec_ioctl() and cec_poll().
  	 */
@@ -286,7 +286,7 @@ Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
  {
  	return 0;
  }
-@@ -3287,7 +3258,7 @@ static int vc4_hdmi_bind(struct device *
+@@ -3371,7 +3342,7 @@ static int vc4_hdmi_bind(struct device *
  	if (ret)
  		goto err_put_runtime_pm;
  

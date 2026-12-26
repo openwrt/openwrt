@@ -1,0 +1,91 @@
+From a563653d199187e9d76e5849fbf5b889e7357537 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Thu, 5 Mar 2026 10:04:54 +0100
+Subject: [PATCH] drm/edid: Convert to drm_output_color_format enum
+
+Now that we introduced a new drm_output_color_format enum to represent
+what DRM_COLOR_FORMAT_* bits were representing, we can switch to the new
+enum.
+
+The main difference is that while DRM_COLOR_FORMAT_ was a bitmask,
+drm_output_color_format is a proper enum. However, the enum was done is
+such a way than DRM_COLOR_FORMAT_X = BIT(DRM_OUTPUT_COLOR_FORMAT_X) so
+the transitition is easier.
+
+The only thing we need to consider is if the original code meant to use
+that value as a bitmask, in which case we do need to keep the bit shift,
+or as a discriminant in which case we don't.
+
+Acked-by: Jani Nikula <jani.nikula@intel.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20260305-drm-rework-color-formats-v3-2-f3935f6db579@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/drm_edid.c | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+--- a/drivers/gpu/drm/drm_edid.c
++++ b/drivers/gpu/drm/drm_edid.c
+@@ -5313,7 +5313,7 @@ static void parse_cta_y420cmdb(struct dr
+ 
+ out:
+ 	if (map)
+-		info->color_formats |= DRM_COLOR_FORMAT_YCBCR420;
++		info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
+ 
+ 	*y420cmdb_map = map;
+ }
+@@ -6089,7 +6089,7 @@ static void parse_cta_y420vdb(struct drm
+ 			continue;
+ 
+ 		bitmap_set(hdmi->y420_vdb_modes, vic, 1);
+-		info->color_formats |= DRM_COLOR_FORMAT_YCBCR420;
++		info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
+ 	}
+ }
+ 
+@@ -6423,11 +6423,11 @@ static void drm_parse_cea_ext(struct drm
+ 				    info->cea_rev, edid_ext[1]);
+ 
+ 		/* The existence of a CTA extension should imply RGB support */
+-		info->color_formats = DRM_COLOR_FORMAT_RGB444;
++		info->color_formats = BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444);
+ 		if (edid_ext[3] & EDID_CEA_YCRCB444)
+-			info->color_formats |= DRM_COLOR_FORMAT_YCBCR444;
++			info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444);
+ 		if (edid_ext[3] & EDID_CEA_YCRCB422)
+-			info->color_formats |= DRM_COLOR_FORMAT_YCBCR422;
++			info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+ 		if (edid_ext[3] & EDID_BASIC_AUDIO)
+ 			info->has_audio = true;
+ 
+@@ -6695,7 +6695,7 @@ static void update_display_info(struct d
+ 	if (!drm_edid_is_digital(drm_edid))
+ 		goto out;
+ 
+-	info->color_formats |= DRM_COLOR_FORMAT_RGB444;
++	info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444);
+ 	drm_parse_cea_ext(connector, drm_edid);
+ 
+ 	update_displayid_info(connector, drm_edid);
+@@ -6749,9 +6749,9 @@ static void update_display_info(struct d
+ 		    connector->base.id, connector->name, info->bpc);
+ 
+ 	if (edid->features & DRM_EDID_FEATURE_RGB_YCRCB444)
+-		info->color_formats |= DRM_COLOR_FORMAT_YCBCR444;
++		info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444);
+ 	if (edid->features & DRM_EDID_FEATURE_RGB_YCRCB422)
+-		info->color_formats |= DRM_COLOR_FORMAT_YCBCR422;
++		info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+ 
+ 	drm_update_mso(connector, drm_edid);
+ 
+@@ -7226,7 +7226,7 @@ static bool is_hdmi2_sink(const struct d
+ 		return true;
+ 
+ 	return connector->display_info.hdmi.scdc.supported ||
+-		connector->display_info.color_formats & DRM_COLOR_FORMAT_YCBCR420;
++		connector->display_info.color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
+ }
+ 
+ static u8 drm_mode_hdmi_vic(const struct drm_connector *connector,

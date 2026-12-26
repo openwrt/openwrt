@@ -1,0 +1,31 @@
+From 187390ff1a802f762b7d743278fe35dd049d8bb8 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Fri, 19 Jun 2026 14:25:14 +0200
+Subject: [PATCH] drm/tidss: encoder: Switch to atomic_create_state
+
+The drm_bridge_funcs.atomic_reset callback and its
+drm_atomic_helper_bridge_reset() helper are deprecated.
+
+Switch to the atomic_create_state callback and its
+drm_atomic_helper_bridge_create_state() counterpart.
+
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Luca Ceresoli <luca.ceresoli@bootlin.com>
+Tested-by: Luca Ceresoli <luca.ceresoli@bootlin.com> # imx8mp + sn65dsi84 + bridge hotplug
+Link: https://patch.msgid.link/20260619-drm-no-more-bridge-reset-v3-69-ff399263111b@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/tidss/tidss_encoder.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/tidss/tidss_encoder.c
++++ b/drivers/gpu/drm/tidss/tidss_encoder.c
+@@ -76,7 +76,7 @@ static int tidss_bridge_atomic_check(str
+ static const struct drm_bridge_funcs tidss_bridge_funcs = {
+ 	.attach				= tidss_bridge_attach,
+ 	.atomic_check			= tidss_bridge_atomic_check,
+-	.atomic_reset			= drm_atomic_helper_bridge_reset,
++	.atomic_create_state			= drm_atomic_helper_bridge_create_state,
+ 	.atomic_duplicate_state		= drm_atomic_helper_bridge_duplicate_state,
+ 	.atomic_destroy_state		= drm_atomic_helper_bridge_destroy_state,
+ };

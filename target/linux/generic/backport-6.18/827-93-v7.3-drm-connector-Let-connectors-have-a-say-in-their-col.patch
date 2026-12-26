@@ -1,0 +1,77 @@
+From c761e890657c6c257df0dc81e1f9da5e45e3837e Mon Sep 17 00:00:00 2001
+From: Nicolas Frattaroli <nicolas.frattaroli@collabora.com>
+Date: Tue, 9 Jun 2026 14:43:51 +0200
+Subject: [PATCH] drm/connector: Let connectors have a say in their color
+ format
+
+Add a function to get the connector color format from a connector state,
+and a new function pointer in drm_connector_funcs to allow connectors to
+override what connector color format it returns.
+
+This is useful for the bridge chain recursive bus format selection code,
+which does not wish to implement connector implementation specific
+checks like whether it involves HDMI.
+
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Daniel Stone <daniel@fooishbar.org>
+Signed-off-by: Nicolas Frattaroli <nicolas.frattaroli@collabora.com>
+Link: https://patch.msgid.link/20260609-color-format-v17-4-35739b5782cc@collabora.com
+Signed-off-by: Daniel Stone <daniels@collabora.com>
+---
+ drivers/gpu/drm/drm_connector.c | 16 ++++++++++++++++
+ include/drm/drm_connector.h     | 12 ++++++++++++
+ 2 files changed, 28 insertions(+)
+
+--- a/drivers/gpu/drm/drm_connector.c
++++ b/drivers/gpu/drm/drm_connector.c
+@@ -3685,6 +3685,22 @@ void drm_connector_oob_hotplug_event(str
+ }
+ EXPORT_SYMBOL(drm_connector_oob_hotplug_event);
+ 
++/**
++ * drm_connector_get_color_format - Return connector color format of @conn_state
++ * @conn_state: pointer to the &struct drm_connector_state to go check
++ *
++ */
++enum drm_connector_color_format
++drm_connector_get_color_format(const struct drm_connector_state *conn_state)
++{
++	struct drm_connector *connector = conn_state->connector;
++
++	if (connector->funcs->color_format)
++		return connector->funcs->color_format(conn_state);
++
++	return conn_state->color_format;
++}
++EXPORT_SYMBOL(drm_connector_get_color_format);
+ 
+ /**
+  * DOC: Tile group
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -1765,6 +1765,16 @@ struct drm_connector_funcs {
+ 	 * Allows connectors to create connector-specific debugfs files.
+ 	 */
+ 	void (*debugfs_init)(struct drm_connector *connector, struct dentry *root);
++
++	/**
++	 * @color_format:
++	 *
++	 * Allows connectors to return a connector color format other than
++	 * @conn_state.color_format for purposes of e.g. display protocol
++	 * specific helper logic having already mapped it to an output format.
++	 */
++	enum drm_connector_color_format (*color_format)(
++		const struct drm_connector_state *conn_state);
+ };
+ 
+ /**
+@@ -2581,6 +2591,8 @@ drm_connector_is_unregistered(struct drm
+ 
+ void drm_connector_oob_hotplug_event(struct fwnode_handle *connector_fwnode,
+ 				     enum drm_connector_status status);
++enum drm_connector_color_format
++drm_connector_get_color_format(const struct drm_connector_state *conn_state);
+ const char *drm_get_connector_type_name(unsigned int connector_type);
+ const char *drm_get_connector_status_name(enum drm_connector_status status);
+ const char *drm_get_subpixel_order_name(enum subpixel_order order);

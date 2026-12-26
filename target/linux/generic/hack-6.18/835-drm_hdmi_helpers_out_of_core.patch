@@ -33,7 +33,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 
 --- a/Documentation/gpu/drm-kms-helpers.rst
 +++ b/Documentation/gpu/drm-kms-helpers.rst
-@@ -260,6 +260,12 @@ Functions Reference
+@@ -266,6 +266,12 @@ Functions Reference
  .. kernel-doc:: drivers/gpu/drm/display/drm_hdmi_state_helper.c
     :export:
  
@@ -67,7 +67,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	select DRM_KMS_HELPER
  	select SND_SOC_HDMI_CODEC if SND_SOC
  	help
-@@ -116,6 +118,7 @@ config DRM_ITE_IT6505
+@@ -123,6 +125,7 @@ config DRM_ITE_IT6505
  	depends on OF
  	select DRM_DISPLAY_DP_HELPER
  	select DRM_DISPLAY_HDCP_HELPER
@@ -75,7 +75,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	select DRM_DISPLAY_HELPER
  	select DRM_DISPLAY_DP_AUX_BUS
  	select DRM_KMS_HELPER
-@@ -187,6 +190,8 @@ config DRM_LONTIUM_LT9611UXC
+@@ -194,6 +197,8 @@ config DRM_LONTIUM_LT9611UXC
  config DRM_ITE_IT66121
  	tristate "ITE IT66121 HDMI bridge"
  	depends on OF
@@ -84,7 +84,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	select DRM_KMS_HELPER
  	select REGMAP_I2C
  	help
-@@ -284,6 +289,8 @@ config DRM_SAMSUNG_DSIM
+@@ -291,6 +296,8 @@ config DRM_SAMSUNG_DSIM
  config DRM_SIL_SII8620
  	tristate "Silicon Image SII8620 HDMI/MHL bridge"
  	depends on OF
@@ -93,7 +93,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	select DRM_KMS_HELPER
  	select EXTCON
  	depends on RC_CORE || !RC_CORE
-@@ -293,6 +300,8 @@ config DRM_SIL_SII8620
+@@ -300,6 +307,8 @@ config DRM_SIL_SII8620
  config DRM_SII902X
  	tristate "Silicon Image sii902x RGB/HDMI bridge"
  	depends on OF
@@ -124,16 +124,16 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  
 --- a/drivers/gpu/drm/display/drm_hdmi_helper.c
 +++ b/drivers/gpu/drm/display/drm_hdmi_helper.c
-@@ -10,6 +10,8 @@
- #include <drm/drm_print.h>
- #include <drm/drm_property.h>
+@@ -19,6 +19,8 @@
+ #define DRM_HDMI_SCDC_SOURCE_VERSION	1
+ #define DRM_HDMI_SCDC_POLL_DELAY_MS	1000
  
 +#include "../drm_crtc_internal.h"
 +
  static inline bool is_eotf_supported(u8 output_eotf, u8 sink_eotf)
  {
  	return sink_eotf & BIT(output_eotf);
-@@ -197,6 +199,297 @@ void drm_hdmi_avi_infoframe_content_type
+@@ -206,6 +208,297 @@ void drm_hdmi_avi_infoframe_content_type
  }
  EXPORT_SYMBOL(drm_hdmi_avi_infoframe_content_type);
  
@@ -147,7 +147,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +		return true;
 +
 +	return connector->display_info.hdmi.scdc.supported ||
-+		connector->display_info.color_formats & DRM_COLOR_FORMAT_YCBCR420;
++		connector->display_info.color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
 +}
 +
 +static u8 drm_mode_hdmi_vic(const struct drm_connector *connector,
@@ -531,7 +531,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 -		return true;
 -
 -	return connector->display_info.hdmi.scdc.supported ||
--		connector->display_info.color_formats & DRM_COLOR_FORMAT_YCBCR420;
+-		connector->display_info.color_formats & BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
 -}
 -
 -static u8 drm_mode_hdmi_vic(const struct drm_connector *connector,

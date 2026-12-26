@@ -1,0 +1,37 @@
+From 994452efe9c7871d7a6de8c31ba6e5a2c9733e99 Mon Sep 17 00:00:00 2001
+From: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Date: Mon, 5 Oct 2026 03:38:04 +0300
+Subject: [PATCH] drm/bridge: dw-hdmi-qp: Remove unused workqueue include and
+ define
+
+linux/workqueue.h is no longer needed, and SCRAMB_POLL_DELAY_MS is
+unused.
+
+Remove them.
+
+Signed-off-by: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Signed-off-by: Heiko Stuebner <heiko@sntech.de>
+Link: https://patch.msgid.link/20261005-dw-hdmi-qp-scramb-v12-3-195157ba0b40@collabora.com
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -15,7 +15,6 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+-#include <linux/workqueue.h>
+ 
+ #include <drm/bridge/dw_hdmi_qp.h>
+ #include <drm/display/drm_hdmi_helper.h>
+@@ -38,8 +37,6 @@
+ #define DDC_CI_ADDR		0x37
+ #define DDC_SEGMENT_ADDR	0x30
+ 
+-#define SCRAMB_POLL_DELAY_MS	3000
+-
+ struct dw_hdmi_qp_i2c {
+ 	struct i2c_adapter	adap;
+ 

@@ -2388,7 +2388,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
 +};
 --- a/drivers/gpu/drm/vc4/vc4_kms.c
 +++ b/drivers/gpu/drm/vc4/vc4_kms.c
-@@ -138,6 +138,9 @@ vc4_ctm_commit(struct vc4_dev *vc4, stru
+@@ -147,6 +147,9 @@ vc4_ctm_commit(struct vc4_dev *vc4, stru
  	struct vc4_ctm_state *ctm_state = to_vc4_ctm_state(vc4->ctm_manager.state);
  	struct drm_color_ctm *ctm = ctm_state->ctm;
  
@@ -2398,7 +2398,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	WARN_ON_ONCE(vc4->gen > VC4_GEN_5);
  
  	if (ctm_state->fifo) {
-@@ -406,9 +409,10 @@ static void vc4_atomic_commit_tail(struc
+@@ -415,9 +418,10 @@ static void vc4_atomic_commit_tail(struc
  		for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
  			struct vc4_crtc_state *vc4_crtc_state;
  
@@ -2410,7 +2410,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  			vc4_crtc_state = to_vc4_crtc_state(new_crtc_state);
  			vc4_hvs_mask_underrun(hvs, vc4_crtc_state->assigned_channel);
  		}
-@@ -433,7 +437,7 @@ static void vc4_atomic_commit_tail(struc
+@@ -442,7 +446,7 @@ static void vc4_atomic_commit_tail(struc
  		old_hvs_state->fifo_state[channel].pending_commit = NULL;
  	}
  
@@ -2419,7 +2419,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  		unsigned long state_rate = max(old_hvs_state->core_clock_rate,
  					       new_hvs_state->core_clock_rate);
  		unsigned long core_rate = clamp_t(unsigned long, state_rate,
-@@ -454,23 +458,25 @@ static void vc4_atomic_commit_tail(struc
+@@ -463,23 +467,25 @@ static void vc4_atomic_commit_tail(struc
  	if (vc4->gen <= VC4_GEN_5)
  		vc4_ctm_commit(vc4, state);
  
@@ -2462,7 +2462,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	}
  
  	drm_atomic_helper_commit_planes(dev, state,
-@@ -486,7 +492,7 @@ static void vc4_atomic_commit_tail(struc
+@@ -495,7 +501,7 @@ static void vc4_atomic_commit_tail(struc
  
  	drm_atomic_helper_cleanup_planes(dev, state);
  
@@ -2471,7 +2471,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  		unsigned long core_rate = min_t(unsigned long,
  						hvs->max_core_rate,
  						new_hvs_state->core_clock_rate);
-@@ -507,11 +513,21 @@ static void vc4_atomic_commit_tail(struc
+@@ -516,11 +522,21 @@ static void vc4_atomic_commit_tail(struc
  
  static int vc4_atomic_commit_setup(struct drm_atomic_state *state)
  {
@@ -2493,7 +2493,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	hvs_state = vc4_hvs_get_new_global_state(state);
  	if (WARN_ON(IS_ERR(hvs_state)))
  		return PTR_ERR(hvs_state);
-@@ -890,6 +906,7 @@ static int cmp_vc4_crtc_hvs_output(const
+@@ -917,6 +933,7 @@ static int cmp_vc4_crtc_hvs_output(const
  static int vc4_pv_muxing_atomic_check(struct drm_device *dev,
  				      struct drm_atomic_state *state)
  {
@@ -2501,7 +2501,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	struct vc4_hvs_state *hvs_new_state;
  	struct drm_crtc **sorted_crtcs;
  	struct drm_crtc *crtc;
-@@ -897,6 +914,9 @@ static int vc4_pv_muxing_atomic_check(st
+@@ -924,6 +941,9 @@ static int vc4_pv_muxing_atomic_check(st
  	unsigned int i;
  	int ret;
  

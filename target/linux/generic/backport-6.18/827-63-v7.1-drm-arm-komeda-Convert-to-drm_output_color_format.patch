@@ -1,0 +1,106 @@
+From 7889c1a5766825275cc4f343af86d9eae7d16169 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Thu, 5 Mar 2026 10:05:02 +0100
+Subject: [PATCH] drm/arm: komeda: Convert to drm_output_color_format
+
+Now that we introduced a new drm_output_color_format enum to represent
+what DRM_COLOR_FORMAT_* bits were representing, we can switch to the new
+enum.
+
+The main difference is that while DRM_COLOR_FORMAT_ was a bitmask,
+drm_output_color_format is a proper enum. However, the enum was done is
+such a way than DRM_COLOR_FORMAT_X = BIT(DRM_OUTPUT_COLOR_FORMAT_X) so
+the transitition is easier.
+
+The only thing we need to consider is if the original code meant to use
+that value as a bitmask, in which case we do need to keep the bit shift,
+or as a discriminant in which case we don't.
+
+Reviewed-by: Liviu Dudau <liviu.dudau@arm.com>
+Acked-by: Jani Nikula <jani.nikula@intel.com>
+Link: https://lore.kernel.org/r/20260305-drm-rework-color-formats-v3-10-f3935f6db579@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ .../gpu/drm/arm/display/komeda/d71/d71_component.c | 14 +++++++-------
+ drivers/gpu/drm/arm/display/komeda/komeda_crtc.c   |  2 +-
+ .../gpu/drm/arm/display/komeda/komeda_pipeline.h   |  5 +++--
+ .../drm/arm/display/komeda/komeda_pipeline_state.c |  2 +-
+ 4 files changed, 12 insertions(+), 11 deletions(-)
+
+--- a/drivers/gpu/drm/arm/display/komeda/d71/d71_component.c
++++ b/drivers/gpu/drm/arm/display/komeda/d71/d71_component.c
+@@ -1080,11 +1080,11 @@ static void d71_improc_update(struct kom
+ 	mask |= IPS_CTRL_YUV | IPS_CTRL_CHD422 | IPS_CTRL_CHD420;
+ 
+ 	/* config color format */
+-	if (st->color_format == DRM_COLOR_FORMAT_YCBCR420)
++	if (st->color_format == DRM_OUTPUT_COLOR_FORMAT_YCBCR420)
+ 		ctrl |= IPS_CTRL_YUV | IPS_CTRL_CHD422 | IPS_CTRL_CHD420;
+-	else if (st->color_format == DRM_COLOR_FORMAT_YCBCR422)
++	else if (st->color_format == DRM_OUTPUT_COLOR_FORMAT_YCBCR422)
+ 		ctrl |= IPS_CTRL_YUV | IPS_CTRL_CHD422;
+-	else if (st->color_format == DRM_COLOR_FORMAT_YCBCR444)
++	else if (st->color_format == DRM_OUTPUT_COLOR_FORMAT_YCBCR444)
+ 		ctrl |= IPS_CTRL_YUV;
+ 
+ 	malidp_write32_mask(reg, BLK_CONTROL, mask, ctrl);
+@@ -1145,12 +1145,12 @@ static int d71_improc_init(struct d71_de
+ 
+ 	improc = to_improc(c);
+ 	improc->supported_color_depths = BIT(8) | BIT(10);
+-	improc->supported_color_formats = DRM_COLOR_FORMAT_RGB444 |
+-					  DRM_COLOR_FORMAT_YCBCR444 |
+-					  DRM_COLOR_FORMAT_YCBCR422;
++	improc->supported_color_formats = BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444) |
++					  BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR444) |
++					  BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+ 	value = malidp_read32(reg, BLK_INFO);
+ 	if (value & IPS_INFO_CHD420)
+-		improc->supported_color_formats |= DRM_COLOR_FORMAT_YCBCR420;
++		improc->supported_color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR420);
+ 
+ 	improc->supports_csc = true;
+ 	improc->supports_gamma = true;
+--- a/drivers/gpu/drm/arm/display/komeda/komeda_crtc.c
++++ b/drivers/gpu/drm/arm/display/komeda/komeda_crtc.c
+@@ -40,7 +40,7 @@ void komeda_crtc_get_color_config(struct
+ 
+ 	/* connector doesn't config any color_format, use RGB444 as default */
+ 	if (!conn_color_formats)
+-		conn_color_formats = DRM_COLOR_FORMAT_RGB444;
++		conn_color_formats = BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444);
+ 
+ 	*color_depths = GENMASK(min_bpc, 0);
+ 	*color_formats = conn_color_formats;
+--- a/drivers/gpu/drm/arm/display/komeda/komeda_pipeline.h
++++ b/drivers/gpu/drm/arm/display/komeda/komeda_pipeline.h
+@@ -319,7 +319,7 @@ struct komeda_splitter_state {
+ 
+ struct komeda_improc {
+ 	struct komeda_component base;
+-	u32 supported_color_formats;  /* DRM_RGB/YUV444/YUV420*/
++	u32 supported_color_formats;  /* BIT(DRM_OUTPUT_COLOR_FORMAT_RGB444/YUV444/YUV420) */
+ 	u32 supported_color_depths; /* BIT(8) | BIT(10)*/
+ 	u8 supports_degamma : 1;
+ 	u8 supports_csc : 1;
+@@ -328,7 +328,8 @@ struct komeda_improc {
+ 
+ struct komeda_improc_state {
+ 	struct komeda_component_state base;
+-	u8 color_format, color_depth;
++	enum drm_output_color_format color_format;
++	u8 color_depth;
+ 	u16 hsize, vsize;
+ 	u32 fgamma_coeffs[KOMEDA_N_GAMMA_COEFFS];
+ 	u32 ctm_coeffs[KOMEDA_N_CTM_COEFFS];
+--- a/drivers/gpu/drm/arm/display/komeda/komeda_pipeline_state.c
++++ b/drivers/gpu/drm/arm/display/komeda/komeda_pipeline_state.c
+@@ -799,7 +799,7 @@ komeda_improc_validate(struct komeda_imp
+ 		}
+ 
+ 		st->color_depth = __fls(avail_depths);
+-		st->color_format = BIT(__ffs(avail_formats));
++		st->color_format = __ffs(avail_formats);
+ 	}
+ 
+ 	if (kcrtc_st->base.color_mgmt_changed) {

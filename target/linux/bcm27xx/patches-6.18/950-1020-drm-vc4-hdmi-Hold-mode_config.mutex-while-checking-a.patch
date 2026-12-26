@@ -25,7 +25,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
 
 --- a/drivers/gpu/drm/vc4/vc4_hdmi.c
 +++ b/drivers/gpu/drm/vc4/vc4_hdmi.c
-@@ -1888,6 +1888,12 @@ static bool vc4_hdmi_audio_can_stream(st
+@@ -1972,6 +1972,12 @@ static bool vc4_hdmi_audio_can_stream(st
  {
  	struct drm_display_info *display = &vc4_hdmi->connector.display_info;
  
@@ -38,7 +38,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  	lockdep_assert_held(&vc4_hdmi->mutex);
  
  	/*
-@@ -1908,6 +1914,7 @@ static int vc4_hdmi_audio_startup(struct
+@@ -1992,6 +1998,7 @@ static int vc4_hdmi_audio_startup(struct
  	int ret = 0;
  	int idx;
  
@@ -46,7 +46,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  	mutex_lock(&vc4_hdmi->mutex);
  
  	if (!drm_dev_enter(drm, &idx)) {
-@@ -1938,6 +1945,7 @@ out_dev_exit:
+@@ -2022,6 +2029,7 @@ out_dev_exit:
  	drm_dev_exit(idx);
  out:
  	mutex_unlock(&vc4_hdmi->mutex);
@@ -54,7 +54,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  
  	return ret;
  }
-@@ -2056,6 +2064,7 @@ static int vc4_hdmi_audio_prepare(struct
+@@ -2140,6 +2148,7 @@ static int vc4_hdmi_audio_prepare(struct
  	dev_dbg(&vc4_hdmi->pdev->dev, "%s: %u Hz, %d bit, %d channels\n", __func__,
  		sample_rate, params->sample_width, channels);
  
@@ -62,7 +62,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  	mutex_lock(&vc4_hdmi->mutex);
  
  	if (!drm_dev_enter(drm, &idx)) {
-@@ -2157,6 +2166,7 @@ out_dev_exit:
+@@ -2241,6 +2250,7 @@ out_dev_exit:
  	drm_dev_exit(idx);
  out:
  	mutex_unlock(&vc4_hdmi->mutex);

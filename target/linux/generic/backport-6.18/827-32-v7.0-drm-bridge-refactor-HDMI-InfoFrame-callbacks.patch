@@ -1,0 +1,1626 @@
+From b626b1a1c9ccadd8861870a2a450f02e0c61ab88 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Wed, 7 Jan 2026 20:15:02 +0200
+Subject: [PATCH] drm/bridge: refactor HDMI InfoFrame callbacks
+
+Having only a single set of callbacks, hdmi_clear_infoframe and
+hdmi_write_infoframe, bridge drivers don't have an easy way to signal to
+the DRM framework, which InfoFrames are actually supported by the
+hardware and by the driver and which are not. Also, it makes it
+extremely easy for HDMI bridge drivers to skip implementing the
+seemingly required InfoFrames (e.g. HDMI VSI). Last, but not least,
+those callbacks take a single 'type' parameter, which makes it
+impossible to implement support for multiple VSIs (which will be
+required once we start working on HDMI Forum VSI).
+
+Split the callbacks into a per-InfoFrame-kind pairs, letting the bridge
+drivers actually signal supported features. The implementation follows
+the overall drm_bridge design, where the bridge has a single
+drm_bridge_funcs implementation and signals, which functions are to be
+called using the drm_bridge->ops flags.
+
+The AVI and HDMI VSI are assumed to be required for a normal HDMI
+operation (with the drivers getting a drm_warn_once() stub
+implementation if one is missing). The Audio InfoFrame is handled by the
+existing DRM_BRIDGE_OP_HDMI_AUDIO, while the SPD and HDR DRM InfoFrames
+got new drm_bridge_ops values.
+
+Acked-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260107-limit-infoframes-2-v4-5-213d0d3bd490@oss.qualcomm.com
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/bridge/adv7511/adv7511_drv.c  | 180 +++++++++-------
+ drivers/gpu/drm/bridge/inno-hdmi.c            |  41 ++--
+ drivers/gpu/drm/bridge/ite-it6263.c           |  95 ++++-----
+ drivers/gpu/drm/bridge/lontium-lt9611.c       | 143 +++++++------
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c  | 112 ++++++----
+ .../gpu/drm/display/drm_bridge_connector.c    |  70 ++++++-
+ drivers/gpu/drm/mediatek/mtk_hdmi_common.c    |   8 +-
+ drivers/gpu/drm/mediatek/mtk_hdmi_v2.c        | 110 +++++-----
+ drivers/gpu/drm/msm/hdmi/hdmi_bridge.c        | 195 +++++++++---------
+ drivers/gpu/drm/rockchip/rk3066_hdmi.c        |  47 +++--
+ include/drm/drm_bridge.h                      | 127 ++++++++++--
+ 11 files changed, 706 insertions(+), 422 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/adv7511/adv7511_drv.c
++++ b/drivers/gpu/drm/bridge/adv7511/adv7511_drv.c
+@@ -887,88 +887,111 @@ static const struct drm_edid *adv7511_br
+ 	return adv7511_edid_read(adv, connector);
+ }
+ 
+-static int adv7511_bridge_hdmi_clear_infoframe(struct drm_bridge *bridge,
+-					       enum hdmi_infoframe_type type)
++static int adv7511_bridge_hdmi_clear_audio_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_AUDIO_INFOFRAME);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_AVI_INFOFRAME);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPD);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
+-		break;
+-	default:
+-		drm_dbg_driver(adv7511->bridge.dev, "Unsupported HDMI InfoFrame %x\n", type);
+-		break;
+-	}
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_AUDIO_INFOFRAME);
+ 
+ 	return 0;
+ }
+ 
+-static int adv7511_bridge_hdmi_write_infoframe(struct drm_bridge *bridge,
+-					       enum hdmi_infoframe_type type,
+-					       const u8 *buffer, size_t len)
++static int adv7511_bridge_hdmi_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		/* send current Audio infoframe values while updating */
+-		regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
+-				   BIT(5), BIT(5));
+-
+-		/* The Audio infoframe id is not configurable */
+-		regmap_bulk_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME_VERSION,
+-				  buffer + 1, len - 1);
+-
+-		/* use Audio infoframe updated info */
+-		regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
+-				   BIT(5), 0);
+-
+-		adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_AUDIO_INFOFRAME);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		/* send current AVI infoframe values while updating */
+-		regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
+-				   BIT(6), BIT(6));
+-
+-		/* The AVI infoframe id is not configurable */
+-		regmap_bulk_write(adv7511->regmap, ADV7511_REG_AVI_INFOFRAME_VERSION,
+-				  buffer + 1, len - 1);
+-
+-		regmap_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME_LENGTH, 0x2);
+-		regmap_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME(1), 0x1);
+-
+-		/* use AVI infoframe updated info */
+-		regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
+-				   BIT(6), 0);
+-
+-		adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_AVI_INFOFRAME);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPD);
+-		regmap_bulk_write(adv7511->regmap_packet, ADV7511_PACKET_SPD(0),
+-				  buffer, len);
+-		adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_SPD);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
+-		regmap_bulk_write(adv7511->regmap_packet, ADV7511_PACKET_SPARE1(0),
+-				  buffer, len);
+-		adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
+-		break;
+-	default:
+-		drm_dbg_driver(adv7511->bridge.dev, "Unsupported HDMI InfoFrame %x\n", type);
+-		break;
+-	}
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_AVI_INFOFRAME);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_clear_spd_infoframe(struct drm_bridge *bridge)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPD);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_write_audio_infoframe(struct drm_bridge *bridge,
++						     const u8 *buffer, size_t len)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	/* send current Audio infoframe values while updating */
++	regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
++			   BIT(5), BIT(5));
++
++	/* The Audio infoframe id is not configurable */
++	regmap_bulk_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME_VERSION,
++			  buffer + 1, len - 1);
++
++	/* use Audio infoframe updated info */
++	regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
++			   BIT(5), 0);
++
++	adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_AUDIO_INFOFRAME);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_write_avi_infoframe(struct drm_bridge *bridge,
++						   const u8 *buffer, size_t len)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	/* send current AVI infoframe values while updating */
++	regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
++			   BIT(6), BIT(6));
++
++	/* The AVI infoframe id is not configurable */
++	regmap_bulk_write(adv7511->regmap, ADV7511_REG_AVI_INFOFRAME_VERSION,
++			  buffer + 1, len - 1);
++
++	regmap_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME_LENGTH, 0x2);
++	regmap_write(adv7511->regmap, ADV7511_REG_AUDIO_INFOFRAME(1), 0x1);
++
++	/* use AVI infoframe updated info */
++	regmap_update_bits(adv7511->regmap, ADV7511_REG_INFOFRAME_UPDATE,
++			   BIT(6), 0);
++
++	adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_AVI_INFOFRAME);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_write_spd_infoframe(struct drm_bridge *bridge,
++						   const u8 *buffer, size_t len)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPD);
++	regmap_bulk_write(adv7511->regmap_packet, ADV7511_PACKET_SPD(0),
++			  buffer, len);
++	adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_SPD);
++
++	return 0;
++}
++
++static int adv7511_bridge_hdmi_write_hdmi_infoframe(struct drm_bridge *bridge,
++						    const u8 *buffer, size_t len)
++{
++	struct adv7511 *adv7511 = bridge_to_adv7511(bridge);
++
++	adv7511_packet_disable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
++	regmap_bulk_write(adv7511->regmap_packet, ADV7511_PACKET_SPARE1(0),
++			  buffer, len);
++	adv7511_packet_enable(adv7511, ADV7511_PACKET_ENABLE_SPARE1);
+ 
+ 	return 0;
+ }
+@@ -986,8 +1009,14 @@ static const struct drm_bridge_funcs adv
+ 	.atomic_reset = drm_atomic_helper_bridge_reset,
+ 
+ 	.hdmi_tmds_char_rate_valid = adv7511_bridge_hdmi_tmds_char_rate_valid,
+-	.hdmi_clear_infoframe = adv7511_bridge_hdmi_clear_infoframe,
+-	.hdmi_write_infoframe = adv7511_bridge_hdmi_write_infoframe,
++	.hdmi_clear_audio_infoframe = adv7511_bridge_hdmi_clear_audio_infoframe,
++	.hdmi_write_audio_infoframe = adv7511_bridge_hdmi_write_audio_infoframe,
++	.hdmi_clear_avi_infoframe = adv7511_bridge_hdmi_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = adv7511_bridge_hdmi_write_avi_infoframe,
++	.hdmi_clear_spd_infoframe = adv7511_bridge_hdmi_clear_spd_infoframe,
++	.hdmi_write_spd_infoframe = adv7511_bridge_hdmi_write_spd_infoframe,
++	.hdmi_clear_hdmi_infoframe = adv7511_bridge_hdmi_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = adv7511_bridge_hdmi_write_hdmi_infoframe,
+ 
+ 	.hdmi_audio_startup = adv7511_hdmi_audio_startup,
+ 	.hdmi_audio_prepare = adv7511_hdmi_audio_prepare,
+@@ -1322,7 +1351,8 @@ static int adv7511_probe(struct i2c_clie
+ 
+ 	adv7511->bridge.ops = DRM_BRIDGE_OP_DETECT |
+ 		DRM_BRIDGE_OP_EDID |
+-		DRM_BRIDGE_OP_HDMI;
++		DRM_BRIDGE_OP_HDMI |
++		DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME;
+ 	if (adv7511->i2c_main->irq)
+ 		adv7511->bridge.ops |= DRM_BRIDGE_OP_HPD;
+ 
+--- a/drivers/gpu/drm/bridge/inno-hdmi.c
++++ b/drivers/gpu/drm/bridge/inno-hdmi.c
+@@ -584,34 +584,22 @@ static void inno_hdmi_init_hw(struct inn
+ 	hdmi_modb(hdmi, HDMI_STATUS, m_MASK_INT_HOTPLUG, v_MASK_INT_HOTPLUG(1));
+ }
+ 
+-static int inno_hdmi_bridge_clear_infoframe(struct drm_bridge *bridge,
+-					    enum hdmi_infoframe_type type)
++static int inno_hdmi_bridge_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
+ 
+-	if (type != HDMI_INFOFRAME_TYPE_AVI) {
+-		drm_err(bridge->dev, "Unsupported infoframe type: %u\n", type);
+-		return 0;
+-	}
+-
+ 	hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_BUF_INDEX, INFOFRAME_AVI);
+ 
+ 	return 0;
+ }
+ 
+-static int inno_hdmi_bridge_write_infoframe(struct drm_bridge *bridge,
+-					    enum hdmi_infoframe_type type,
+-					    const u8 *buffer, size_t len)
++static int inno_hdmi_bridge_write_avi_infoframe(struct drm_bridge *bridge,
++						const u8 *buffer, size_t len)
+ {
+ 	struct inno_hdmi *hdmi = bridge_to_inno_hdmi(bridge);
+ 	ssize_t i;
+ 
+-	if (type != HDMI_INFOFRAME_TYPE_AVI) {
+-		drm_err(bridge->dev, "Unsupported infoframe type: %u\n", type);
+-		return 0;
+-	}
+-
+-	inno_hdmi_bridge_clear_infoframe(bridge, type);
++	inno_hdmi_bridge_clear_avi_infoframe(bridge);
+ 
+ 	for (i = 0; i < len; i++)
+ 		hdmi_writeb(hdmi, HDMI_CONTROL_PACKET_ADDR + i, buffer[i]);
+@@ -619,6 +607,21 @@ static int inno_hdmi_bridge_write_infofr
+ 	return 0;
+ }
+ 
++static int inno_hdmi_bridge_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	drm_warn_once(bridge->encoder->dev, "HDMI VSI not implemented\n");
++
++	return 0;
++}
++
++static int inno_hdmi_bridge_write_hdmi_infoframe(struct drm_bridge *bridge,
++						 const u8 *buffer, size_t len)
++{
++	drm_warn_once(bridge->encoder->dev, "HDMI VSI not implemented\n");
++
++	return 0;
++}
++
+ static int inno_hdmi_config_video_csc(struct inno_hdmi *hdmi,
+ 				      struct drm_connector *connector,
+ 				      struct drm_display_mode *mode)
+@@ -883,8 +886,10 @@ static const struct drm_bridge_funcs inn
+ 	.atomic_disable = inno_hdmi_bridge_atomic_disable,
+ 	.detect = inno_hdmi_bridge_detect,
+ 	.edid_read = inno_hdmi_bridge_edid_read,
+-	.hdmi_clear_infoframe = inno_hdmi_bridge_clear_infoframe,
+-	.hdmi_write_infoframe = inno_hdmi_bridge_write_infoframe,
++	.hdmi_clear_avi_infoframe = inno_hdmi_bridge_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = inno_hdmi_bridge_write_avi_infoframe,
++	.hdmi_clear_hdmi_infoframe = inno_hdmi_bridge_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = inno_hdmi_bridge_write_hdmi_infoframe,
+ 	.mode_valid = inno_hdmi_bridge_mode_valid,
+ };
+ 
+--- a/drivers/gpu/drm/bridge/ite-it6263.c
++++ b/drivers/gpu/drm/bridge/ite-it6263.c
+@@ -759,61 +759,62 @@ it6263_hdmi_tmds_char_rate_valid(const s
+ 	return MODE_OK;
+ }
+ 
+-static int it6263_hdmi_clear_infoframe(struct drm_bridge *bridge,
+-				       enum hdmi_infoframe_type type)
++static int it6263_hdmi_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct it6263 *it = bridge_to_it6263(bridge);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		regmap_write(it->hdmi_regmap, HDMI_REG_AVI_INFOFRM_CTRL, 0);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		regmap_write(it->hdmi_regmap, HDMI_REG_PKT_NULL_CTRL, 0);
+-		break;
+-	default:
+-		dev_dbg(it->dev, "unsupported HDMI infoframe 0x%x\n", type);
+-	}
++	regmap_write(it->hdmi_regmap, HDMI_REG_AVI_INFOFRM_CTRL, 0);
+ 
+ 	return 0;
+ }
+ 
+-static int it6263_hdmi_write_infoframe(struct drm_bridge *bridge,
+-				       enum hdmi_infoframe_type type,
+-				       const u8 *buffer, size_t len)
++static int it6263_hdmi_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	struct it6263 *it = bridge_to_it6263(bridge);
++
++	regmap_write(it->hdmi_regmap, HDMI_REG_PKT_NULL_CTRL, 0);
++
++	return 0;
++}
++
++static int it6263_hdmi_write_avi_infoframe(struct drm_bridge *bridge,
++					   const u8 *buffer, size_t len)
+ {
+ 	struct it6263 *it = bridge_to_it6263(bridge);
+ 	struct regmap *regmap = it->hdmi_regmap;
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		/* write the first AVI infoframe data byte chunk(DB1-DB5) */
+-		regmap_bulk_write(regmap, HDMI_REG_AVI_DB1,
+-				  &buffer[HDMI_INFOFRAME_HEADER_SIZE],
+-				  HDMI_AVI_DB_CHUNK1_SIZE);
+-
+-		/* write the second AVI infoframe data byte chunk(DB6-DB13) */
+-		regmap_bulk_write(regmap, HDMI_REG_AVI_DB6,
+-				  &buffer[HDMI_INFOFRAME_HEADER_SIZE +
+-					  HDMI_AVI_DB_CHUNK1_SIZE],
+-				  HDMI_AVI_DB_CHUNK2_SIZE);
+-
+-		/* write checksum */
+-		regmap_write(regmap, HDMI_REG_AVI_CSUM, buffer[3]);
+-
+-		regmap_write(regmap, HDMI_REG_AVI_INFOFRM_CTRL,
+-			     ENABLE_PKT | REPEAT_PKT);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		/* write header and payload */
+-		regmap_bulk_write(regmap, HDMI_REG_PKT_HB(0), buffer, len);
+-
+-		regmap_write(regmap, HDMI_REG_PKT_NULL_CTRL,
+-			     ENABLE_PKT | REPEAT_PKT);
+-		break;
+-	default:
+-		dev_dbg(it->dev, "unsupported HDMI infoframe 0x%x\n", type);
+-	}
++	/* write the first AVI infoframe data byte chunk(DB1-DB5) */
++	regmap_bulk_write(regmap, HDMI_REG_AVI_DB1,
++			  &buffer[HDMI_INFOFRAME_HEADER_SIZE],
++			  HDMI_AVI_DB_CHUNK1_SIZE);
++
++	/* write the second AVI infoframe data byte chunk(DB6-DB13) */
++	regmap_bulk_write(regmap, HDMI_REG_AVI_DB6,
++			  &buffer[HDMI_INFOFRAME_HEADER_SIZE +
++				  HDMI_AVI_DB_CHUNK1_SIZE],
++			  HDMI_AVI_DB_CHUNK2_SIZE);
++
++	/* write checksum */
++	regmap_write(regmap, HDMI_REG_AVI_CSUM, buffer[3]);
++
++	regmap_write(regmap, HDMI_REG_AVI_INFOFRM_CTRL,
++		     ENABLE_PKT | REPEAT_PKT);
++
++	return 0;
++}
++
++static int it6263_hdmi_write_hdmi_infoframe(struct drm_bridge *bridge,
++					    const u8 *buffer, size_t len)
++{
++	struct it6263 *it = bridge_to_it6263(bridge);
++	struct regmap *regmap = it->hdmi_regmap;
++
++	/* write header and payload */
++	regmap_bulk_write(regmap, HDMI_REG_PKT_HB(0), buffer, len);
++
++	regmap_write(regmap, HDMI_REG_PKT_NULL_CTRL,
++		     ENABLE_PKT | REPEAT_PKT);
++
+ 
+ 	return 0;
+ }
+@@ -830,8 +831,10 @@ static const struct drm_bridge_funcs it6
+ 	.edid_read = it6263_bridge_edid_read,
+ 	.atomic_get_input_bus_fmts = it6263_bridge_atomic_get_input_bus_fmts,
+ 	.hdmi_tmds_char_rate_valid = it6263_hdmi_tmds_char_rate_valid,
+-	.hdmi_clear_infoframe = it6263_hdmi_clear_infoframe,
+-	.hdmi_write_infoframe = it6263_hdmi_write_infoframe,
++	.hdmi_clear_avi_infoframe = it6263_hdmi_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = it6263_hdmi_write_avi_infoframe,
++	.hdmi_clear_hdmi_infoframe = it6263_hdmi_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = it6263_hdmi_write_hdmi_infoframe,
+ };
+ 
+ static int it6263_probe(struct i2c_client *client)
+--- a/drivers/gpu/drm/bridge/lontium-lt9611.c
++++ b/drivers/gpu/drm/bridge/lontium-lt9611.c
+@@ -843,84 +843,96 @@ lt9611_atomic_get_input_bus_fmts(struct
+ #define LT9611_INFOFRAME_AUDIO	0x02
+ #define LT9611_INFOFRAME_AVI	0x08
+ #define LT9611_INFOFRAME_SPD	0x10
+-#define LT9611_INFOFRAME_VENDOR	0x20
++#define LT9611_INFOFRAME_HDMI	0x20
+ 
+-static int lt9611_hdmi_clear_infoframe(struct drm_bridge *bridge,
+-				       enum hdmi_infoframe_type type)
++static int lt9611_hdmi_clear_audio_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
+-	unsigned int mask;
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		mask = LT9611_INFOFRAME_AUDIO;
+-		break;
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_AUDIO, 0);
+ 
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		mask = LT9611_INFOFRAME_AVI;
+-		break;
++	return 0;
++}
+ 
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		mask = LT9611_INFOFRAME_SPD;
+-		break;
++static int lt9611_hdmi_clear_avi_infoframe(struct drm_bridge *bridge)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
+ 
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		mask = LT9611_INFOFRAME_VENDOR;
+-		break;
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_AVI, 0);
+ 
+-	default:
+-		drm_dbg_driver(lt9611->bridge.dev, "Unsupported HDMI InfoFrame %x\n", type);
+-		mask = 0;
+-		break;
+-	}
++	return 0;
++}
++
++static int lt9611_hdmi_clear_spd_infoframe(struct drm_bridge *bridge)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
+ 
+-	if (mask)
+-		regmap_update_bits(lt9611->regmap, 0x843d, mask, 0);
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_SPD, 0);
+ 
+ 	return 0;
+ }
+ 
+-static int lt9611_hdmi_write_infoframe(struct drm_bridge *bridge,
+-				       enum hdmi_infoframe_type type,
+-				       const u8 *buffer, size_t len)
++static int lt9611_hdmi_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
++
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_HDMI, 0);
++
++	return 0;
++}
++
++static int lt9611_hdmi_write_audio_infoframe(struct drm_bridge *bridge,
++					     const u8 *buffer, size_t len)
+ {
+ 	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
+-	unsigned int mask, addr;
+ 	int i;
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		mask = LT9611_INFOFRAME_AUDIO;
+-		addr = 0x84b2;
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		mask = LT9611_INFOFRAME_AVI;
+-		addr = 0x8440;
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		mask = LT9611_INFOFRAME_SPD;
+-		addr = 0x8493;
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		mask = LT9611_INFOFRAME_VENDOR;
+-		addr = 0x8474;
+-		break;
+-
+-	default:
+-		drm_dbg_driver(lt9611->bridge.dev, "Unsupported HDMI InfoFrame %x\n", type);
+-		mask = 0;
+-		break;
+-	}
++	for (i = 0; i < len; i++)
++		regmap_write(lt9611->regmap, 0x84b2 + i, buffer[i]);
+ 
+-	if (mask) {
+-		for (i = 0; i < len; i++)
+-			regmap_write(lt9611->regmap, addr + i, buffer[i]);
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_AUDIO, LT9611_INFOFRAME_AUDIO);
+ 
+-		regmap_update_bits(lt9611->regmap, 0x843d, mask, mask);
+-	}
++	return 0;
++}
++
++static int lt9611_hdmi_write_avi_infoframe(struct drm_bridge *bridge,
++					   const u8 *buffer, size_t len)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
++	int i;
++
++	for (i = 0; i < len; i++)
++		regmap_write(lt9611->regmap, 0x8440 + i, buffer[i]);
++
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_AVI, LT9611_INFOFRAME_AVI);
++
++	return 0;
++}
++
++static int lt9611_hdmi_write_spd_infoframe(struct drm_bridge *bridge,
++					   const u8 *buffer, size_t len)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
++	int i;
++
++	for (i = 0; i < len; i++)
++		regmap_write(lt9611->regmap, 0x8493 + i, buffer[i]);
++
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_SPD, LT9611_INFOFRAME_SPD);
++
++	return 0;
++}
++
++static int lt9611_hdmi_write_hdmi_infoframe(struct drm_bridge *bridge,
++					    const u8 *buffer, size_t len)
++{
++	struct lt9611 *lt9611 = bridge_to_lt9611(bridge);
++	int i;
++
++	for (i = 0; i < len; i++)
++		regmap_write(lt9611->regmap, 0x8474 + i, buffer[i]);
++
++	regmap_update_bits(lt9611->regmap, 0x843d, LT9611_INFOFRAME_HDMI, LT9611_INFOFRAME_HDMI);
+ 
+ 	return 0;
+ }
+@@ -1003,8 +1015,14 @@ static const struct drm_bridge_funcs lt9
+ 	.atomic_get_input_bus_fmts = lt9611_atomic_get_input_bus_fmts,
+ 
+ 	.hdmi_tmds_char_rate_valid = lt9611_hdmi_tmds_char_rate_valid,
+-	.hdmi_write_infoframe = lt9611_hdmi_write_infoframe,
+-	.hdmi_clear_infoframe = lt9611_hdmi_clear_infoframe,
++	.hdmi_write_audio_infoframe = lt9611_hdmi_write_audio_infoframe,
++	.hdmi_clear_audio_infoframe = lt9611_hdmi_clear_audio_infoframe,
++	.hdmi_write_avi_infoframe = lt9611_hdmi_write_avi_infoframe,
++	.hdmi_clear_avi_infoframe = lt9611_hdmi_clear_avi_infoframe,
++	.hdmi_write_spd_infoframe = lt9611_hdmi_write_spd_infoframe,
++	.hdmi_clear_spd_infoframe = lt9611_hdmi_clear_spd_infoframe,
++	.hdmi_write_hdmi_infoframe = lt9611_hdmi_write_hdmi_infoframe,
++	.hdmi_clear_hdmi_infoframe = lt9611_hdmi_clear_hdmi_infoframe,
+ 
+ 	.hdmi_audio_startup = lt9611_hdmi_audio_startup,
+ 	.hdmi_audio_prepare = lt9611_hdmi_audio_prepare,
+@@ -1132,7 +1150,8 @@ static int lt9611_probe(struct i2c_clien
+ 	lt9611->bridge.of_node = client->dev.of_node;
+ 	lt9611->bridge.ops = DRM_BRIDGE_OP_DETECT | DRM_BRIDGE_OP_EDID |
+ 			     DRM_BRIDGE_OP_HPD | DRM_BRIDGE_OP_MODES |
+-			     DRM_BRIDGE_OP_HDMI | DRM_BRIDGE_OP_HDMI_AUDIO;
++			     DRM_BRIDGE_OP_HDMI | DRM_BRIDGE_OP_HDMI_AUDIO |
++			     DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME;
+ 	lt9611->bridge.type = DRM_MODE_CONNECTOR_HDMIA;
+ 	lt9611->bridge.vendor = "Lontium";
+ 	lt9611->bridge.product = "LT9611";
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -26,6 +26,7 @@
+ #include <drm/drm_connector.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_modes.h>
++#include <drm/drm_print.h>
+ 
+ #include <media/cec.h>
+ 
+@@ -957,57 +958,85 @@ dw_hdmi_qp_bridge_tmds_char_rate_valid(c
+ 	return MODE_OK;
+ }
+ 
+-static int dw_hdmi_qp_bridge_clear_infoframe(struct drm_bridge *bridge,
+-					     enum hdmi_infoframe_type type)
++static int dw_hdmi_qp_bridge_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
+-			       PKTSCHED_PKT_EN);
+-		break;
++	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
++		       PKTSCHED_PKT_EN);
+ 
+-	case HDMI_INFOFRAME_TYPE_DRM:
+-		dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_DRMI_TX_EN, PKTSCHED_PKT_EN);
+-		break;
++	return 0;
++}
+ 
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		dw_hdmi_qp_mod(hdmi, 0,
+-			       PKTSCHED_ACR_TX_EN |
+-			       PKTSCHED_AUDS_TX_EN |
+-			       PKTSCHED_AUDI_TX_EN,
+-			       PKTSCHED_PKT_EN);
+-		break;
+-	default:
+-		dev_dbg(hdmi->dev, "Unsupported infoframe type %x\n", type);
+-	}
++static int dw_hdmi_qp_bridge_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	/* FIXME: add support for this InfoFrame */
++
++	drm_warn_once(bridge->encoder->dev, "HDMI VSI not supported\n");
+ 
+ 	return 0;
+ }
+ 
+-static int dw_hdmi_qp_bridge_write_infoframe(struct drm_bridge *bridge,
+-					     enum hdmi_infoframe_type type,
+-					     const u8 *buffer, size_t len)
++static int dw_hdmi_qp_bridge_clear_hdr_drm_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+ 
+-	dw_hdmi_qp_bridge_clear_infoframe(bridge, type);
++	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_DRMI_TX_EN, PKTSCHED_PKT_EN);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		return dw_hdmi_qp_config_avi_infoframe(hdmi, buffer, len);
++	return 0;
++}
+ 
+-	case HDMI_INFOFRAME_TYPE_DRM:
+-		return dw_hdmi_qp_config_drm_infoframe(hdmi, buffer, len);
++static int dw_hdmi_qp_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
++{
++	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+ 
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		return dw_hdmi_qp_config_audio_infoframe(hdmi, buffer, len);
++	dw_hdmi_qp_mod(hdmi, 0,
++		       PKTSCHED_ACR_TX_EN |
++		       PKTSCHED_AUDS_TX_EN |
++		       PKTSCHED_AUDI_TX_EN,
++		       PKTSCHED_PKT_EN);
+ 
+-	default:
+-		dev_dbg(hdmi->dev, "Unsupported infoframe type %x\n", type);
+-		return 0;
+-	}
++	return 0;
++}
++
++static int dw_hdmi_qp_bridge_write_avi_infoframe(struct drm_bridge *bridge,
++						 const u8 *buffer, size_t len)
++{
++	struct dw_hdmi_qp *hdmi = bridge->driver_private;
++
++	dw_hdmi_qp_bridge_clear_avi_infoframe(bridge);
++
++	return dw_hdmi_qp_config_avi_infoframe(hdmi, buffer, len);
++}
++
++static int dw_hdmi_qp_bridge_write_hdmi_infoframe(struct drm_bridge *bridge,
++						  const u8 *buffer, size_t len)
++{
++	dw_hdmi_qp_bridge_clear_hdmi_infoframe(bridge);
++
++	/* FIXME: add support for the HDMI VSI */
++
++	return 0;
++}
++
++static int dw_hdmi_qp_bridge_write_hdr_drm_infoframe(struct drm_bridge *bridge,
++						     const u8 *buffer, size_t len)
++{
++	struct dw_hdmi_qp *hdmi = bridge->driver_private;
++
++	dw_hdmi_qp_bridge_clear_hdr_drm_infoframe(bridge);
++
++	return dw_hdmi_qp_config_drm_infoframe(hdmi, buffer, len);
++}
++
++static int dw_hdmi_qp_bridge_write_audio_infoframe(struct drm_bridge *bridge,
++						   const u8 *buffer, size_t len)
++{
++	struct dw_hdmi_qp *hdmi = bridge->driver_private;
++
++	dw_hdmi_qp_bridge_clear_audio_infoframe(bridge);
++
++	return dw_hdmi_qp_config_audio_infoframe(hdmi, buffer, len);
+ }
+ 
+ #ifdef CONFIG_DRM_DW_HDMI_QP_CEC
+@@ -1192,8 +1221,14 @@ static const struct drm_bridge_funcs dw_
+ 	.detect = dw_hdmi_qp_bridge_detect,
+ 	.edid_read = dw_hdmi_qp_bridge_edid_read,
+ 	.hdmi_tmds_char_rate_valid = dw_hdmi_qp_bridge_tmds_char_rate_valid,
+-	.hdmi_clear_infoframe = dw_hdmi_qp_bridge_clear_infoframe,
+-	.hdmi_write_infoframe = dw_hdmi_qp_bridge_write_infoframe,
++	.hdmi_clear_avi_infoframe = dw_hdmi_qp_bridge_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = dw_hdmi_qp_bridge_write_avi_infoframe,
++	.hdmi_clear_hdmi_infoframe = dw_hdmi_qp_bridge_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = dw_hdmi_qp_bridge_write_hdmi_infoframe,
++	.hdmi_clear_hdr_drm_infoframe = dw_hdmi_qp_bridge_clear_hdr_drm_infoframe,
++	.hdmi_write_hdr_drm_infoframe = dw_hdmi_qp_bridge_write_hdr_drm_infoframe,
++	.hdmi_clear_audio_infoframe = dw_hdmi_qp_bridge_clear_audio_infoframe,
++	.hdmi_write_audio_infoframe = dw_hdmi_qp_bridge_write_audio_infoframe,
+ 	.hdmi_audio_startup = dw_hdmi_qp_audio_enable,
+ 	.hdmi_audio_shutdown = dw_hdmi_qp_audio_disable,
+ 	.hdmi_audio_prepare = dw_hdmi_qp_audio_prepare,
+@@ -1308,7 +1343,8 @@ struct dw_hdmi_qp *dw_hdmi_qp_bind(struc
+ 	hdmi->bridge.ops = DRM_BRIDGE_OP_DETECT |
+ 			   DRM_BRIDGE_OP_EDID |
+ 			   DRM_BRIDGE_OP_HDMI |
+-			   DRM_BRIDGE_OP_HDMI_AUDIO;
++			   DRM_BRIDGE_OP_HDMI_AUDIO |
++			   DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME;
+ 	if (!hdmi->no_hpd)
+ 		hdmi->bridge.ops |= DRM_BRIDGE_OP_HPD;
+ 	hdmi->bridge.of_node = pdev->dev.of_node;
+--- a/drivers/gpu/drm/display/drm_bridge_connector.c
++++ b/drivers/gpu/drm/display/drm_bridge_connector.c
+@@ -413,7 +413,30 @@ static int drm_bridge_connector_clear_in
+ 	if (!bridge)
+ 		return -EINVAL;
+ 
+-	return bridge->funcs->hdmi_clear_infoframe(bridge, type);
++	switch (type) {
++	case HDMI_INFOFRAME_TYPE_AVI:
++		/* required */
++		return bridge->funcs->hdmi_clear_avi_infoframe(bridge);
++	case HDMI_INFOFRAME_TYPE_VENDOR:
++		/* required */
++		return bridge->funcs->hdmi_clear_hdmi_infoframe(bridge);
++	case HDMI_INFOFRAME_TYPE_AUDIO:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_AUDIO)
++			return bridge->funcs->hdmi_clear_audio_infoframe(bridge);
++		break;
++	case HDMI_INFOFRAME_TYPE_DRM:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME)
++			return bridge->funcs->hdmi_clear_hdr_drm_infoframe(bridge);
++		break;
++	case HDMI_INFOFRAME_TYPE_SPD:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME)
++			return bridge->funcs->hdmi_clear_spd_infoframe(bridge);
++		break;
++	}
++
++	drm_dbg_driver(connector->dev, "Unsupported HDMI InfoFrame %x\n", type);
++
++	return 0;
+ }
+ 
+ static int drm_bridge_connector_write_infoframe(struct drm_connector *connector,
+@@ -428,7 +451,30 @@ static int drm_bridge_connector_write_in
+ 	if (!bridge)
+ 		return -EINVAL;
+ 
+-	return bridge->funcs->hdmi_write_infoframe(bridge, type, buffer, len);
++	switch (type) {
++	case HDMI_INFOFRAME_TYPE_AVI:
++		/* required */
++		return bridge->funcs->hdmi_write_avi_infoframe(bridge, buffer, len);
++	case HDMI_INFOFRAME_TYPE_VENDOR:
++		/* required */
++		return bridge->funcs->hdmi_write_hdmi_infoframe(bridge, buffer, len);
++	case HDMI_INFOFRAME_TYPE_AUDIO:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_AUDIO)
++			return bridge->funcs->hdmi_write_audio_infoframe(bridge, buffer, len);
++		break;
++	case HDMI_INFOFRAME_TYPE_DRM:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME)
++			return bridge->funcs->hdmi_write_hdr_drm_infoframe(bridge, buffer, len);
++		break;
++	case HDMI_INFOFRAME_TYPE_SPD:
++		if (bridge->ops & DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME)
++			return bridge->funcs->hdmi_write_spd_infoframe(bridge, buffer, len);
++		break;
++	}
++
++	drm_dbg_driver(connector->dev, "Unsupported HDMI InfoFrame %x\n", type);
++
++	return 0;
+ }
+ 
+ static const struct drm_edid *
+@@ -687,8 +733,20 @@ struct drm_connector *drm_bridge_connect
+ 		if (bridge->ops & DRM_BRIDGE_OP_HDMI) {
+ 			if (bridge_connector->bridge_hdmi)
+ 				return ERR_PTR(-EBUSY);
+-			if (!bridge->funcs->hdmi_write_infoframe ||
+-			    !bridge->funcs->hdmi_clear_infoframe)
++			if (!bridge->funcs->hdmi_write_avi_infoframe ||
++			    !bridge->funcs->hdmi_clear_avi_infoframe ||
++			    !bridge->funcs->hdmi_write_hdmi_infoframe ||
++			    !bridge->funcs->hdmi_clear_hdmi_infoframe)
++				return ERR_PTR(-EINVAL);
++
++			if (bridge->ops & DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME &&
++			    (!bridge->funcs->hdmi_write_hdr_drm_infoframe ||
++			     !bridge->funcs->hdmi_clear_hdr_drm_infoframe))
++				return ERR_PTR(-EINVAL);
++
++			if (bridge->ops & DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME &&
++			    (!bridge->funcs->hdmi_write_spd_infoframe ||
++			     !bridge->funcs->hdmi_clear_spd_infoframe))
+ 				return ERR_PTR(-EINVAL);
+ 
+ 			bridge_connector->bridge_hdmi = bridge;
+@@ -710,7 +768,9 @@ struct drm_connector *drm_bridge_connect
+ 			    !bridge->hdmi_audio_spdif_playback)
+ 				return ERR_PTR(-EINVAL);
+ 
+-			if (!bridge->funcs->hdmi_audio_prepare ||
++			if (!bridge->funcs->hdmi_write_audio_infoframe ||
++			    !bridge->funcs->hdmi_clear_audio_infoframe ||
++			    !bridge->funcs->hdmi_audio_prepare ||
+ 			    !bridge->funcs->hdmi_audio_shutdown)
+ 				return ERR_PTR(-EINVAL);
+ 
+--- a/drivers/gpu/drm/mediatek/mtk_hdmi_common.c
++++ b/drivers/gpu/drm/mediatek/mtk_hdmi_common.c
+@@ -433,9 +433,11 @@ struct mtk_hdmi *mtk_hdmi_common_probe(s
+ 	hdmi->bridge.ops = DRM_BRIDGE_OP_DETECT | DRM_BRIDGE_OP_EDID
+ 			 | DRM_BRIDGE_OP_HPD;
+ 
+-	if (ver_conf->bridge_funcs->hdmi_write_infoframe &&
+-	    ver_conf->bridge_funcs->hdmi_clear_infoframe)
+-		hdmi->bridge.ops |= DRM_BRIDGE_OP_HDMI;
++	/* Only v2 support OP_HDMI now and it we know that it also support SPD */
++	if (ver_conf->bridge_funcs->hdmi_write_avi_infoframe &&
++	    ver_conf->bridge_funcs->hdmi_clear_avi_infoframe)
++		hdmi->bridge.ops |= DRM_BRIDGE_OP_HDMI |
++				    DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME;
+ 
+ 	hdmi->bridge.type = DRM_MODE_CONNECTOR_HDMIA;
+ 	hdmi->bridge.ddc = hdmi->ddc_adpt;
+--- a/drivers/gpu/drm/mediatek/mtk_hdmi_v2.c
++++ b/drivers/gpu/drm/mediatek/mtk_hdmi_v2.c
+@@ -145,8 +145,11 @@ static inline u32 mtk_hdmi_v2_format_hw_
+ 	return val;
+ }
+ 
+-static void mtk_hdmi_v2_hw_write_audio_infoframe(struct mtk_hdmi *hdmi, const u8 *buffer)
++static int mtk_hdmi_v2_hdmi_write_audio_infoframe(struct drm_bridge *bridge,
++						  const u8 *buffer, size_t len)
+ {
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AUD_EN | AUD_EN_WR);
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AUD_RPT_EN);
+ 
+@@ -158,10 +161,15 @@ static void mtk_hdmi_v2_hw_write_audio_i
+ 
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_RPT, AUD_RPT_EN);
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_EN, AUD_EN | AUD_EN_WR);
++
++	return 0;
+ }
+ 
+-static void mtk_hdmi_v2_hw_write_avi_infoframe(struct mtk_hdmi *hdmi, const u8 *buffer)
++static int mtk_hdmi_v2_hdmi_write_avi_infoframe(struct drm_bridge *bridge,
++						const u8 *buffer, size_t len)
+ {
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AVI_EN_WR | AVI_EN);
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AVI_RPT_EN);
+ 
+@@ -175,10 +183,15 @@ static void mtk_hdmi_v2_hw_write_avi_inf
+ 
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_RPT, AVI_RPT_EN);
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_EN, AVI_EN_WR | AVI_EN);
++
++	return 0;
+ }
+ 
+-static void mtk_hdmi_v2_hw_write_spd_infoframe(struct mtk_hdmi *hdmi, const u8 *buffer)
++static int mtk_hdmi_v2_hdmi_write_spd_infoframe(struct drm_bridge *bridge,
++						const u8 *buffer, size_t len)
+ {
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, SPD_EN_WR | SPD_EN);
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, SPD_RPT_EN);
+ 
+@@ -194,10 +207,15 @@ static void mtk_hdmi_v2_hw_write_spd_inf
+ 
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_EN, SPD_EN_WR | SPD_EN);
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_RPT, SPD_RPT_EN);
++
++	return 0;
+ }
+ 
+-static void mtk_hdmi_v2_hw_write_vendor_infoframe(struct mtk_hdmi *hdmi, const u8 *buffer)
++static int mtk_hdmi_v2_hdmi_write_hdmi_infoframe(struct drm_bridge *bridge,
++						 const u8 *buffer, size_t len)
+ {
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, VSIF_EN_WR | VSIF_EN);
+ 	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, VSIF_RPT_EN);
+ 
+@@ -213,6 +231,8 @@ static void mtk_hdmi_v2_hw_write_vendor_
+ 
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_EN, VSIF_EN_WR | VSIF_EN);
+ 	regmap_set_bits(hdmi->regs, TOP_INFO_RPT, VSIF_RPT_EN);
++
++	return 0;
+ }
+ 
+ static void mtk_hdmi_yuv420_downsampling(struct mtk_hdmi *hdmi, bool enable)
+@@ -255,7 +275,7 @@ static int mtk_hdmi_v2_setup_audio_infof
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	mtk_hdmi_v2_hw_write_audio_infoframe(hdmi, buffer);
++	mtk_hdmi_v2_hdmi_write_audio_infoframe(&hdmi->bridge, buffer, sizeof(buffer));
+ 
+ 	return 0;
+ }
+@@ -1132,60 +1152,42 @@ static int mtk_hdmi_v2_hdmi_tmds_char_ra
+ 		return MODE_OK;
+ }
+ 
+-static int mtk_hdmi_v2_hdmi_clear_infoframe(struct drm_bridge *bridge,
+-					    enum hdmi_infoframe_type type)
++static int mtk_hdmi_v2_hdmi_clear_audio_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AUD_EN_WR | AUD_EN);
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AUD_RPT_EN);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AVI_EN_WR | AVI_EN);
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AVI_RPT_EN);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_EN, SPD_EN_WR | SPD_EN);
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, SPD_RPT_EN);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_EN, VSIF_EN_WR | VSIF_EN);
+-		regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, VSIF_RPT_EN);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_DRM:
+-	default:
+-		break;
+-	};
++	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AUD_EN_WR | AUD_EN);
++	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AUD_RPT_EN);
+ 
+ 	return 0;
+ }
+ 
+-static int mtk_hdmi_v2_hdmi_write_infoframe(struct drm_bridge *bridge,
+-					    enum hdmi_infoframe_type type,
+-					    const u8 *buffer, size_t len)
++static int mtk_hdmi_v2_hdmi_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
+ 
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		mtk_hdmi_v2_hw_write_audio_infoframe(hdmi, buffer);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		mtk_hdmi_v2_hw_write_avi_infoframe(hdmi, buffer);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		mtk_hdmi_v2_hw_write_spd_infoframe(hdmi, buffer);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		mtk_hdmi_v2_hw_write_vendor_infoframe(hdmi, buffer);
+-		break;
+-	case HDMI_INFOFRAME_TYPE_DRM:
+-	default:
+-		dev_err(hdmi->dev, "Unsupported HDMI infoframe type %u\n", type);
+-		break;
+-	};
++	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, AVI_EN_WR | AVI_EN);
++	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, AVI_RPT_EN);
++
++	return 0;
++}
++
++static int mtk_hdmi_v2_hdmi_clear_spd_infoframe(struct drm_bridge *bridge)
++{
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
++	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, SPD_EN_WR | SPD_EN);
++	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, SPD_RPT_EN);
++
++	return 0;
++}
++
++static int mtk_hdmi_v2_hdmi_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	struct mtk_hdmi *hdmi = hdmi_ctx_from_bridge(bridge);
++
++	regmap_clear_bits(hdmi->regs, TOP_INFO_EN, VSIF_EN_WR | VSIF_EN);
++	regmap_clear_bits(hdmi->regs, TOP_INFO_RPT, VSIF_RPT_EN);
+ 
+ 	return 0;
+ }
+@@ -1329,8 +1331,14 @@ static const struct drm_bridge_funcs mtk
+ 	.hpd_enable = mtk_hdmi_v2_hpd_enable,
+ 	.hpd_disable = mtk_hdmi_v2_hpd_disable,
+ 	.hdmi_tmds_char_rate_valid = mtk_hdmi_v2_hdmi_tmds_char_rate_valid,
+-	.hdmi_clear_infoframe = mtk_hdmi_v2_hdmi_clear_infoframe,
+-	.hdmi_write_infoframe = mtk_hdmi_v2_hdmi_write_infoframe,
++	.hdmi_clear_audio_infoframe = mtk_hdmi_v2_hdmi_clear_audio_infoframe,
++	.hdmi_write_audio_infoframe = mtk_hdmi_v2_hdmi_write_audio_infoframe,
++	.hdmi_clear_avi_infoframe = mtk_hdmi_v2_hdmi_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = mtk_hdmi_v2_hdmi_write_avi_infoframe,
++	.hdmi_clear_spd_infoframe = mtk_hdmi_v2_hdmi_clear_spd_infoframe,
++	.hdmi_write_spd_infoframe = mtk_hdmi_v2_hdmi_write_spd_infoframe,
++	.hdmi_clear_hdmi_infoframe = mtk_hdmi_v2_hdmi_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = mtk_hdmi_v2_hdmi_write_hdmi_infoframe,
+ 	.debugfs_init = mtk_hdmi_v2_debugfs_init,
+ };
+ 
+--- a/drivers/gpu/drm/msm/hdmi/hdmi_bridge.c
++++ b/drivers/gpu/drm/msm/hdmi/hdmi_bridge.c
+@@ -61,9 +61,80 @@ static void power_off(struct drm_bridge
+ #define SPD_IFRAME_LINE_NUMBER 1
+ #define VENSPEC_IFRAME_LINE_NUMBER 3
+ 
+-static int msm_hdmi_config_avi_infoframe(struct hdmi *hdmi,
+-					 const u8 *buffer, size_t len)
++static int msm_hdmi_bridge_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
++	u32 val;
++
++	val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL0);
++	val &= ~(HDMI_INFOFRAME_CTRL0_AVI_SEND |
++		 HDMI_INFOFRAME_CTRL0_AVI_CONT);
++	hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL0, val);
++
++	val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL1);
++	val &= ~HDMI_INFOFRAME_CTRL1_AVI_INFO_LINE__MASK;
++	hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL1, val);
++
++	return 0;
++}
++
++static int msm_hdmi_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
++{
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
++	u32 val;
++
++	val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL0);
++	val &= ~(HDMI_INFOFRAME_CTRL0_AUDIO_INFO_SEND |
++		 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_CONT |
++		 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_SOURCE |
++		 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_UPDATE);
++	hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL0, val);
++
++	val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL1);
++	val &= ~HDMI_INFOFRAME_CTRL1_AUDIO_INFO_LINE__MASK;
++	hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL1, val);
++
++	return 0;
++}
++
++static int msm_hdmi_bridge_clear_spd_infoframe(struct drm_bridge *bridge)
++{
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
++	u32 val;
++
++	val = hdmi_read(hdmi, REG_HDMI_GEN_PKT_CTRL);
++	val &= ~(HDMI_GEN_PKT_CTRL_GENERIC1_SEND |
++		 HDMI_GEN_PKT_CTRL_GENERIC1_CONT |
++		 HDMI_GEN_PKT_CTRL_GENERIC1_LINE__MASK);
++	hdmi_write(hdmi, REG_HDMI_GEN_PKT_CTRL, val);
++
++	return 0;
++}
++
++static int msm_hdmi_bridge_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
++	u32 val;
++
++	val = hdmi_read(hdmi, REG_HDMI_GEN_PKT_CTRL);
++	val &= ~(HDMI_GEN_PKT_CTRL_GENERIC0_SEND |
++		 HDMI_GEN_PKT_CTRL_GENERIC0_CONT |
++		 HDMI_GEN_PKT_CTRL_GENERIC0_UPDATE |
++		 HDMI_GEN_PKT_CTRL_GENERIC0_LINE__MASK);
++	hdmi_write(hdmi, REG_HDMI_GEN_PKT_CTRL, val);
++
++	return 0;
++}
++
++static int msm_hdmi_bridge_write_avi_infoframe(struct drm_bridge *bridge,
++					       const u8 *buffer, size_t len)
++{
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
+ 	u32 buf[4] = {};
+ 	u32 val;
+ 	int i;
+@@ -74,6 +145,8 @@ static int msm_hdmi_config_avi_infoframe
+ 		return -EINVAL;
+ 	}
+ 
++	msm_hdmi_bridge_clear_avi_infoframe(bridge);
++
+ 	/*
+ 	 * the AVI_INFOx registers don't map exactly to how the AVI infoframes
+ 	 * are packed according to the spec. The checksum from the header is
+@@ -100,9 +173,11 @@ static int msm_hdmi_config_avi_infoframe
+ 	return 0;
+ }
+ 
+-static int msm_hdmi_config_audio_infoframe(struct hdmi *hdmi,
+-					   const u8 *buffer, size_t len)
++static int msm_hdmi_bridge_write_audio_infoframe(struct drm_bridge *bridge,
++						 const u8 *buffer, size_t len)
+ {
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
+ 	u32 val;
+ 
+ 	if (len != HDMI_INFOFRAME_SIZE(AUDIO)) {
+@@ -111,6 +186,8 @@ static int msm_hdmi_config_audio_infofra
+ 		return -EINVAL;
+ 	}
+ 
++	msm_hdmi_bridge_clear_audio_infoframe(bridge);
++
+ 	hdmi_write(hdmi, REG_HDMI_AUDIO_INFO0,
+ 		   buffer[3] |
+ 		   buffer[4] << 8 |
+@@ -133,9 +210,11 @@ static int msm_hdmi_config_audio_infofra
+ 	return 0;
+ }
+ 
+-static int msm_hdmi_config_spd_infoframe(struct hdmi *hdmi,
+-					 const u8 *buffer, size_t len)
++static int msm_hdmi_bridge_write_spd_infoframe(struct drm_bridge *bridge,
++					       const u8 *buffer, size_t len)
+ {
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
+ 	u32 buf[7] = {};
+ 	u32 val;
+ 	int i;
+@@ -146,6 +225,8 @@ static int msm_hdmi_config_spd_infoframe
+ 		return -EINVAL;
+ 	}
+ 
++	msm_hdmi_bridge_clear_spd_infoframe(bridge);
++
+ 	/* checksum gets written together with the body of the frame */
+ 	hdmi_write(hdmi, REG_HDMI_GENERIC1_HDR,
+ 		   buffer[0] |
+@@ -166,9 +247,11 @@ static int msm_hdmi_config_spd_infoframe
+ 	return 0;
+ }
+ 
+-static int msm_hdmi_config_hdmi_infoframe(struct hdmi *hdmi,
+-					  const u8 *buffer, size_t len)
++static int msm_hdmi_bridge_write_hdmi_infoframe(struct drm_bridge *bridge,
++						const u8 *buffer, size_t len)
+ {
++	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
++	struct hdmi *hdmi = hdmi_bridge->hdmi;
+ 	u32 buf[7] = {};
+ 	u32 val;
+ 	int i;
+@@ -180,6 +263,8 @@ static int msm_hdmi_config_hdmi_infofram
+ 		return -EINVAL;
+ 	}
+ 
++	msm_hdmi_bridge_clear_hdmi_infoframe(bridge);
++
+ 	/* checksum gets written together with the body of the frame */
+ 	hdmi_write(hdmi, REG_HDMI_GENERIC0_HDR,
+ 		   buffer[0] |
+@@ -201,90 +286,6 @@ static int msm_hdmi_config_hdmi_infofram
+ 	return 0;
+ }
+ 
+-static int msm_hdmi_bridge_clear_infoframe(struct drm_bridge *bridge,
+-					   enum hdmi_infoframe_type type)
+-{
+-	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
+-	struct hdmi *hdmi = hdmi_bridge->hdmi;
+-	u32 val;
+-
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL0);
+-		val &= ~(HDMI_INFOFRAME_CTRL0_AVI_SEND |
+-			 HDMI_INFOFRAME_CTRL0_AVI_CONT);
+-		hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL0, val);
+-
+-		val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL1);
+-		val &= ~HDMI_INFOFRAME_CTRL1_AVI_INFO_LINE__MASK;
+-		hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL1, val);
+-
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL0);
+-		val &= ~(HDMI_INFOFRAME_CTRL0_AUDIO_INFO_SEND |
+-			 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_CONT |
+-			 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_SOURCE |
+-			 HDMI_INFOFRAME_CTRL0_AUDIO_INFO_UPDATE);
+-		hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL0, val);
+-
+-		val = hdmi_read(hdmi, REG_HDMI_INFOFRAME_CTRL1);
+-		val &= ~HDMI_INFOFRAME_CTRL1_AUDIO_INFO_LINE__MASK;
+-		hdmi_write(hdmi, REG_HDMI_INFOFRAME_CTRL1, val);
+-
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		val = hdmi_read(hdmi, REG_HDMI_GEN_PKT_CTRL);
+-		val &= ~(HDMI_GEN_PKT_CTRL_GENERIC1_SEND |
+-			 HDMI_GEN_PKT_CTRL_GENERIC1_CONT |
+-			 HDMI_GEN_PKT_CTRL_GENERIC1_LINE__MASK);
+-		hdmi_write(hdmi, REG_HDMI_GEN_PKT_CTRL, val);
+-
+-		break;
+-
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		val = hdmi_read(hdmi, REG_HDMI_GEN_PKT_CTRL);
+-		val &= ~(HDMI_GEN_PKT_CTRL_GENERIC0_SEND |
+-			 HDMI_GEN_PKT_CTRL_GENERIC0_CONT |
+-			 HDMI_GEN_PKT_CTRL_GENERIC0_UPDATE |
+-			 HDMI_GEN_PKT_CTRL_GENERIC0_LINE__MASK);
+-		hdmi_write(hdmi, REG_HDMI_GEN_PKT_CTRL, val);
+-
+-		break;
+-
+-	default:
+-		drm_dbg_driver(hdmi_bridge->base.dev, "Unsupported infoframe type %x\n", type);
+-	}
+-
+-	return 0;
+-}
+-
+-static int msm_hdmi_bridge_write_infoframe(struct drm_bridge *bridge,
+-					   enum hdmi_infoframe_type type,
+-					   const u8 *buffer, size_t len)
+-{
+-	struct hdmi_bridge *hdmi_bridge = to_hdmi_bridge(bridge);
+-	struct hdmi *hdmi = hdmi_bridge->hdmi;
+-
+-	msm_hdmi_bridge_clear_infoframe(bridge, type);
+-
+-	switch (type) {
+-	case HDMI_INFOFRAME_TYPE_AVI:
+-		return msm_hdmi_config_avi_infoframe(hdmi, buffer, len);
+-	case HDMI_INFOFRAME_TYPE_AUDIO:
+-		return msm_hdmi_config_audio_infoframe(hdmi, buffer, len);
+-	case HDMI_INFOFRAME_TYPE_SPD:
+-		return msm_hdmi_config_spd_infoframe(hdmi, buffer, len);
+-	case HDMI_INFOFRAME_TYPE_VENDOR:
+-		return msm_hdmi_config_hdmi_infoframe(hdmi, buffer, len);
+-	default:
+-		drm_dbg_driver(hdmi_bridge->base.dev, "Unsupported infoframe type %x\n", type);
+-		return 0;
+-	}
+-}
+-
+ static void msm_hdmi_set_timings(struct hdmi *hdmi,
+ 				 const struct drm_display_mode *mode);
+ 
+@@ -474,8 +475,14 @@ static const struct drm_bridge_funcs msm
+ 	.hpd_enable = msm_hdmi_hpd_enable,
+ 	.hpd_disable = msm_hdmi_hpd_disable,
+ 	.hdmi_tmds_char_rate_valid = msm_hdmi_bridge_tmds_char_rate_valid,
+-	.hdmi_clear_infoframe = msm_hdmi_bridge_clear_infoframe,
+-	.hdmi_write_infoframe = msm_hdmi_bridge_write_infoframe,
++	.hdmi_clear_audio_infoframe = msm_hdmi_bridge_clear_audio_infoframe,
++	.hdmi_write_audio_infoframe = msm_hdmi_bridge_write_audio_infoframe,
++	.hdmi_clear_avi_infoframe = msm_hdmi_bridge_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = msm_hdmi_bridge_write_avi_infoframe,
++	.hdmi_clear_spd_infoframe = msm_hdmi_bridge_clear_spd_infoframe,
++	.hdmi_write_spd_infoframe = msm_hdmi_bridge_write_spd_infoframe,
++	.hdmi_clear_hdmi_infoframe = msm_hdmi_bridge_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = msm_hdmi_bridge_write_hdmi_infoframe,
+ 	.hdmi_audio_prepare = msm_hdmi_bridge_audio_prepare,
+ 	.hdmi_audio_shutdown = msm_hdmi_bridge_audio_shutdown,
+ };
+--- a/drivers/gpu/drm/rockchip/rk3066_hdmi.c
++++ b/drivers/gpu/drm/rockchip/rk3066_hdmi.c
+@@ -157,35 +157,33 @@ static void rk3066_hdmi_set_power_mode(s
+ 		hdmi->tmdsclk = DEFAULT_PLLA_RATE;
+ }
+ 
+-static int rk3066_hdmi_bridge_clear_infoframe(struct drm_bridge *bridge,
+-					      enum hdmi_infoframe_type type)
++static int rk3066_hdmi_bridge_clear_avi_infoframe(struct drm_bridge *bridge)
+ {
+ 	struct rk3066_hdmi *hdmi = bridge_to_rk3066_hdmi(bridge);
+ 
+-	if (type != HDMI_INFOFRAME_TYPE_AVI) {
+-		drm_err(bridge->dev, "Unsupported infoframe type: %u\n", type);
+-		return 0;
+-	}
+-
+ 	hdmi_writeb(hdmi, HDMI_CP_BUF_INDEX, HDMI_INFOFRAME_AVI);
+ 
+ 	return 0;
+ }
+ 
+ static int
+-rk3066_hdmi_bridge_write_infoframe(struct drm_bridge *bridge,
+-				   enum hdmi_infoframe_type type,
+-				   const u8 *buffer, size_t len)
++rk3066_hdmi_bridge_clear_hdmi_infoframe(struct drm_bridge *bridge)
++{
++	/* FIXME: add support for this InfoFrame */
++
++	drm_warn_once(bridge->encoder->dev, "HDMI VSI not supported\n");
++
++	return 0;
++}
++
++static int
++rk3066_hdmi_bridge_write_avi_infoframe(struct drm_bridge *bridge,
++				       const u8 *buffer, size_t len)
+ {
+ 	struct rk3066_hdmi *hdmi = bridge_to_rk3066_hdmi(bridge);
+ 	ssize_t i;
+ 
+-	if (type != HDMI_INFOFRAME_TYPE_AVI) {
+-		drm_err(bridge->dev, "Unsupported infoframe type: %u\n", type);
+-		return 0;
+-	}
+-
+-	rk3066_hdmi_bridge_clear_infoframe(bridge, type);
++	rk3066_hdmi_bridge_clear_avi_infoframe(bridge);
+ 
+ 	for (i = 0; i < len; i++)
+ 		hdmi_writeb(hdmi, HDMI_CP_BUF_ACC_HB0 + i * 4, buffer[i]);
+@@ -193,6 +191,17 @@ rk3066_hdmi_bridge_write_infoframe(struc
+ 	return 0;
+ }
+ 
++static int
++rk3066_hdmi_bridge_write_hdmi_infoframe(struct drm_bridge *bridge,
++					const u8 *buffer, size_t len)
++{
++	rk3066_hdmi_bridge_clear_hdmi_infoframe(bridge);
++
++	/* FIXME: add support for this InfoFrame */
++
++	return 0;
++}
++
+ static int rk3066_hdmi_config_video_timing(struct rk3066_hdmi *hdmi,
+ 					   struct drm_display_mode *mode)
+ {
+@@ -492,8 +501,10 @@ static const struct drm_bridge_funcs rk3
+ 	.atomic_disable = rk3066_hdmi_bridge_atomic_disable,
+ 	.detect = rk3066_hdmi_bridge_detect,
+ 	.edid_read = rk3066_hdmi_bridge_edid_read,
+-	.hdmi_clear_infoframe = rk3066_hdmi_bridge_clear_infoframe,
+-	.hdmi_write_infoframe = rk3066_hdmi_bridge_write_infoframe,
++	.hdmi_clear_avi_infoframe = rk3066_hdmi_bridge_clear_avi_infoframe,
++	.hdmi_write_avi_infoframe = rk3066_hdmi_bridge_write_avi_infoframe,
++	.hdmi_clear_hdmi_infoframe = rk3066_hdmi_bridge_clear_hdmi_infoframe,
++	.hdmi_write_hdmi_infoframe = rk3066_hdmi_bridge_write_hdmi_infoframe,
+ 	.mode_valid = rk3066_hdmi_bridge_mode_valid,
+ };
+ 
+--- a/include/drm/drm_bridge.h
++++ b/include/drm/drm_bridge.h
+@@ -667,29 +667,113 @@ struct drm_bridge_funcs {
+ 				     unsigned long long tmds_rate);
+ 
+ 	/**
+-	 * @hdmi_clear_infoframe:
++	 * @hdmi_clear_avi_infoframe:
+ 	 *
+ 	 * This callback clears the infoframes in the hardware during commit.
+-	 * It will be called multiple times, once for every disabled infoframe
+-	 * type.
+ 	 *
+ 	 * This callback is optional but it must be implemented by bridges that
+ 	 * set the DRM_BRIDGE_OP_HDMI flag in their &drm_bridge->ops.
+ 	 */
+-	int (*hdmi_clear_infoframe)(struct drm_bridge *bridge,
+-				    enum hdmi_infoframe_type type);
++	int (*hdmi_clear_avi_infoframe)(struct drm_bridge *bridge);
++
++	/**
++	 * @hdmi_write_avi_infoframe:
++	 *
++	 * Program the infoframe into the hardware.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI flag in their &drm_bridge->ops.
++	 */
++	int (*hdmi_write_avi_infoframe)(struct drm_bridge *bridge,
++					const u8 *buffer, size_t len);
++
++	/**
++	 * @hdmi_clear_hdmi_infoframe:
++	 *
++	 * This callback clears the infoframes in the hardware during commit.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI flag in their &drm_bridge->ops.
++	 */
++	int (*hdmi_clear_hdmi_infoframe)(struct drm_bridge *bridge);
++
+ 	/**
+-	 * @hdmi_write_infoframe:
++	 * @hdmi_write_hdmi_infoframe:
+ 	 *
+-	 * Program the infoframe into the hardware. It will be called multiple
+-	 * times, once for every updated infoframe type.
++	 * Program the infoframe into the hardware.
+ 	 *
+ 	 * This callback is optional but it must be implemented by bridges that
+ 	 * set the DRM_BRIDGE_OP_HDMI flag in their &drm_bridge->ops.
+ 	 */
+-	int (*hdmi_write_infoframe)(struct drm_bridge *bridge,
+-				    enum hdmi_infoframe_type type,
+-				    const u8 *buffer, size_t len);
++	int (*hdmi_write_hdmi_infoframe)(struct drm_bridge *bridge,
++					    const u8 *buffer, size_t len);
++
++	/**
++	 * @hdmi_clear_hdr_drm_infoframe:
++	 *
++	 * This callback clears the infoframes in the hardware during commit.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME flag in their
++	 * &drm_bridge->ops.
++	 */
++	int (*hdmi_clear_hdr_drm_infoframe)(struct drm_bridge *bridge);
++
++	/**
++	 * @hdmi_write_hdr_drm_infoframe:
++	 *
++	 * Program the infoframe into the hardware.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME flag in their
++	 * &drm_bridge->ops.
++	 */
++	int (*hdmi_write_hdr_drm_infoframe)(struct drm_bridge *bridge,
++					const u8 *buffer, size_t len);
++
++	/**
++	 * @hdmi_clear_spd_infoframe:
++	 *
++	 * This callback clears the infoframes in the hardware during commit.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME flag in their
++	 * &drm_bridge->ops.
++	 */
++	int (*hdmi_clear_spd_infoframe)(struct drm_bridge *bridge);
++
++	/**
++	 * @hdmi_write_spd_infoframe:
++	 *
++	 * Program the infoframe into the hardware.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME flag in their
++	 * &drm_bridge->ops.
++	 */
++	int (*hdmi_write_spd_infoframe)(struct drm_bridge *bridge,
++					const u8 *buffer, size_t len);
++
++	/**
++	 * @hdmi_clear_audio_infoframe:
++	 *
++	 * This callback clears the infoframes in the hardware during commit.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_AUDIO flag in their &drm_bridge->ops.
++	 */
++	int (*hdmi_clear_audio_infoframe)(struct drm_bridge *bridge);
++
++	/**
++	 * @hdmi_write_audio_infoframe:
++	 *
++	 * Program the infoframe into the hardware.
++	 *
++	 * This callback is optional but it must be implemented by bridges that
++	 * set the DRM_BRIDGE_OP_HDMI_AUDIO flag in their &drm_bridge->ops.
++	 */
++	int (*hdmi_write_audio_infoframe)(struct drm_bridge *bridge,
++					  const u8 *buffer, size_t len);
+ 
+ 	/**
+ 	 * @hdmi_audio_startup:
+@@ -945,7 +1029,11 @@ enum drm_bridge_ops {
+ 	/**
+ 	 * @DRM_BRIDGE_OP_HDMI: The bridge provides HDMI connector operations,
+ 	 * including infoframes support. Bridges that set this flag must
+-	 * implement the &drm_bridge_funcs->write_infoframe callback.
++	 * provide HDMI-related information and implement the
++	 * &drm_bridge_funcs->clear_avi_infoframe,
++	 * &drm_bridge_funcs->write_avi_infoframe,
++	 * &drm_bridge_funcs->clear_hdmi_infoframe and
++	 * &drm_bridge_funcs->write_hdmi_infoframe callbacks.
+ 	 *
+ 	 * Note: currently there can be at most one bridge in a chain that sets
+ 	 * this bit. This is to simplify corresponding glue code in connector
+@@ -957,6 +1045,9 @@ enum drm_bridge_ops {
+ 	 * Bridges that set this flag must implement the
+ 	 * &drm_bridge_funcs->hdmi_audio_prepare and
+ 	 * &drm_bridge_funcs->hdmi_audio_shutdown callbacks.
++	 * If the bridge implements @DRM_BRIDGE_OP_HDMI, it also must implement
++	 * &drm_bridge_funcs->hdmi_write_audio_infoframe and
++	 * &drm_bridge_funcs->hdmi_cleaer_audio_infoframe callbacks.
+ 	 *
+ 	 * Note: currently there can be at most one bridge in a chain that sets
+ 	 * this bit. This is to simplify corresponding glue code in connector
+@@ -988,6 +1079,18 @@ enum drm_bridge_ops {
+ 	 * to be present.
+ 	 */
+ 	DRM_BRIDGE_OP_HDMI_CEC_ADAPTER = BIT(8),
++	/**
++	 * @DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME: The bridge supports
++	 * &drm_bridge_funcs->hdmi_write_hdr_drm_infoframe and
++	 * &drm_bridge_funcs->hdmi_clear_hdr_drm_infoframe callbacks.
++	 */
++	DRM_BRIDGE_OP_HDMI_HDR_DRM_INFOFRAME = BIT(9),
++	/**
++	 * @DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME: The bridge supports
++	 * &drm_bridge_funcs->hdmi_write_spd_infoframe and
++	 * &drm_bridge_funcs->hdmi_clear_spd_infoframe callbacks.
++	 */
++	DRM_BRIDGE_OP_HDMI_SPD_INFOFRAME = BIT(10),
+ };
+ 
+ /**

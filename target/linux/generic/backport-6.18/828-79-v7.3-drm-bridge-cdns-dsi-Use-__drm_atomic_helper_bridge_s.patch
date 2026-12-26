@@ -1,0 +1,36 @@
+From 3b995c3c2ebaf1ed7fcb3f2563652392f8513e23 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Fri, 19 Jun 2026 14:25:20 +0200
+Subject: [PATCH] drm/bridge: cdns-dsi: Use
+ __drm_atomic_helper_bridge_state_init()
+
+The cdns-dsi bridge open-codes the bridge state initialization with
+a memset and a manual assignment of the bridge pointer.
+
+The memset is redundant since the state is already kzalloc-ed, and
+__drm_atomic_helper_bridge_state_init() exists for exactly this
+purpose.
+
+Switch to it.
+
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Luca Ceresoli <luca.ceresoli@bootlin.com>
+Tested-by: Luca Ceresoli <luca.ceresoli@bootlin.com> # imx8mp + sn65dsi84 + bridge hotplug
+Link: https://patch.msgid.link/20260619-drm-no-more-bridge-reset-v3-75-ff399263111b@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/bridge/cadence/cdns-dsi-core.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/cadence/cdns-dsi-core.c
++++ b/drivers/gpu/drm/bridge/cadence/cdns-dsi-core.c
+@@ -1017,8 +1017,7 @@ cdns_dsi_bridge_atomic_reset(struct drm_
+ 	if (!dsi_state)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	memset(dsi_state, 0, sizeof(*dsi_state));
+-	dsi_state->base.bridge = bridge;
++	__drm_atomic_helper_bridge_state_init(&dsi_state->base, bridge);
+ 
+ 	return &dsi_state->base;
+ }

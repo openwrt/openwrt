@@ -1,0 +1,40 @@
+From a36423a9008d83dfeadc6de509d2cfb5d2e4325b Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:44 +0200
+Subject: [PATCH] drm/msm/hdmi: Use the common TMDS char rate constants in 8998
+ PHY
+
+Replace the driver local defines with the shared constants defined in the
+<linux/hdmi.h> header for the minimum and maximum TMDS character rates.
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-9-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ drivers/gpu/drm/msm/hdmi/hdmi_phy_8998.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+--- a/drivers/gpu/drm/msm/hdmi/hdmi_phy_8998.c
++++ b/drivers/gpu/drm/msm/hdmi/hdmi_phy_8998.c
+@@ -12,9 +12,6 @@
+ #define HDMI_VCO_MAX_FREQ			12000000000UL
+ #define HDMI_VCO_MIN_FREQ			8000000000UL
+ 
+-#define HDMI_PCLK_MAX_FREQ			600000000
+-#define HDMI_PCLK_MIN_FREQ			25000000
+-
+ #define HDMI_HIGH_FREQ_BIT_CLK_THRESHOLD	3400000000UL
+ #define HDMI_DIG_FREQ_BIT_CLK_THRESHOLD		1500000000UL
+ #define HDMI_MID_FREQ_BIT_CLK_THRESHOLD		750000000UL
+@@ -649,7 +646,8 @@ static int hdmi_8998_pll_prepare(struct
+ static int hdmi_8998_pll_determine_rate(struct clk_hw *hw,
+ 					struct clk_rate_request *req)
+ {
+-	req->rate = clamp_t(unsigned long, req->rate, HDMI_PCLK_MIN_FREQ, HDMI_PCLK_MAX_FREQ);
++	req->rate = clamp_t(unsigned long, req->rate, HDMI_TMDS_CHAR_RATE_MIN_HZ,
++			    HDMI_2_0_TMDS_CHAR_RATE_MAX_HZ);
+ 
+ 	return 0;
+ }

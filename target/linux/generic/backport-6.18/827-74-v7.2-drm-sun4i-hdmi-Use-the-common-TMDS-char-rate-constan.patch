@@ -1,0 +1,33 @@
+From 3148266e5a0a26ddc5b62d10e534571df0603111 Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:42 +0200
+Subject: [PATCH] drm/sun4i: hdmi: Use the common TMDS char rate constant
+
+Replace the 165000000 magic number with the shared constant defined
+in the <linux/hdmi.h> header.
+
+The old comment referenced "HDMI <= 1.2" but 165 MHz is actually
+the maximum TMDS character rate defined by the HDMI 1.0 spec.
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Chen-Yu Tsai <wens@kernel.org>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-7-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_hdmi_enc.c
+@@ -189,8 +189,8 @@ sun4i_hdmi_connector_clock_valid(const s
+ 	if (mode->flags & DRM_MODE_FLAG_DBLCLK)
+ 		return MODE_BAD;
+ 
+-	/* 165 MHz is the typical max pixelclock frequency for HDMI <= 1.2 */
+-	if (clock > 165000000)
++	/* HDMI 1.0 max TMDS character rate */
++	if (clock > HDMI_1_0_TMDS_CHAR_RATE_MAX_HZ)
+ 		return MODE_CLOCK_HIGH;
+ 
+ 	rounded_rate = clk_round_rate(hdmi->tmds_clk, clock);

@@ -24,7 +24,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 
 --- a/drivers/gpu/drm/rockchip/rockchip_drm_vop2.c
 +++ b/drivers/gpu/drm/rockchip/rockchip_drm_vop2.c
-@@ -1862,6 +1862,8 @@ static void vop2_crtc_atomic_flush(struc
+@@ -1878,6 +1878,8 @@ static void vop2_crtc_atomic_flush(struc
  
  	vop2_cfg_done(vp);
  
@@ -33,7 +33,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
  	spin_lock_irq(&crtc->dev->event_lock);
  
  	if (crtc->state->event) {
-@@ -2249,6 +2251,7 @@ static irqreturn_t vop2_isr(int irq, voi
+@@ -2265,6 +2267,7 @@ static irqreturn_t vop2_isr(int irq, voi
  			}
  
  			if (irqs & VP_INT_POST_BUF_EMPTY) {

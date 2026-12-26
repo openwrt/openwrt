@@ -1,0 +1,93 @@
+From 3e5656ea5e7360dc98ec38ecfa9b971ace390781 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Tue, 26 May 2026 18:46:21 +0200
+Subject: [PATCH] drm/atomic-state-helper: Rename
+ __drm_atomic_helper_plane_state_reset()
+
+__drm_atomic_helper_plane_state_reset() is used to initialize a newly
+allocated drm_plane_state, and is being typically called by the
+drm_plane_funcs.reset implementation.
+
+Since we want to consolidate DRM objects state allocation around the
+atomic_create_state callback that will only allocate and initialize a
+new drm_plane_state instance, we will need to call
+__drm_atomic_helper_plane_state_reset() from both the reset and
+atomic_create hooks.
+
+To avoid any confusion, we can thus rename
+__drm_atomic_helper_plane_state_reset() to
+__drm_atomic_helper_plane_state_init().
+
+Suggested-by: Laurent Pinchart <laurent.pinchart@ideasonboard.com>
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Laurent Pinchart <laurent.pinchart+renesas@ideasonboard.com>
+Link: https://patch.msgid.link/20260526-drm-mode-config-init-v6-9-852346394200@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/drm_atomic_state_helper.c  | 12 ++++++------
+ drivers/gpu/drm/i915/display/intel_plane.c |  2 +-
+ include/drm/drm_atomic_state_helper.h      |  2 +-
+ 3 files changed, 8 insertions(+), 8 deletions(-)
+
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -236,15 +236,15 @@ void drm_atomic_helper_crtc_destroy_stat
+ EXPORT_SYMBOL(drm_atomic_helper_crtc_destroy_state);
+ 
+ /**
+- * __drm_atomic_helper_plane_state_reset - resets plane state to default values
++ * __drm_atomic_helper_plane_state_init - Initialize the plane state
+  * @plane_state: atomic plane state, must not be NULL
+  * @plane: plane object, must not be NULL
+  *
+  * Initializes the newly allocated @plane_state with default
+- * values. This is useful for drivers that subclass the CRTC state.
++ * values. This is useful for drivers that subclass the plane state.
+  */
+-void __drm_atomic_helper_plane_state_reset(struct drm_plane_state *plane_state,
+-					   struct drm_plane *plane)
++void __drm_atomic_helper_plane_state_init(struct drm_plane_state *plane_state,
++					  struct drm_plane *plane)
+ {
+ 	u64 val;
+ 
+@@ -291,7 +291,7 @@ void __drm_atomic_helper_plane_state_res
+ 			plane_state->hotspot_y = val;
+ 	}
+ }
+-EXPORT_SYMBOL(__drm_atomic_helper_plane_state_reset);
++EXPORT_SYMBOL(__drm_atomic_helper_plane_state_init);
+ 
+ /**
+  * __drm_atomic_helper_plane_reset - reset state on plane
+@@ -309,7 +309,7 @@ void __drm_atomic_helper_plane_reset(str
+ 				     struct drm_plane_state *plane_state)
+ {
+ 	if (plane_state)
+-		__drm_atomic_helper_plane_state_reset(plane_state, plane);
++		__drm_atomic_helper_plane_state_init(plane_state, plane);
+ 
+ 	plane->state = plane_state;
+ }
+--- a/drivers/gpu/drm/i915/display/intel_plane.c
++++ b/drivers/gpu/drm/i915/display/intel_plane.c
+@@ -67,7 +67,7 @@ static void intel_plane_state_reset(stru
+ {
+ 	memset(plane_state, 0, sizeof(*plane_state));
+ 
+-	__drm_atomic_helper_plane_state_reset(&plane_state->uapi, &plane->base);
++	__drm_atomic_helper_plane_state_init(&plane_state->uapi, &plane->base);
+ 
+ 	plane_state->scaler_id = -1;
+ }
+--- a/include/drm/drm_atomic_state_helper.h
++++ b/include/drm/drm_atomic_state_helper.h
+@@ -53,7 +53,7 @@ void __drm_atomic_helper_crtc_destroy_st
+ void drm_atomic_helper_crtc_destroy_state(struct drm_crtc *crtc,
+ 					  struct drm_crtc_state *state);
+ 
+-void __drm_atomic_helper_plane_state_reset(struct drm_plane_state *state,
++void __drm_atomic_helper_plane_state_init(struct drm_plane_state *state,
+ 					   struct drm_plane *plane);
+ void __drm_atomic_helper_plane_reset(struct drm_plane *plane,
+ 				     struct drm_plane_state *state);
