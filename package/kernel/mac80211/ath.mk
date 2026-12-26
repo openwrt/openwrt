@@ -66,6 +66,10 @@ config-$(call config_package,ath9k-htc) += ATH9K_HTC
 config-$(call config_package,ath10k,regular) += ATH10K ATH10K_PCI
 config-$(call config_package,ath10k-smallbuffers,smallbuffers) += ATH10K ATH10K_PCI ATH10K_SMALLBUFFERS
 config-$(call config_package,ath11k) += ATH11K
+
+# ath11k requires dynamic user hints to honour the configured country.
+# Keep this independent of the legacy ATH_USER_REGD override.
+config-$(if $(filter y m,$(CONFIG_PACKAGE_kmod-ath11k)),y) += ATH_REG_DYNAMIC_USER_REG_HINTS
 config-$(call config_package,ath11k-ahb) += ATH11K_AHB
 config-$(call config_package,ath11k-pci) += ATH11K_PCI
 config-$(call config_package,ath12k) += ATH12K
