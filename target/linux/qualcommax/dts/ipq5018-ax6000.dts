@@ -21,11 +21,13 @@
 	};
 
 	chosen {
-		/* Xiaomi's U-boot sets bootargs to:
-		 * ubi.mtd=rootfs_1 root=mtd:ubi_rootfs rootfstype=squashfs rootwait uart_en=1
-		 * so we need to override and set ubi.mtd=rootfs
+		/* Xiaomi's U-Boot sets ubi.mtd=rootfs (slot 0) or ubi.mtd=rootfs_1
+		 * (slot 1); rewrite rootfs_1 in place instead of appending a second
+		 * ubi.mtd=rootfs that triggers a duplicate UBI attach error on slot 0.
 		 */
-		bootargs-append = " ubi.mtd=rootfs root=/dev/ubiblock0_0 coherent_pool=2M";
+		bootargs-find-1 = "ubi.mtd=rootfs_1";
+		bootargs-replace-1 = "ubi.mtd=rootfs";
+		bootargs-append = " root=/dev/ubiblock0_0 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
