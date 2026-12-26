@@ -1149,7 +1149,9 @@ static int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 
 	mutex_lock(&priv->pie_mutex);
 
-	for (block = 0; block < priv->pie->n_blocks; block++) {
+	idx = -EOPNOTSUPP;
+	/* The other blocks are kept for L3 */
+	for (block = 0; block < RTL838X_GATE_FIRST; block++) {
 		for (j = 0; j < 3; j++) {
 			int t;
 
@@ -1167,9 +1169,9 @@ static int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 			break;
 	}
 
-	if (block >= priv->pie->n_blocks) {
+	if (block >= RTL838X_GATE_FIRST) {
 		mutex_unlock(&priv->pie_mutex);
-		return -EOPNOTSUPP;
+		return idx;	/* -ENOSPC if there is a template, but no free entry */
 	}
 
 	pr_debug("Using block: %d, index %d, template-id %d\n", block, idx, j);
@@ -1266,6 +1268,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
+	.spm_tells_lag_members = true,
 	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
@@ -2102,18 +2105,19 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 
 static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
+	int max_block = RTL839X_HOLD_FIRST - 1;	/* the next ones are kept for L3 */
 	u32 t_select;
 	int idx, block, j, t;
 	int min_block = 0;
-	int max_block = RTL839X_PIE_CUTLINE;
 
 	if (pr->is_egress) {
-		min_block = max_block;
+		min_block = RTL839X_PIE_CUTLINE;
 		max_block = priv->pie->n_blocks;
 	}
 
 	mutex_lock(&priv->pie_mutex);
 
+	idx = -EOPNOTSUPP;
 	for (block = min_block; block < max_block; block++) {
 		for (j = 0; j < 2; j++) {
 			regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
@@ -2130,7 +2134,7 @@ static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 
 	if (block >= max_block) {
 		mutex_unlock(&priv->pie_mutex);
-		return -EOPNOTSUPP;
+		return idx;	/* -ENOSPC if there is a template, but no free entry */
 	}
 
 	set_bit(idx, priv->pie_use_bm);
