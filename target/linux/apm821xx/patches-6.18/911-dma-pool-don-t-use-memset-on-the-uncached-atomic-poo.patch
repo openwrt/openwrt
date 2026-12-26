@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0200
+Subject: [PATCH] dma-pool: don't use memset() on the uncached atomic pools
+
+On PowerPC 4xx memset() clears whole cache lines with dcbz, which raises an
+alignment exception on uncached memory. The kernel emulates the instruction
+and warns once:
+
+  WARNING: CPU: 0 PID: 22 at fix_alignment+0x13c/0x164
+  NIP [c001443c] memset+0x60/0xc0
+  LR [c00a6e2c] dma_alloc_from_pool+0x124/0x270
+
+The atomic pools are remapped uncached for non-coherent devices. Clear the
+memory with plain word stores.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+ kernel/dma/pool.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/kernel/dma/pool.c
++++ b/kernel/dma/pool.c
+@@ -263,7 +263,8 @@ static struct page *__dma_alloc_from_pool(struct device *dev, size_t size,
+ 		schedule_work(&atomic_pool_work);
+ 
+ 	*cpu_addr = (void *)addr;
+-	memset(*cpu_addr, 0, size);
++	/* Uncached: memset() may use cache instructions that trap here */
++	memset32(*cpu_addr, 0, DIV_ROUND_UP(size, sizeof(u32)));
+ 	return pfn_to_page(__phys_to_pfn(phys));
+ }
+ 
