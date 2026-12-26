@@ -181,7 +181,7 @@ define Device/buffalo_wsr-3200ax4s
   DEVICE_DTS := mt7622-buffalo-wsr-3200ax4s
   IMAGE_SIZE := 24576k
   BUFFALO_TRX_MAGIC := 0x33504844
-  DEVICE_PACKAGES := kmod-mt7915-firmware
+  DEVICE_PACKAGES := kmod-ledtrig-network kmod-mt7915-firmware
 endef
 TARGET_DEVICES += buffalo_wsr-3200ax4s
 

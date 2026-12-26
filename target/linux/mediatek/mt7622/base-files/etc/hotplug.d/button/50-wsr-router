@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$TYPE" = "switch" ] || return 0
+case "$BUTTON" in
+	BTN_0|BTN_1|BTN_2) ;;
+	*) return 0 ;;
+esac
+[ "$(board_name)" = "buffalo,wsr-3200ax4s" ] || return 0
+[ "$(uci -q get 'system.@system[-1].leds_off')" != "1" ] || return 0
+
+wsr_led_changed() {
+	local sysfs trigger
+
+	config_get sysfs "$1" sysfs
+	[ "$sysfs" = "green:indicator" ] || return 0
+	config_get trigger "$1" trigger
+	[ "$trigger" = "wsr-router" ] || return 0
+
+	. /usr/libexec/led-trigger/wsr-router
+}
+
+config_load system
+config_foreach wsr_led_changed led
