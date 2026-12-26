@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Thu, 31 Dec 2026 23:00:02 +0300
+Subject: [PATCH] watchdog: gpio: Support reset-enable GPIOs
+
+Assert the optional reset-enable-gpios once the watchdog is fed, and
+deassert them before it stops. start() asserts them after its first
+feed. A watchdog that runs from probe on, started there or taken over
+from the bootloader, keeps the state of these lines until the first ping
+of the core, as its registration may be deferred and nothing feeds it
+before. With watchdog.handle_boot_enabled=0, it is thus enabled once
+user space opens it.
+
+The reboot notifier stops the watchdog without the lock of the core,
+while a ping or another stop may be pending. A driver lock serialises
+the operations. A ping after the stop neither feeds nor enables the
+watchdog, and a second stop does nothing: it must not touch the lines or
+set WDOG_HW_RUNNING once the core has released the device.
+
+Check the errors of the GPIO calls, so that the lines are asserted only
+for a watchdog that is really fed. If start() cannot assert all of them,
+it deasserts the others and disables the watchdog again. Do not set
+WDOG_HW_RUNNING in start(), so that a failed start() does not leave it
+set.
+
+If the lines cannot be deasserted, the watchdog has to be fed on.
+watchdog_stop() clears WDOG_HW_RUNNING before it calls stop(), and
+clears WDOG_ACTIVE and updates its worker only if stop() returns 0. If
+stop() returned the error, the core would feed the watchdog only until
+its timeout expires, and the system would reset. So log the error, set
+WDOG_HW_RUNNING and return 0: the worker of the core then keeps feeding
+the watchdog, as it does with always-running, and the next ping asserts
+all of the lines again. Do not feed it from stop(), as that would ignore
+the minimum interval between two feeds, which only the core tracks.
+
+If the registration fails, nothing feeds the watchdog any more, but the
+core or user space may have done so before the failure. Deassert the
+lines if a ping or start() has asserted them, and disable the watchdog
+if it runs. The core has removed the device and its worker by then, so
+this needs no lock.
+
+On the TP-Link SG2218 switch (RTL8382M), the GPIO controller registers
+seconds before gpio_wdt probes, after the switch and its PHYs. A
+gpio-hog would arm the TPV706 there long before its first ping.
+
+[ adapted to 6.18, which has no reset-from-wdt GPIO and cannot take over
+  a running watchdog; get the reset-enable GPIOs once always-running is
+  read, and return the error as the neighbouring code does ]
+---
+ drivers/watchdog/gpio_wdt.c | 174 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 158 insertions(+), 16 deletions(-)
+
+--- a/drivers/watchdog/gpio_wdt.c
++++ b/drivers/watchdog/gpio_wdt.c
+@@ -10,6 +10,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+ #include <linux/watchdog.h>
+@@ -30,12 +31,54 @@ enum {
+ 
+ struct gpio_wdt_priv {
+ 	struct gpio_desc	*gpiod;
++	struct gpio_descs	*reset_enable;
++	struct mutex		lock;	/* the reboot notifier stops without the core's lock */
++	bool			running;
++	bool			reset_enabled;
+ 	bool			state;
+ 	bool			always_running;
+ 	unsigned int		hw_algo;
+ 	struct watchdog_device	wdd;
+ };
+ 
++static int gpio_wdt_set_reset_enable(struct gpio_wdt_priv *priv, bool value)
++{
++	struct gpio_descs *lines = priv->reset_enable;
++	unsigned int i;
++	int err, ret = 0;
++
++	if (!lines)
++		return 0;
++
++	if (value) {
++		for (i = 0; i < lines->ndescs; i++) {
++			ret = gpiod_direction_output(lines->desc[i], 1);
++			if (ret)
++				goto err_deassert;
++		}
++		priv->reset_enabled = true;
++		return 0;
++	}
++
++	/* Even if a line fails, the next ping has to assert all of them again */
++	priv->reset_enabled = false;
++
++	/* Drive all lines even if one fails, and report the first error */
++	for (i = 0; i < lines->ndescs; i++) {
++		err = gpiod_direction_output(lines->desc[i], 0);
++		if (err && !ret)
++			ret = err;
++	}
++
++	return ret;
++
++err_deassert:
++	while (i--)
++		gpiod_direction_output(lines->desc[i], 0);
++
++	return ret;
++}
++
+ static void gpio_wdt_disable(struct gpio_wdt_priv *priv)
+ {
+ 	/* Eternal ping */
+@@ -46,48 +89,122 @@ static void gpio_wdt_disable(struct gpio
+ 		gpiod_direction_input(priv->gpiod);
+ }
+ 
+-static int gpio_wdt_ping(struct watchdog_device *wdd)
++static int gpio_wdt_feed(struct gpio_wdt_priv *priv)
+ {
+-	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++	int ret;
+ 
+ 	switch (priv->hw_algo) {
+ 	case HW_ALGO_TOGGLE:
+ 		/* Toggle output pin */
++		ret = gpiod_set_value_cansleep(priv->gpiod, !priv->state);
++		if (ret)
++			return ret;
+ 		priv->state = !priv->state;
+-		gpiod_set_value_cansleep(priv->gpiod, priv->state);
+ 		break;
+ 	case HW_ALGO_LEVEL:
+ 		/* Pulse */
+-		gpiod_set_value_cansleep(priv->gpiod, 1);
++		ret = gpiod_set_value_cansleep(priv->gpiod, 1);
++		if (ret)
++			return ret;
+ 		udelay(1);
+-		gpiod_set_value_cansleep(priv->gpiod, 0);
+-		break;
++		return gpiod_set_value_cansleep(priv->gpiod, 0);
+ 	}
+ 	return 0;
+ }
+ 
+-static int gpio_wdt_start(struct watchdog_device *wdd)
++static int gpio_wdt_ping(struct watchdog_device *wdd)
+ {
+ 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++	int ret;
++
++	guard(mutex)(&priv->lock);
++
++	/* The reboot notifier may have stopped the watchdog under a pending ping */
++	if (!priv->running)
++		return 0;
++
++	ret = gpio_wdt_feed(priv);
++	if (ret)
++		return ret;
++
++	/* A watchdog running since probe is enabled once the core feeds it */
++	if (!priv->reset_enabled)
++		return gpio_wdt_set_reset_enable(priv, true);
++
++	return 0;
++}
++
++static int gpio_wdt_run(struct gpio_wdt_priv *priv)
++{
++	int ret;
+ 
+ 	priv->state = 0;
+-	gpiod_direction_output(priv->gpiod, priv->state);
++	ret = gpiod_direction_output(priv->gpiod, priv->state);
++	if (ret)
++		return ret;
+ 
+-	set_bit(WDOG_HW_RUNNING, &wdd->status);
++	ret = gpio_wdt_feed(priv);
++	if (ret) {
++		gpio_wdt_disable(priv);
++		return ret;
++	}
++
++	priv->running = true;
+ 
+-	return gpio_wdt_ping(wdd);
++	return 0;
+ }
+ 
+-static int gpio_wdt_stop(struct watchdog_device *wdd)
++static int gpio_wdt_start(struct watchdog_device *wdd)
+ {
+ 	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++	int ret;
++
++	guard(mutex)(&priv->lock);
++
++	ret = gpio_wdt_run(priv);
++	if (ret)
++		return ret;
+ 
+-	if (!priv->always_running) {
++	ret = gpio_wdt_set_reset_enable(priv, true);
++	if (ret) {
++		priv->running = false;
+ 		gpio_wdt_disable(priv);
+-	} else {
++	}
++
++	return ret;
++}
++
++static int gpio_wdt_stop(struct watchdog_device *wdd)
++{
++	struct gpio_wdt_priv *priv = watchdog_get_drvdata(wdd);
++	int ret;
++
++	guard(mutex)(&priv->lock);
++
++	/* The core and the reboot notifier may both stop the watchdog */
++	if (!priv->running)
++		return 0;
++
++	if (priv->always_running) {
++		set_bit(WDOG_HW_RUNNING, &wdd->status);
++		return 0;
++	}
++
++	/*
++	 * The core has cleared WDOG_HW_RUNNING, and after an error it would feed
++	 * the watchdog only until the timeout. Set the bit again and return 0, so
++	 * that the worker of the core keeps feeding it.
++	 */
++	ret = gpio_wdt_set_reset_enable(priv, false);
++	if (ret) {
++		dev_err(wdd->parent, "cannot deassert the reset-enable GPIOs: %d\n", ret);
+ 		set_bit(WDOG_HW_RUNNING, &wdd->status);
++		return 0;
+ 	}
+ 
++	priv->running = false;
++	gpio_wdt_disable(priv);
++
+ 	return 0;
+ }
+ 
+@@ -145,6 +262,17 @@ static int gpio_wdt_probe(struct platfor
+ 
+ 	priv->always_running = device_property_read_bool(dev, "always-running");
+ 
++	/* A running watchdog keeps the state of these lines until it is fed */
++	priv->reset_enable = devm_gpiod_get_array_optional(dev, "reset-enable",
++							   priv->always_running ?
++							   GPIOD_ASIS : GPIOD_OUT_LOW);
++	if (IS_ERR(priv->reset_enable))
++		return PTR_ERR(priv->reset_enable);
++
++	ret = devm_mutex_init(dev, &priv->lock);
++	if (ret)
++		return ret;
++
+ 	watchdog_set_drvdata(&priv->wdd, priv);
+ 
+ 	priv->wdd.info		= &gpio_wdt_ident;
+@@ -159,10 +287,24 @@ static int gpio_wdt_probe(struct platfor
+ 
+ 	watchdog_stop_on_reboot(&priv->wdd);
+ 
+-	if (priv->always_running)
+-		gpio_wdt_start(&priv->wdd);
++	if (priv->always_running) {
++		/* Not enabled before the core feeds it, as registration may be deferred */
++		ret = gpio_wdt_run(priv);
++		if (ret)
++			return ret;
++		set_bit(WDOG_HW_RUNNING, &priv->wdd.status);
++	}
++
++	ret = devm_watchdog_register_device(dev, &priv->wdd);
++	if (ret) {
++		/* Nothing feeds the watchdog any more, so it must not stay armed */
++		if (priv->reset_enabled)
++			gpio_wdt_set_reset_enable(priv, false);
++		if (priv->running)
++			gpio_wdt_disable(priv);
++	}
+ 
+-	return devm_watchdog_register_device(dev, &priv->wdd);
++	return ret;
+ }
+ 
+ static const struct of_device_id gpio_wdt_dt_ids[] = {
