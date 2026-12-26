@@ -1,0 +1,63 @@
+#!/bin/sh
+# apk does not stop a service when it upgrades its package, and procd does not
+# restart one that only has a new program. So default_postinst() makes a list of
+# the upgraded services and they are restarted here, when apk is done.
+
+list=/var/run/apk-restart-services
+
+# An interrupted upgrade or --no-commit-hooks can leave an old list behind.
+[ "$1" = pre-commit ] && rm -f "$list"
+
+[ "$1" = post-commit ] && [ -s "$list" ] || exit 0
+
+# Number of running instances. The init scripts have an action "running", but
+# with some of them it waits for the service and reloads it.
+running() {
+	ubus call service list "{\"name\":\"$1\"}" |
+		jsonfilter -e "@['$1'].instances[*].running" | grep -c true
+}
+
+services="$(sort -u "$list")"
+rm -f "$list"
+restarted=
+
+for service in $services; do
+	name="${service##*/}"
+	before="$(running "$name")"
+
+	# A service that was started by hand can run without being enabled.
+	"$service" enabled 2>/dev/null || [ "$before" -gt 0 ] || continue
+
+	# A restart cuts the connection for several seconds. That can be long
+	# enough for uhttpd to drop it, so LuCI would never get the answer.
+	case "$name" in
+	network|wpad)
+		echo "$name is not restarted, because it would interrupt the connections. It uses the new version after a reboot."
+		continue
+		;;
+	esac
+
+	# When procd stops a service, it kills everything that runs in it. That
+	# is also apk, if it was started from an SSH session or from LuCI.
+	if grep -qs "/services/$name/" /proc/self/cgroup; then
+		echo "$name is not restarted, because this upgrade runs in it. It uses the new version after a reboot."
+		continue
+	fi
+
+	restarted="$restarted $name:$before"
+	"$service" restart
+done
+
+# Give a program that ends right away the time to do so. The exit code of the
+# restart is no help, sysfixtime for example returns 1 on every device without
+# a clock.
+[ -n "$restarted" ] && sleep 1
+for i in $restarted; do
+	name="${i%:*}"
+	before="${i##*:}"
+	now="$(running "$name")"
+	[ "$now" -ge "$before" ] ||
+		echo "WARNING: only $now of $before instances of $name run after the upgrade."
+done
+
+exit 0

@@ -265,6 +265,7 @@ ifneq ($(CONFIG_USE_APK),)
 	rm -f $(1)/sbin/pkg_check
 	echo $(PKG_RELEASE)~$(lastword $(subst -, ,$(REVISION))) >$(STAGING_DIR)/base-files.version
 else
+	rm -rf $(1)/lib/apk
 	$(if $(CONFIG_CLEAN_IPKG),, \
 		mkdir -p $(1)/etc/opkg; \
 		$(call FeedSourcesAppendOPKG,$(1)/etc/opkg/distfeeds.conf); \

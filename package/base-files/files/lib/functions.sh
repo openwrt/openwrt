@@ -408,6 +408,9 @@ default_postinst() {
 		else
 			if [ "$PKG_UPGRADE" != "1" ]; then
 				"$i" enable
+			elif [ -x /lib/apk/commit_hooks.d/restart-services ]; then
+				echo "$i" >> /var/run/apk-restart-services
+				continue
 			elif ! "$i" enabled; then
 				continue
 			fi
