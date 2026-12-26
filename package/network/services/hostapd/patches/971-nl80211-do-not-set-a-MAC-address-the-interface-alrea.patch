@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 1 Dec 2026 13:17:19 +0100
+Subject: [PATCH] nl80211: Do not set a MAC address the interface already has
+
+If a BSSID or an AP MLD address is configured, driver_nl80211 sets the
+interface down and changes its MAC address to that address during
+initialization. The kernel rejects SIOCSIFHWADDR with EOPNOTSUPP for a
+netdev without an ndo_set_mac_address handler before it checks whether
+the address would change. ath6kl is one such driver, as its firmware
+cannot change the address at runtime, so hostapd cannot start on it
+with the BSSID set to the address the interface already has.
+
+Check the current address first. If it matches, leave the interface as
+it is, as when no address is configured. A different address is still
+requested as before, and it still fails with such a driver.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -3693,11 +3693,28 @@ wpa_driver_nl80211_finish_drv_init(struc
+ 	wpa_printf(MSG_DEBUG, "nl80211: interface %s in phy %s",
+ 		   bss->ifname, drv->phyname);
+ 
+-	if (set_addr &&
+-	    (linux_set_iface_flags(drv->global->ioctl_sock, bss->ifname, 0) ||
+-	     linux_set_ifhwaddr(drv->global->ioctl_sock, bss->ifname,
+-				set_addr)))
+-		return -1;
++	if (set_addr) {
++		u8 cur[ETH_ALEN];
++
++		/*
++		 * The kernel rejects SIOCSIFHWADDR for a netdev without
++		 * ndo_set_mac_address before it checks whether the address
++		 * would change. Leave an interface alone that already has the
++		 * requested address.
++		 */
++		if (linux_get_ifhwaddr(drv->global->ioctl_sock, bss->ifname,
++				       cur) == 0 &&
++		    ether_addr_equal(cur, set_addr)) {
++			wpa_printf(MSG_DEBUG,
++				   "nl80211: %s already has address " MACSTR,
++				   bss->ifname, MAC2STR(set_addr));
++		} else if (linux_set_iface_flags(drv->global->ioctl_sock,
++						 bss->ifname, 0) ||
++			   linux_set_ifhwaddr(drv->global->ioctl_sock,
++					      bss->ifname, set_addr)) {
++			return -1;
++		}
++	}
+ 
+ 	if (first && nl80211_get_ifmode(bss) == NL80211_IFTYPE_STATION)
+ 		drv->start_mode_sta = 1;

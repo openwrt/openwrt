@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sun, 29 Nov 2026 15:32:52 +0100
+Subject: [PATCH] wifi: ath6kl: use test_bit() for firmware capabilities
+
+fw_capabilities is an unsigned long bitmap filled with __set_bit().
+ath6kl_init_get_fwcaps() reads it as bytes, which reports the wrong
+capabilities on big-endian hosts. Use test_bit() to check each
+capability.
+
+With 64BIT_RATES, MAP_LP_ENDPOINT and NO_IP_CHECKSUM set, a big-endian
+MIPS host printed "rssi-scan-thold,tx-err-notify" instead. With this
+patch it prints all three (tested on a QCA9563 with backports
+6.18.55).
+
+Fixes: e72c27464cce ("ath6kl: print firmware capabilities")
+Link: https://patch.msgid.link/20261129154710.86640-4-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/init.c | 11 ++---------
+ 1 file changed, 2 insertions(+), 9 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/init.c
++++ b/drivers/net/wireless/ath/ath6kl/init.c
+@@ -1660,18 +1660,11 @@ static const char *ath6kl_init_get_fw_ca
+ 
+ static void ath6kl_init_get_fwcaps(struct ath6kl *ar, char *buf, size_t buf_len)
+ {
+-	u8 *data = (u8 *) ar->fw_capabilities;
+ 	size_t trunc_len, len = 0;
+-	int i, index, bit;
++	int i;
+ 	char *trunc = "...";
+ 
+ 	for (i = 0; i < ATH6KL_FW_CAPABILITY_MAX; i++) {
+-		index = i / 8;
+-		bit = i % 8;
+-
+-		if (index >= sizeof(ar->fw_capabilities) * 4)
+-			break;
+-
+ 		if (buf_len - len < 4) {
+ 			ath6kl_warn("firmware capability buffer too small!\n");
+ 
+@@ -1682,7 +1675,7 @@ static void ath6kl_init_get_fwcaps(struc
+ 			return;
+ 		}
+ 
+-		if (data[index] & (1 << bit)) {
++		if (test_bit(i, ar->fw_capabilities)) {
+ 			len += scnprintf(buf + len, buf_len - len, "%s,",
+ 					    ath6kl_init_get_fw_capa_name(i));
+ 		}

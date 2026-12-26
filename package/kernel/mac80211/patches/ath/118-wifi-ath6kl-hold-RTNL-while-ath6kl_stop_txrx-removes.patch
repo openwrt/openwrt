@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 14 Dec 2026 12:40:38 +0200
+Subject: [PATCH] wifi: ath6kl: hold RTNL while ath6kl_stop_txrx() removes interfaces
+
+ath6kl_stop_txrx() takes an interface off vif_list before it takes RTNL.
+If user space deletes an interface at the same time, both can remove the
+same one, or the deletion can free the next entry of the walk. The
+deletion can also still run when the WMI is freed.
+
+Hold RTNL for the whole loop, and refuse a new interface once
+DESTROY_IN_PROGRESS is set. When the loop is done, no deletion is running
+any more.
+
+Fixes: 55055976fe15 ("ath6kl: Implement add_virtual_intf() and del_virtual_intf()")
+Cc: <stable+noautosel@kernel.org> # part of a series, not tested alone
+Link: https://patch.msgid.link/20261222184941.63865-6-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c |  4 ++++
+ drivers/net/wireless/ath/ath6kl/init.c     | 10 ++++++++--
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -1592,6 +1592,10 @@ static struct wireless_dev *ath6kl_cfg80
+ 	struct wireless_dev *wdev;
+ 	u8 if_idx, nw_type;
+ 
++	/* set before ath6kl_stop_txrx() takes RTNL, which is held here */
++	if (test_bit(DESTROY_IN_PROGRESS, &ar->flag))
++		return ERR_PTR(-EBUSY);
++
+ 	if (ar->num_vif == ar->vif_max) {
+ 		ath6kl_err("Reached maximum number of supported vif\n");
+ 		return ERR_PTR(-EINVAL);
+--- a/drivers/net/wireless/ath/ath6kl/init.c
++++ b/drivers/net/wireless/ath/ath6kl/init.c
+@@ -2006,12 +2006,18 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
+ 	for (i = 0; i < AP_MAX_NUM_STA; i++)
+ 		aggr_reset_state(ar->sta_list[i].aggr_conn);
+ 
++	/*
++	 * Interfaces are added and deleted with RTNL held. Holding it here
++	 * keeps ath6kl_cfg80211_del_iface() from taking the same interface or
++	 * the next one while list_lock is dropped, and once the list is empty
++	 * no deletion still uses the device.
++	 */
++	rtnl_lock();
+ 	spin_lock_bh(&ar->list_lock);
+ 	list_for_each_entry_safe(vif, tmp_vif, &ar->vif_list, list) {
+ 		list_del(&vif->list);
+ 		spin_unlock_bh(&ar->list_lock);
+ 		ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
+-		rtnl_lock();
+ 		/*
+ 		 * The netdev notifier of cfg80211 takes the wiphy mutex to
+ 		 * close an open interface, so close it before taking it here.
+@@ -2020,10 +2026,10 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
+ 		wiphy_lock(ar->wiphy);
+ 		ath6kl_cfg80211_vif_cleanup(vif);
+ 		wiphy_unlock(ar->wiphy);
+-		rtnl_unlock();
+ 		spin_lock_bh(&ar->list_lock);
+ 	}
+ 	spin_unlock_bh(&ar->list_lock);
++	rtnl_unlock();
+ 
+ 	clear_bit(WMI_READY, &ar->flag);
+ 

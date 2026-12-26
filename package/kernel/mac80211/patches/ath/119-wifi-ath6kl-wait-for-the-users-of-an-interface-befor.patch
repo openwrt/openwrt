@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 14 Dec 2026 12:40:38 +0200
+Subject: [PATCH] wifi: ath6kl: wait for the users of an interface before freeing it
+
+The receive path and the transmit completion use an interface after
+ath6kl_get_vif_by_index() has dropped list_lock. The interface can be
+removed and freed while a frame or a firmware event is still handled.
+
+Make both paths SRCU readers, since event handlers can sleep. Once an
+interface has left the list, wait for the readers before it is stopped
+and freed. One SRCU domain serves all devices.
+
+The removal waits with RTNL held and can hold the wiphy mutex too, so a
+reader must take neither. The report of the AP channel was the only one
+that did, and it now runs from a wiphy work.
+
+Fixes: 990bd9151927 ("ath6kl: Maintain virtual interface in a list")
+Cc: <stable+noautosel@kernel.org> # part of a series, not tested alone
+Link: https://patch.msgid.link/20261222184941.63865-7-pepe.schlehofer@gmail.com
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c |  6 ++++++
+ drivers/net/wireless/ath/ath6kl/core.c     |  2 ++
+ drivers/net/wireless/ath/ath6kl/core.h     | 12 ++++++++++++
+ drivers/net/wireless/ath/ath6kl/init.c     |  2 ++
+ drivers/net/wireless/ath/ath6kl/txrx.c     | 26 +++++++++++++++++++++++---
+ drivers/net/wireless/ath/ath6kl/wmi.c      |  5 ++++-
+ 6 files changed, 49 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -1625,6 +1625,12 @@ static int ath6kl_cfg80211_del_iface(str
+ 	list_del(&vif->list);
+ 	spin_unlock_bh(&ar->list_lock);
+ 
++	/*
++	 * A frame, a firmware event or a transmit completion that is being
++	 * handled can have looked the interface up before it left the list.
++	 */
++	synchronize_srcu(&ath6kl_vif_srcu);
++
+ 	ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
+ 
+ 	ath6kl_cfg80211_vif_cleanup(vif);
+--- a/drivers/net/wireless/ath/ath6kl/core.c
++++ b/drivers/net/wireless/ath/ath6kl/core.c
+@@ -27,6 +27,8 @@
+ #include "htc-ops.h"
+ #include "cfg80211.h"
+ 
++DEFINE_SRCU(ath6kl_vif_srcu);
++
+ unsigned int debug_mask;
+ static unsigned int suspend_mode;
+ static unsigned int wow_mode;
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -23,6 +23,7 @@
+ #include <linux/firmware.h>
+ #include <linux/sched.h>
+ #include <linux/circ_buf.h>
++#include <linux/srcu.h>
+ #include <net/cfg80211.h>
+ #include "htc.h"
+ #include "wmi.h"
+@@ -927,6 +928,17 @@ void disconnect_timer_handler(struct tim
+ void init_netdev(struct net_device *dev);
+ void ath6kl_cookie_init(struct ath6kl *ar);
+ void ath6kl_cookie_cleanup(struct ath6kl *ar);
++
++/*
++ * Read side: the receive path and the completion of transmits, for as
++ * long as they use an interface that they found in vif_list. An interface
++ * is freed only after it left the list and the readers of that moment are
++ * done. A reader must not wait for the wiphy mutex or RTNL. The removal of
++ * an interface waits for the readers with both held, and the stop of the
++ * device with RTNL held.
++ */
++extern struct srcu_struct ath6kl_vif_srcu;
++
+ void ath6kl_rx(struct htc_target *target, struct htc_packet *packet);
+ void ath6kl_tx_complete(struct htc_target *context,
+ 			struct list_head *packet_queue);
+--- a/drivers/net/wireless/ath/ath6kl/init.c
++++ b/drivers/net/wireless/ath/ath6kl/init.c
+@@ -2017,6 +2017,8 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
+ 	list_for_each_entry_safe(vif, tmp_vif, &ar->vif_list, list) {
+ 		list_del(&vif->list);
+ 		spin_unlock_bh(&ar->list_lock);
++		/* see ath6kl_cfg80211_del_iface() */
++		synchronize_srcu(&ath6kl_vif_srcu);
+ 		ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
+ 		/*
+ 		 * The netdev notifier of cfg80211 takes the wiphy mutex to
+--- a/drivers/net/wireless/ath/ath6kl/txrx.c
++++ b/drivers/net/wireless/ath/ath6kl/txrx.c
+@@ -673,8 +673,8 @@ static void ath6kl_tx_clear_node_map(str
+ 	}
+ }
+ 
+-void ath6kl_tx_complete(struct htc_target *target,
+-			struct list_head *packet_queue)
++static void ath6kl_tx_complete_queue(struct htc_target *target,
++				     struct list_head *packet_queue)
+ {
+ 	struct ath6kl *ar = target->dev->ar;
+ 	struct sk_buff_head skb_queue;
+@@ -804,6 +804,16 @@ void ath6kl_tx_complete(struct htc_targe
+ 	return;
+ }
+ 
++void ath6kl_tx_complete(struct htc_target *target,
++			struct list_head *packet_queue)
++{
++	int idx;
++
++	idx = srcu_read_lock(&ath6kl_vif_srcu);
++	ath6kl_tx_complete_queue(target, packet_queue);
++	srcu_read_unlock(&ath6kl_vif_srcu, idx);
++}
++
+ void ath6kl_tx_data_cleanup(struct ath6kl *ar)
+ {
+ 	int i;
+@@ -1290,7 +1300,8 @@ static void ath6kl_uapsd_trigger_frame_r
+ 	return;
+ }
+ 
+-void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
++static void ath6kl_rx_packet(struct htc_target *target,
++			     struct htc_packet *packet)
+ {
+ 	struct ath6kl *ar = target->dev->ar;
+ 	struct sk_buff *skb = packet->pkt_cntxt;
+@@ -1612,6 +1623,15 @@ void ath6kl_rx(struct htc_target *target
+ 	ath6kl_deliver_frames_to_nw_stack(vif->ndev, skb);
+ }
+ 
++void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
++{
++	int idx;
++
++	idx = srcu_read_lock(&ath6kl_vif_srcu);
++	ath6kl_rx_packet(target, packet);
++	srcu_read_unlock(&ath6kl_vif_srcu, idx);
++}
++
+ static void aggr_timeout(struct timer_list *t)
+ {
+ 	u8 i, j;
+--- a/drivers/net/wireless/ath/ath6kl/wmi.c
++++ b/drivers/net/wireless/ath/ath6kl/wmi.c
+@@ -133,14 +133,17 @@ enum htc_endpoint_id ath6kl_wmi_get_cont
+ 	return wmi->ep_id;
+ }
+ 
++/* The caller holds ath6kl_vif_srcu for as long as it uses the interface. */
+ struct ath6kl_vif *ath6kl_get_vif_by_index(struct ath6kl *ar, u8 if_idx)
+ {
+ 	struct ath6kl_vif *vif, *found = NULL;
+ 
++	RCU_LOCKDEP_WARN(!srcu_read_lock_held(&ath6kl_vif_srcu),
++			 "ath6kl_get_vif_by_index() without ath6kl_vif_srcu");
++
+ 	if (WARN_ON(if_idx > (ar->vif_max - 1)))
+ 		return NULL;
+ 
+-	/* FIXME: Locking */
+ 	spin_lock_bh(&ar->list_lock);
+ 	list_for_each_entry(vif, &ar->vif_list, list) {
+ 		if (vif->fw_vif_idx == if_idx) {
