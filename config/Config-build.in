@@ -129,6 +129,14 @@ menu "Global build settings"
 		  This removes all ipkg/opkg status data files from the target directory
 		  before building the root filesystem.
 
+	config MINIFY_JSON
+		bool
+		prompt "Minify JSON files in final images"
+		default y if SMALL_FLASH
+		help
+		  This strips whitespace from JSON files and removes documentation
+		  metadata from schema files before building the root filesystem.
+
 	config IPK_FILES_CHECKSUMS
 		bool
 		prompt "Record files checksums in package metadata"
