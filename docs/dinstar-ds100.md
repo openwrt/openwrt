@@ -8,7 +8,9 @@ DS100 是独立的新板级支持，不复用 C8-660 的 DTS、镜像 profile �
 - RAM：256 MiB
 - SPI-NAND：128 MiB 或 256 MiB；2 KiB 页、128 KiB 擦除块、64 字节 OOB
 - 以太网：MT7531AE 交换机，port 0–3 对应 `lan1`–`lan4`，port 6 为 CPU
-- 蜂窝：USB 调制解调器，WAN 默认使用 `usb0`，由 `luci-app-5gmodem` 管理
+- 默认网络：`lan1` 作为 WAN，`lan2`–`lan4` 组成 LAN 网桥；设备没有专用 WAN 网口
+- 蜂窝：USB 调制解调器，由 `luci-app-5gmodem` 管理，不再默认占用 WAN
+- USB：USB3/XHCI 主机以及 USB 存储、USB 转串口、USB 网卡、USB HID 等常用驱动
 - 无线：MT7976CN / MT7981 内置 Wi-Fi
 - 音频：I2C ES8311，audio PA 控制线为 `es8311-pa-switch`
 

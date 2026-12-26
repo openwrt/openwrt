@@ -4774,6 +4774,17 @@ define Device/dinstar_ds100-128m
     kmod-usb-serial-option kmod-usb-serial-qualcomm \
     uqmi umbim usb-modeswitch \
     luci luci-i18n-base-zh-cn luci-app-5gmodem luci-i18n-5gmodem-zh-cn ds100
+  DEVICE_PACKAGES += kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras \
+    kmod-usb-hid kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 \
+    kmod-usb-serial-ch341 kmod-usb-serial-ch348 kmod-usb-serial-cp210x \
+    kmod-usb-serial-ftdi kmod-usb-serial-pl2303 kmod-usb-serial-simple \
+    kmod-usb-serial-belkin kmod-usb-serial-sierrawireless kmod-usb-serial-wwan \
+    kmod-usb-net-asix kmod-usb-net-asix-ax88179 kmod-usb-net-rtl8150 \
+    kmod-usb-net-rtl8152 kmod-usb-net-aqc111 kmod-usb-net-cdc-eem \
+    kmod-usb-net-cdc-subset kmod-usb-net-lan78xx kmod-usb-net-mcs7830 \
+    kmod-usb-net-pegasus kmod-usb-net-smsc75xx kmod-usb-net-smsc95xx \
+    kmod-usb-net-dm9601-ether kmod-usb-net-ipheth kmod-usb-net-hso \
+    kmod-usb-net-sierrawireless kmod-usb-net-sr9700 usbutils
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
@@ -4797,6 +4808,17 @@ define Device/dinstar_ds100-256m
     kmod-usb-serial-option kmod-usb-serial-qualcomm \
     uqmi umbim usb-modeswitch \
     luci luci-i18n-base-zh-cn luci-app-5gmodem luci-i18n-5gmodem-zh-cn ds100
+  DEVICE_PACKAGES += kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras \
+    kmod-usb-hid kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 \
+    kmod-usb-serial-ch341 kmod-usb-serial-ch348 kmod-usb-serial-cp210x \
+    kmod-usb-serial-ftdi kmod-usb-serial-pl2303 kmod-usb-serial-simple \
+    kmod-usb-serial-belkin kmod-usb-serial-sierrawireless kmod-usb-serial-wwan \
+    kmod-usb-net-asix kmod-usb-net-asix-ax88179 kmod-usb-net-rtl8150 \
+    kmod-usb-net-rtl8152 kmod-usb-net-aqc111 kmod-usb-net-cdc-eem \
+    kmod-usb-net-cdc-subset kmod-usb-net-lan78xx kmod-usb-net-mcs7830 \
+    kmod-usb-net-pegasus kmod-usb-net-smsc75xx kmod-usb-net-smsc95xx \
+    kmod-usb-net-dm9601-ether kmod-usb-net-ipheth kmod-usb-net-hso \
+    kmod-usb-net-sierrawireless kmod-usb-net-sr9700 usbutils
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048

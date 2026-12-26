@@ -96,7 +96,10 @@ mediatek_setup_interfaces()
 		;;
 	dinstar,ds100-128m|\
 	dinstar,ds100-256m)
-		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "usb0"
+		# All four RJ45 ports are LAN on the silkscreen, but the board has
+		# no dedicated WAN jack.  Use lan1 as the upstream/WAN port and
+		# keep lan2..lan4 in the LAN bridge.
+		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"
 		;;
 	ruijie,rg-x60-pro|\
 	tplink,ex820v|\
