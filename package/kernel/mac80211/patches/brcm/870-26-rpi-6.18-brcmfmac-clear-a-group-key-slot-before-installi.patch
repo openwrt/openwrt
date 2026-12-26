@@ -1,0 +1,95 @@
+From 33686318b4a9e659296cd3f76c05c951f1f2ebb7 Mon Sep 17 00:00:00 2001
+From: Phil Elwell <phil@raspberrypi.com>
+Date: Fri, 11 Dec 2026 15:12:58 +0000
+Subject: [PATCH] wifi: brcmfmac: clear a group key slot before installing a
+ new key
+
+Some firmware (seen with 43436 9.88.4.121 on the Zero 2 W) does not
+reset the receive replay counters when new key data is installed into
+a slot that already holds a key. The sequence update that follows then
+compares the new key's RSC with the old key's advanced counter and
+rejects it with BCME_REPLAY.
+
+Access points alternate group keys between indexes 1 and 2. After
+association only the slot of the initial GTK is occupied, so the first
+rekey succeeds and the second, which reuses that slot, fails.
+wpa_supplicant then disconnects, and the cycle repeats indefinitely.
+
+When a group key slot holds a different key, clear it first, as
+brcmf_cfg80211_del_key does. The old key at that index has not been
+used for a whole rekey interval, so nothing is lost. A reinstall of the
+same key keeps its counters, so the firmware's protection against key
+reinstallation still applies to it.
+
+The new key is now built in a local structure and compared with the
+stored key after any TKIP MIC swap, so a TKIP reinstall is recognised
+too. As a side effect, the stored key is no longer clobbered when the
+cipher is rejected.
+
+Link: https://github.com/RPi-Distro/firmware-nonfree/issues/69
+Link: https://github.com/RPi-Distro/firmware-nonfree/issues/68
+Suggested-by: Rik Hemsley <101430+rikkus@users.noreply.github.com>
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Phil Elwell <phil@raspberrypi.com>
+---
+ .../broadcom/brcm80211/brcmfmac/cfg80211.c    | 35 +++++++++++++++++--
+ 1 file changed, 32 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2892,7 +2892,9 @@ brcmf_cfg80211_add_key(struct wiphy *wip
+ 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(wiphy);
+ 	struct brcmf_if *ifp = netdev_priv(wdev->netdev);
+ 	struct brcmf_pub *drvr = cfg->pub;
+-	struct brcmf_wsec_key *key;
++	struct brcmf_wsec_key new_key;
++	struct brcmf_wsec_key *key = &new_key;
++	struct brcmf_wsec_key *slot;
+ 	s32 val;
+ 	s32 wsec;
+ 	s32 err;
+@@ -2926,7 +2928,6 @@ brcmf_cfg80211_add_key(struct wiphy *wip
+ 		ext_key = true;
+ 	}
+ 
+-	key = &ifp->vif->profile.key[key_idx];
+ 	memset(key, 0, sizeof(*key));
+ 	if ((ext_key) && (!is_multicast_ether_addr(mac_addr)))
+ 		memcpy((char *)&key->ea, (void *)mac_addr, ETH_ALEN);
+@@ -2985,7 +2986,35 @@ brcmf_cfg80211_add_key(struct wiphy *wip
+ 		goto done;
+ 	}
+ 
+-	err = send_key_to_dongle(ifp, key);
++	slot = &ifp->vif->profile.key[key_idx];
++
++	/*
++	 * Some firmware (e.g. 43436 9.88.4.121) keeps the receive replay
++	 * counters of the key already in a slot when new key data is
++	 * installed there, then rejects the new key's lower RSC with
++	 * BCME_REPLAY. A group key rekey reuses each index alternately, so
++	 * every second rekey fails. When a group key slot holds a different
++	 * key, clear it first so that the new key starts with fresh
++	 * counters. The old key at this index has not been used for a whole
++	 * rekey interval, so nothing is lost. A reinstall of the same key
++	 * must keep its counters, so leave that to the firmware.
++	 */
++	if (!ext_key && slot->algo != CRYPTO_ALGO_OFF &&
++	    (slot->algo != key->algo || slot->len != key->len ||
++	     memcmp(slot->data, key->data, key->len))) {
++		brcmf_dbg(CONN, "clearing key index (%d) before new key\n",
++			  key_idx);
++		memset(slot, 0, sizeof(*slot));
++		slot->index = key_idx;
++		slot->flags = BRCMF_PRIMARY_KEY;
++		err = send_key_to_dongle(ifp, slot);
++		if (err)
++			bphy_err(drvr, "clearing key index %d failed (%d)\n",
++				 key_idx, err);
++	}
++
++	*slot = new_key;
++	err = send_key_to_dongle(ifp, slot);
+ 	if (ext_key || err)
+ 		goto done;
+ 
