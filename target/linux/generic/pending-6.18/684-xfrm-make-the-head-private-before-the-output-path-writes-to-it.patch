@@ -1,0 +1,72 @@
+From 34f6ca344e6f5367c28285b84bdf257dc7c95d60 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 12 Dec 2026 16:13:17 +0100
+Subject: [PATCH] xfrm: make the head private before the output path writes to
+ it
+
+xfrm_output_one() writes into the head of the packet it transforms: the
+BEET mode output writes the new IP header over the start of the old one,
+the transport mode output moves the IP header towards the head to make
+room for ESP, and ESP writes its header behind it. xfrm_output() also
+ORs SKB_GSO_ESP into the shared info of a GSO packet for crypto offload.
+xfrm_skb_check_space() expands the head only when headroom or tailroom
+is short, so a packet that arrives header-cloned is rewritten under its
+clone.
+
+An xfrm interface hands the packet it transmits to dst_output(), and a
+packet socket on the interface has taken a clone of it in
+dev_queue_xmit_nit() just before. A packet forwarded into the interface
+keeps the headroom it arrived with, and when it is not CHECKSUM_PARTIAL
+nothing unclones it on the way. With a BEET mode SA, a packet socket
+without a ring then reads IPv4 and IPv6 headers that start with the
+outer destination address and the ESP header.
+
+Let xfrm_skb_check_space() expand a header-cloned head as well. It runs
+before every mode output, type output and offload encapsulation, for
+every mode, family and transform of a bundle. Expand the head of the GSO
+packet of the crypto offload path with xfrm_skb_check_space() before its
+gso_type is changed, after the xfrm_output_gso() return, which segments
+the packet and frees it; xfrm_output_one() then finds the room made and
+does not expand the head a second time.
+
+Link: https://lore.kernel.org/all/20261218102241.3268842-2-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/xfrm/xfrm_output.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+--- a/net/xfrm/xfrm_output.c
++++ b/net/xfrm/xfrm_output.c
+@@ -35,12 +35,13 @@ static int xfrm_skb_check_space(struct s
+ 		- skb_headroom(skb);
+ 	int ntail = dst->dev->needed_tailroom - skb_tailroom(skb);
+ 
+-	if (nhead <= 0) {
+-		if (ntail <= 0)
+-			return 0;
++	if (nhead < 0)
+ 		nhead = 0;
+-	} else if (ntail < 0)
++	if (ntail < 0)
+ 		ntail = 0;
++	/* The mode and type outputs write into the head: make it our own. */
++	if (!nhead && !ntail && !skb_header_cloned(skb))
++		return 0;
+ 
+ 	return pskb_expand_head(skb, nhead, ntail, GFP_ATOMIC);
+ }
+@@ -815,6 +816,14 @@ int xfrm_output(struct sock *sk, struct
+ 			if (skb->inner_protocol && x->props.mode == XFRM_MODE_TUNNEL)
+ 				return xfrm_output_gso(net, sk, skb);
+ 
++			/*
++			 * The GSO type is in the shared info. Make the room
++			 * of the first transform as well, so that
++			 * xfrm_output_one() need not expand the head again.
++			 */
++			err = xfrm_skb_check_space(skb);
++			if (err)
++				goto error;
+ 			skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
+ 			goto out;
+ 		}
