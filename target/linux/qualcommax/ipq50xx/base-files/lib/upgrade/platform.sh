@@ -249,6 +249,7 @@ platform_do_upgrade() {
 		remove_oem_ubi_volume wifi_fw
 		nand_do_upgrade "$1"
 		;;
+	mercusys,h80x-v1|\
 	mercusys,mr80x-v2)
 		# A/B: write the inactive slot, then point tp_boot_idx at it.
 		# tp_boot_idx=0 boots "rootfs", 1 boots "rootfs_1". primaryboot
@@ -260,6 +261,8 @@ platform_do_upgrade() {
 		# Warn only, flipping primaryboot here would desync the running
 		# and the next-boot slot names.
 		bcidx=$(find_mtd_index "0:bootconfig")
+		# h80x-v1 uses fixed-partitions with the uppercase SMEM names
+		[ -n "$bcidx" ] || bcidx=$(find_mtd_index "0:BOOTCONFIG")
 		if [ -n "$bcidx" ]; then
 			bcfile=/tmp/mtd"$bcidx".bin
 			dd if=/dev/mtd"$bcidx" of="$bcfile" bs=1 count=336 2>/dev/null
