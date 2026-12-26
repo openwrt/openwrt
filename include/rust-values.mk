@@ -422,7 +422,7 @@ CARGO_PKG_PROFILE:=release
 # the -z options hardening.mk and package.mk set for the package.
 RUSTC_TARGET_LINK_ARGS = \
 	-Clink-arg=-fuse-ld=$(TARGET_LINKER) \
-	$(addprefix -Clink-arg=,$(filter -z%,$(TARGET_LDFLAGS)))
+	$(addprefix -Clink-arg=,$(filter -Wl$(comma)-z$(comma)%,$(TARGET_LDFLAGS)))
 
 CARGO_RUSTFLAGS+=$(RUSTC_TARGET_LINK_ARGS)
 
