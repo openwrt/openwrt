@@ -1,0 +1,223 @@
+From 4401a96abfab9f8c4765bd6ceea9366a7aafea9b Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Sat, 26 Sep 2026 11:04:32 +0800
+Subject: [PATCH 1/2] ARM: mediatek: Add MT7629 secondary CPU power-up
+
+The existing MT6589 SMP operations only write the secondary entry point
+and send an IPI. MediaTek's MT7629 vendor firmware powers down CPU1, so
+that sequence cannot start it.
+
+Map the INFRACFG, SCPSYS and SRAMROM registers from the device tree.
+Program the Boot ROM entry point, then perform the SPM power, isolation,
+L1 SRAM, clock and reset sequence. Keep the holding-pen wake path for
+firmware that leaves CPU1 running, and bound all hardware polling loops.
+
+With vendor U-Boot on a Zioncom IP04398A, both Cortex-A7 CPUs come
+online.
+
+Assisted-by: Codex:gpt-6
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+---
+ arch/arm/mach-mediatek/Makefile     |   2 +-
+ arch/arm/mach-mediatek/mt7629-smp.c | 188 ++++++++++++++++++++++++++++
+ 2 files changed, 189 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-mediatek/mt7629-smp.c
+
+--- a/arch/arm/mach-mediatek/Makefile
++++ b/arch/arm/mach-mediatek/Makefile
+@@ -1,3 +1,3 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-obj-$(CONFIG_SMP)	+= platsmp.o
++obj-$(CONFIG_SMP)	+= platsmp.o mt7629-smp.o
+ obj-y			+= mediatek.o
+--- /dev/null
++++ b/arch/arm/mach-mediatek/mt7629-smp.c
+@@ -0,0 +1,188 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Secondary CPU bring-up for MT7629 with the vendor boot firmware.
++ *
++ * Adapted from MediaTek's leopard mt-smp.c and mt_spm_mtcmos.c.
++ * Copyright (C) 2016 MediaTek Inc.
++ */
++
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/smp.h>
++
++#define SRAMROM_BOOT_ADDR		0x800
++#define SRAMROM_SEC_CTRL		0x804
++#define SW_ROM_PD			BIT(31)
++#define BOOT_META0			0x034
++#define SLAVE1_MAGIC_REG		0x038
++#define SLAVE1_MAGIC_NUM		0x534c4131
++
++#define SPM_POWERON_CONFIG_SET		0x000
++#define SPM_MP0_CPU1_PWR_CON		0x218
++#define SPM_MP0_CPU1_L1_PDN		0x264
++#define SPM_PWR_STATUS			0x60c
++#define SPM_PWR_STATUS_2ND		0x610
++
++#define SPM_PROJECT_CODE		0xb16
++#define PWR_RST_B			BIT(0)
++#define PWR_ISO			BIT(1)
++#define PWR_ON				BIT(2)
++#define PWR_ON_2ND			BIT(3)
++#define PWR_CLK_DIS			BIT(4)
++#define SRAM_CKISO			BIT(5)
++#define PD_SLPB_CLAMP			BIT(7)
++#define MP0_CPU1_L1_PDN		BIT(0)
++#define MP0_CPU1_L1_PDN_ACK		BIT(8)
++#define SPM_PWR_STATUS_CPU1		BIT(12)
++
++static void __iomem *infracfg;
++static void __iomem *spm;
++static void __iomem *sramrom;
++
++static void __iomem * __init mt7629_smp_iomap(const char *compatible)
++{
++	struct device_node *node;
++	void __iomem *base;
++
++	node = of_find_compatible_node(NULL, NULL, compatible);
++	if (!node) {
++		pr_err("MT7629 SMP: missing %s node\n", compatible);
++		return NULL;
++	}
++
++	base = of_iomap(node, 0);
++	of_node_put(node);
++	if (!base)
++		pr_err("MT7629 SMP: unable to map %s registers\n", compatible);
++
++	return base;
++}
++
++static bool mt7629_cpu1_is_running(void)
++{
++	u32 pwr = readl(spm + SPM_MP0_CPU1_PWR_CON);
++	u32 l1 = readl(spm + SPM_MP0_CPU1_L1_PDN);
++
++	return (readl(spm + SPM_PWR_STATUS) & SPM_PWR_STATUS_CPU1) &&
++	       (readl(spm + SPM_PWR_STATUS_2ND) & SPM_PWR_STATUS_CPU1) &&
++	       (pwr & (PWR_ON | PWR_ON_2ND | PWR_RST_B)) ==
++		      (PWR_ON | PWR_ON_2ND | PWR_RST_B) &&
++	       !(pwr & (PWR_ISO | PWR_CLK_DIS | SRAM_CKISO |
++		 PD_SLPB_CLAMP)) &&
++	       !(l1 & (MP0_CPU1_L1_PDN | MP0_CPU1_L1_PDN_ACK));
++}
++
++static void mt7629_spm_update(unsigned int offset, u32 clear, u32 set)
++{
++	u32 val = readl(spm + offset);
++
++	val &= ~clear;
++	val |= set;
++	writel(val, spm + offset);
++}
++
++static int mt7629_cpu1_power_on(void)
++{
++	u32 val;
++	int ret;
++
++	/* Unlock the SPM registers and follow the vendor CPU1 MTCMOS sequence. */
++	writel((SPM_PROJECT_CODE << 16) | 1, spm + SPM_POWERON_CONFIG_SET);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, PWR_RST_B, 0);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, 0, PWR_CLK_DIS);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, 0, PWR_ON);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, 0, PWR_ON_2ND);
++
++	ret = readl_poll_timeout_atomic(spm + SPM_PWR_STATUS, val,
++					val & SPM_PWR_STATUS_CPU1, 1, 1000000);
++	if (ret)
++		return ret;
++	ret = readl_poll_timeout_atomic(spm + SPM_PWR_STATUS_2ND, val,
++					val & SPM_PWR_STATUS_CPU1, 1, 1000000);
++	if (ret)
++		return ret;
++
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON,
++			  PWR_ISO | PD_SLPB_CLAMP, 0);
++	mt7629_spm_update(SPM_MP0_CPU1_L1_PDN, MP0_CPU1_L1_PDN, 0);
++	ret = readl_poll_timeout_atomic(spm + SPM_MP0_CPU1_L1_PDN, val,
++					!(val & MP0_CPU1_L1_PDN_ACK), 1, 1000000);
++	if (ret)
++		return ret;
++
++	udelay(1);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, SRAM_CKISO, 0);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, PWR_CLK_DIS, 0);
++	mt7629_spm_update(SPM_MP0_CPU1_PWR_CON, 0, PWR_RST_B);
++
++	return 0;
++}
++
++static void __init mt7629_smp_prepare_cpus(unsigned int max_cpus)
++{
++	u32 entry = __pa_symbol(secondary_startup_arm);
++
++	infracfg = mt7629_smp_iomap("mediatek,mt7629-infracfg");
++	if (!infracfg)
++		goto map_failed;
++	spm = mt7629_smp_iomap("mediatek,mt7629-scpsys");
++	if (!spm)
++		goto map_failed;
++	sramrom = mt7629_smp_iomap("mediatek,mt7629-sramrom");
++	if (!sramrom)
++		goto map_failed;
++
++	/* Boot ROM uses this address when a powered-down core is released. */
++	writel(readl(infracfg + SRAMROM_SEC_CTRL) | SW_ROM_PD,
++	       infracfg + SRAMROM_SEC_CTRL);
++	writel(entry, infracfg + SRAMROM_BOOT_ADDR);
++	writel(entry, sramrom + BOOT_META0);
++	return;
++
++map_failed:
++	if (sramrom)
++		iounmap(sramrom);
++	if (spm)
++		iounmap(spm);
++	if (infracfg)
++		iounmap(infracfg);
++	sramrom = NULL;
++	spm = NULL;
++	infracfg = NULL;
++}
++
++static int mt7629_boot_secondary(unsigned int cpu, struct task_struct *idle)
++{
++	int ret;
++
++	if (cpu != 1 || !infracfg || !spm || !sramrom)
++		return -EINVAL;
++
++	/* Support firmware which leaves CPU1 spinning as well as powered off. */
++	if (!mt7629_cpu1_is_running()) {
++		writel(__pa_symbol(secondary_startup_arm),
++		       infracfg + SRAMROM_BOOT_ADDR);
++		ret = mt7629_cpu1_power_on();
++		if (ret) {
++			pr_err("MT7629 SMP: CPU1 power on timed out (%d)\n", ret);
++			return ret;
++		}
++	} else {
++		/* Release a core already waiting in the firmware holding pen. */
++		writel(SLAVE1_MAGIC_NUM, sramrom + SLAVE1_MAGIC_REG);
++	}
++
++	arch_send_wakeup_ipi_mask(cpumask_of(cpu));
++	return 0;
++}
++
++static const struct smp_operations mt7629_smp_ops __initconst = {
++	.smp_prepare_cpus = mt7629_smp_prepare_cpus,
++	.smp_boot_secondary = mt7629_boot_secondary,
++};
++CPU_METHOD_OF_DECLARE(mt7629_smp, "mediatek,mt7629-smp", &mt7629_smp_ops);

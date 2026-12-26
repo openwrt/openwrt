@@ -1,0 +1,50 @@
+From f23fab9bace5703c36b98e740990588abfdcda78 Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Thu, 24 Dec 2026 19:30:12 +0800
+Subject: [PATCH 2/4] dt-bindings: clock: mediatek: mt7629: drop unused clock
+ count macros
+
+After migrating clk-mt7629.c to mtk_clk_simple_probe(),
+CLK_TOP_NR_CLK, CLK_INFRA_NR_CLK, CLK_PERI_NR_CLK and
+CLK_APMIXED_NR_CLK are no longer used. Remove these four count
+macros from the binding header.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+---
+ include/dt-bindings/clock/mt7629-clk.h | 4 ----
+ 1 file changed, 4 deletions(-)
+
+--- a/include/dt-bindings/clock/mt7629-clk.h
++++ b/include/dt-bindings/clock/mt7629-clk.h
+@@ -115,7 +115,6 @@
+ #define CLK_TOP_CRYPTO_SEL		105
+ #define CLK_TOP_SGMII_REF_1_SEL		106
+ #define CLK_TOP_10M_SEL			107
+-#define CLK_TOP_NR_CLK			108
+ 
+ /* INFRACFG */
+ #define CLK_INFRA_MUX1_SEL		0
+@@ -124,7 +123,6 @@
+ #define CLK_INFRA_DEVAPC_PD		3
+ #define CLK_INFRA_APXGPT_PD		4
+ #define CLK_INFRA_SEJ_PD		5
+-#define CLK_INFRA_NR_CLK		6
+ 
+ /* PERICFG */
+ #define CLK_PERIBUS_SEL			0
+@@ -149,7 +147,6 @@
+ #define CLK_PERI_NFI_PD			19
+ #define CLK_PERI_NFIECC_PD		20
+ #define CLK_PERI_FLASH_PD		21
+-#define CLK_PERI_NR_CLK			22
+ 
+ /* APMIXEDSYS */
+ #define CLK_APMIXED_ARMPLL		0
+@@ -159,7 +156,6 @@
+ #define CLK_APMIXED_ETH2PLL		4
+ #define CLK_APMIXED_SGMIPLL		5
+ #define CLK_APMIXED_MAIN_CORE_EN	6
+-#define CLK_APMIXED_NR_CLK		7
+ 
+ /* SSUSBSYS */
+ #define CLK_SSUSB_U2_PHY_1P_EN		0
