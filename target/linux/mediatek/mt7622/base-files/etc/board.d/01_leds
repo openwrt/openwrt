@@ -6,6 +6,9 @@ board=$(board_name)
 board_config_update
 
 case $board in
+asus,4g-ac86u)
+	ucidef_set_led_netdev "wan" "WAN" "white:wan" "wan"
+	;;
 linksys,e8450|\
 linksys,e8450-ubi|\
 netgear,wax206)
