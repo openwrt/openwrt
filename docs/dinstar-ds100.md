@@ -1,15 +1,15 @@
 # Dinstar DS100 128/256 MiB OpenWrt 固件
 
 DS100 是独立的新板级支持，不复用 C8-660 的 DTS、镜像 profile 或板级包。
-当前固件版本：V2（下一次更新使用 V3）。
+当前固件版本：V3（下一次更新使用 V4）。
 
 ## 硬件
 
 - SoC：MediaTek MT7981B（2 × Cortex-A53）
 - RAM：256 MiB
 - SPI-NAND：128 MiB 或 256 MiB；2 KiB 页、128 KiB 擦除块、64 字节 OOB
-- 以太网：MT7531AE 交换机，port 0–3 对应 `lan1`–`lan4`，port 6 为 CPU
-- 默认网络：`lan1` 作为 WAN，`lan2`–`lan4` 组成 LAN 网桥；设备没有专用 WAN 网口
+- 以太网：MT7531AE 交换机，port 0–3 的 DTS label 依次为 `wan`、`lan1`、`lan2`、`lan3`，port 6 为 CPU
+- 默认网络：`wan`（第一个 RJ45 口）作为 WAN，`lan1`–`lan3` 组成 LAN 网桥；设备没有专用 WAN 网口
 - 蜂窝：USB 调制解调器，由 `luci-app-5gmodem` 管理，不再默认占用 WAN
 - USB：USB3/XHCI 主机以及 USB 存储、USB 转串口、USB 网卡、USB HID 等常用驱动
 - 无线：MT7976CN / MT7981 内置 Wi-Fi
@@ -56,9 +56,9 @@ BOARD=ds100 VERSION=2025 VARIANT=default \
 ```
 
 本次交付的 FIP 由 `tuqipei/bl-mt798x-dhcpd` 的 `ds100-fip` 分支、提交
-`40985beb00542033e6139c83a3d53fc3f42582ca` 构建（本仓库 Actions run
-`51909069248`，工作流 `build-ds100-fip.yml`），大小 984,988 字节，SHA-256
-`a6d046e33627bf9f4bcddb561f738a90c531e8a962002dce1b87b54571856c81`。
+`263e1b48f6f970d596bd31e8b9352936bfddb524` 构建（GitHub 仓库 Actions run
+`51919749115`，工作流 `build-openwrt.yml`），大小 984,988 字节，SHA-256
+`c0f6f70e77ab62d3683efa1e7c3001118a58aa48d27a9612035bed6f99a2855c`。
 其 U-Boot DTS 以原版 FIP（备份中的 `mtd4-FIP.bin`）内嵌的 U-Boot DTB 为
 基线重建，保留原版 U-Boot 的时钟、pinctrl、SPI-NAND、GPT timer 和 MT7531
 Ethernet 绑定，并补充：
@@ -100,15 +100,15 @@ GitHub Actions 工作流：`.github/workflows/build-ds100.yml`。
 生成文件位于 `bin/targets/mediatek/filogic/`，名称包含
 `dinstar_ds100-128m` 或 `dinstar_ds100-256m`。
 
-本次交付的成功构建为 Actions run `51909117515`，构建提交
-`0298b68f3ef5fd961cc3b716f181dc963b61d8ed`。生成的 sysupgrade 大小均为
+本次交付的成功构建为 GitHub 仓库 Actions run `51919749115`，构建提交
+`66d498683c75f9ff0022aa6afc5000a73a90fbf1`。生成的 sysupgrade 大小均为
 16,496,910 字节，SHA-256 分别为：
 
-- `dinstar_ds100-128m`：`c04b000735820d039170c9fdecb60dcf8ad9352fe7c1e0ffc95798964d3aaaf4`
-- `dinstar_ds100-256m`：`33ee2c40b1715fb83d948a39aa4c52571ed6fae04eb5ac46d1d80030c98455bc`
+- `dinstar_ds100-128m`：`499986f3c51ba3989b7fced18bb76afc385dbdfefe378c14689a7000bdb39f4a`
+- `dinstar_ds100-256m`：`7bb0b43f5c4cdee1767b22e2641142a7c9c2d090e23c7eb3160011849e51b354`
 
-本版为 V2：DTS 的 model 为 `Dinstar DS100 V2 ...`，rootfs 内含
-`/etc/ds100-release`，内容为 `DS100_FIRMWARE_VERSION=V2`；下一次更新使用 V3。
+本版为 V3：DTS 的 model 为 `Dinstar DS100 V3 ...`，rootfs 内含
+`/etc/ds100-release`，内容为 `DS100_FIRMWARE_VERSION=V3`；下一次更新使用 V4。
 
 manifest 共 262 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` 和
 `luci-i18n-5gmodem-zh-cn 4.2.32-r1`；rootfs 中包含 qmi-connector（aarch64）
