@@ -19,8 +19,10 @@
 
 #define QCA_PPE_MAX_PORTS		8
 #define QCA_PPE_CPU_PORT		0
-/* One VSI per bridge; VSI 0 carries the standalone ports. */
-#define QCA_PPE_MAX_BRIDGES		(PPE_VSI_MAX - 1)
+/* One VSI per bridge; VSI 0 carries the standalone ports, the last one what no
+ * VLAN of a filtering port takes.
+ */
+#define QCA_PPE_MAX_BRIDGES		(PPE_VSI_MAX - 2)
 
 /* Flow table op engine */
 #define PPE_TBL_OP_ADD		0
@@ -1224,6 +1226,7 @@
 #define PPE_BM_PHY_START		8
 
 #define PPE_VSI_MAX			32
+#define PPE_VSI_NO_VLAN			(PPE_VSI_MAX - 1)
 #define PPE_VSI_INVALID			U32_MAX
 /* The ingress L3 interfaces: one per VSI, numbered as the VSI, then one per
  * port for a port outside every bridge. Egress interfaces are allocated above.
@@ -1251,6 +1254,7 @@
 #define PPE_TRUNK_GROUPS		2
 
 #define PPE_XLT_TBL_NUM			64
+#define PPE_XLT_NO_VLAN			(PPE_XLT_TBL_NUM - 1)
 #define PPE_XLT_MISS_DROP		1
 #define PPE_XLT_CVID_ADDORREPLACE	1
 #define PPE_XLT_CVID_DEL		2
