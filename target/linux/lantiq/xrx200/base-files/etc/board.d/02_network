@@ -11,7 +11,9 @@ lantiq_setup_interfaces()
 	local board="$1"
 
 	case "$board" in
-	arcadyan,arv7519rw22)
+	arcadyan,arv7519rw22|\
+	bintec,rs123|\
+	bintec,rs353)
 		ucidef_set_interface_lan "lan1 lan2 lan3 lan4 lan5"
 		;;
 	arcadyan,vgv7510kw22-brn|\
@@ -75,7 +77,8 @@ lantiq_setup_dsl()
 		annex="b"
 		;;
 	avm,fritz5490|\
-	avm,fritz5490-micron)
+	avm,fritz5490-micron|\
+	bintec,rs123)
 		return
 		;;
 	esac
@@ -129,6 +132,17 @@ lantiq_setup_macs()
 		lan_mac=$(/usr/bin/fritz_tffs_nand -d $tffsdev -n maca -o)
 		wan_mac=$(/usr/bin/fritz_tffs_nand -d $tffsdev -n macdsl -o)
 		label_mac=$lan_mac
+		;;
+	bintec,rs353)
+		# Same derivation as the original firmware for its EFM/VDSL
+		# interface: flip bit 7 of the fourth byte of the base MAC,
+		# then add 35 and 60 to the last two bytes (no carry).
+		local IFS=":"
+		set -- $(mtd_get_mac_binary logic_config 0x428)
+		unset IFS
+		[ $# -eq 6 ] && wan_mac=$(printf "%s:%s:%s:%02x:%02x:%02x" \
+			$1 $2 $3 $((0x$4 ^ 0x80)) $(((0x$5 + 35) & 0xff)) \
+			$(((0x$6 + 60) & 0xff)))
 		;;
 	bt,homehub-v5a)
 		wan_mac=$(macaddr_add "$(mtd_get_mac_binary_ubi caldata 0x110c)" 5)
