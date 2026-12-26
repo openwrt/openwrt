@@ -53,9 +53,11 @@ BOARD=ds100 VERSION=2025 VARIANT=default \
 ```
 
 本次交付的 FIP 由 `tuqipei/bl-mt798x-dhcpd` 的 `ds100-fip` 分支、提交
-`96a31997039ff192bd136f82dff59d8e9598670c` 构建（Actions run
-`51821615546`），大小 1,005,708 字节，SHA-256
-`66c19e93f32e593a4d31127b810dc59a1f26729d2d7e6d670f1701bbdc4c58c5`。
+`02d7c5b04c2add6ee0e555e88ec557f2742cdb30` 构建（本仓库 Actions run
+`51874306086`，工作流 `build-ds100-fip.yml`），大小 998,220 字节，SHA-256
+`2cfc2a6e5a94e8e836171832a50ce719ef2c74f3700860b51056f70e1a2e130f`。
+U-Boot DTS 的 CPU 节点带有 `mediatek,hwver = <&hwver>`，hwver syscon 位于
+`0x08000000`；缺少该属性时 `print_cpuinfo()` 会在 `board_init_f` 中失败并挂起。
 从 FIP 内嵌 U-Boot DTB 解出的 `/mtd-layout` 同时包含 `128m` 和 `256m`
 两个条目，mtdparts 分别为 120M(ubi) 与 248M(ubi)。
 
