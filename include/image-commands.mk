@@ -368,6 +368,13 @@ define Build/dlink-sge-image
 	mv $@.enc $@
 endef
 
+# param1: model name, param2: model ID (hex)
+define Build/dlink-tnw-image
+	$(STAGING_DIR_HOST)/bin/dlink-tnw-image -i $@ -o $@.new \
+		-m $(word 1,$(1)) -c 0 -p $(word 2,$(1))
+	mv $@.new $@
+endef
+
 define Build/edimax-header
 	$(STAGING_DIR_HOST)/bin/mkedimaximg -i $@ -o $@.new $(1)
 	@mv $@.new $@
