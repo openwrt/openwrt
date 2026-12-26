@@ -106,7 +106,6 @@ function setup_sta(data, config, phy_features) {
 	set_default(config, 'sae_pwe', 2);
 	set_default(config, 'multi_ap', 0);
 	set_default(config, 'multi_profile', 1);
-	set_default(config, 'default_disabled', 0);
 
 	config.scan_ssid = 1;
 
