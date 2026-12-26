@@ -22,6 +22,11 @@ mvebu_setup_interfaces()
 		;;
 	cznic,turris-omnia)
 		ucidef_set_interfaces_lan_wan "lan0 lan1 lan2 lan3 lan4" "eth2"
+		ucidef_set_network_device_conduit "lan0" "eth1"
+		ucidef_set_network_device_conduit "lan1" "eth0"
+		ucidef_set_network_device_conduit "lan2" "eth1"
+		ucidef_set_network_device_conduit "lan3" "eth0"
+		ucidef_set_network_device_conduit "lan4" "eth1"
 		;;
 	fortinet,fg-30e|\
 	fortinet,fwf-30e)
