@@ -106,7 +106,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	return 0;
  }
-@@ -201,17 +233,14 @@ static int armada375_start(struct watchd
+@@ -216,17 +248,14 @@ static int armada375_start(struct watchd
  	/* Set watchdog duration */
  	writel(dev->clk_rate * wdt_dev->timeout,
  	       dev->reg + dev->data->wdt_counter_offset);
@@ -128,7 +128,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	atomic_io_modify(dev->reg + TIMER_CTRL, reg, reg);
  
  	/* Enable reset on watchdog */
-@@ -231,17 +260,14 @@ static int armada370_start(struct watchd
+@@ -246,17 +275,14 @@ static int armada370_start(struct watchd
  	/* Set watchdog duration */
  	writel(dev->clk_rate * wdt_dev->timeout,
  	       dev->reg + dev->data->wdt_counter_offset);
@@ -150,7 +150,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  	atomic_io_modify(dev->reg + TIMER_CTRL, reg, reg);
  
  	/* Enable reset on watchdog */
-@@ -310,7 +336,9 @@ static int armada375_stop(struct watchdo
+@@ -325,7 +351,9 @@ static int armada375_stop(struct watchdo
  		mask |= TIMER1_ENABLE_BIT;
  		status |= TIMER1_STATUS_BIT;
  	}
@@ -160,7 +160,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	/* Don't leave an expiry or pretimeout event pending */
  	atomic_io_modify(dev->reg + TIMER_A370_STATUS, status, 0);
-@@ -335,7 +363,9 @@ static int armada370_stop(struct watchdo
+@@ -350,7 +378,9 @@ static int armada370_stop(struct watchdo
  		mask |= TIMER1_ENABLE_BIT;
  		status |= TIMER1_STATUS_BIT;
  	}
@@ -170,7 +170,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
  
  	/* Don't leave an expiry or pretimeout event pending */
  	atomic_io_modify(dev->reg + TIMER_A370_STATUS, status, 0);
-@@ -578,6 +608,8 @@ static int orion_wdt_probe(struct platfo
+@@ -594,6 +624,8 @@ static int orion_wdt_probe(struct platfo
  	if (!dev)
  		return -ENOMEM;
  

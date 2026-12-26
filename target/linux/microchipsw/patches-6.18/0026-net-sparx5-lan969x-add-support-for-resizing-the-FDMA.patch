@@ -73,7 +73,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	sparx5_ifh_parse(sparx5, page_address(page), &fi);
  	port = fi.src_port < consts->n_ports ? sparx5->ports[fi.src_port] :
  					       NULL;
-@@ -159,9 +162,11 @@ free_page:
+@@ -162,9 +165,11 @@ free_page:
  }
  
  /* Get the page order needed for a page to hold the largest frame */
@@ -87,7 +87,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  			 SKB_DATA_ALIGN(sizeof(struct skb_shared_info)));
  }
  
-@@ -422,7 +427,7 @@ int lan969x_fdma_init(struct sparx5 *spa
+@@ -423,7 +428,7 @@ int lan969x_fdma_init(struct sparx5 *spa
  	struct sparx5_rx *rx = &sparx5->rx;
  	int err;
  
@@ -96,7 +96,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	lan969x_fdma_rx_init(sparx5, rx);
  	lan969x_fdma_tx_init(sparx5);
  	sparx5_fdma_injection_mode(sparx5);
-@@ -465,3 +470,67 @@ int lan969x_fdma_deinit(struct sparx5 *s
+@@ -466,3 +471,67 @@ int lan969x_fdma_deinit(struct sparx5 *s
  
  	return 0;
  }
@@ -180,7 +180,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  
  static int sparx5_fdma_tx_dataptr_cb(struct fdma *fdma, int dcb, int db,
  				     u64 *dataptr)
-@@ -293,19 +300,23 @@ static int sparx5_fdma_tx_alloc(struct s
+@@ -299,19 +306,23 @@ static int sparx5_fdma_tx_alloc(struct s
  }
  
  /* Get the size of the largest frame, including IFH and VLAN tags, that can be
@@ -209,7 +209,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	}
  
  	return SPX5_HW_MTU(max_mtu) + IFH_LEN * sizeof(u32) + VLAN_HLEN * 2;
-@@ -314,9 +325,10 @@ u32 sparx5_fdma_get_max_frame(struct spa
+@@ -320,9 +331,10 @@ u32 sparx5_fdma_get_max_frame(struct spa
  /* Get the DB size needed to hold the largest frame. The DB size must be a
   * multiple of 128 bytes.
   */
@@ -222,7 +222,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  }
  
  static void sparx5_fdma_rx_init(struct sparx5 *sparx5,
-@@ -465,7 +477,7 @@ int sparx5_fdma_init(struct sparx5 *spar
+@@ -471,7 +483,7 @@ int sparx5_fdma_init(struct sparx5 *spar
  		 sparx5, CPU_PROC_CTRL);
  
  	sparx5_fdma_injection_mode(sparx5);
@@ -231,7 +231,7 @@ Signed-off-by: Willem de Bruijn <willemb@google.com>
  	sparx5_fdma_rx_init(sparx5, &sparx5->rx, FDMA_XTR_CHANNEL, db_size);
  	sparx5_fdma_tx_init(sparx5, &sparx5->tx, FDMA_INJ_CHANNEL, db_size);
  	err = sparx5_fdma_rx_alloc(&sparx5->rx);
-@@ -558,3 +570,174 @@ int sparx5_fdma_stop(struct sparx5 *spar
+@@ -564,3 +576,174 @@ int sparx5_fdma_stop(struct sparx5 *spar
  
  	return 0;
  }

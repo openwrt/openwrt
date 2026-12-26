@@ -23,7 +23,7 @@ Signed-off-by: Guenter Roeck <linux@roeck-us.net>
 
 --- a/drivers/watchdog/orion_wdt.c
 +++ b/drivers/watchdog/orion_wdt.c
-@@ -231,6 +231,9 @@ static int armada370_start(struct watchd
+@@ -246,6 +246,9 @@ static int armada370_start(struct watchd
  	/* Set watchdog duration */
  	writel(dev->clk_rate * wdt_dev->timeout,
  	       dev->reg + dev->data->wdt_counter_offset);
