@@ -1,0 +1,53 @@
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Wed, 16 Dec 2026 12:00:00 +0100
+Subject: [PATCH] ARM: dts: imx23-olinuxino: enable the built-in audio codec
+
+The headphone output and the line input of the OLinuXino Maxi are connected
+to the audio codec that is built into the i.MX23.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+--- a/arch/arm/boot/dts/nxp/mxs/imx23-olinuxino.dts
++++ b/arch/arm/boot/dts/nxp/mxs/imx23-olinuxino.dts
+@@ -90,6 +90,28 @@
+ 			usbphy0: usbphy@8007c000 {
+ 				status = "okay";
+ 			};
++
++			codec: mxs-builtin-codec {
++				compatible = "fsl,mxs-builtin-codec";
++				reg = <0x80048000 0x2000>,
++				      <0x8004c000 0x2000>,
++				      <0x8005c000 0x2000>;
++				reg-names = "audioout", "audioin", "rtc";
++				clocks = <&clks 31>;
++				clock-names = "filt";
++			};
++
++			platform_dai: mxs-builtin-cpu-dai {
++				compatible = "fsl,mxs-builtin-cpu-dai";
++				reg = <0x80048000 0x2000>,
++				      <0x8004c000 0x2000>;
++				reg-names = "audioout", "audioin";
++				interrupts = <8>, <6>, <4>;
++				interrupt-names = "adc-error", "dac-error",
++						  "hp-short";
++				dmas = <&dma_apbx 0>, <&dma_apbx 1>;
++				dma-names = "rx", "tx";
++			};
+ 		};
+ 	};
+ 
+@@ -111,6 +133,12 @@
+ 		gpio = <&gpio0 17 0>;
+ 	};
+ 
++	sound {
++		compatible = "fsl,mxs-builtin-audio";
++		audio-codec = <&codec>;
++		cpu-dai = <&platform_dai>;
++	};
++
+ 	leds {
+ 		compatible = "gpio-leds";
+ 		pinctrl-names = "default";

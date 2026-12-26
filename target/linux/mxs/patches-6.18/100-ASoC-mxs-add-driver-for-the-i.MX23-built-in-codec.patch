@@ -1,0 +1,2090 @@
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Wed, 16 Dec 2026 12:00:00 +0100
+Subject: [PATCH] ASoC: mxs: add driver for the i.MX23 built-in codec
+
+Add a driver for the DAC, ADC and headphone amplifier that are built into
+the i.MX23.
+
+It is the driver that Michal Ulianko wrote for kernel 3.10, based on the
+Freescale drivers for 2.6.35 by Vladislav Buzov, ported to the current ASoC
+component API.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2718,6 +2718,9 @@ config SND_SOC_MT6660
+ 	  Select N if you don't have MT6660 on board.
+ 	  Select M to build this as module.
+ 
++config SND_SOC_MXS_BUILTIN_CODEC
++	tristate "Freescale i.MX233 builtin codec"
++
+ config SND_SOC_NAU8315
+ 	tristate "Nuvoton Technology Corporation NAU8315 CODEC"
+ 
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -192,6 +192,7 @@ snd-soc-mt6358-y := mt6358.o
+ snd-soc-mt6359-y := mt6359.o
+ snd-soc-mt6359-accdet-y := mt6359-accdet.o
+ snd-soc-mt6660-y := mt6660.o
++snd-soc-mxs-builtin-codec-y := mxs-builtin-codec.o
+ snd-soc-nau8315-y := nau8315.o
+ snd-soc-nau8325-y := nau8325.o
+ snd-soc-nau8540-y := nau8540.o
+@@ -620,6 +621,7 @@ obj-$(CONFIG_SND_SOC_MT6358)	+= snd-soc-
+ obj-$(CONFIG_SND_SOC_MT6359)	+= snd-soc-mt6359.o
+ obj-$(CONFIG_SND_SOC_MT6359_ACCDET) += mt6359-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6660)	+= snd-soc-mt6660.o
++obj-$(CONFIG_SND_SOC_MXS_BUILTIN_CODEC)	+= snd-soc-mxs-builtin-codec.o
+ obj-$(CONFIG_SND_SOC_NAU8315)   += snd-soc-nau8315.o
+ obj-$(CONFIG_SND_SOC_NAU8325)   += snd-soc-nau8325.o
+ obj-$(CONFIG_SND_SOC_NAU8540)   += snd-soc-nau8540.o
+--- /dev/null
++++ b/sound/soc/codecs/mxs-builtin-codec.c
+@@ -0,0 +1,872 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * mxs-builtin-codec.c -- i.MX23 built-in codec ALSA SoC audio driver
++ *
++ * Author: Michal Ulianko <michal.ulianko@gmail.com>
++ *
++ * Based on sound/soc/codecs/mxs-adc-codec.c for kernel 2.6.35
++ * by Vladislav Buzov <vbuzov@embeddedalley.com>
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/stmp_device.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++#include "mxs-builtin-codec.h"
++
++/* VAG = 1.4 V / 2, in steps of 25 mV above 625 mV */
++#define VAG_BASE_VALUE		((1400 / 2 - 625) / 25)
++
++/* Undocumented left and right mute bits in HW_AUDIOIN_ADCVOLUME */
++#define ADCVOLUME_MUTE		0x01000100
++
++struct mxs_codec_priv {
++	void __iomem *ain_base;
++	void __iomem *aout_base;
++	void __iomem *rtc_base;
++	struct clk *clk;
++	/* users of RELEASE_GND, serialized by the DAPM mutex */
++	unsigned int release_gnd_users;
++};
++
++/* Indexed by ASoC register number / 2 */
++static const u16 mxs_codec_regs[] = {
++	HW_AUDIOOUT_CTRL,
++	HW_AUDIOOUT_STAT,
++	HW_AUDIOOUT_DACSRR,
++	HW_AUDIOOUT_DACVOLUME,
++	HW_AUDIOOUT_DACDEBUG,
++	HW_AUDIOOUT_HPVOL,
++	HW_AUDIOOUT_PWRDN,
++	HW_AUDIOOUT_REFCTRL,
++	HW_AUDIOOUT_ANACTRL,
++	HW_AUDIOOUT_TEST,
++	HW_AUDIOOUT_BISTCTRL,
++	HW_AUDIOOUT_BISTSTAT0,
++	HW_AUDIOOUT_BISTSTAT1,
++	HW_AUDIOOUT_ANACLKCTRL,
++	HW_AUDIOOUT_DATA,
++	HW_AUDIOOUT_SPEAKERCTRL,
++	HW_AUDIOOUT_VERSION,
++	HW_AUDIOIN_CTRL,
++	HW_AUDIOIN_STAT,
++	HW_AUDIOIN_ADCSRR,
++	HW_AUDIOIN_ADCVOLUME,
++	HW_AUDIOIN_ADCDEBUG,
++	HW_AUDIOIN_ADCVOL,
++	HW_AUDIOIN_MICLINE,
++	HW_AUDIOIN_ANACLKCTRL,
++	HW_AUDIOIN_DATA,
++};
++
++static_assert(ARRAY_SIZE(mxs_codec_regs) * 2 == ADC_REGNUM);
++
++static const u8 dac_volume_control_word[] = {
++	0x37, 0x5e, 0x7e, 0x8e,
++	0x9e, 0xae, 0xb6, 0xbe,
++	0xc6, 0xce, 0xd6, 0xde,
++	0xe6, 0xee, 0xf6, 0xfe,
++};
++
++struct dac_srr {
++	u32 rate;
++	u32 basemult;
++	u32 src_hold;
++	u32 src_int;
++	u32 src_frac;
++};
++
++static const struct dac_srr srr_values[] = {
++	{192000, 0x4, 0x0, 0x0F, 0x13FF},
++	{176400, 0x4, 0x0, 0x11, 0x0037},
++	{128000, 0x4, 0x0, 0x17, 0x0E00},
++	{96000, 0x2, 0x0, 0x0F, 0x13FF},
++	{88200, 0x2, 0x0, 0x11, 0x0037},
++	{64000, 0x2, 0x0, 0x17, 0x0E00},
++	{48000, 0x1, 0x0, 0x0F, 0x13FF},
++	{44100, 0x1, 0x0, 0x11, 0x0037},
++	{32000, 0x1, 0x0, 0x17, 0x0E00},
++	{24000, 0x1, 0x1, 0x0F, 0x13FF},
++	{22050, 0x1, 0x1, 0x11, 0x0037},
++	{16000, 0x1, 0x1, 0x17, 0x0E00},
++	{12000, 0x1, 0x3, 0x0F, 0x13FF},
++	{11025, 0x1, 0x3, 0x11, 0x0037},
++	{8000, 0x1, 0x3, 0x17, 0x0E00}
++};
++
++static void mxs_set(void __iomem *base, u32 reg, u32 mask)
++{
++	writel(mask, base + reg + STMP_OFFSET_REG_SET);
++}
++
++static void mxs_clr(void __iomem *base, u32 reg, u32 mask)
++{
++	writel(mask, base + reg + STMP_OFFSET_REG_CLR);
++}
++
++static void mxs_update(void __iomem *base, u32 reg, u32 mask, u32 val)
++{
++	writel((readl(base + reg) & ~mask) | val, base + reg);
++}
++
++static const struct dac_srr *mxs_codec_get_srr(unsigned int rate)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(srr_values); i++)
++		if (srr_values[i].rate == rate)
++			return &srr_values[i];
++
++	return NULL;
++}
++
++/* ASoC register access */
++static void __iomem *mxs_codec_reg_addr(struct mxs_codec_priv *priv,
++					unsigned int reg)
++{
++	void __iomem *base = reg < ADC_CTRL_L ? priv->aout_base :
++						priv->ain_base;
++
++	return base + mxs_codec_regs[reg >> 1];
++}
++
++static int mxs_codec_write(struct snd_soc_component *component,
++			   unsigned int reg, unsigned int value)
++{
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++	unsigned int shift = (reg & 1) ? 16 : 0;
++	void __iomem *addr;
++
++	if (reg >= ADC_REGNUM)
++		return -EIO;
++
++	addr = mxs_codec_reg_addr(priv, reg);
++	value &= 0xffff;
++
++	/*
++	 * Only touch the bits that change, in a single write. The DAI driver
++	 * changes other bits of these registers from its interrupt handler, and
++	 * clearing a volume field on the way could select the loudest setting.
++	 */
++	writel(((readl(addr) >> shift ^ value) & 0xffff) << shift,
++	       addr + STMP_OFFSET_REG_TOG);
++
++	return 0;
++}
++
++static unsigned int mxs_codec_read(struct snd_soc_component *component,
++				   unsigned int reg)
++{
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++	u32 val;
++
++	if (reg >= ADC_REGNUM)
++		return 0;
++
++	val = readl(mxs_codec_reg_addr(priv, reg));
++	if (reg & 1)
++		val >>= 16;
++
++	return val & 0xffff;
++}
++
++/* Codec routines */
++static void mxs_codec_dac_set_vag(struct mxs_codec_priv *priv)
++{
++	mxs_update(priv->aout_base, HW_AUDIOOUT_REFCTRL,
++		   BM_AUDIOOUT_REFCTRL_VAG_VAL | BM_AUDIOOUT_REFCTRL_VBG_ADJ,
++		   BF_AUDIOOUT_REFCTRL_VAG_VAL(VAG_BASE_VALUE) |
++		   BM_AUDIOOUT_REFCTRL_ADJ_VAG |
++		   BF_AUDIOOUT_REFCTRL_ADC_REFVAL(0xF) |
++		   BM_AUDIOOUT_REFCTRL_ADJ_ADC |
++		   BF_AUDIOOUT_REFCTRL_VBG_ADJ(0x3) |
++		   BM_AUDIOOUT_REFCTRL_RAISE_REF);
++}
++
++static void mxs_codec_dac_arm_short(struct mxs_codec_priv *priv)
++{
++	void __iomem *aout = priv->aout_base;
++
++	/* Lowest trip level */
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL,
++		BM_AUDIOOUT_ANACTRL_SHORT_LVLADJL |
++		BM_AUDIOOUT_ANACTRL_SHORT_LVLADJR);
++
++	/* Common mode short detection is not used */
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_SHORTMODE_CM);
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_SHORT_CM_STS);
++
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_SHORTMODE_LR);
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_SHORT_LR_STS);
++	mxs_set(aout, HW_AUDIOOUT_ANACTRL,
++		BF_AUDIOOUT_ANACTRL_SHORTMODE_LR(1));
++}
++
++static void mxs_codec_dac_power_on(struct mxs_codec_priv *priv)
++{
++	void __iomem *aout = priv->aout_base;
++
++	/* Ungate DAC clocks */
++	mxs_clr(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_CLKGATE);
++	mxs_clr(aout, HW_AUDIOOUT_ANACLKCTRL, BM_AUDIOOUT_ANACLKCTRL_CLKGATE);
++
++	/* 16 bit word length */
++	mxs_set(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_WORD_LENGTH);
++
++	/* Arm headphone LR short protection */
++	mxs_codec_dac_arm_short(priv);
++
++	/* Update DAC volume over zero crossings */
++	mxs_set(aout, HW_AUDIOOUT_DACVOLUME, BM_AUDIOOUT_DACVOLUME_EN_ZCD);
++	/* Mute DAC */
++	mxs_set(aout, HW_AUDIOOUT_DACVOLUME,
++		BM_AUDIOOUT_DACVOLUME_MUTE_LEFT |
++		BM_AUDIOOUT_DACVOLUME_MUTE_RIGHT);
++
++	/* Update HP volume over zero crossings */
++	mxs_set(aout, HW_AUDIOOUT_HPVOL, BM_AUDIOOUT_HPVOL_EN_MSTR_ZCD);
++	mxs_set(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_HP_CLASSAB);
++
++	/* Mute HP output and speaker amp, the DAI driver unmutes them */
++	mxs_set(aout, HW_AUDIOOUT_HPVOL, BM_AUDIOOUT_HPVOL_MUTE);
++	mxs_set(aout, HW_AUDIOOUT_SPEAKERCTRL, BM_AUDIOOUT_SPEAKERCTRL_MUTE);
++
++	mxs_set(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_RUN);
++}
++
++static void mxs_codec_dac_power_down(struct mxs_codec_priv *priv)
++{
++	void __iomem *aout = priv->aout_base;
++
++	mxs_clr(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_RUN);
++	mxs_clr(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_HP_CLASSAB);
++
++	/* Hold HP output to ground */
++	mxs_set(aout, HW_AUDIOOUT_ANACTRL, BM_AUDIOOUT_ANACTRL_HP_HOLD_GND);
++
++	/* Mute and power down HP output, speaker amp and DAC */
++	mxs_set(aout, HW_AUDIOOUT_HPVOL, BM_AUDIOOUT_HPVOL_MUTE);
++	mxs_set(aout, HW_AUDIOOUT_PWRDN, BM_AUDIOOUT_PWRDN_HEADPHONE);
++	mxs_set(aout, HW_AUDIOOUT_SPEAKERCTRL, BM_AUDIOOUT_SPEAKERCTRL_MUTE);
++	mxs_set(aout, HW_AUDIOOUT_PWRDN, BM_AUDIOOUT_PWRDN_SPEAKER);
++	mxs_set(aout, HW_AUDIOOUT_DACVOLUME,
++		BM_AUDIOOUT_DACVOLUME_MUTE_LEFT |
++		BM_AUDIOOUT_DACVOLUME_MUTE_RIGHT);
++	mxs_set(aout, HW_AUDIOOUT_PWRDN, BM_AUDIOOUT_PWRDN_DAC);
++
++	/* Gate DAC clocks */
++	mxs_set(aout, HW_AUDIOOUT_ANACLKCTRL, BM_AUDIOOUT_ANACLKCTRL_CLKGATE);
++	mxs_set(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_CLKGATE);
++}
++
++static void mxs_codec_adc_power_on(struct mxs_codec_priv *priv)
++{
++	void __iomem *ain = priv->ain_base;
++
++	/* Ungate ADC clocks */
++	mxs_clr(ain, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_CLKGATE);
++	mxs_clr(ain, HW_AUDIOIN_ANACLKCTRL, BM_AUDIOIN_ANACLKCTRL_CLKGATE);
++
++	/* 16 bit word length */
++	mxs_set(ain, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_WORD_LENGTH);
++
++	/* Unmute ADC channels */
++	mxs_clr(ain, HW_AUDIOIN_ADCVOL, BM_AUDIOIN_ADCVOL_MUTE);
++	mxs_clr(ain, HW_AUDIOIN_ADCVOLUME, ADCVOLUME_MUTE);
++
++	/* 3 dB input channel gain, microphone as default input */
++	mxs_clr(ain, HW_AUDIOIN_ADCVOL,
++		BM_AUDIOIN_ADCVOL_GAIN_LEFT | BM_AUDIOIN_ADCVOL_GAIN_RIGHT |
++		BM_AUDIOIN_ADCVOL_SELECT_LEFT | BM_AUDIOIN_ADCVOL_SELECT_RIGHT);
++	mxs_set(ain, HW_AUDIOIN_ADCVOL,
++		BF_AUDIOIN_ADCVOL_GAIN_LEFT(2) |
++		BF_AUDIOIN_ADCVOL_GAIN_RIGHT(2) |
++		BF_AUDIOIN_ADCVOL_SELECT_LEFT(BV_AUDIOIN_ADCVOL_SELECT__MIC) |
++		BF_AUDIOIN_ADCVOL_SELECT_RIGHT(BV_AUDIOIN_ADCVOL_SELECT__MIC));
++
++	/* Supply bias voltage to microphone */
++	mxs_set(ain, HW_AUDIOIN_MICLINE, BF_AUDIOIN_MICLINE_MIC_RESISTOR(1));
++	mxs_set(ain, HW_AUDIOIN_MICLINE, BM_AUDIOIN_MICLINE_MIC_SELECT);
++	mxs_set(ain, HW_AUDIOIN_MICLINE, BF_AUDIOIN_MICLINE_MIC_GAIN(1));
++	mxs_set(ain, HW_AUDIOIN_MICLINE, BF_AUDIOIN_MICLINE_MIC_BIAS(7));
++
++	/* Set max ADC volume */
++	mxs_update(ain, HW_AUDIOIN_ADCVOLUME,
++		   BM_AUDIOIN_ADCVOLUME_VOLUME_LEFT |
++		   BM_AUDIOIN_ADCVOLUME_VOLUME_RIGHT,
++		   BF_AUDIOIN_ADCVOLUME_VOLUME_LEFT(ADC_VOLUME_MAX) |
++		   BF_AUDIOIN_ADCVOLUME_VOLUME_RIGHT(ADC_VOLUME_MAX));
++}
++
++static void mxs_codec_adc_power_down(struct mxs_codec_priv *priv)
++{
++	void __iomem *ain = priv->ain_base;
++
++	/* Mute ADC channels */
++	mxs_set(ain, HW_AUDIOIN_ADCVOL, BM_AUDIOIN_ADCVOL_MUTE);
++
++	/* Power down ADC, these bits live in the AUDIOOUT block */
++	mxs_set(priv->aout_base, HW_AUDIOOUT_PWRDN,
++		BM_AUDIOOUT_PWRDN_ADC | BM_AUDIOOUT_PWRDN_RIGHT_ADC);
++
++	/* Disable bias voltage to microphone */
++	mxs_clr(ain, HW_AUDIOIN_MICLINE, BM_AUDIOIN_MICLINE_MIC_RESISTOR);
++
++	/* Gate ADC clocks */
++	mxs_set(ain, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_CLKGATE);
++	mxs_set(ain, HW_AUDIOIN_ANACLKCTRL, BM_AUDIOIN_ANACLKCTRL_CLKGATE);
++}
++
++static void mxs_codec_dac_enable(struct mxs_codec_priv *priv)
++{
++	void __iomem *aout = priv->aout_base;
++
++	/* Move DAC out of reset */
++	mxs_clr(aout, HW_AUDIOOUT_CTRL, BM_AUDIOOUT_CTRL_SFTRST);
++
++	/* Reduce analog power */
++	mxs_clr(aout, HW_AUDIOOUT_TEST, BM_AUDIOOUT_TEST_HP_I1_ADJ);
++	mxs_set(aout, HW_AUDIOOUT_TEST, BF_AUDIOOUT_TEST_HP_I1_ADJ(0x1));
++	mxs_set(aout, HW_AUDIOOUT_REFCTRL, BM_AUDIOOUT_REFCTRL_LOW_PWR);
++	mxs_set(aout, HW_AUDIOOUT_REFCTRL, BM_AUDIOOUT_REFCTRL_XTAL_BGR_BIAS);
++	mxs_clr(aout, HW_AUDIOOUT_REFCTRL, BM_AUDIOOUT_REFCTRL_BIAS_CTRL);
++
++	mxs_codec_dac_set_vag(priv);
++	mxs_codec_dac_power_on(priv);
++}
++
++static void mxs_codec_adc_enable(struct mxs_codec_priv *priv)
++{
++	/* Move ADC out of reset */
++	mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_SFTRST);
++
++	mxs_codec_adc_power_on(priv);
++}
++
++/* The hardware gates the clock of a block once its soft reset is done */
++static int mxs_codec_reset_block(void __iomem *ctrl)
++{
++	u32 val;
++
++	BUILD_BUG_ON(BM_AUDIOIN_CTRL_SFTRST != BM_AUDIOOUT_CTRL_SFTRST);
++	BUILD_BUG_ON(BM_AUDIOIN_CTRL_CLKGATE != BM_AUDIOOUT_CTRL_CLKGATE);
++
++	writel(BM_AUDIOOUT_CTRL_SFTRST, ctrl + STMP_OFFSET_REG_SET);
++
++	return readl_poll_timeout(ctrl, val, val & BM_AUDIOOUT_CTRL_CLKGATE,
++				  10, 10000);
++}
++
++/* Mixer controls */
++static int dac_info_volsw(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 2;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = ARRAY_SIZE(dac_volume_control_word) - 1;
++
++	return 0;
++}
++
++/* Highest step that is not louder than the hardware value */
++static int dac_volume_to_step(unsigned int vol)
++{
++	int i;
++
++	for (i = ARRAY_SIZE(dac_volume_control_word) - 1; i > 0; i--)
++		if (vol >= dac_volume_control_word[i])
++			break;
++
++	return i;
++}
++
++static int dac_get_volsw(struct snd_kcontrol *kcontrol,
++			 struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++	u32 reg = readl(priv->aout_base + HW_AUDIOOUT_DACVOLUME);
++
++	ucontrol->value.integer.value[0] =
++		dac_volume_to_step((reg & BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT) >>
++				   BP_AUDIOOUT_DACVOLUME_VOLUME_LEFT);
++	ucontrol->value.integer.value[1] =
++		dac_volume_to_step((reg & BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT) >>
++				   BP_AUDIOOUT_DACVOLUME_VOLUME_RIGHT);
++
++	return 0;
++}
++
++static int dac_put_volsw(struct snd_kcontrol *kcontrol,
++			 struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++	long l = ucontrol->value.integer.value[0];
++	long r = ucontrol->value.integer.value[1];
++	u32 mask = BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT |
++		   BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT;
++	u32 old, val;
++
++	if (l < 0 || l >= ARRAY_SIZE(dac_volume_control_word) ||
++	    r < 0 || r >= ARRAY_SIZE(dac_volume_control_word))
++		return -EINVAL;
++
++	val = BF_AUDIOOUT_DACVOLUME_VOLUME_LEFT(dac_volume_control_word[l]) |
++	      BF_AUDIOOUT_DACVOLUME_VOLUME_RIGHT(dac_volume_control_word[r]);
++
++	old = readl(priv->aout_base + HW_AUDIOOUT_DACVOLUME);
++	if ((old & mask) == val)
++		return 0;
++
++	writel((old & ~mask) | val, priv->aout_base + HW_AUDIOOUT_DACVOLUME);
++
++	return 1;
++}
++
++static const char * const mxs_codec_adc_input_sel[] = {
++	"Mic", "Line In 1", "Head Phone", "Line In 2"
++};
++
++static const char * const mxs_codec_hp_output_sel[] = {
++	"DAC Out", "Line In 1"
++};
++
++static const char * const mxs_codec_adc_3d_sel[] = {
++	"Off", "Low", "Medium", "High"
++};
++
++static SOC_ENUM_SINGLE_DECL(mxs_left_adc_enum, ADC_ADCVOL_L, 12,
++			    mxs_codec_adc_input_sel);
++static SOC_ENUM_SINGLE_DECL(mxs_right_adc_enum, ADC_ADCVOL_L, 4,
++			    mxs_codec_adc_input_sel);
++static SOC_ENUM_SINGLE_DECL(mxs_hp_enum, DAC_HPVOL_H, 0,
++			    mxs_codec_hp_output_sel);
++static SOC_ENUM_SINGLE_DECL(mxs_3d_enum, DAC_CTRL_L, 8,
++			    mxs_codec_adc_3d_sel);
++
++static const struct snd_kcontrol_new mxs_snd_controls[] = {
++	/* Playback Volume */
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "DAC Playback Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++		.info = dac_info_volsw,
++		.get = dac_get_volsw,
++		.put = dac_put_volsw,
++	},
++
++	SOC_DOUBLE_R("DAC Playback Switch",
++		     DAC_VOLUME_H, DAC_VOLUME_L, 8, 0x01, 1),
++	SOC_DOUBLE("HP Playback Volume", DAC_HPVOL_L, 8, 0, 0x7F, 1),
++
++	/* Capture Volume */
++	SOC_DOUBLE_R("ADC Capture Volume",
++		     ADC_VOLUME_H, ADC_VOLUME_L, 0, 0xFF, 0),
++	SOC_DOUBLE("ADC PGA Capture Volume", ADC_ADCVOL_L, 8, 0, 0x0F, 0),
++	SOC_SINGLE("ADC PGA Capture Switch", ADC_ADCVOL_H, 8, 0x1, 1),
++	SOC_SINGLE("Mic PGA Capture Volume", ADC_MICLINE_L, 0, 0x03, 0),
++
++	/* Virtual 3D effect */
++	SOC_ENUM("3D effect", mxs_3d_enum),
++};
++
++/* DAPM */
++static void mxs_codec_release_gnd(struct mxs_codec_priv *priv, bool on)
++{
++	if (on) {
++		if (!priv->release_gnd_users++)
++			mxs_set(priv->rtc_base, HW_RTC_PERSISTENT0,
++				BM_RTC_PERSISTENT0_RELEASE_GND);
++	} else {
++		if (!--priv->release_gnd_users)
++			mxs_clr(priv->rtc_base, HW_RTC_PERSISTENT0,
++				BM_RTC_PERSISTENT0_RELEASE_GND);
++	}
++}
++
++static int pga_event(struct snd_soc_dapm_widget *w,
++		     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		/* Prepare powering up HP output */
++		mxs_set(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++			BM_AUDIOOUT_ANACTRL_HP_HOLD_GND);
++		mxs_codec_release_gnd(priv, true);
++		msleep(100);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++			BM_AUDIOOUT_ANACTRL_HP_HOLD_GND);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		mxs_codec_release_gnd(priv, false);
++		break;
++	}
++
++	return 0;
++}
++
++static int adc_event(struct snd_soc_dapm_widget *w,
++		     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		mxs_codec_release_gnd(priv, true);
++		msleep(100);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		mxs_codec_release_gnd(priv, false);
++		break;
++	}
++
++	return 0;
++}
++
++static const struct snd_kcontrol_new mxs_left_adc_controls =
++	SOC_DAPM_ENUM("Route", mxs_left_adc_enum);
++
++static const struct snd_kcontrol_new mxs_right_adc_controls =
++	SOC_DAPM_ENUM("Route", mxs_right_adc_enum);
++
++static const struct snd_kcontrol_new mxs_hp_controls =
++	SOC_DAPM_ENUM("Route", mxs_hp_enum);
++
++static const struct snd_soc_dapm_widget mxs_dapm_widgets[] = {
++	SND_SOC_DAPM_ADC_E("ADC", "Capture", DAC_PWRDN_L, 8, 1, adc_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++
++	SND_SOC_DAPM_DAC("DAC", "Playback", DAC_PWRDN_L, 12, 1),
++
++	SND_SOC_DAPM_MUX("Left ADC Mux", SND_SOC_NOPM, 0, 0,
++			 &mxs_left_adc_controls),
++	SND_SOC_DAPM_MUX("Right ADC Mux", SND_SOC_NOPM, 0, 0,
++			 &mxs_right_adc_controls),
++	SND_SOC_DAPM_MUX("HP Mux", SND_SOC_NOPM, 0, 0,
++			 &mxs_hp_controls),
++	SND_SOC_DAPM_PGA_E("HP AMP", DAC_PWRDN_L, 0, 1, NULL, 0, pga_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
++			   SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_PGA("SPEAKER AMP", DAC_PWRDN_H, 8, 1, NULL, 0),
++	SND_SOC_DAPM_INPUT("LINE1L"),
++	SND_SOC_DAPM_INPUT("LINE1R"),
++	SND_SOC_DAPM_INPUT("LINE2L"),
++	SND_SOC_DAPM_INPUT("LINE2R"),
++	SND_SOC_DAPM_INPUT("MIC"),
++
++	SND_SOC_DAPM_OUTPUT("SPEAKER"),
++	SND_SOC_DAPM_OUTPUT("HPL"),
++	SND_SOC_DAPM_OUTPUT("HPR"),
++};
++
++static const struct snd_soc_dapm_route mxs_dapm_routes[] = {
++	/* Left ADC Mux */
++	{"Left ADC Mux", "Mic", "MIC"},
++	{"Left ADC Mux", "Line In 1", "LINE1L"},
++	{"Left ADC Mux", "Line In 2", "LINE2L"},
++	{"Left ADC Mux", "Head Phone", "HPL"},
++
++	/* Right ADC Mux */
++	{"Right ADC Mux", "Mic", "MIC"},
++	{"Right ADC Mux", "Line In 1", "LINE1R"},
++	{"Right ADC Mux", "Line In 2", "LINE2R"},
++	{"Right ADC Mux", "Head Phone", "HPR"},
++
++	/* ADC */
++	{"ADC", NULL, "Left ADC Mux"},
++	{"ADC", NULL, "Right ADC Mux"},
++
++	/* HP Mux */
++	{"HP Mux", "DAC Out", "DAC"},
++	{"HP Mux", "Line In 1", "LINE1L"},
++	{"HP Mux", "Line In 1", "LINE1R"},
++
++	/* HP amp */
++	{"HP AMP", NULL, "HP Mux"},
++	/* HP output */
++	{"HPR", NULL, "HP AMP"},
++	{"HPL", NULL, "HP AMP"},
++
++	/* Speaker amp */
++	{"SPEAKER AMP", NULL, "DAC"},
++	{"SPEAKER", NULL, "SPEAKER AMP"},
++};
++
++static int mxs_codec_set_bias_level(struct snd_soc_component *component,
++				    enum snd_soc_bias_level level)
++{
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++
++	switch (level) {
++	case SND_SOC_BIAS_ON:
++		break;
++
++	case SND_SOC_BIAS_PREPARE:
++		/* Power up the capless headphone common amplifier */
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_PWRDN,
++			BM_AUDIOOUT_PWRDN_CAPLESS);
++		break;
++
++	case SND_SOC_BIAS_STANDBY:
++	case SND_SOC_BIAS_OFF:
++		mxs_set(priv->aout_base, HW_AUDIOOUT_PWRDN,
++			BM_AUDIOOUT_PWRDN_CAPLESS);
++		break;
++	}
++
++	return 0;
++}
++
++/* Codec DAI */
++static int mxs_codec_hw_params(struct snd_pcm_substream *substream,
++			       struct snd_pcm_hw_params *params,
++			       struct snd_soc_dai *dai)
++{
++	struct mxs_codec_priv *priv = snd_soc_dai_get_drvdata(dai);
++	bool playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
++	const struct dac_srr *srr;
++	u32 val;
++
++	srr = mxs_codec_get_srr(params_rate(params));
++	if (!srr) {
++		dev_err(dai->dev, "rate %u is not supported\n",
++			params_rate(params));
++		return -EINVAL;
++	}
++
++	/* DACSRR and ADCSRR have the same layout */
++	val = BF_AUDIOOUT_DACSRR_BASEMULT(srr->basemult) |
++	      BF_AUDIOOUT_DACSRR_SRC_INT(srr->src_int) |
++	      BF_AUDIOOUT_DACSRR_SRC_FRAC(srr->src_frac) |
++	      BF_AUDIOOUT_DACSRR_SRC_HOLD(srr->src_hold);
++
++	if (playback)
++		writel(val, priv->aout_base + HW_AUDIOOUT_DACSRR);
++	else
++		writel(val, priv->ain_base + HW_AUDIOIN_ADCSRR);
++
++	switch (params_format(params)) {
++	case SNDRV_PCM_FORMAT_S16_LE:
++		if (playback)
++			mxs_set(priv->aout_base, HW_AUDIOOUT_CTRL,
++				BM_AUDIOOUT_CTRL_WORD_LENGTH);
++		else
++			mxs_set(priv->ain_base, HW_AUDIOIN_CTRL,
++				BM_AUDIOIN_CTRL_WORD_LENGTH);
++		break;
++
++	case SNDRV_PCM_FORMAT_S32_LE:
++		if (playback)
++			mxs_clr(priv->aout_base, HW_AUDIOOUT_CTRL,
++				BM_AUDIOOUT_CTRL_WORD_LENGTH);
++		else
++			mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL,
++				BM_AUDIOIN_CTRL_WORD_LENGTH);
++		break;
++
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int mxs_codec_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
++{
++	struct mxs_codec_priv *priv = snd_soc_dai_get_drvdata(dai);
++	void __iomem *aout = priv->aout_base;
++	u32 mute_mask = BM_AUDIOOUT_DACVOLUME_MUTE_LEFT |
++			BM_AUDIOOUT_DACVOLUME_MUTE_RIGHT;
++	u32 vol_mask = BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT |
++		       BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT;
++	u32 reg;
++	int l, r;
++
++	if (!mute) {
++		mxs_clr(aout, HW_AUDIOOUT_DACVOLUME, mute_mask);
++		return 0;
++	}
++
++	reg = readl(aout + HW_AUDIOOUT_DACVOLUME);
++	l = (reg & BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT) >>
++		BP_AUDIOOUT_DACVOLUME_VOLUME_LEFT;
++	r = (reg & BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT) >>
++		BP_AUDIOOUT_DACVOLUME_VOLUME_RIGHT;
++
++	/* fade out, then mute and restore the volume */
++	while (l > DAC_VOLUME_MIN || r > DAC_VOLUME_MIN) {
++		l = max(l - 0x8, DAC_VOLUME_MIN);
++		r = max(r - 0x8, DAC_VOLUME_MIN);
++		writel((reg & ~vol_mask) |
++		       BF_AUDIOOUT_DACVOLUME_VOLUME_LEFT(l) |
++		       BF_AUDIOOUT_DACVOLUME_VOLUME_RIGHT(r),
++		       aout + HW_AUDIOOUT_DACVOLUME);
++		usleep_range(1000, 2000);
++	}
++
++	mxs_set(aout, HW_AUDIOOUT_DACVOLUME, mute_mask);
++	writel(reg | mute_mask, aout + HW_AUDIOOUT_DACVOLUME);
++
++	return 0;
++}
++
++#define MXS_CODEC_RATES		SNDRV_PCM_RATE_8000_192000
++#define MXS_CODEC_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | \
++				 SNDRV_PCM_FMTBIT_S32_LE)
++
++static const struct snd_soc_dai_ops mxs_codec_dai_ops = {
++	.hw_params = mxs_codec_hw_params,
++	.mute_stream = mxs_codec_mute_stream,
++	.no_capture_mute = 1,
++};
++
++static struct snd_soc_dai_driver mxs_codec_dai_driver = {
++	.name = "mxs-builtin-codec-dai",
++	.playback = {
++		.stream_name = "Playback",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = MXS_CODEC_RATES,
++		.formats = MXS_CODEC_FORMATS,
++	},
++	.capture = {
++		.stream_name = "Capture",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = MXS_CODEC_RATES,
++		.formats = MXS_CODEC_FORMATS,
++	},
++	.ops = &mxs_codec_dai_ops,
++};
++
++/* Codec component */
++static int mxs_codec_component_probe(struct snd_soc_component *component)
++{
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	ret = mxs_codec_reset_block(priv->aout_base + HW_AUDIOOUT_CTRL);
++	if (!ret)
++		ret = mxs_codec_reset_block(priv->ain_base + HW_AUDIOIN_CTRL);
++	if (ret) {
++		dev_err(component->dev, "soft reset timed out\n");
++		return ret;
++	}
++
++	mxs_codec_dac_enable(priv);
++	mxs_codec_adc_enable(priv);
++
++	return 0;
++}
++
++static void mxs_codec_component_remove(struct snd_soc_component *component)
++{
++	struct mxs_codec_priv *priv = snd_soc_component_get_drvdata(component);
++
++	mxs_codec_dac_power_down(priv);
++	mxs_codec_adc_power_down(priv);
++}
++
++static const struct snd_soc_component_driver mxs_codec_component_driver = {
++	.probe = mxs_codec_component_probe,
++	.remove = mxs_codec_component_remove,
++	.set_bias_level = mxs_codec_set_bias_level,
++	.read = mxs_codec_read,
++	.write = mxs_codec_write,
++	.controls = mxs_snd_controls,
++	.num_controls = ARRAY_SIZE(mxs_snd_controls),
++	.dapm_widgets = mxs_dapm_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(mxs_dapm_widgets),
++	.dapm_routes = mxs_dapm_routes,
++	.num_dapm_routes = ARRAY_SIZE(mxs_dapm_routes),
++	.idle_bias_on = 1,
++	.use_pmdown_time = 1,
++};
++
++/*
++ * The audio registers are shared with the CPU DAI driver and the RTC ones with
++ * the RTC driver, so none of them can be requested exclusively.
++ */
++static void __iomem *mxs_codec_ioremap(struct platform_device *pdev,
++				       const char *name)
++{
++	struct resource *res;
++	void __iomem *base;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (!res)
++		return IOMEM_ERR_PTR(dev_err_probe(&pdev->dev, -EINVAL,
++						   "no %s registers\n", name));
++
++	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++
++	return base ?: IOMEM_ERR_PTR(-ENOMEM);
++}
++
++static int mxs_codec_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mxs_codec_priv *priv;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	platform_set_drvdata(pdev, priv);
++
++	priv->ain_base = mxs_codec_ioremap(pdev, "audioin");
++	if (IS_ERR(priv->ain_base))
++		return PTR_ERR(priv->ain_base);
++
++	priv->aout_base = mxs_codec_ioremap(pdev, "audioout");
++	if (IS_ERR(priv->aout_base))
++		return PTR_ERR(priv->aout_base);
++
++	priv->rtc_base = mxs_codec_ioremap(pdev, "rtc");
++	if (IS_ERR(priv->rtc_base))
++		return PTR_ERR(priv->rtc_base);
++
++	priv->clk = devm_clk_get_enabled(dev, "filt");
++	if (IS_ERR(priv->clk))
++		return dev_err_probe(dev, PTR_ERR(priv->clk),
++				     "failed to enable the filt clock\n");
++
++	return devm_snd_soc_register_component(dev, &mxs_codec_component_driver,
++					       &mxs_codec_dai_driver, 1);
++}
++
++static const struct of_device_id mxs_codec_dt_ids[] = {
++	{ .compatible = "fsl,mxs-builtin-codec", },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, mxs_codec_dt_ids);
++
++static struct platform_driver mxs_codec_driver = {
++	.driver = {
++		.name = "mxs-builtin-codec",
++		.of_match_table = mxs_codec_dt_ids,
++	},
++	.probe = mxs_codec_probe,
++};
++module_platform_driver(mxs_codec_driver);
++
++MODULE_DESCRIPTION("Freescale MXS ADC/DAC SoC Codec Driver");
++MODULE_AUTHOR("Michal Ulianko <michal.ulianko@gmail.com>");
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/sound/soc/codecs/mxs-builtin-codec.h
+@@ -0,0 +1,475 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Register definitions for the i.MX23 built-in audio codec
++ * (AUDIOOUT and AUDIOIN blocks)
++ *
++ * The registers have set/clear/toggle aliases, see linux/stmp_device.h.
++ */
++
++#ifndef __MXS_BUILTIN_CODEC_H
++#define __MXS_BUILTIN_CODEC_H
++
++/*
++ * ASoC register numbers. Every 32-bit hardware register is exposed as a pair of
++ * 16-bit registers, as the controls address the two halves separately.
++ */
++#define DAC_CTRL_L		0
++#define DAC_CTRL_H		1
++#define DAC_STAT_L		2
++#define DAC_STAT_H		3
++#define DAC_SRR_L		4
++#define DAC_VOLUME_L		6
++#define DAC_VOLUME_H		7
++#define DAC_DEBUG_L		8
++#define DAC_DEBUG_H		9
++#define DAC_HPVOL_L		10
++#define DAC_HPVOL_H		11
++#define DAC_PWRDN_L		12
++#define DAC_PWRDN_H		13
++#define DAC_REFCTRL_L		14
++#define DAC_REFCTRL_H		15
++#define DAC_ANACTRL_L		16
++#define DAC_ANACTRL_H		17
++#define DAC_TEST_L		18
++#define DAC_TEST_H		19
++#define DAC_BISTCTRL_L		20
++#define DAC_BISTCTRL_H		21
++#define DAC_BISTSTAT0_L		22
++#define DAC_BISTSTAT0_H		23
++#define DAC_BISTSTAT1_L		24
++#define DAC_BISTSTAT1_H		25
++#define DAC_ANACLKCTRL_L	26
++#define DAC_ANACLKCTRL_H	27
++#define DAC_DATA_L		28
++#define DAC_DATA_H		29
++#define DAC_SPEAKERCTRL_L	30
++#define DAC_SPEAKERCTRL_H	31
++#define DAC_VERSION_L		32
++#define DAC_VERSION_H		33
++#define ADC_CTRL_L		34
++#define ADC_CTRL_H		35
++#define ADC_STAT_L		36
++#define ADC_STAT_H		37
++#define ADC_SRR_L		38
++#define ADC_SRR_H		39
++#define ADC_VOLUME_L		40
++#define ADC_VOLUME_H		41
++#define ADC_DEBUG_L		42
++#define ADC_DEBUG_H		43
++#define ADC_ADCVOL_L		44
++#define ADC_ADCVOL_H		45
++#define ADC_MICLINE_L		46
++#define ADC_MICLINE_H		47
++#define ADC_ANACLKCTRL_L	48
++#define ADC_ANACLKCTRL_H	49
++#define ADC_DATA_L		50
++#define ADC_DATA_H		51
++
++#define ADC_REGNUM	52
++
++#define DAC_VOLUME_MIN	0x37
++#define DAC_VOLUME_MAX	0xFE
++#define ADC_VOLUME_MIN	0x37
++#define ADC_VOLUME_MAX	0xFE
++#define HP_VOLUME_MAX	0x0
++#define HP_VOLUME_MIN	0x7F
++#define LO_VOLUME_MAX	0x0
++#define LO_VOLUME_MIN	0x1F
++
++/* RTC */
++#define HW_RTC_PERSISTENT0	(0x00000060)
++
++#define BM_RTC_PERSISTENT0_RELEASE_GND	0x00080000
++
++/* AUDIOOUT */
++#define HW_AUDIOOUT_CTRL	(0x00000000)
++
++#define BM_AUDIOOUT_CTRL_SFTRST	0x80000000
++#define BM_AUDIOOUT_CTRL_CLKGATE	0x40000000
++#define BP_AUDIOOUT_CTRL_DMAWAIT_COUNT	16
++#define BM_AUDIOOUT_CTRL_DMAWAIT_COUNT	0x001F0000
++#define BF_AUDIOOUT_CTRL_DMAWAIT_COUNT(v)  \
++		(((v) << 16) & BM_AUDIOOUT_CTRL_DMAWAIT_COUNT)
++#define BM_AUDIOOUT_CTRL_LR_SWAP	0x00004000
++#define BM_AUDIOOUT_CTRL_EDGE_SYNC	0x00002000
++#define BM_AUDIOOUT_CTRL_INVERT_1BIT	0x00001000
++#define BP_AUDIOOUT_CTRL_SS3D_EFFECT	8
++#define BM_AUDIOOUT_CTRL_SS3D_EFFECT	0x00000300
++#define BF_AUDIOOUT_CTRL_SS3D_EFFECT(v)  \
++		(((v) << 8) & BM_AUDIOOUT_CTRL_SS3D_EFFECT)
++#define BM_AUDIOOUT_CTRL_WORD_LENGTH	0x00000040
++#define BM_AUDIOOUT_CTRL_DAC_ZERO_ENABLE	0x00000020
++#define BM_AUDIOOUT_CTRL_LOOPBACK	0x00000010
++#define BM_AUDIOOUT_CTRL_FIFO_UNDERFLOW_IRQ	0x00000008
++#define BM_AUDIOOUT_CTRL_FIFO_OVERFLOW_IRQ	0x00000004
++#define BM_AUDIOOUT_CTRL_FIFO_ERROR_IRQ_EN	0x00000002
++#define BM_AUDIOOUT_CTRL_RUN	0x00000001
++
++#define HW_AUDIOOUT_STAT	(0x00000010)
++
++#define BM_AUDIOOUT_STAT_DAC_PRESENT	0x80000000
++
++#define HW_AUDIOOUT_DACSRR	(0x00000020)
++
++#define BM_AUDIOOUT_DACSRR_OSR	0x80000000
++#define BV_AUDIOOUT_DACSRR_OSR__OSR6  0x0
++#define BV_AUDIOOUT_DACSRR_OSR__OSR12 0x1
++#define BP_AUDIOOUT_DACSRR_BASEMULT	28
++#define BM_AUDIOOUT_DACSRR_BASEMULT	0x70000000
++#define BF_AUDIOOUT_DACSRR_BASEMULT(v)  \
++		(((v) << 28) & BM_AUDIOOUT_DACSRR_BASEMULT)
++#define BV_AUDIOOUT_DACSRR_BASEMULT__SINGLE_RATE 0x1
++#define BV_AUDIOOUT_DACSRR_BASEMULT__DOUBLE_RATE 0x2
++#define BV_AUDIOOUT_DACSRR_BASEMULT__QUAD_RATE   0x4
++#define BP_AUDIOOUT_DACSRR_SRC_HOLD	24
++#define BM_AUDIOOUT_DACSRR_SRC_HOLD	0x07000000
++#define BF_AUDIOOUT_DACSRR_SRC_HOLD(v)  \
++		(((v) << 24) & BM_AUDIOOUT_DACSRR_SRC_HOLD)
++#define BP_AUDIOOUT_DACSRR_SRC_INT	16
++#define BM_AUDIOOUT_DACSRR_SRC_INT	0x001F0000
++#define BF_AUDIOOUT_DACSRR_SRC_INT(v)  \
++		(((v) << 16) & BM_AUDIOOUT_DACSRR_SRC_INT)
++#define BP_AUDIOOUT_DACSRR_SRC_FRAC	0
++#define BM_AUDIOOUT_DACSRR_SRC_FRAC	0x00001FFF
++#define BF_AUDIOOUT_DACSRR_SRC_FRAC(v)  \
++		(((v) << 0) & BM_AUDIOOUT_DACSRR_SRC_FRAC)
++
++#define HW_AUDIOOUT_DACVOLUME	(0x00000030)
++
++#define BM_AUDIOOUT_DACVOLUME_VOLUME_UPDATE_LEFT	0x10000000
++#define BM_AUDIOOUT_DACVOLUME_EN_ZCD	0x02000000
++#define BM_AUDIOOUT_DACVOLUME_MUTE_LEFT	0x01000000
++#define BP_AUDIOOUT_DACVOLUME_VOLUME_LEFT	16
++#define BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT	0x00FF0000
++#define BF_AUDIOOUT_DACVOLUME_VOLUME_LEFT(v)  \
++		(((v) << 16) & BM_AUDIOOUT_DACVOLUME_VOLUME_LEFT)
++#define BM_AUDIOOUT_DACVOLUME_VOLUME_UPDATE_RIGHT	0x00001000
++#define BM_AUDIOOUT_DACVOLUME_MUTE_RIGHT	0x00000100
++#define BP_AUDIOOUT_DACVOLUME_VOLUME_RIGHT	0
++#define BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT	0x000000FF
++#define BF_AUDIOOUT_DACVOLUME_VOLUME_RIGHT(v)  \
++		(((v) << 0) & BM_AUDIOOUT_DACVOLUME_VOLUME_RIGHT)
++
++#define HW_AUDIOOUT_DACDEBUG	(0x00000040)
++
++#define BM_AUDIOOUT_DACDEBUG_ENABLE_DACDMA	0x80000000
++#define BP_AUDIOOUT_DACDEBUG_RAM_SS	8
++#define BM_AUDIOOUT_DACDEBUG_RAM_SS	0x00000F00
++#define BF_AUDIOOUT_DACDEBUG_RAM_SS(v)  \
++		(((v) << 8) & BM_AUDIOOUT_DACDEBUG_RAM_SS)
++#define BM_AUDIOOUT_DACDEBUG_SET_INTERRUPT1_CLK_CROSS	0x00000020
++#define BM_AUDIOOUT_DACDEBUG_SET_INTERRUPT0_CLK_CROSS	0x00000010
++#define BM_AUDIOOUT_DACDEBUG_SET_INTERRUPT1_HAND_SHAKE	0x00000008
++#define BM_AUDIOOUT_DACDEBUG_SET_INTERRUPT0_HAND_SHAKE	0x00000004
++#define BM_AUDIOOUT_DACDEBUG_DMA_PREQ	0x00000002
++#define BM_AUDIOOUT_DACDEBUG_FIFO_STATUS	0x00000001
++
++#define HW_AUDIOOUT_HPVOL	(0x00000050)
++
++#define BM_AUDIOOUT_HPVOL_VOLUME_UPDATE_PENDING	0x10000000
++#define BM_AUDIOOUT_HPVOL_EN_MSTR_ZCD	0x02000000
++#define BM_AUDIOOUT_HPVOL_MUTE	0x01000000
++#define BM_AUDIOOUT_HPVOL_SELECT	0x00010000
++#define BP_AUDIOOUT_HPVOL_VOL_LEFT	8
++#define BM_AUDIOOUT_HPVOL_VOL_LEFT	0x00007F00
++#define BF_AUDIOOUT_HPVOL_VOL_LEFT(v)  \
++		(((v) << 8) & BM_AUDIOOUT_HPVOL_VOL_LEFT)
++#define BP_AUDIOOUT_HPVOL_VOL_RIGHT	0
++#define BM_AUDIOOUT_HPVOL_VOL_RIGHT	0x0000007F
++#define BF_AUDIOOUT_HPVOL_VOL_RIGHT(v)  \
++		(((v) << 0) & BM_AUDIOOUT_HPVOL_VOL_RIGHT)
++
++#define HW_AUDIOOUT_PWRDN	(0x00000070)
++
++#define BM_AUDIOOUT_PWRDN_SPEAKER	0x01000000
++#define BM_AUDIOOUT_PWRDN_SELFBIAS	0x00100000
++#define BM_AUDIOOUT_PWRDN_RIGHT_ADC	0x00010000
++#define BM_AUDIOOUT_PWRDN_DAC	0x00001000
++#define BM_AUDIOOUT_PWRDN_ADC	0x00000100
++#define BM_AUDIOOUT_PWRDN_CAPLESS	0x00000010
++#define BM_AUDIOOUT_PWRDN_HEADPHONE	0x00000001
++
++#define HW_AUDIOOUT_REFCTRL	(0x00000080)
++
++#define BM_AUDIOOUT_REFCTRL_FASTSETTLING	0x04000000
++#define BM_AUDIOOUT_REFCTRL_RAISE_REF	0x02000000
++#define BM_AUDIOOUT_REFCTRL_XTAL_BGR_BIAS	0x01000000
++#define BP_AUDIOOUT_REFCTRL_VBG_ADJ	20
++#define BM_AUDIOOUT_REFCTRL_VBG_ADJ	0x00700000
++#define BF_AUDIOOUT_REFCTRL_VBG_ADJ(v)  \
++		(((v) << 20) & BM_AUDIOOUT_REFCTRL_VBG_ADJ)
++#define BM_AUDIOOUT_REFCTRL_LOW_PWR	0x00080000
++#define BM_AUDIOOUT_REFCTRL_LW_REF	0x00040000
++#define BP_AUDIOOUT_REFCTRL_BIAS_CTRL	16
++#define BM_AUDIOOUT_REFCTRL_BIAS_CTRL	0x00030000
++#define BF_AUDIOOUT_REFCTRL_BIAS_CTRL(v)  \
++		(((v) << 16) & BM_AUDIOOUT_REFCTRL_BIAS_CTRL)
++#define BM_AUDIOOUT_REFCTRL_VDDXTAL_TO_VDDD	0x00004000
++#define BM_AUDIOOUT_REFCTRL_ADJ_ADC	0x00002000
++#define BM_AUDIOOUT_REFCTRL_ADJ_VAG	0x00001000
++#define BP_AUDIOOUT_REFCTRL_ADC_REFVAL	8
++#define BM_AUDIOOUT_REFCTRL_ADC_REFVAL	0x00000F00
++#define BF_AUDIOOUT_REFCTRL_ADC_REFVAL(v)  \
++		(((v) << 8) & BM_AUDIOOUT_REFCTRL_ADC_REFVAL)
++#define BP_AUDIOOUT_REFCTRL_VAG_VAL	4
++#define BM_AUDIOOUT_REFCTRL_VAG_VAL	0x000000F0
++#define BF_AUDIOOUT_REFCTRL_VAG_VAL(v)  \
++		(((v) << 4) & BM_AUDIOOUT_REFCTRL_VAG_VAL)
++#define BP_AUDIOOUT_REFCTRL_DAC_ADJ	0
++#define BM_AUDIOOUT_REFCTRL_DAC_ADJ	0x00000007
++#define BF_AUDIOOUT_REFCTRL_DAC_ADJ(v)  \
++		(((v) << 0) & BM_AUDIOOUT_REFCTRL_DAC_ADJ)
++
++#define HW_AUDIOOUT_ANACTRL	(0x00000090)
++
++#define BM_AUDIOOUT_ANACTRL_SHORT_CM_STS	0x10000000
++#define BM_AUDIOOUT_ANACTRL_SHORT_LR_STS	0x01000000
++#define BP_AUDIOOUT_ANACTRL_SHORTMODE_CM	20
++#define BM_AUDIOOUT_ANACTRL_SHORTMODE_CM	0x00300000
++#define BF_AUDIOOUT_ANACTRL_SHORTMODE_CM(v)  \
++		(((v) << 20) & BM_AUDIOOUT_ANACTRL_SHORTMODE_CM)
++#define BP_AUDIOOUT_ANACTRL_SHORTMODE_LR	17
++#define BM_AUDIOOUT_ANACTRL_SHORTMODE_LR	0x00060000
++#define BF_AUDIOOUT_ANACTRL_SHORTMODE_LR(v)  \
++		(((v) << 17) & BM_AUDIOOUT_ANACTRL_SHORTMODE_LR)
++#define BP_AUDIOOUT_ANACTRL_SHORT_LVLADJL	12
++#define BM_AUDIOOUT_ANACTRL_SHORT_LVLADJL	0x00007000
++#define BF_AUDIOOUT_ANACTRL_SHORT_LVLADJL(v)  \
++		(((v) << 12) & BM_AUDIOOUT_ANACTRL_SHORT_LVLADJL)
++#define BP_AUDIOOUT_ANACTRL_SHORT_LVLADJR	8
++#define BM_AUDIOOUT_ANACTRL_SHORT_LVLADJR	0x00000700
++#define BF_AUDIOOUT_ANACTRL_SHORT_LVLADJR(v)  \
++		(((v) << 8) & BM_AUDIOOUT_ANACTRL_SHORT_LVLADJR)
++#define BM_AUDIOOUT_ANACTRL_HP_HOLD_GND	0x00000020
++#define BM_AUDIOOUT_ANACTRL_HP_CLASSAB	0x00000010
++
++#define HW_AUDIOOUT_TEST	(0x000000a0)
++
++#define BP_AUDIOOUT_TEST_HP_ANTIPOP	28
++#define BM_AUDIOOUT_TEST_HP_ANTIPOP	0x70000000
++#define BF_AUDIOOUT_TEST_HP_ANTIPOP(v)  \
++		(((v) << 28) & BM_AUDIOOUT_TEST_HP_ANTIPOP)
++#define BM_AUDIOOUT_TEST_TM_ADCIN_TOHP	0x04000000
++#define BM_AUDIOOUT_TEST_TM_LOOP	0x02000000
++#define BM_AUDIOOUT_TEST_TM_HPCOMMON	0x01000000
++#define BP_AUDIOOUT_TEST_HP_I1_ADJ	22
++#define BM_AUDIOOUT_TEST_HP_I1_ADJ	0x00C00000
++#define BF_AUDIOOUT_TEST_HP_I1_ADJ(v)  \
++		(((v) << 22) & BM_AUDIOOUT_TEST_HP_I1_ADJ)
++#define BP_AUDIOOUT_TEST_HP_IALL_ADJ	20
++#define BM_AUDIOOUT_TEST_HP_IALL_ADJ	0x00300000
++#define BF_AUDIOOUT_TEST_HP_IALL_ADJ(v)  \
++		(((v) << 20) & BM_AUDIOOUT_TEST_HP_IALL_ADJ)
++#define BM_AUDIOOUT_TEST_VAG_CLASSA	0x00002000
++#define BM_AUDIOOUT_TEST_VAG_DOUBLE_I	0x00001000
++#define BM_AUDIOOUT_TEST_ADCTODAC_LOOP	0x00000008
++#define BM_AUDIOOUT_TEST_DAC_CLASSA	0x00000004
++#define BM_AUDIOOUT_TEST_DAC_DOUBLE_I	0x00000002
++#define BM_AUDIOOUT_TEST_DAC_DIS_RTZ	0x00000001
++
++#define HW_AUDIOOUT_BISTCTRL	(0x000000b0)
++
++#define HW_AUDIOOUT_BISTSTAT0	(0x000000c0)
++
++#define HW_AUDIOOUT_BISTSTAT1	(0x000000d0)
++
++#define HW_AUDIOOUT_ANACLKCTRL	(0x000000e0)
++
++#define BM_AUDIOOUT_ANACLKCTRL_CLKGATE	0x80000000
++#define BM_AUDIOOUT_ANACLKCTRL_INVERT_DACCLK	0x00000010
++#define BP_AUDIOOUT_ANACLKCTRL_DACDIV	0
++#define BM_AUDIOOUT_ANACLKCTRL_DACDIV	0x00000007
++#define BF_AUDIOOUT_ANACLKCTRL_DACDIV(v)  \
++		(((v) << 0) & BM_AUDIOOUT_ANACLKCTRL_DACDIV)
++
++#define HW_AUDIOOUT_DATA	(0x000000f0)
++
++#define BP_AUDIOOUT_DATA_HIGH	16
++#define BM_AUDIOOUT_DATA_HIGH	0xFFFF0000
++#define BF_AUDIOOUT_DATA_HIGH(v) \
++		(((v) << 16) & BM_AUDIOOUT_DATA_HIGH)
++#define BP_AUDIOOUT_DATA_LOW	0
++#define BM_AUDIOOUT_DATA_LOW	0x0000FFFF
++#define BF_AUDIOOUT_DATA_LOW(v)  \
++		(((v) << 0) & BM_AUDIOOUT_DATA_LOW)
++
++#define HW_AUDIOOUT_SPEAKERCTRL	(0x00000100)
++
++#define BM_AUDIOOUT_SPEAKERCTRL_MUTE	0x01000000
++#define BP_AUDIOOUT_SPEAKERCTRL_I1_ADJ	22
++#define BM_AUDIOOUT_SPEAKERCTRL_I1_ADJ	0x00C00000
++#define BF_AUDIOOUT_SPEAKERCTRL_I1_ADJ(v)  \
++		(((v) << 22) & BM_AUDIOOUT_SPEAKERCTRL_I1_ADJ)
++#define BP_AUDIOOUT_SPEAKERCTRL_IALL_ADJ	20
++#define BM_AUDIOOUT_SPEAKERCTRL_IALL_ADJ	0x00300000
++#define BF_AUDIOOUT_SPEAKERCTRL_IALL_ADJ(v)  \
++		(((v) << 20) & BM_AUDIOOUT_SPEAKERCTRL_IALL_ADJ)
++#define BP_AUDIOOUT_SPEAKERCTRL_POSDRIVER	14
++#define BM_AUDIOOUT_SPEAKERCTRL_POSDRIVER	0x0000C000
++#define BF_AUDIOOUT_SPEAKERCTRL_POSDRIVER(v)  \
++		(((v) << 14) & BM_AUDIOOUT_SPEAKERCTRL_POSDRIVER)
++#define BP_AUDIOOUT_SPEAKERCTRL_NEGDRIVER	12
++#define BM_AUDIOOUT_SPEAKERCTRL_NEGDRIVER	0x00003000
++#define BF_AUDIOOUT_SPEAKERCTRL_NEGDRIVER(v)  \
++		(((v) << 12) & BM_AUDIOOUT_SPEAKERCTRL_NEGDRIVER)
++
++#define HW_AUDIOOUT_VERSION	(0x00000200)
++
++#define BP_AUDIOOUT_VERSION_MAJOR	24
++#define BM_AUDIOOUT_VERSION_MAJOR	0xFF000000
++#define BF_AUDIOOUT_VERSION_MAJOR(v) \
++		(((v) << 24) & BM_AUDIOOUT_VERSION_MAJOR)
++#define BP_AUDIOOUT_VERSION_MINOR	16
++#define BM_AUDIOOUT_VERSION_MINOR	0x00FF0000
++#define BF_AUDIOOUT_VERSION_MINOR(v)  \
++		(((v) << 16) & BM_AUDIOOUT_VERSION_MINOR)
++#define BP_AUDIOOUT_VERSION_STEP	0
++#define BM_AUDIOOUT_VERSION_STEP	0x0000FFFF
++#define BF_AUDIOOUT_VERSION_STEP(v)  \
++		(((v) << 0) & BM_AUDIOOUT_VERSION_STEP)
++
++/* AUDIOIN */
++#define HW_AUDIOIN_CTRL	(0x00000000)
++
++#define BM_AUDIOIN_CTRL_SFTRST	0x80000000
++#define BM_AUDIOIN_CTRL_CLKGATE	0x40000000
++#define BP_AUDIOIN_CTRL_DMAWAIT_COUNT	16
++#define BM_AUDIOIN_CTRL_DMAWAIT_COUNT	0x001F0000
++#define BF_AUDIOIN_CTRL_DMAWAIT_COUNT(v)  \
++		(((v) << 16) & BM_AUDIOIN_CTRL_DMAWAIT_COUNT)
++#define BM_AUDIOIN_CTRL_LR_SWAP	0x00000400
++#define BM_AUDIOIN_CTRL_EDGE_SYNC	0x00000200
++#define BM_AUDIOIN_CTRL_INVERT_1BIT	0x00000100
++#define BM_AUDIOIN_CTRL_OFFSET_ENABLE	0x00000080
++#define BM_AUDIOIN_CTRL_HPF_ENABLE	0x00000040
++#define BM_AUDIOIN_CTRL_WORD_LENGTH	0x00000020
++#define BM_AUDIOIN_CTRL_LOOPBACK	0x00000010
++#define BM_AUDIOIN_CTRL_FIFO_UNDERFLOW_IRQ	0x00000008
++#define BM_AUDIOIN_CTRL_FIFO_OVERFLOW_IRQ	0x00000004
++#define BM_AUDIOIN_CTRL_FIFO_ERROR_IRQ_EN	0x00000002
++#define BM_AUDIOIN_CTRL_RUN	0x00000001
++
++#define HW_AUDIOIN_STAT	(0x00000010)
++
++#define BM_AUDIOIN_STAT_ADC_PRESENT	0x80000000
++
++#define HW_AUDIOIN_ADCSRR	(0x00000020)
++
++#define BM_AUDIOIN_ADCSRR_OSR	0x80000000
++#define BV_AUDIOIN_ADCSRR_OSR__OSR6  0x0
++#define BV_AUDIOIN_ADCSRR_OSR__OSR12 0x1
++#define BP_AUDIOIN_ADCSRR_BASEMULT	28
++#define BM_AUDIOIN_ADCSRR_BASEMULT	0x70000000
++#define BF_AUDIOIN_ADCSRR_BASEMULT(v)  \
++		(((v) << 28) & BM_AUDIOIN_ADCSRR_BASEMULT)
++#define BV_AUDIOIN_ADCSRR_BASEMULT__SINGLE_RATE 0x1
++#define BV_AUDIOIN_ADCSRR_BASEMULT__DOUBLE_RATE 0x2
++#define BV_AUDIOIN_ADCSRR_BASEMULT__QUAD_RATE   0x4
++#define BP_AUDIOIN_ADCSRR_SRC_HOLD	24
++#define BM_AUDIOIN_ADCSRR_SRC_HOLD	0x07000000
++#define BF_AUDIOIN_ADCSRR_SRC_HOLD(v)  \
++		(((v) << 24) & BM_AUDIOIN_ADCSRR_SRC_HOLD)
++#define BP_AUDIOIN_ADCSRR_SRC_INT	16
++#define BM_AUDIOIN_ADCSRR_SRC_INT	0x001F0000
++#define BF_AUDIOIN_ADCSRR_SRC_INT(v)  \
++		(((v) << 16) & BM_AUDIOIN_ADCSRR_SRC_INT)
++#define BP_AUDIOIN_ADCSRR_SRC_FRAC	0
++#define BM_AUDIOIN_ADCSRR_SRC_FRAC	0x00001FFF
++#define BF_AUDIOIN_ADCSRR_SRC_FRAC(v)  \
++		(((v) << 0) & BM_AUDIOIN_ADCSRR_SRC_FRAC)
++
++#define HW_AUDIOIN_ADCVOLUME	(0x00000030)
++
++#define BM_AUDIOIN_ADCVOLUME_VOLUME_UPDATE_LEFT	0x10000000
++#define BM_AUDIOIN_ADCVOLUME_EN_ZCD	0x02000000
++#define BP_AUDIOIN_ADCVOLUME_VOLUME_LEFT	16
++#define BM_AUDIOIN_ADCVOLUME_VOLUME_LEFT	0x00FF0000
++#define BF_AUDIOIN_ADCVOLUME_VOLUME_LEFT(v)  \
++		(((v) << 16) & BM_AUDIOIN_ADCVOLUME_VOLUME_LEFT)
++#define BM_AUDIOIN_ADCVOLUME_VOLUME_UPDATE_RIGHT	0x00001000
++#define BP_AUDIOIN_ADCVOLUME_VOLUME_RIGHT	0
++#define BM_AUDIOIN_ADCVOLUME_VOLUME_RIGHT	0x000000FF
++#define BF_AUDIOIN_ADCVOLUME_VOLUME_RIGHT(v)  \
++		(((v) << 0) & BM_AUDIOIN_ADCVOLUME_VOLUME_RIGHT)
++
++#define HW_AUDIOIN_ADCDEBUG	(0x00000040)
++
++#define BM_AUDIOIN_ADCDEBUG_ENABLE_ADCDMA	0x80000000
++#define BM_AUDIOIN_ADCDEBUG_ADC_DMA_REQ_HAND_SHAKE_CLK_CROSS	0x00000008
++#define BM_AUDIOIN_ADCDEBUG_SET_INTERRUPT3_HAND_SHAKE	0x00000004
++#define BM_AUDIOIN_ADCDEBUG_DMA_PREQ	0x00000002
++#define BM_AUDIOIN_ADCDEBUG_FIFO_STATUS	0x00000001
++
++#define HW_AUDIOIN_ADCVOL	(0x00000050)
++
++#define BM_AUDIOIN_ADCVOL_VOLUME_UPDATE_PENDING	0x10000000
++#define BM_AUDIOIN_ADCVOL_EN_ADC_ZCD	0x02000000
++#define BM_AUDIOIN_ADCVOL_MUTE	0x01000000
++#define BP_AUDIOIN_ADCVOL_SELECT_LEFT	12
++#define BM_AUDIOIN_ADCVOL_SELECT_LEFT	0x00003000
++#define BF_AUDIOIN_ADCVOL_SELECT_LEFT(v)  \
++		(((v) << 12) & BM_AUDIOIN_ADCVOL_SELECT_LEFT)
++#define BP_AUDIOIN_ADCVOL_GAIN_LEFT	8
++#define BM_AUDIOIN_ADCVOL_GAIN_LEFT	0x00000F00
++#define BF_AUDIOIN_ADCVOL_GAIN_LEFT(v)  \
++		(((v) << 8) & BM_AUDIOIN_ADCVOL_GAIN_LEFT)
++#define BP_AUDIOIN_ADCVOL_SELECT_RIGHT	4
++#define BM_AUDIOIN_ADCVOL_SELECT_RIGHT	0x00000030
++#define BF_AUDIOIN_ADCVOL_SELECT_RIGHT(v)  \
++		(((v) << 4) & BM_AUDIOIN_ADCVOL_SELECT_RIGHT)
++#define BP_AUDIOIN_ADCVOL_GAIN_RIGHT	0
++#define BM_AUDIOIN_ADCVOL_GAIN_RIGHT	0x0000000F
++#define BF_AUDIOIN_ADCVOL_GAIN_RIGHT(v)  \
++		(((v) << 0) & BM_AUDIOIN_ADCVOL_GAIN_RIGHT)
++
++#define HW_AUDIOIN_MICLINE	(0x00000060)
++
++#define BM_AUDIOIN_MICLINE_DIVIDE_LINE1	0x20000000
++#define BM_AUDIOIN_MICLINE_DIVIDE_LINE2	0x10000000
++#define BM_AUDIOIN_MICLINE_MIC_SELECT	0x01000000
++#define BP_AUDIOIN_MICLINE_MIC_RESISTOR	20
++#define BM_AUDIOIN_MICLINE_MIC_RESISTOR	0x00300000
++#define BF_AUDIOIN_MICLINE_MIC_RESISTOR(v)  \
++		(((v) << 20) & BM_AUDIOIN_MICLINE_MIC_RESISTOR)
++#define BP_AUDIOIN_MICLINE_MIC_BIAS	16
++#define BM_AUDIOIN_MICLINE_MIC_BIAS	0x00070000
++#define BF_AUDIOIN_MICLINE_MIC_BIAS(v)  \
++		(((v) << 16) & BM_AUDIOIN_MICLINE_MIC_BIAS)
++#define BP_AUDIOIN_MICLINE_MIC_CHOPCLK	4
++#define BM_AUDIOIN_MICLINE_MIC_CHOPCLK	0x00000030
++#define BF_AUDIOIN_MICLINE_MIC_CHOPCLK(v)  \
++		(((v) << 4) & BM_AUDIOIN_MICLINE_MIC_CHOPCLK)
++#define BP_AUDIOIN_MICLINE_MIC_GAIN	0
++#define BM_AUDIOIN_MICLINE_MIC_GAIN	0x00000003
++#define BF_AUDIOIN_MICLINE_MIC_GAIN(v)  \
++		(((v) << 0) & BM_AUDIOIN_MICLINE_MIC_GAIN)
++
++#define HW_AUDIOIN_ANACLKCTRL	(0x00000070)
++
++#define BM_AUDIOIN_ANACLKCTRL_CLKGATE	0x80000000
++#define BM_AUDIOIN_ANACLKCTRL_DITHER_OFF	0x00000400
++#define BM_AUDIOIN_ANACLKCTRL_SLOW_DITHER	0x00000200
++#define BM_AUDIOIN_ANACLKCTRL_INVERT_ADCCLK	0x00000100
++#define BP_AUDIOIN_ANACLKCTRL_ADCCLK_SHIFT	4
++#define BM_AUDIOIN_ANACLKCTRL_ADCCLK_SHIFT	0x00000030
++#define BF_AUDIOIN_ANACLKCTRL_ADCCLK_SHIFT(v)  \
++		(((v) << 4) & BM_AUDIOIN_ANACLKCTRL_ADCCLK_SHIFT)
++#define BP_AUDIOIN_ANACLKCTRL_ADCDIV	0
++#define BM_AUDIOIN_ANACLKCTRL_ADCDIV	0x00000007
++#define BF_AUDIOIN_ANACLKCTRL_ADCDIV(v)  \
++		(((v) << 0) & BM_AUDIOIN_ANACLKCTRL_ADCDIV)
++
++#define HW_AUDIOIN_DATA	(0x00000080)
++
++#define BP_AUDIOIN_DATA_HIGH	16
++#define BM_AUDIOIN_DATA_HIGH	0xFFFF0000
++#define BF_AUDIOIN_DATA_HIGH(v) \
++		(((v) << 16) & BM_AUDIOIN_DATA_HIGH)
++#define BP_AUDIOIN_DATA_LOW	0
++#define BM_AUDIOIN_DATA_LOW	0x0000FFFF
++#define BF_AUDIOIN_DATA_LOW(v)  \
++		(((v) << 0) & BM_AUDIOIN_DATA_LOW)
++
++#define BV_AUDIOIN_ADCVOL_SELECT__MIC	0x00
++
++#endif /* __MXS_BUILTIN_CODEC_H */
+--- a/sound/soc/mxs/Kconfig
++++ b/sound/soc/mxs/Kconfig
+@@ -19,4 +19,14 @@ config SND_SOC_MXS_SGTL5000
+ 	  Say Y if you want to add support for SoC audio on an MXS board with
+ 	  a sgtl5000 codec.
+ 
++config SND_SOC_MXS_BUILTIN
++	tristate "SoC Audio support for the i.MX23 built-in codec"
++	depends on SOC_IMX23 || COMPILE_TEST
++	depends on HAS_IOMEM
++	select STMP_DEVICE
++	select SND_SOC_MXS_BUILTIN_CODEC
++	help
++	  Say Y or M if you want to add support for the DAC, ADC and headphone
++	  amplifier that are built into the i.MX23.
++
+ endif	# SND_MXS_SOC
+--- a/sound/soc/mxs/Makefile
++++ b/sound/soc/mxs/Makefile
+@@ -9,3 +9,10 @@ obj-$(CONFIG_SND_MXS_SOC) += snd-soc-mxs
+ snd-soc-mxs-sgtl5000-y := mxs-sgtl5000.o
+ 
+ obj-$(CONFIG_SND_SOC_MXS_SGTL5000) += snd-soc-mxs-sgtl5000.o
++
++# i.MX23 built-in codec Support
++snd-soc-mxs-builtin-dai-y := mxs-builtin-dai.o
++snd-soc-mxs-builtin-audio-y := mxs-builtin-audio.o
++
++obj-$(CONFIG_SND_SOC_MXS_BUILTIN) += snd-soc-mxs-builtin-dai.o
++obj-$(CONFIG_SND_SOC_MXS_BUILTIN) += snd-soc-mxs-builtin-audio.o
+--- /dev/null
++++ b/sound/soc/mxs/mxs-builtin-audio.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * mxs-builtin-audio.c -- i.MX23 built-in codec ALSA SoC audio driver
++ *
++ * Author: Michal Ulianko <michal.ulianko@gmail.com>
++ */
++
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <sound/soc.h>
++
++SND_SOC_DAILINK_DEFS(hifi,
++	DAILINK_COMP_ARRAY(COMP_EMPTY()),
++	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "mxs-builtin-codec-dai")),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++static struct snd_soc_dai_link mxs_adc_dai_link[] = {
++	{
++		.name		= "MXS ADC/DAC",
++		.stream_name	= "MXS ADC/DAC",
++		SND_SOC_DAILINK_REG(hifi),
++	},
++};
++
++static struct snd_soc_card mxs_adc_audio = {
++	.name		= "mxs-builtin-audio",
++	.owner		= THIS_MODULE,
++	.dai_link	= mxs_adc_dai_link,
++	.num_links	= ARRAY_SIZE(mxs_adc_dai_link),
++};
++
++static void mxs_adc_audio_put_node(void *np)
++{
++	of_node_put(np);
++}
++
++static struct device_node *mxs_adc_audio_get_node(struct device *dev,
++						  const char *name)
++{
++	struct device_node *np;
++	int ret;
++
++	np = of_parse_phandle(dev->of_node, name, 0);
++	if (!np)
++		return ERR_PTR(dev_err_probe(dev, -EINVAL,
++					     "%s missing or invalid\n", name));
++
++	/* The DAI link keeps using the node */
++	ret = devm_add_action_or_reset(dev, mxs_adc_audio_put_node, np);
++
++	return ret ? ERR_PTR(ret) : np;
++}
++
++static int mxs_adc_audio_probe(struct platform_device *pdev)
++{
++	struct snd_soc_dai_link *link = &mxs_adc_dai_link[0];
++	struct snd_soc_card *card = &mxs_adc_audio;
++	struct device *dev = &pdev->dev;
++	struct device_node *np;
++	int ret;
++
++	np = mxs_adc_audio_get_node(dev, "cpu-dai");
++	if (IS_ERR(np))
++		return PTR_ERR(np);
++	link->cpus->of_node = np;
++	link->platforms->of_node = np;
++
++	np = mxs_adc_audio_get_node(dev, "audio-codec");
++	if (IS_ERR(np))
++		return PTR_ERR(np);
++	link->codecs->of_node = np;
++
++	card->dev = dev;
++
++	ret = devm_snd_soc_register_card(dev, card);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register the card\n");
++
++	return 0;
++}
++
++static const struct of_device_id mxs_adc_audio_dt_ids[] = {
++	{ .compatible = "fsl,mxs-builtin-audio", },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, mxs_adc_audio_dt_ids);
++
++static struct platform_driver mxs_adc_audio_driver = {
++	.driver = {
++		.name = "mxs-builtin-audio",
++		.of_match_table = mxs_adc_audio_dt_ids,
++	},
++	.probe = mxs_adc_audio_probe,
++};
++module_platform_driver(mxs_adc_audio_driver);
++
++MODULE_DESCRIPTION("Freescale MXS ADC/DAC SoC Machine Driver");
++MODULE_AUTHOR("Michal Ulianko <michal.ulianko@gmail.com>");
++MODULE_LICENSE("GPL");
+--- /dev/null
++++ b/sound/soc/mxs/mxs-builtin-dai.c
+@@ -0,0 +1,558 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * mxs-builtin-dai.c -- i.MX23 built-in codec ALSA SoC audio driver
++ *
++ * Author: Michal Ulianko <michal.ulianko@gmail.com>
++ *
++ * Based on sound/soc/mxs/mxs-adc.c for kernel 2.6.35
++ * by Vladislav Buzov <vbuzov@embeddedalley.com>
++ */
++
++#include <linux/delay.h>
++#include <linux/devm-helpers.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++#include <linux/stmp_device.h>
++#include <linux/workqueue.h>
++#include <sound/dmaengine_pcm.h>
++#include <sound/pcm.h>
++#include <sound/soc.h>
++
++#include "../codecs/mxs-builtin-codec.h"
++
++struct mxs_adc_priv {
++	struct device *dev;
++	void __iomem *ain_base;
++	void __iomem *aout_base;
++	int hp_short_irq;
++
++	struct delayed_work hp_short_work;
++	struct delayed_work adc_ramp_work;
++	struct delayed_work dac_ramp_work;
++
++	/* protects the stream states and the volume registers */
++	spinlock_t lock;
++	bool playing;
++	bool capturing;
++};
++
++static void mxs_set(void __iomem *base, u32 reg, u32 mask)
++{
++	writel(mask, base + reg + STMP_OFFSET_REG_SET);
++}
++
++static void mxs_clr(void __iomem *base, u32 reg, u32 mask)
++{
++	writel(mask, base + reg + STMP_OFFSET_REG_CLR);
++}
++
++static void mxs_adc_rearm_short(struct mxs_adc_priv *priv)
++{
++	mxs_clr(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++		BM_AUDIOOUT_ANACTRL_SHORTMODE_LR);
++	mxs_clr(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++		BM_AUDIOOUT_ANACTRL_SHORT_LR_STS);
++	mxs_set(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++		BF_AUDIOOUT_ANACTRL_SHORTMODE_LR(0x1));
++}
++
++/* Runs with the short interrupt disabled until the short is gone */
++static void mxs_adc_hp_short_work(struct work_struct *work)
++{
++	struct mxs_adc_priv *priv = container_of(to_delayed_work(work),
++						 struct mxs_adc_priv,
++						 hp_short_work);
++	unsigned long flags;
++
++	mxs_clr(priv->aout_base, HW_AUDIOOUT_PWRDN,
++		BM_AUDIOOUT_PWRDN_HEADPHONE);
++	msleep(20);
++
++	if (readl(priv->aout_base + HW_AUDIOOUT_ANACTRL) &
++	    BM_AUDIOOUT_ANACTRL_SHORT_LR_STS) {
++		mxs_adc_rearm_short(priv);
++		mxs_set(priv->aout_base, HW_AUDIOOUT_PWRDN,
++			BM_AUDIOOUT_PWRDN_HEADPHONE);
++		schedule_delayed_work(&priv->hp_short_work, HZ);
++		return;
++	}
++
++	dev_info(priv->dev, "headphone short is gone\n");
++
++	spin_lock_irqsave(&priv->lock, flags);
++	if (priv->playing)
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_HPVOL,
++			BM_AUDIOOUT_HPVOL_MUTE);
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	enable_irq(priv->hp_short_irq);
++}
++
++static bool mxs_adc_write_capture_volume(struct mxs_adc_priv *priv, u32 l,
++					 u32 r)
++{
++	unsigned long flags;
++	bool active;
++	u32 reg;
++
++	spin_lock_irqsave(&priv->lock, flags);
++	reg = readl(priv->ain_base + HW_AUDIOIN_ADCVOLUME);
++	reg &= ~(BM_AUDIOIN_ADCVOLUME_VOLUME_LEFT |
++		 BM_AUDIOIN_ADCVOLUME_VOLUME_RIGHT);
++	reg |= BF_AUDIOIN_ADCVOLUME_VOLUME_LEFT(l) |
++	       BF_AUDIOIN_ADCVOLUME_VOLUME_RIGHT(r);
++	writel(reg, priv->ain_base + HW_AUDIOIN_ADCVOLUME);
++	active = priv->capturing;
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	return active;
++}
++
++/* Fade in the ADC volume, the register counts up from mute to loudest */
++static void mxs_adc_ramp_work(struct work_struct *work)
++{
++	struct mxs_adc_priv *priv = container_of(to_delayed_work(work),
++						 struct mxs_adc_priv,
++						 adc_ramp_work);
++	u32 reg = readl(priv->ain_base + HW_AUDIOIN_ADCVOLUME);
++	u32 l = (reg & BM_AUDIOIN_ADCVOLUME_VOLUME_LEFT) >>
++		BP_AUDIOIN_ADCVOLUME_VOLUME_LEFT;
++	u32 r = (reg & BM_AUDIOIN_ADCVOLUME_VOLUME_RIGHT) >>
++		BP_AUDIOIN_ADCVOLUME_VOLUME_RIGHT;
++	u32 i;
++
++	for (i = ADC_VOLUME_MIN; i < max(l, r); i += 0x8) {
++		if (!mxs_adc_write_capture_volume(priv, min(i, l), min(i, r)))
++			break;
++		usleep_range(1000, 2000);
++	}
++
++	/* Also restores the volume if the stream was stopped meanwhile */
++	mxs_adc_write_capture_volume(priv, l, r);
++}
++
++static bool mxs_adc_write_hp_volume(struct mxs_adc_priv *priv, u32 l, u32 r)
++{
++	unsigned long flags;
++	bool active;
++	u32 reg;
++
++	spin_lock_irqsave(&priv->lock, flags);
++	reg = readl(priv->aout_base + HW_AUDIOOUT_HPVOL);
++	reg &= ~(BM_AUDIOOUT_HPVOL_VOL_LEFT | BM_AUDIOOUT_HPVOL_VOL_RIGHT);
++	reg |= BF_AUDIOOUT_HPVOL_VOL_LEFT(l) | BF_AUDIOOUT_HPVOL_VOL_RIGHT(r);
++	writel(reg, priv->aout_base + HW_AUDIOOUT_HPVOL);
++	active = priv->playing;
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	return active;
++}
++
++/* Fade in the HP volume, the register counts down from quietest to loudest */
++static void mxs_dac_ramp_work(struct work_struct *work)
++{
++	struct mxs_adc_priv *priv = container_of(to_delayed_work(work),
++						 struct mxs_adc_priv,
++						 dac_ramp_work);
++	u32 reg = readl(priv->aout_base + HW_AUDIOOUT_HPVOL);
++	int l = (reg & BM_AUDIOOUT_HPVOL_VOL_LEFT) >>
++		BP_AUDIOOUT_HPVOL_VOL_LEFT;
++	int r = (reg & BM_AUDIOOUT_HPVOL_VOL_RIGHT) >>
++		BP_AUDIOOUT_HPVOL_VOL_RIGHT;
++	unsigned long flags;
++	int i;
++
++	mxs_adc_write_hp_volume(priv, HP_VOLUME_MIN, HP_VOLUME_MIN);
++
++	spin_lock_irqsave(&priv->lock, flags);
++	if (priv->playing) {
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_HPVOL,
++			BM_AUDIOOUT_HPVOL_MUTE);
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_SPEAKERCTRL,
++			BM_AUDIOOUT_SPEAKERCTRL_MUTE);
++	}
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	for (i = HP_VOLUME_MIN; i > min(l, r); i -= 0x8) {
++		if (!mxs_adc_write_hp_volume(priv, max(i, l), max(i, r)))
++			break;
++		usleep_range(1000, 2000);
++	}
++
++	/* Also restores the volume if the stream was stopped meanwhile */
++	mxs_adc_write_hp_volume(priv, l, r);
++}
++
++/* Interrupts */
++static irqreturn_t mxs_short_irq(int irq, void *dev_id)
++{
++	struct mxs_adc_priv *priv = dev_id;
++
++	mxs_adc_rearm_short(priv);
++
++	mxs_set(priv->aout_base, HW_AUDIOOUT_HPVOL, BM_AUDIOOUT_HPVOL_MUTE);
++	mxs_set(priv->aout_base, HW_AUDIOOUT_PWRDN,
++		BM_AUDIOOUT_PWRDN_HEADPHONE);
++	mxs_set(priv->aout_base, HW_AUDIOOUT_ANACTRL,
++		BM_AUDIOOUT_ANACTRL_HP_CLASSAB);
++
++	dev_warn_ratelimited(priv->dev, "headphone short detected\n");
++
++	disable_irq_nosync(irq);
++	schedule_delayed_work(&priv->hp_short_work, HZ / 10);
++
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t mxs_dac_err_irq(int irq, void *dev_id)
++{
++	struct mxs_adc_priv *priv = dev_id;
++	u32 stat = readl(priv->aout_base + HW_AUDIOOUT_CTRL) &
++		   (BM_AUDIOOUT_CTRL_FIFO_UNDERFLOW_IRQ |
++		    BM_AUDIOOUT_CTRL_FIFO_OVERFLOW_IRQ);
++
++	if (!stat)
++		return IRQ_NONE;
++
++	mxs_clr(priv->aout_base, HW_AUDIOOUT_CTRL, stat);
++	dev_dbg_ratelimited(priv->dev, "DAC FIFO %s\n",
++			    stat & BM_AUDIOOUT_CTRL_FIFO_UNDERFLOW_IRQ ?
++			    "underflow" : "overflow");
++
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t mxs_adc_err_irq(int irq, void *dev_id)
++{
++	struct mxs_adc_priv *priv = dev_id;
++	u32 stat = readl(priv->ain_base + HW_AUDIOIN_CTRL) &
++		   (BM_AUDIOIN_CTRL_FIFO_UNDERFLOW_IRQ |
++		    BM_AUDIOIN_CTRL_FIFO_OVERFLOW_IRQ);
++
++	if (!stat)
++		return IRQ_NONE;
++
++	mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL, stat);
++	dev_dbg_ratelimited(priv->dev, "ADC FIFO %s\n",
++			    stat & BM_AUDIOIN_CTRL_FIFO_UNDERFLOW_IRQ ?
++			    "underflow" : "overflow");
++
++	return IRQ_HANDLED;
++}
++
++/* CPU DAI */
++static void mxs_adc_start_playback(struct mxs_adc_priv *priv)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&priv->lock, flags);
++	priv->playing = true;
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	mxs_set(priv->aout_base, HW_AUDIOOUT_CTRL,
++		BM_AUDIOOUT_CTRL_FIFO_ERROR_IRQ_EN);
++	/* Write to the data register to trigger the transfer */
++	writel(0, priv->aout_base + HW_AUDIOOUT_DATA);
++
++	schedule_delayed_work(&priv->dac_ramp_work, msecs_to_jiffies(2));
++}
++
++static void mxs_adc_stop_playback(struct mxs_adc_priv *priv)
++{
++	unsigned long flags;
++
++	cancel_delayed_work(&priv->dac_ramp_work);
++
++	spin_lock_irqsave(&priv->lock, flags);
++	priv->playing = false;
++	mxs_set(priv->aout_base, HW_AUDIOOUT_HPVOL, BM_AUDIOOUT_HPVOL_MUTE);
++	mxs_set(priv->aout_base, HW_AUDIOOUT_SPEAKERCTRL,
++		BM_AUDIOOUT_SPEAKERCTRL_MUTE);
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	mxs_clr(priv->aout_base, HW_AUDIOOUT_CTRL,
++		BM_AUDIOOUT_CTRL_FIFO_ERROR_IRQ_EN);
++
++	/*
++	 * Inherited from the vendor driver. Presumably the mute only takes
++	 * effect on a zero crossing, which needs the DMA to be still running.
++	 */
++	mdelay(50);
++}
++
++static void mxs_adc_start_capture(struct mxs_adc_priv *priv)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&priv->lock, flags);
++	priv->capturing = true;
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	mxs_set(priv->ain_base, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_RUN);
++	udelay(100);
++
++	schedule_delayed_work(&priv->adc_ramp_work, msecs_to_jiffies(2));
++}
++
++static void mxs_adc_stop_capture(struct mxs_adc_priv *priv)
++{
++	unsigned long flags;
++
++	cancel_delayed_work(&priv->adc_ramp_work);
++
++	spin_lock_irqsave(&priv->lock, flags);
++	priv->capturing = false;
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL, BM_AUDIOIN_CTRL_RUN);
++}
++
++static int mxs_adc_trigger(struct snd_pcm_substream *substream, int cmd,
++			   struct snd_soc_dai *dai)
++{
++	struct mxs_adc_priv *priv = snd_soc_dai_get_drvdata(dai);
++	bool playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		if (playback)
++			mxs_adc_start_playback(priv);
++		else
++			mxs_adc_start_capture(priv);
++		return 0;
++
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		if (playback)
++			mxs_adc_stop_playback(priv);
++		else
++			mxs_adc_stop_capture(priv);
++		return 0;
++
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mxs_adc_startup(struct snd_pcm_substream *substream,
++			   struct snd_soc_dai *dai)
++{
++	struct mxs_adc_priv *priv = snd_soc_dai_get_drvdata(dai);
++
++	/* The playback error interrupt is enabled by the trigger */
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_CTRL,
++			BM_AUDIOOUT_CTRL_FIFO_OVERFLOW_IRQ |
++			BM_AUDIOOUT_CTRL_FIFO_UNDERFLOW_IRQ);
++	} else {
++		mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL,
++			BM_AUDIOIN_CTRL_FIFO_OVERFLOW_IRQ |
++			BM_AUDIOIN_CTRL_FIFO_UNDERFLOW_IRQ);
++		mxs_set(priv->ain_base, HW_AUDIOIN_CTRL,
++			BM_AUDIOIN_CTRL_FIFO_ERROR_IRQ_EN);
++	}
++
++	return 0;
++}
++
++static void mxs_adc_shutdown(struct snd_pcm_substream *substream,
++			     struct snd_soc_dai *dai)
++{
++	struct mxs_adc_priv *priv = snd_soc_dai_get_drvdata(dai);
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		mxs_clr(priv->aout_base, HW_AUDIOOUT_CTRL,
++			BM_AUDIOOUT_CTRL_FIFO_ERROR_IRQ_EN);
++	else
++		mxs_clr(priv->ain_base, HW_AUDIOIN_CTRL,
++			BM_AUDIOIN_CTRL_FIFO_ERROR_IRQ_EN);
++}
++
++static const struct snd_soc_dai_ops mxs_adc_dai_ops = {
++	.startup = mxs_adc_startup,
++	.trigger = mxs_adc_trigger,
++	.shutdown = mxs_adc_shutdown,
++};
++
++#define MXS_ADC_RATES	SNDRV_PCM_RATE_8000_192000
++#define MXS_ADC_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S32_LE)
++
++static struct snd_soc_dai_driver mxs_adc_dai = {
++	.name = "mxs-builtin-cpu-dai",
++	.playback = {
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = MXS_ADC_RATES,
++		.formats = MXS_ADC_FORMATS,
++	},
++	.capture = {
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = MXS_ADC_RATES,
++		.formats = MXS_ADC_FORMATS,
++	},
++	.ops = &mxs_adc_dai_ops,
++};
++
++static const struct snd_soc_component_driver mxs_adc_component = {
++	.name = "mxs-builtin-cpu-dai",
++};
++
++/*
++ * Unlike the SAIF, which mxs-pcm.c is made for, the DAC and the ADC have a DMA
++ * channel each and can run at the same time.
++ */
++static const struct snd_pcm_hardware mxs_adc_pcm_hardware = {
++	.info			= SNDRV_PCM_INFO_MMAP |
++				  SNDRV_PCM_INFO_MMAP_VALID |
++				  SNDRV_PCM_INFO_PAUSE |
++				  SNDRV_PCM_INFO_RESUME |
++				  SNDRV_PCM_INFO_INTERLEAVED,
++	.period_bytes_min	= 32,
++	.period_bytes_max	= 8192,
++	.periods_min		= 1,
++	.periods_max		= 52,
++	.buffer_bytes_max	= 64 * 1024,
++	.fifo_size		= 32,
++};
++
++static const struct snd_dmaengine_pcm_config mxs_adc_pcm_config = {
++	.pcm_hardware = &mxs_adc_pcm_hardware,
++	.prealloc_buffer_size = 64 * 1024,
++};
++
++/* The registers are shared with the codec driver, so they are not requested */
++static void __iomem *mxs_adc_ioremap(struct platform_device *pdev,
++				     const char *name)
++{
++	struct resource *res;
++	void __iomem *base;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
++	if (!res)
++		return IOMEM_ERR_PTR(dev_err_probe(&pdev->dev, -EINVAL,
++						   "no %s registers\n", name));
++
++	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++
++	return base ?: IOMEM_ERR_PTR(-ENOMEM);
++}
++
++static int mxs_adc_request_irq(struct platform_device *pdev, const char *name,
++			       irq_handler_t handler, struct mxs_adc_priv *priv)
++{
++	int irq, ret;
++
++	irq = platform_get_irq_byname(pdev, name);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(&pdev->dev, irq, handler, 0, name, priv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to request the %s irq\n", name);
++
++	return irq;
++}
++
++/*
++ * Runs before the short interrupt is freed: stop it from queuing the recovery
++ * work, then wait for the work, which may enable the interrupt again.
++ */
++static void mxs_adc_stop_hp_short(void *data)
++{
++	struct mxs_adc_priv *priv = data;
++
++	disable_irq(priv->hp_short_irq);
++	cancel_delayed_work_sync(&priv->hp_short_work);
++}
++
++static int mxs_adc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mxs_adc_priv *priv;
++	int ret;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = dev;
++	spin_lock_init(&priv->lock);
++	platform_set_drvdata(pdev, priv);
++
++	priv->aout_base = mxs_adc_ioremap(pdev, "audioout");
++	if (IS_ERR(priv->aout_base))
++		return PTR_ERR(priv->aout_base);
++
++	priv->ain_base = mxs_adc_ioremap(pdev, "audioin");
++	if (IS_ERR(priv->ain_base))
++		return PTR_ERR(priv->ain_base);
++
++	INIT_DELAYED_WORK(&priv->hp_short_work, mxs_adc_hp_short_work);
++
++	ret = devm_delayed_work_autocancel(dev, &priv->adc_ramp_work,
++					   mxs_adc_ramp_work);
++	if (ret)
++		return ret;
++
++	ret = devm_delayed_work_autocancel(dev, &priv->dac_ramp_work,
++					   mxs_dac_ramp_work);
++	if (ret)
++		return ret;
++
++	ret = mxs_adc_request_irq(pdev, "adc-error", mxs_adc_err_irq, priv);
++	if (ret < 0)
++		return ret;
++
++	ret = mxs_adc_request_irq(pdev, "dac-error", mxs_dac_err_irq, priv);
++	if (ret < 0)
++		return ret;
++
++	/* Only the delayed work uses hp_short_irq, not the handler itself */
++	ret = mxs_adc_request_irq(pdev, "hp-short", mxs_short_irq, priv);
++	if (ret < 0)
++		return ret;
++	priv->hp_short_irq = ret;
++
++	ret = devm_add_action_or_reset(dev, mxs_adc_stop_hp_short, priv);
++	if (ret)
++		return ret;
++
++	ret = devm_snd_soc_register_component(dev, &mxs_adc_component,
++					      &mxs_adc_dai, 1);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register the DAI\n");
++
++	ret = devm_snd_dmaengine_pcm_register(dev, &mxs_adc_pcm_config, 0);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register the PCM\n");
++
++	return 0;
++}
++
++static const struct of_device_id mxs_adc_dai_dt_ids[] = {
++	{ .compatible = "fsl,mxs-builtin-cpu-dai", },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, mxs_adc_dai_dt_ids);
++
++static struct platform_driver mxs_adc_dai_driver = {
++	.driver = {
++		.name = "mxs-builtin-cpu-dai",
++		.of_match_table = mxs_adc_dai_dt_ids,
++	},
++	.probe = mxs_adc_probe,
++};
++module_platform_driver(mxs_adc_dai_driver);
++
++MODULE_DESCRIPTION("Freescale MXS ADC/DAC SoC Codec DAI Driver");
++MODULE_AUTHOR("Michal Ulianko <michal.ulianko@gmail.com>");
++MODULE_LICENSE("GPL");
