@@ -124,7 +124,7 @@ gemtek_prepare_factory() {
 	rm -f "$blob"
 }
 
-nokia_initial_setup()
+h3c_nokia_initial_setup()
 {
 	[ "$(rootfs_type)" = "tmpfs" ] || return 0
 
@@ -138,11 +138,13 @@ platform_check_image() {
 
 	case "$board" in
 	gemtek,xr1710g-ubi|\
+	h3c,hm2004-du-ubi|\
 	nokia,xg-040g-md-ubi|\
 	quantum,q1000k-ubi)
 		fit_check_image "$1"
 		return $?
 		;;
+	h3c,hm2004-du|\
 	nokia,xg-040g-md)
 		nand_do_platform_check "$board" "$1"
 		return $?
@@ -157,6 +159,7 @@ platform_do_upgrade() {
 
 	case "$board" in
 		gemtek,w1700k-ubi|\
+		h3c,hm2004-du-ubi|\
 		nokia,xg-040g-md-ubi|\
 		quantum,q1000k-ubi)
 			fit_do_upgrade "$1"
@@ -175,8 +178,9 @@ platform_pre_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	h3c,hm2004-du|\
 	nokia,xg-040g-md)
-		nokia_initial_setup
+		h3c_nokia_initial_setup
 		;;
 	*)
 		;;

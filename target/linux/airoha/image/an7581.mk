@@ -135,6 +135,49 @@ define Device/gemtek_xr1710g-ubi
 endef
 TARGET_DEVICES += gemtek_xr1710g-ubi
 
+define Device/h3c_hm2004-du-common
+  $(call Device/FitImageLzma)
+  DEVICE_VENDOR := H3C
+  DEVICE_MODEL := HM2004-DU
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  UBINIZE_OPTS := -E 5
+  DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio \
+	kmod-mt7915e kmod-mt7916-firmware kmod-phy-airoha-en8811h \
+	kmod-usb-ledtrig-usbport kmod-usb3 wpad-basic-mbedtls
+endef
+
+define Device/h3c_hm2004-du
+  $(call Device/h3c_hm2004-du-common)
+  DEVICE_DTS := an7581-h3c_hm2004-du
+  DEVICE_DTS_CONFIG := config@1
+  IMAGE_SIZE := 51200k
+  KERNEL_SIZE := 8192k
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += h3c_hm2004-du
+
+define Device/h3c_hm2004-du-ubi
+  $(call Device/h3c_hm2004-du-common)
+  DEVICE_VARIANT := (UBI)
+  DEVICE_DTS := an7581-h3c_hm2004-du-ubi
+  UBOOTENV_IN_UBI := 1
+  KERNEL_IN_UBI := 1
+  KERNEL := kernel-bin | libdeflate-gzip
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 128k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb := append-kernel | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
+	append-metadata
+  DEVICE_PACKAGES += fitblk
+  ARTIFACT/bl31-uboot.fip := an7581-bl31-uboot h3c_hm2004-du
+  ARTIFACT/preloader.bin := an7581-preloader h3c_hm2004-du
+  ARTIFACTS := bl31-uboot.fip preloader.bin
+endef
+TARGET_DEVICES += h3c_hm2004-du-ubi
+
 define Device/nokia_valyrian
   DEVICE_VENDOR := Nokia
   DEVICE_MODEL := Valyrian
