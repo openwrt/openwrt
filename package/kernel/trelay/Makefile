@@ -9,13 +9,14 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=trelay
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 include $(INCLUDE_DIR)/package.mk
 
 define KernelPackage/trelay
   SUBMENU:=Network Support
   TITLE:=Trivial Ethernet Relay
+  DEPENDS:=@KERNEL_DEBUG_FS
   FILES:=$(PKG_BUILD_DIR)/trelay.ko
   AUTOLOAD:=$(call AutoLoad,50,trelay)
 endef
