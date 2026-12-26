@@ -65,6 +65,7 @@ ALLWIFIBOARDS:= \
 	jiorouter_ax6000-jidu6911 \
 	link_nn6000 \
 	linksys_homewrk \
+	linksys_ln6001 \
 	linksys_mr2000 \
 	linksys_mr5500 \
 	linksys_mr6350 \
@@ -293,6 +294,7 @@ $(eval $(call generate-ipq-wifi-package,jiorouter_ax6000-jidu6811,JioRouter AX60
 $(eval $(call generate-ipq-wifi-package,jiorouter_ax6000-jidu6911,JioRouter AX6000 JIDU6911))
 $(eval $(call generate-ipq-wifi-package,link_nn6000,Link NN6000))
 $(eval $(call generate-ipq-wifi-package,linksys_homewrk,Linksys HomeWRK))
+$(eval $(call generate-ipq-wifi-package,linksys_ln6001,Linksys Velop WRT Pro 7 (LN6001/MBE70)))
 $(eval $(call generate-ipq-wifi-package,linksys_mr2000,Linksys MR2000))
 $(eval $(call generate-ipq-wifi-package,linksys_mr5500,Linksys MR5500))
 $(eval $(call generate-ipq-wifi-package,linksys_mr6350,Linksys MR6350))
