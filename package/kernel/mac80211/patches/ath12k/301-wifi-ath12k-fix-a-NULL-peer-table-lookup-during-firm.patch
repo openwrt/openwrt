@@ -1,0 +1,151 @@
+From 1ce8f80bb3259bc94f19bfa386ba455f86a29c85 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Fri, 25 Dec 2026 01:54:23 -0600
+Subject: [PATCH] wifi: ath12k: fix a NULL peer table lookup during firmware
+ recovery
+
+When the firmware of a radio crashes, ath12k_core_reconfigure_on_crash()
+runs ath12k_dp_cmn_device_deinit(), which frees the address table of the
+link peers and sets dp->rhead_peer_addr to NULL. ath12k_dp_setup() makes
+a new table once the firmware is up again. In between, mac80211 still
+has its stations, so a request for station info looks a peer up in the
+NULL table:
+
+  Unable to handle kernel read from unreadable memory at virtual
+  address 0000000000000000
+  Comm: hostapd
+  pc : ath12k_dp_link_peer_find_by_addr+0x28/0x374 [ath12k]
+  Call trace:
+   ath12k_dp_link_peer_find_by_addr
+   ath12k_dp_link_peer_get_sta_rate_info_stats
+   ath12k_mac_op_sta_statistics
+   sta_set_sinfo
+
+An access point with a station on the crashed radio hits this with
+nothing but hostapd running.
+
+Return no peer when there is no table, as ath11k_peer_find_by_addr()
+does. That alone leaves a use after free, because the table is freed
+without dp_lock, which the lookups hold: take the pointer away under
+dp_lock before the table is freed, and set the new one under it. For
+the same reason initialize dp_lock only once, when the dp object is
+allocated, and not again in every recovery.
+
+Tested on an access point with an IPQ9574 and three QCN9274 (ath12k from
+backports 7.2), with forced firmware crashes and one associated station.
+Without this patch, 2 of 2 crashes ended in the oops above. With it, the
+radio recovered from 7 of 7, each with about 2000 to 3000 station dumps
+during the recovery. On ath-next this is compile-tested only.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+
+Fixes: a88cf5f71adf ("wifi: ath12k: Add hash table for ath12k_dp_link_peer")
+Link: https://lore.kernel.org/r/20261226-b4-ath12k-peer-table-recovery-v1-1-a4594ae44415@gmail.com
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/dp.c       |  3 ---
+ drivers/net/wireless/ath/ath12k/dp_peer.c  | 27 ++++++++++++++++++----
+ drivers/net/wireless/ath/ath12k/wifi7/dp.c |  6 +++++
+ 3 files changed, 29 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/dp.c
++++ b/drivers/net/wireless/ath/ath12k/dp.c
+@@ -1483,11 +1483,8 @@ static int ath12k_dp_setup(struct ath12k
+ 	spin_lock_init(&dp->reo_cmd_lock);
+ 	spin_lock_init(&dp->reo_rxq_flush_lock);
+ 
+-	spin_lock_init(&dp->dp_lock);
+ 	INIT_LIST_HEAD(&dp->peers);
+ 
+-	mutex_init(&dp->link_peer_rhash_tbl_lock);
+-
+ 	dp->reo_cmd_cache_flush_count = 0;
+ 	dp->idle_link_rbm =
+ 			ath12k_hal_get_idle_link_rbm(&ab->hal, ab->device_id);
+--- a/drivers/net/wireless/ath/ath12k/dp_peer.c
++++ b/drivers/net/wireless/ath/ath12k/dp_peer.c
+@@ -62,6 +62,10 @@ ath12k_dp_link_peer_find_by_addr(struct
+ {
+ 	lockdep_assert_held(&dp->dp_lock);
+ 
++	/* The table is gone while the device recovers from a firmware crash */
++	if (!dp->rhead_peer_addr)
++		return NULL;
++
+ 	return rhashtable_lookup_fast(dp->rhead_peer_addr, addr,
+ 				      dp->rhash_peer_addr_param);
+ }
+@@ -251,7 +255,9 @@ static int ath12k_dp_link_peer_rhash_add
+ 		goto err_free;
+ 	}
+ 
++	spin_lock_bh(&dp->dp_lock);
+ 	dp->rhead_peer_addr = rhash_addr_tbl;
++	spin_unlock_bh(&dp->dp_lock);
+ 
+ 	return 0;
+ 
+@@ -274,14 +280,21 @@ int ath12k_dp_link_peer_rhash_tbl_init(s
+ 
+ void ath12k_dp_link_peer_rhash_tbl_destroy(struct ath12k_dp *dp)
+ {
++	struct rhashtable *rhash_addr_tbl;
++
+ 	guard(mutex)(&dp->link_peer_rhash_tbl_lock);
+ 
+-	if (!dp->rhead_peer_addr)
++	/* Lookups run under dp_lock: unpublish the table before freeing it */
++	spin_lock_bh(&dp->dp_lock);
++	rhash_addr_tbl = dp->rhead_peer_addr;
++	dp->rhead_peer_addr = NULL;
++	spin_unlock_bh(&dp->dp_lock);
++
++	if (!rhash_addr_tbl)
+ 		return;
+ 
+-	rhashtable_destroy(dp->rhead_peer_addr);
+-	kfree(dp->rhead_peer_addr);
+-	dp->rhead_peer_addr = NULL;
++	rhashtable_destroy(rhash_addr_tbl);
++	kfree(rhash_addr_tbl);
+ }
+ 
+ static int ath12k_dp_link_peer_rhash_insert(struct ath12k_dp *dp,
+@@ -291,6 +304,9 @@ static int ath12k_dp_link_peer_rhash_ins
+ 
+ 	lockdep_assert_held(&dp->dp_lock);
+ 
++	if (!dp->rhead_peer_addr)
++		return -ENODEV;
++
+ 	tmp = rhashtable_lookup_get_insert_fast(dp->rhead_peer_addr, &peer->rhash_addr,
+ 						dp->rhash_peer_addr_param);
+ 	if (!tmp)
+@@ -308,6 +324,9 @@ static int ath12k_dp_link_peer_rhash_rem
+ 
+ 	lockdep_assert_held(&dp->dp_lock);
+ 
++	if (!dp->rhead_peer_addr)
++		return 0;
++
+ 	ret = rhashtable_remove_fast(dp->rhead_peer_addr, &peer->rhash_addr,
+ 				     dp->rhash_peer_addr_param);
+ 	if (ret && ret != -ENOENT)
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp.c
+@@ -172,6 +172,12 @@ struct ath12k_dp *ath12k_wifi7_dp_device
+ 
+ 	dp->ops = &ath12k_wifi7_dp_arch_ops;
+ 
++	/* Not in ath12k_dp_setup(): that runs again in a firmware recovery,
++	 * when the locks can be in use.
++	 */
++	spin_lock_init(&dp->dp_lock);
++	mutex_init(&dp->link_peer_rhash_tbl_lock);
++
+ 	return dp;
+ }
+ 
