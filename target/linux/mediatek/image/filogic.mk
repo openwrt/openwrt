@@ -4764,7 +4764,7 @@ TARGET_DEVICES += nradio_c8-660-256m
 
 define Device/dinstar_ds100-128m
   DEVICE_VENDOR := Dinstar
-  DEVICE_MODEL := DS100 V1
+  DEVICE_MODEL := DS100 V2
   DEVICE_VARIANT := 128MiB SPI-NAND
   DEVICE_DTS := mt7981b-dinstar-ds100-128m
   DEVICE_DTS_DIR := ../dts
@@ -4798,7 +4798,7 @@ TARGET_DEVICES += dinstar_ds100-128m
 
 define Device/dinstar_ds100-256m
   DEVICE_VENDOR := Dinstar
-  DEVICE_MODEL := DS100 V1
+  DEVICE_MODEL := DS100 V2
   DEVICE_VARIANT := 256MiB SPI-NAND
   DEVICE_DTS := mt7981b-dinstar-ds100-256m
   DEVICE_DTS_DIR := ../dts
