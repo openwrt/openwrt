@@ -127,7 +127,7 @@ endif
 # $(2): expected hash value
 # $(3): var name of the the form: {PKG_,Download/<name>:}{,MIRROR_}{HASH,MIRROR_HASH}
 C_download_missing = $(1) is missing, please run make download before re-running this check
-C_hash_mismatch = $(3) does not match $(1) hash $(call gen_sha256sum,$(1))
+C_hash_mismatch = Hash mismatch for $(1): got $(call gen_sha256sum,$(1)), expected $(2) ($(3))
 C_hash_deprecated = $(3) uses deprecated hash, set to $(call gen_sha256sum,$(1))
 C_hash_missing = $(3) is missing, set to $(call gen_sha256sum,$(1))
 
@@ -259,7 +259,7 @@ $(if $(if $(MIRROR), \
 		$(if $(filter-out x,$(MIRROR_HASH)), && ( \
 			file_hash="$$$$($(MKHASH) sha256 "$(DL_DIR)/$(FILE)")"; \
 			[ "$$$$file_hash" = "$(MIRROR_HASH)" ] || [ "$(MIRROR_HASH)" = "skip" ] || { \
-				echo "Hash mismatch for file $(FILE): expected $(MIRROR_HASH), got $$$$file_hash"; \
+				echo "Hash mismatch for $(FILE): got $$$$file_hash, expected $(MIRROR_HASH) (mirror archive)"; \
 				false; \
 			}; \
 		)), \

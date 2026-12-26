@@ -322,7 +322,10 @@ class DownloadGitHubTarball(object):
                 self.hasher.update(d)
         xhash = self.hasher.hexdigest()
         if xhash != self.xhash:
-            raise self._error('Wrong hash (probably caused by .gitattributes), expecting {}, got {}'.format(self.xhash, xhash))
+            raise self._error(
+                'Hash mismatch for GitHub archive: got {}, expected {} '
+                '(probably caused by .gitattributes)'.format(xhash, self.xhash)
+            )
 
     def _init_commit_ts(self):
         if self.commit_ts is not None:

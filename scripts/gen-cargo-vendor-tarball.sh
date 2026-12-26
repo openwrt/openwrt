@@ -268,7 +268,7 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.GNU_FORMA
 	hash="$("$MKHASH" sha256 "$OUTPUT_TMP")"
 	[ -z "$EXPECTED_HASH" ] || [ "$EXPECTED_HASH" = skip ] || \
 		[ "$hash" = "$EXPECTED_HASH" ] || \
-		die "Hash mismatch for ${outfile}: expected ${EXPECTED_HASH}, got ${hash}"
+		die "Hash mismatch for ${outfile}: got ${hash}, expected ${EXPECTED_HASH} (Cargo vendor archive)"
 	chmod 0644 "$OUTPUT_TMP"
 	mv -f "$OUTPUT_TMP" "$outfile"
 	OUTPUT_TMP=""
