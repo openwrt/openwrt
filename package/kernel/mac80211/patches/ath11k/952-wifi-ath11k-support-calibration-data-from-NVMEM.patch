@@ -13,8 +13,8 @@ existing fallback behaviour.
 
 Signed-off-by: Robert Marko <robimarko@gmail.com>
 ---
- drivers/net/wireless/ath/ath11k/qmi.c | 49 +++++++++++++++++++++++++++++++--
- 1 file changed, 46 insertions(+), 3 deletions(-)
+ drivers/net/wireless/ath/ath11k/qmi.c | 50 +++++++++++++++++++++++++++++++--
+ 1 file changed, 47 insertions(+), 3 deletions(-)
 
 --- a/drivers/net/wireless/ath/ath11k/qmi.c
 +++ b/drivers/net/wireless/ath/ath11k/qmi.c
@@ -26,7 +26,7 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
  #include <linux/of_irq.h>
  
  #define SLEEP_CLOCK_SELECT_INTERNAL_BIT	0x02
-@@ -2431,14 +2432,44 @@ err_free_req:
+@@ -2431,14 +2432,45 @@ err_free_req:
  	return ret;
  }
  
@@ -37,11 +37,12 @@ Signed-off-by: Robert Marko <robimarko@gmail.com>
 +	size_t cell_len;
 +	void *buf;
 +
-+	cell = devm_nvmem_cell_get(ab->dev, "calibration");
++	cell = nvmem_cell_get(ab->dev, "calibration");
 +	if (IS_ERR(cell))
 +		return PTR_ERR(cell);
 +
 +	buf = nvmem_cell_read(cell, &cell_len);
++	nvmem_cell_put(cell);
 +	if (IS_ERR(buf))
 +		return PTR_ERR(buf);
 +
