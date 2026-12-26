@@ -104,7 +104,7 @@ caldata_sysfsload_from_file() {
 	echo 1 > "$target_dir/loading"
 	caldata_dd $source $target $count $offset
 	if [ $? != 0 ]; then
-		echo 1 > "$target_dir/loading"
+		echo -1 > "$target_dir/loading"
 		caldata_die "failed to extract calibration data from $source"
 	else
 		echo 0 > "$target_dir/loading"
