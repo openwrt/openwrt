@@ -1,0 +1,36 @@
+From 4771e9cb7df1fcf799342b6c50bf197fcf692e35 Mon Sep 17 00:00:00 2001
+From: Rustam Adilov <adilov@disroot.org>
+Date: Fri, 4 Dec 2026 17:50:56 +0500
+Subject: [RFC PATCH v3 net-next 5/6] net: phy: realtek: use mdio.addr instead
+ of 0 in rtlgen_read/write_vend2
+
+Use the proper mdio.addr in rtlgen_read_vend2 and rtlgen_write_vend2
+when passing addr to c45_read/write instead of hardcoded 0. That allows
+mdio bus with multiple phy addresses like RTL9607C's internal mdio bus
+to work properly.
+
+Signed-off-by: Rustam Adilov <adilov@disroot.org>
+---
+ drivers/net/phy/realtek/realtek_main.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -1791,13 +1791,14 @@ static int rtlgen_read_status(struct phy
+ 
+ static int rtlgen_read_vend2(struct phy_device *phydev, int regnum)
+ {
+-	return __mdiobus_c45_read(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum);
++	return __mdiobus_c45_read(phydev->mdio.bus, phydev->mdio.addr,
++				  MDIO_MMD_VEND2, regnum);
+ }
+ 
+ static int rtlgen_write_vend2(struct phy_device *phydev, int regnum, u16 val)
+ {
+-	return __mdiobus_c45_write(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum,
+-				   val);
++	return __mdiobus_c45_write(phydev->mdio.bus, phydev->mdio.addr,
++				   MDIO_MMD_VEND2, regnum, val);
+ }
+ 
+ static int rtlgen_read_mmd(struct phy_device *phydev, int devnum, u16 regnum)
