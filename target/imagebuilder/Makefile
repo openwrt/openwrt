@@ -81,16 +81,8 @@ else
 endif
 
 ifneq ($(CONFIG_SIGNATURE_CHECK),)
-ifneq ($(CONFIG_USE_APK),y)
-	echo ''                                                        >> $(PKG_BUILD_DIR)/repositories.conf
-	echo 'option check_signature'                                  >> $(PKG_BUILD_DIR)/repositories.conf
-	$(INSTALL_DIR) $(PKG_BUILD_DIR)/keys
-	$(CP) -L $(STAGING_DIR_ROOT)/etc/opkg/keys/ $(PKG_BUILD_DIR)/
-	$(CP) -L $(STAGING_DIR_ROOT)/usr/sbin/opkg-key $(PKG_BUILD_DIR)/scripts/
-else
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)/keys
 	$(CP) -L $(STAGING_DIR_ROOT)/etc/apk/keys/ $(PKG_BUILD_DIR)/
-endif
 endif
 
 	$(CP) -L $(TOPDIR)/target/linux/Makefile $(PKG_BUILD_DIR)/target/linux

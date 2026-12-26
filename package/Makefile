@@ -80,6 +80,9 @@ $(BUILD_KEY_APK_SEC):
 $(BUILD_KEY_APK_PUB): $(BUILD_KEY_APK_SEC)
 	$(STAGING_DIR_HOST)/bin/openssl ec -in $(BUILD_KEY_APK_SEC) -pubout > $(BUILD_KEY_APK_PUB)
 
+$(BUILD_KEY).pub:
+	$(ssh_generate_key)
+
 $(curdir)/merge-index: $(curdir)/merge
 ifneq ($(CONFIG_USE_APK),)
 	[ -f $(PACKAGE_INDEX_FILE) ] || \
@@ -87,7 +90,7 @@ ifneq ($(CONFIG_USE_APK),)
 			--root $(TOPDIR) \
 			--keys-dir $(TOPDIR) \
 			--allow-untrusted \
-			$(if $(CONFIG_SIGNED_PACKAGES),--sign $(BUILD_KEY_APK_SEC),) \
+			$(if $(CONFIG_SIGNED_PACKAGES),$(apk_sign),) \
 			--output packages.adb \
 			*.apk; \
 	)
@@ -107,6 +110,10 @@ else
 ifneq ($(CONFIG_USE_APK),)
   $(curdir)//compile += $(BUILD_KEY_APK_SEC) $(BUILD_KEY_APK_PUB)
 endif
+endif
+
+ifneq ($(CONFIG_SIGN_FIRMWARE)$(CONFIG_SIGNED_PACKAGES),)
+  $(curdir)//compile += $(BUILD_KEY).pub
 endif
 
 # The rootfs is a function of the package index, which holds a hash of every
@@ -196,7 +203,7 @@ ifneq ($(CONFIG_USE_APK),)
 			--root $(TOPDIR) \
 			--keys-dir $(TOPDIR) \
 			--allow-untrusted \
-			$(if $(CONFIG_SIGNED_PACKAGES),--sign $(BUILD_KEY_APK_SEC),) \
+			$(if $(CONFIG_SIGNED_PACKAGES),$(apk_sign),) \
 			--output packages.adb \
 			*.apk; \
 		$(STAGING_DIR_HOST)/bin/apk adbdump --format json packages.adb | \
@@ -220,21 +227,9 @@ else
 		cd $$d || continue; \
 		$(SCRIPT_DIR)/ipkg-make-index.sh . 2>&1 > Packages.manifest; \
 		grep -vE '^(Maintainer|LicenseFiles|Source|SourceName|Require|SourceDateEpoch)' Packages.manifest > Packages; \
-		case "$$(((64 + $$(stat -L -c%s Packages)) % 128))" in 110|111) \
-			$(call ERROR_MESSAGE,WARNING: Applying padding in $$d/Packages to workaround usign SHA-512 bug!); \
-			{ echo ""; echo ""; } >> Packages;; \
-		esac; \
 		$(SCRIPT_DIR)/make-index-json.py -f opkg -a "$(ARCH_PACKAGES)" Packages > index.json; \
 		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz; \
 	); done
-ifdef CONFIG_SIGNED_PACKAGES
-	@echo Signing package index...
-	@for d in $(PACKAGE_SUBDIRS); do ( \
-		[ -d $$d ] && \
-			cd $$d || continue; \
-		$(STAGING_DIR_HOST)/bin/usign -S -m Packages -s $(BUILD_KEY); \
-	); done
-endif
 ifdef CONFIG_JSON_CYCLONEDX_SBOM
 	@echo Creating CycloneDX package SBOMs...
 	@for d in $(PACKAGE_SUBDIRS); do ( \

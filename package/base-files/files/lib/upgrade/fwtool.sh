@@ -1,27 +1,25 @@
 fwtool_check_signature() {
 	[ $# -gt 1 ] && return 1
 
-	[ ! -x /usr/bin/ucert ] && {
-		if [ "$REQUIRE_IMAGE_SIGNATURE" = 1 ]; then
-			return 1
-		else
-			return 0
-		fi
-	}
-
-	if ! fwtool -q -s /tmp/sysupgrade.ucert "$1"; then
+	if ! command -v dropbearverify >/dev/null; then
+		[ "$REQUIRE_IMAGE_SIGNATURE" = 1 ] || return 0
+		v "Image signature can't be checked without dropbearverify"
+	elif ! fwtool -q -s /tmp/sysupgrade.sig "$1"; then
 		v "Image signature not present"
-		[ "$REQUIRE_IMAGE_SIGNATURE" = 1 -a "$FORCE" != 1 ] && {
-			v "Use sysupgrade -F to override this check when downgrading or flashing to vendor firmware"
-		}
-		[ "$REQUIRE_IMAGE_SIGNATURE" = 1 ] && return 1
-		return 0
+	else
+		grep -hs . /etc/sysupgrade-keys/*.pub > /tmp/sysupgrade.keys
+		# Use a pipe, the RAM may be too small for a second copy of the image
+		fwtool -q -T -s /dev/null "$1" | \
+			dropbearverify -n firmware@openwrt.org /proc/self/fd/0 \
+				/tmp/sysupgrade.sig /tmp/sysupgrade.keys && return 0
+		v "Image signature not valid or not made by a key in /etc/sysupgrade-keys"
 	fi
 
-	fwtool -q -T -s /dev/null "$1" | \
-		ucert -V -m - -c "/tmp/sysupgrade.ucert" -P /etc/opkg/keys
-
-	return $?
+	# Anyone can remove a signature, so a bad one is no worse than none
+	[ "$REQUIRE_IMAGE_SIGNATURE" = 1 ] || return 0
+	[ "$FORCE" = 1 ] || \
+		v "Use sysupgrade -F to override this check when downgrading or flashing to vendor firmware"
+	return 1
 }
 
 fwtool_check_image() {
