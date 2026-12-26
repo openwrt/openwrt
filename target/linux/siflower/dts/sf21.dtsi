@@ -685,6 +685,23 @@
 			status = "disabled";
 		};
 
+		crypto: crypto@e000000 {
+			compatible = "siflower,sf21a6826-crypto";
+			reg = <0x0 0x0e000000 0x0 0x11000>;
+			clocks = <&topcrm CLK_CRYPT_CSR>, <&topcrm CLK_CRYPT_APP>;
+			clock-names = "csr", "app";
+			resets = <&reset SF21_RESET_CRYPT_CSR>, <&reset SF21_RESET_CRYPT_APP>;
+			reset-names = "csr", "app";
+			interrupts = <134 IRQ_TYPE_LEVEL_HIGH>, <135 IRQ_TYPE_LEVEL_HIGH>,
+				     <136 IRQ_TYPE_LEVEL_HIGH>, <137 IRQ_TYPE_LEVEL_HIGH>,
+				     <138 IRQ_TYPE_LEVEL_HIGH>, <139 IRQ_TYPE_LEVEL_HIGH>,
+				     <140 IRQ_TYPE_LEVEL_HIGH>, <141 IRQ_TYPE_LEVEL_HIGH>,
+				     <142 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "tx0", "tx1", "tx2", "tx3",
+					  "rx0", "rx1", "rx2", "rx3", "intr";
+			status = "disabled";
+		};
+
 		syscon@ce00000 {
 			compatible = "siflower,brom-sysm";
 			reg = <0x0 0xce00000 0x0 0x400>;

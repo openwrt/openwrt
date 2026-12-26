@@ -1,0 +1,35 @@
+From 07c3c53a402bfad409ab064f7bb894eb22da80e4 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Mon, 14 Dec 2026 12:00:00 +0200
+Subject: [PATCH] crypto: add support for Siflower SF21 crypto engine
+
+Hook up the Siflower SF21A6826/SF21H8898 crypto engine driver, which
+lives in files-6.18/drivers/crypto/siflower.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+ drivers/crypto/Kconfig  | 1 +
+ drivers/crypto/Makefile | 1 +
+ 2 files changed, 2 insertions(+)
+
+--- a/drivers/crypto/Kconfig
++++ b/drivers/crypto/Kconfig
+@@ -871,6 +871,7 @@ config CRYPTO_DEV_SA2UL
+ 	  acceleration for cryptographic algorithms on these devices.
+ 
+ source "drivers/crypto/aspeed/Kconfig"
++source "drivers/crypto/siflower/Kconfig"
+ source "drivers/crypto/starfive/Kconfig"
+ source "drivers/crypto/inside-secure/eip93/Kconfig"
+ source "drivers/crypto/ti/Kconfig"
+--- a/drivers/crypto/Makefile
++++ b/drivers/crypto/Makefile
+@@ -46,6 +46,7 @@ obj-y += xilinx/
+ obj-y += hisilicon/
+ obj-$(CONFIG_CRYPTO_DEV_AMLOGIC_GXL) += amlogic/
+ obj-y += intel/
++obj-y += siflower/
+ obj-y += starfive/
+ obj-y += cavium/
+ obj-y += ti/
