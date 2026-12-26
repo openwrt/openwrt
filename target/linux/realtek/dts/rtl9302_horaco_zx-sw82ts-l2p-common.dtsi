@@ -9,15 +9,6 @@
 #include <dt-bindings/phy/phy.h>
 
 / {
-	compatible = "horaco,zx-sw82ts-l2p", "realtek,rtl9302-soc";
-	model = "Horaco ZX-SW82TS-L2P / S1300WP-8GT-2S+";
-
-	memory@0 {
-		device_type = "memory";
-		reg = <0x00000000 0x10000000>, /* 256 MiB lowmem */
-		      <0x20000000 0x10000000>; /* 256 MiB highmem */
-	};
-
 	aliases {
 		label-mac-device = &ethernet0;
 		led-boot = &led_sys;
@@ -97,19 +88,6 @@
 			reg = <0x51>;
 		};
 
-		mcu_mgmt: mcu@6f {
-			compatible = "hasivo,stc8-mfd", "syscon";
-			reg = <0x6f>;
-
-			mcu_wdt: watchdog {
-				compatible = "hasivo,mcu-wdt";
-			};
-
-			sensor {
-				compatible = "hasivo,mcu-sensor";
-			};
-		};
-
 		pse0: ethernet-pse@d {
 			compatible = "hasivo,hs104";
 			reg = <0x0d>;
@@ -141,104 +119,6 @@
 				PSE_PI_CHIP(1, 1)
 				PSE_PI_CHIP(1, 2)
 				PSE_PI_CHIP(1, 3)
-			};
-		};
-
-		stc8: stc8@4d {
-			compatible = "hasivo,stc8-mfd", "syscon";
-			reg = <0x4d>;
-			#address-cells = <2>;
-			#size-cells = <0>;
-			hasivo,execute-bit = <0x40>;
-			hasivo,execute-bit-registers = <0x01 0x02>;
-			status = "okay";
-
-			led_lan1_poe: led@1,0 {
-				compatible = "register-bit-led";
-				reg = <0x01 0x00>;
-				mask = <0x08>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <1>;
-				linux,default-trigger = "pse-0-000d:port0:delivering";
-				default-state = "off";
-			};
-
-			led_lan2_poe: led@1,1 {
-				compatible = "register-bit-led";
-				reg = <0x01 0x01>;
-				mask = <0x04>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <2>;
-				linux,default-trigger = "pse-0-000d:port1:delivering";
-				default-state = "off";
-			};
-
-			led_lan3_poe: led@1,2 {
-				compatible = "register-bit-led";
-				reg = <0x01 0x02>;
-				mask = <0x02>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <3>;
-				linux,default-trigger = "pse-0-000d:port2:delivering";
-				default-state = "off";
-			};
-
-			led_lan4_poe: led@1,3 {
-				compatible = "register-bit-led";
-				reg = <0x01 0x03>;
-				mask = <0x01>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <4>;
-				linux,default-trigger = "pse-0-000d:port3:delivering";
-				default-state = "off";
-			};
-
-			led_lan5_poe: led@2,0 {
-				compatible = "register-bit-led";
-				reg = <0x02 0x00>;
-				mask = <0x08>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <5>;
-				linux,default-trigger = "pse-0-0015:port0:delivering";
-				default-state = "off";
-			};
-
-			led_lan6_poe: led@2,1 {
-				compatible = "register-bit-led";
-				reg = <0x02 0x01>;
-				mask = <0x04>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <6>;
-				linux,default-trigger = "pse-0-0015:port1:delivering";
-				default-state = "off";
-			};
-
-			led_lan7_poe: led@2,2 {
-				compatible = "register-bit-led";
-				reg = <0x02 0x02>;
-				mask = <0x02>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <7>;
-				linux,default-trigger = "pse-0-0015:port2:delivering";
-				default-state = "off";
-			};
-
-			led_lan8_poe: led@2,3 {
-				compatible = "register-bit-led";
-				reg = <0x02 0x03>;
-				mask = <0x01>;
-				color = <LED_COLOR_ID_ORANGE>;
-				function = "poe";
-				function-enumerator = <8>;
-				linux,default-trigger = "pse-0-0015:port3:delivering";
-				default-state = "off";
 			};
 		};
 	};
