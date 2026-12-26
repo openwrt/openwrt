@@ -90,6 +90,11 @@ _ignore = $(foreach p,$(IGNORE_PACKAGES),--ignore $(p))
 SCAN_DEPS_packageinfo:=target/linux/*/modules.mk target/linux/feeds/*/modules.mk \
 	target/linux/*/modules/*.mk target/linux/feeds/*/modules/*.mk
 
+# The target scan reads these, which sit deeper in target/linux than
+# scan_unchanged looks for a change.
+SCAN_DEPS_targetinfo:=target/linux/*/*/profiles/*.mk \
+	target/linux/feeds/*/*/target.mk target/linux/feeds/*/*/profiles/*.mk
+
 # $(1): scan target, $(2): scan directory, $(3): scan depth
 SCAN_STAMP=tmp/info/.scan-$(1).stamp
 scan_unchanged=[ -f $(SCAN_STAMP) ] && \

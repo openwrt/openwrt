@@ -288,6 +288,7 @@ define Build/CoreTargets
 	$(foreach hook,$(Hooks/Compile/Post),$(call $(hook))$(sep))
 	$(Build/Install)
 	$(foreach hook,$(Hooks/Install/Post),$(call $(hook))$(sep))
+	$(if $(and $(CONFIGURE_CACHE_BASE),$(PKG_CONFIGURE_CACHE)),$(call configure_cache_keep,$(PKG_CONFIGURE_CACHE_FILE)))
 	touch $$@
 	$(call BuildTimeLog,end,compile)
 
