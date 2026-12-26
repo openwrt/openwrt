@@ -188,6 +188,16 @@
 	hwmon@2e {
 		compatible = "nuvoton,nct7802";
 		reg = <0x2e>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		channel@2 {
+			reg = <2>;
+			sensor-type = "temperature";
+			temperature-mode = "thermal-diode";
+			status = "disabled";
+		};
 	};
 };
 
