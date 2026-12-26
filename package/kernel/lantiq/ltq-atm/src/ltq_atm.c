@@ -41,6 +41,7 @@
 #include <linux/atm.h>
 #include <linux/clk.h>
 #include <linux/interrupt.h>
+#include <linux/dma-mapping.h>
 #ifdef CONFIG_XFRM
   #include <net/xfrm.h>
 #endif
@@ -185,7 +186,7 @@ static inline void u64_add_u32(ppe_u64_t, unsigned int, ppe_u64_t *);
 /*
  *  buffer manage functions
  */
-static inline struct sk_buff* alloc_skb_rx(void);
+static inline struct sk_buff* alloc_skb_rx(dma_addr_t *mapping);
 static inline struct sk_buff* alloc_skb_tx(unsigned int);
 static inline void atm_free_tx_skb_vcc(struct sk_buff *, struct atm_vcc *);
 static inline struct sk_buff *get_skb_rx_pointer(unsigned int);
@@ -261,6 +262,15 @@ EXPORT_SYMBOL(ifx_mei_atm_showtime_exit);
 #endif
 
 static struct atm_priv_data g_atm_priv_data;
+static struct device *g_atm_dev;
+
+#define RX_TOTAL_BUFFER_SIZE (sizeof(struct sk_buff *) + RX_DMA_CH_AAL_BUF_SIZE)
+
+static void unmap_tx_skb(int conn, int desc)
+{
+	dma_unmap_single(g_atm_dev, g_atm_priv_data.conn[conn].tx_dma_addr[desc],
+			 g_atm_priv_data.conn[conn].tx_dma_len[desc], DMA_TO_DEVICE);
+}
 
 static struct atmdev_ops g_ifx_atm_ops = {
 	.open = ppe_open,
@@ -366,12 +376,7 @@ static int ppe_open(struct atm_vcc *vcc)
 
 #if !defined(DISABLE_QOS_WORKAROUND) || !DISABLE_QOS_WORKAROUND
 	/*  check bandwidth */
-	if ( (vcc->qos.txtp.traffic_class == ATM_CBR && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-		|| (vcc->qos.txtp.traffic_class == ATM_VBR_RT && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-#if 0
-		|| (vcc->qos.txtp.traffic_class == ATM_VBR_NRT && vcc->qos.txtp.scr > (port->tx_max_cell_rate - port->tx_current_cell_rate))
-#endif
-		|| (vcc->qos.txtp.traffic_class == ATM_UBR_PLUS && vcc->qos.txtp.min_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate)) )
+	if ( vcc->qos.txtp.traffic_class == ATM_CBR && vcc->qos.txtp.max_pcr > (port->tx_max_cell_rate - port->tx_current_cell_rate) )
 	{
 		ret = -EINVAL;
 		goto PPE_OPEN_EXIT;
@@ -404,16 +409,7 @@ static int ppe_open(struct atm_vcc *vcc)
 	/*  reserve bandwidth   */
 	switch ( vcc->qos.txtp.traffic_class ) {
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		port->tx_current_cell_rate += vcc->qos.txtp.max_pcr;
-		break;
-	case ATM_VBR_NRT:
-#if 0
-		port->tx_current_cell_rate += vcc->qos.txtp.scr;
-#endif
-		break;
-	case ATM_UBR_PLUS:
-		port->tx_current_cell_rate += vcc->qos.txtp.min_pcr;
 		break;
 	}
 
@@ -483,16 +479,7 @@ static void ppe_close(struct atm_vcc *vcc)
 	switch ( vcc->qos.txtp.traffic_class )
 	{
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		port->tx_current_cell_rate -= vcc->qos.txtp.max_pcr;
-		break;
-	case ATM_VBR_NRT:
-#if 0
-		port->tx_current_cell_rate -= vcc->qos.txtp.scr;
-#endif
-		break;
-	case ATM_UBR_PLUS:
-		port->tx_current_cell_rate -= vcc->qos.txtp.min_pcr;
 		break;
 	}
 
@@ -515,6 +502,7 @@ static int ppe_send(struct atm_vcc *vcc, struct sk_buff *skb)
 	unsigned long flags;
 	struct tx_descriptor reg_desc = {0};
 	struct tx_inband_header *header;
+	dma_addr_t mapping;
 
 	if ( vcc == NULL || skb == NULL )
 		return -EINVAL;
@@ -568,16 +556,21 @@ static int ppe_send(struct atm_vcc *vcc, struct sk_buff *skb)
 		header->gfc  = 0;
 
 		/*  setup descriptor    */
-		reg_desc.dataptr = (unsigned int)skb->data >> 2;
 		reg_desc.datalen = datalen;
 		reg_desc.byteoff = byteoff;
 		reg_desc.iscell  = 0;
 	} else {
-		reg_desc.dataptr = (unsigned int)skb->data >> 2;
 		reg_desc.datalen = skb->len;
 		reg_desc.byteoff = byteoff;
 		reg_desc.iscell  = 1;
 	}
+
+	mapping = dma_map_single(g_atm_dev, skb->data, skb->len, DMA_TO_DEVICE);
+	if (dma_mapping_error(g_atm_dev, mapping)) {
+		ret = -EIO;
+		goto PPE_SEND_FAIL;
+	}
+	reg_desc.dataptr = mapping >> 2;
 
 	reg_desc.own = 1;
 	reg_desc.c = 1;
@@ -587,14 +580,19 @@ static int ppe_send(struct atm_vcc *vcc, struct sk_buff *skb)
 	desc_base = get_tx_desc(conn);
 	if ( desc_base < 0 ) {
 		spin_unlock_irqrestore(&g_atm_priv_data.conn[conn].lock, flags);
+		dma_unmap_single(g_atm_dev, mapping, skb->len, DMA_TO_DEVICE);
 		pr_debug("ALLOC_TX_CONNECTION_FAIL\n");
 		ret = -EIO;
 		goto PPE_SEND_FAIL;
 	}
 	/*  update descriptor send pointer  */
-	if ( g_atm_priv_data.conn[conn].tx_skb[desc_base] != NULL )
+	if ( g_atm_priv_data.conn[conn].tx_skb[desc_base] != NULL ) {
+		unmap_tx_skb(conn, desc_base);
 		dev_kfree_skb_any(g_atm_priv_data.conn[conn].tx_skb[desc_base]);
+	}
 	g_atm_priv_data.conn[conn].tx_skb[desc_base] = skb;
+	g_atm_priv_data.conn[conn].tx_dma_addr[desc_base] = mapping;
+	g_atm_priv_data.conn[conn].tx_dma_len[desc_base] = skb->len;
 
 	spin_unlock_irqrestore(&g_atm_priv_data.conn[conn].lock, flags);
 
@@ -604,7 +602,6 @@ static int ppe_send(struct atm_vcc *vcc, struct sk_buff *skb)
 		g_atm_priv_data.wtx_pdu++;
 	/*  write discriptor to memory and write back cache */
 	g_atm_priv_data.conn[conn].tx_desc[desc_base] = reg_desc;
-	dma_cache_wback((unsigned long)skb->data, skb->len);
 
 	mailbox_signal(conn, 1);
 
@@ -635,6 +632,7 @@ static int ppe_send_oam(struct atm_vcc *vcc, void *cell, int flags)
 	int desc_base;
 	struct sk_buff *skb;
 	struct tx_descriptor reg_desc = {0};
+	dma_addr_t mapping;
 
 	if ( ((uni_cell_header->pti == ATM_PTI_SEGF5 || uni_cell_header->pti == ATM_PTI_E2EF5)
 			&& find_vpivci(uni_cell_header->vpi, uni_cell_header->vci) < 0)
@@ -667,7 +665,14 @@ static int ppe_send_oam(struct atm_vcc *vcc, void *cell, int flags)
 	skb_put(skb, CELL_SIZE);
 	memcpy(skb->data, cell, CELL_SIZE);
 
-	reg_desc.dataptr = (unsigned int)skb->data >> 2;
+	mapping = dma_map_single(g_atm_dev, skb->data, CELL_SIZE, DMA_TO_DEVICE);
+	if (dma_mapping_error(g_atm_dev, mapping)) {
+		dev_kfree_skb_any(skb);
+		g_atm_priv_data.wtx_drop_oam++;
+		return -EIO;
+	}
+
+	reg_desc.dataptr = mapping >> 2;
 	reg_desc.datalen = CELL_SIZE;
 	reg_desc.byteoff = 0;
 	reg_desc.iscell  = 1;
@@ -678,6 +683,7 @@ static int ppe_send_oam(struct atm_vcc *vcc, void *cell, int flags)
 
 	desc_base = get_tx_desc(conn);
 	if ( desc_base < 0 ) {
+		dma_unmap_single(g_atm_dev, mapping, CELL_SIZE, DMA_TO_DEVICE);
 		dev_kfree_skb_any(skb);
 		pr_err("ALLOC_TX_CONNECTION_FAIL\n");
 		g_atm_priv_data.wtx_drop_oam++;
@@ -688,13 +694,16 @@ static int ppe_send_oam(struct atm_vcc *vcc, void *cell, int flags)
 		atomic_inc(&vcc->stats->tx);
 
 	/*  update descriptor send pointer  */
-	if ( g_atm_priv_data.conn[conn].tx_skb[desc_base] != NULL )
+	if ( g_atm_priv_data.conn[conn].tx_skb[desc_base] != NULL ) {
+		unmap_tx_skb(conn, desc_base);
 		dev_kfree_skb_any(g_atm_priv_data.conn[conn].tx_skb[desc_base]);
+	}
 	g_atm_priv_data.conn[conn].tx_skb[desc_base] = skb;
+	g_atm_priv_data.conn[conn].tx_dma_addr[desc_base] = mapping;
+	g_atm_priv_data.conn[conn].tx_dma_len[desc_base] = CELL_SIZE;
 
-	/*  write discriptor to memory and write back cache */
+	/*  write discriptor to memory  */
 	g_atm_priv_data.conn[conn].tx_desc[desc_base] = reg_desc;
-	dma_cache_wback((unsigned long)skb->data, CELL_SIZE);
 
 	mailbox_signal(conn, 1);
 
@@ -742,7 +751,7 @@ static inline void u64_add_u32(ppe_u64_t opt1, unsigned int opt2, ppe_u64_t *ret
 		ret->h++;
 }
 
-static inline struct sk_buff* alloc_skb_rx(void)
+static inline struct sk_buff* alloc_skb_rx(dma_addr_t *mapping)
 {
 	struct sk_buff *skb;
 
@@ -753,14 +762,12 @@ static inline struct sk_buff* alloc_skb_rx(void)
 			skb_reserve(skb, ~((unsigned int)skb->data + (DATA_BUFFER_ALIGNMENT - 1)) & (DATA_BUFFER_ALIGNMENT - 1));
 		/*  pub skb in reserved area "skb->data - 4"    */
 		*((struct sk_buff **)skb->data - 1) = skb;
-		/*  write back and invalidate cache */
-		dma_cache_wback_inv((unsigned long)skb->data - sizeof(skb), sizeof(skb));
-		/*  invalidate cache    */
-#if defined(ENABLE_LESS_CACHE_INV) && ENABLE_LESS_CACHE_INV
-		dma_cache_inv((unsigned long)skb->data, LESS_CACHE_INV_LEN);
-#else
-		dma_cache_inv((unsigned long)skb->data, RX_DMA_CH_AAL_BUF_SIZE);
-#endif
+		*mapping = dma_map_single(g_atm_dev, skb->data - sizeof(struct sk_buff *),
+					  RX_TOTAL_BUFFER_SIZE, DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(g_atm_dev, *mapping)) {
+			dev_kfree_skb_any(skb);
+			skb = NULL;
+		}
 	}
 	return skb;
 }
@@ -831,6 +838,7 @@ static void free_tx_ring(unsigned int queue)
 		if (conn->tx_desc[i].own == 0 && conn->tx_skb[i] != NULL) {
 			skb = conn->tx_skb[i];
 			conn->tx_skb[i] = NULL;
+			unmap_tx_skb(queue, i);
 			atm_free_tx_skb_vcc(skb, ATM_SKB(skb)->vcc);
 		}
 	}
@@ -902,7 +910,6 @@ static inline void mailbox_oam_rx_handler(void)
 		if ( ++g_atm_priv_data.oam_desc_pos == RX_DMA_CH_OAM_DESC_LEN )
 			g_atm_priv_data.oam_desc_pos = 0;
 
-		dma_cache_inv((unsigned long)header, CELL_SIZE);
 		mailbox_signal(RX_DMA_CH_OAM, 0);
 	}
 }
@@ -916,6 +923,7 @@ static inline void mailbox_aal_rx_handler(void)
 	struct sk_buff *skb, *new_skb;
 	struct rx_inband_trailer *trailer;
 	unsigned int i;
+	dma_addr_t new_mapping;
 
 	for ( i = 0; i < vlddes; i++ ) {
 		unsigned int loop_count = 0;
@@ -936,12 +944,18 @@ static inline void mailbox_aal_rx_handler(void)
 
 			if ( reg_desc.err ) {
 				if ( vcc->qos.aal == ATM_AAL5 ) {
+					dma_sync_single_for_cpu(g_atm_dev,
+							((dma_addr_t)reg_desc.dataptr << 2) - sizeof(struct sk_buff *),
+							RX_TOTAL_BUFFER_SIZE, DMA_BIDIRECTIONAL);
 					trailer = (struct rx_inband_trailer *)((unsigned int)skb->data + ((reg_desc.byteoff + reg_desc.datalen + MAX_RX_PACKET_PADDING_BYTES) & ~MAX_RX_PACKET_PADDING_BYTES));
 					if ( trailer->stw_crc )
 						g_atm_priv_data.conn[conn].aal5_vcc_crc_err++;
 					if ( trailer->stw_ovz )
 						g_atm_priv_data.conn[conn].aal5_vcc_oversize_sdu++;
 					g_atm_priv_data.wrx_drop_pdu++;
+					dma_sync_single_for_device(g_atm_dev,
+							((dma_addr_t)reg_desc.dataptr << 2) - sizeof(struct sk_buff *),
+							RX_TOTAL_BUFFER_SIZE, DMA_BIDIRECTIONAL);
 				}
 				if ( vcc->stats ) {
 					atomic_inc(&vcc->stats->rx_drop);
@@ -949,12 +963,11 @@ static inline void mailbox_aal_rx_handler(void)
 				}
 				reg_desc.err = 0;
 			} else if ( atm_charge(vcc, skb->truesize) ) {
-				new_skb = alloc_skb_rx();
+				new_skb = alloc_skb_rx(&new_mapping);
 				if ( new_skb != NULL ) {
-#if defined(ENABLE_LESS_CACHE_INV) && ENABLE_LESS_CACHE_INV
-					if ( reg_desc.byteoff + reg_desc.datalen > LESS_CACHE_INV_LEN )
-						dma_cache_inv((unsigned long)skb->data + LESS_CACHE_INV_LEN, reg_desc.byteoff + reg_desc.datalen - LESS_CACHE_INV_LEN);
-#endif
+					dma_unmap_single(g_atm_dev,
+							 ((dma_addr_t)reg_desc.dataptr << 2) - sizeof(struct sk_buff *),
+							 RX_TOTAL_BUFFER_SIZE, DMA_BIDIRECTIONAL);
 
 					skb_reserve(skb, reg_desc.byteoff);
 					skb_put(skb, reg_desc.datalen);
@@ -968,7 +981,7 @@ static inline void mailbox_aal_rx_handler(void)
 						atomic_inc(&vcc->stats->rx);
 					adsl_led_flash();
 
-					reg_desc.dataptr = (unsigned int)new_skb->data >> 2;
+					reg_desc.dataptr = (unsigned int)((new_mapping + sizeof(struct sk_buff *)) >> 2) & 0x0FFFFFFF;
 				} else {
 					atm_return(vcc, skb->truesize);
 					if ( vcc->qos.aal == ATM_AAL5 )
@@ -1096,12 +1109,10 @@ static void set_qsb(struct atm_vcc *vcc, struct atm_qos *qos, unsigned int queue
 	 */
 	switch ( qos->txtp.traffic_class ) {
 	case ATM_CBR:
-	case ATM_VBR_RT:
 		/*  real time queue gets weighted fair queueing bypass  */
 		qsb_queue_parameter_table.bit.wfqf = 0;
 		break;
-	case ATM_VBR_NRT:
-	case ATM_UBR_PLUS:
+	case ATM_VBR:
 		/*  WFQF calculation here is based on virtual cell rates, to reduce granularity for high rates  */
 		/*  WFQF is maximum cell rate / garenteed cell rate                                             */
 		/*  wfqf = qsb_minimum_cell_rate * QSB_WFQ_NONUBR_MAX / requested_minimum_peak_cell_rate        */
@@ -1125,7 +1136,7 @@ static void set_qsb(struct atm_vcc *vcc, struct atm_qos *qos, unsigned int queue
 	/*
 	 *  Sustained Cell Rate (SCR) Leaky Bucket Shaper VBR.0/VBR.1
 	 */
-	if ( qos->txtp.traffic_class == ATM_VBR_RT || qos->txtp.traffic_class == ATM_VBR_NRT ) {
+	if ( qos->txtp.traffic_class == ATM_VBR ) {
 #if 0
 		if ( qos->txtp.scr == 0 ) {
 #endif
@@ -1391,50 +1402,55 @@ static inline int init_priv_data(void)
 	struct sk_buff *skb;
 	volatile struct tx_descriptor *p_tx_desc;
 	struct sk_buff **ppskb;
+	dma_addr_t *pdma;
+	unsigned int *plen;
+	dma_addr_t rx_mapping;
 
 	//  clear atm private data structure
 	memset(&g_atm_priv_data, 0, sizeof(g_atm_priv_data));
 
 	//  allocate memory for RX (AAL) descriptors
-	p = kzalloc(dma_rx_descriptor_length * sizeof(struct rx_descriptor) + DESC_ALIGNMENT, GFP_KERNEL);
+	p = dma_alloc_coherent(g_atm_dev, dma_rx_descriptor_length * sizeof(struct rx_descriptor),
+			       &g_atm_priv_data.aal_desc_dma, GFP_KERNEL);
 	if ( p == NULL )
 		return -1;
-	dma_cache_wback_inv((unsigned long)p, dma_rx_descriptor_length * sizeof(struct rx_descriptor) + DESC_ALIGNMENT);
 	g_atm_priv_data.aal_desc_base = p;
-	p = (void *)((((unsigned int)p + DESC_ALIGNMENT - 1) & ~(DESC_ALIGNMENT - 1)) | KSEG1);
 	g_atm_priv_data.aal_desc = (volatile struct rx_descriptor *)p;
 
 	//  allocate memory for RX (OAM) descriptors
-	p = kzalloc(RX_DMA_CH_OAM_DESC_LEN * sizeof(struct rx_descriptor) + DESC_ALIGNMENT, GFP_KERNEL);
+	p = dma_alloc_coherent(g_atm_dev, RX_DMA_CH_OAM_DESC_LEN * sizeof(struct rx_descriptor),
+			       &g_atm_priv_data.oam_desc_dma, GFP_KERNEL);
 	if ( p == NULL )
 		return -1;
-	dma_cache_wback_inv((unsigned long)p, RX_DMA_CH_OAM_DESC_LEN * sizeof(struct rx_descriptor) + DESC_ALIGNMENT);
 	g_atm_priv_data.oam_desc_base = p;
-	p = (void *)((((unsigned int)p + DESC_ALIGNMENT - 1) & ~(DESC_ALIGNMENT - 1)) | KSEG1);
 	g_atm_priv_data.oam_desc = (volatile struct rx_descriptor *)p;
 
 	//  allocate memory for RX (OAM) buffer
-	p = kzalloc(RX_DMA_CH_OAM_DESC_LEN * RX_DMA_CH_OAM_BUF_SIZE + DATA_BUFFER_ALIGNMENT, GFP_KERNEL);
+	p = dma_alloc_coherent(g_atm_dev, RX_DMA_CH_OAM_DESC_LEN * RX_DMA_CH_OAM_BUF_SIZE,
+			       &g_atm_priv_data.oam_buf_dma, GFP_KERNEL);
 	if ( p == NULL )
 		return -1;
-	dma_cache_wback_inv((unsigned long)p, RX_DMA_CH_OAM_DESC_LEN * RX_DMA_CH_OAM_BUF_SIZE + DATA_BUFFER_ALIGNMENT);
 	g_atm_priv_data.oam_buf_base = p;
-	p = (void *)(((unsigned int)p + DATA_BUFFER_ALIGNMENT - 1) & ~(DATA_BUFFER_ALIGNMENT - 1));
 	g_atm_priv_data.oam_buf = p;
 
 	//  allocate memory for TX descriptors
-	p = kzalloc(MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct tx_descriptor) + DESC_ALIGNMENT, GFP_KERNEL);
+	p = dma_alloc_coherent(g_atm_dev, MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct tx_descriptor),
+			       &g_atm_priv_data.tx_desc_dma, GFP_KERNEL);
 	if ( p == NULL )
 		return -1;
-	dma_cache_wback_inv((unsigned long)p, MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct tx_descriptor) + DESC_ALIGNMENT);
 	g_atm_priv_data.tx_desc_base = p;
 
 	//  allocate memory for TX skb pointers
 	p = kzalloc(MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct sk_buff *) + 4, GFP_KERNEL);
 	if ( p == NULL )
 		return -1;
-	dma_cache_wback_inv((unsigned long)p, MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct sk_buff *) + 4);
 	g_atm_priv_data.tx_skb_base = p;
+
+	//  allocate memory for TX DMA mapping records
+	p = kzalloc(MAX_PVC_NUMBER * dma_tx_descriptor_length * (sizeof(dma_addr_t) + sizeof(unsigned int)), GFP_KERNEL);
+	if ( p == NULL )
+		return -1;
+	g_atm_priv_data.tx_dma_base = p;
 
 	//  setup RX (AAL) descriptors
 	rx_desc.own     = 1;
@@ -1446,15 +1462,14 @@ static inline int init_priv_data(void)
 	rx_desc.err     = 0;
 	rx_desc.datalen = RX_DMA_CH_AAL_BUF_SIZE;
 	for ( i = 0; i < dma_rx_descriptor_length; i++ ) {
-		skb = alloc_skb_rx();
+		skb = alloc_skb_rx(&rx_mapping);
 		if ( skb == NULL )
 			return -1;
-		rx_desc.dataptr = ((unsigned int)skb->data >> 2) & 0x0FFFFFFF;
+		rx_desc.dataptr = (unsigned int)((rx_mapping + sizeof(struct sk_buff *)) >> 2) & 0x0FFFFFFF;
 		g_atm_priv_data.aal_desc[i] = rx_desc;
 	}
 
 	//  setup RX (OAM) descriptors
-	p = (void *)((unsigned int)g_atm_priv_data.oam_buf | KSEG1);
 	rx_desc.own     = 1;
 	rx_desc.c       = 0;
 	rx_desc.sop     = 1;
@@ -1464,18 +1479,21 @@ static inline int init_priv_data(void)
 	rx_desc.err     = 0;
 	rx_desc.datalen = RX_DMA_CH_OAM_BUF_SIZE;
 	for ( i = 0; i < RX_DMA_CH_OAM_DESC_LEN; i++ ) {
-		rx_desc.dataptr = ((unsigned int)p >> 2) & 0x0FFFFFFF;
+		rx_desc.dataptr = (unsigned int)((g_atm_priv_data.oam_buf_dma + i * RX_DMA_CH_OAM_BUF_SIZE) >> 2) & 0x0FFFFFFF;
 		g_atm_priv_data.oam_desc[i] = rx_desc;
-		p = (void *)((unsigned int)p + RX_DMA_CH_OAM_BUF_SIZE);
 	}
 
 	//  setup TX descriptors and skb pointers
-	p_tx_desc = (volatile struct tx_descriptor *)((((unsigned int)g_atm_priv_data.tx_desc_base + DESC_ALIGNMENT - 1) & ~(DESC_ALIGNMENT - 1)) | KSEG1);
+	p_tx_desc = (volatile struct tx_descriptor *)g_atm_priv_data.tx_desc_base;
 	ppskb = (struct sk_buff **)(((unsigned int)g_atm_priv_data.tx_skb_base + 3) & ~3);
+	pdma = (dma_addr_t *)g_atm_priv_data.tx_dma_base;
+	plen = (unsigned int *)&pdma[MAX_PVC_NUMBER * dma_tx_descriptor_length];
 	for ( i = 0; i < MAX_PVC_NUMBER; i++ ) {
 		spin_lock_init(&g_atm_priv_data.conn[i].lock);
 		g_atm_priv_data.conn[i].tx_desc = &p_tx_desc[i * dma_tx_descriptor_length];
 		g_atm_priv_data.conn[i].tx_skb  = &ppskb[i * dma_tx_descriptor_length];
+		g_atm_priv_data.conn[i].tx_dma_addr = &pdma[i * dma_tx_descriptor_length];
+		g_atm_priv_data.conn[i].tx_dma_len  = &plen[i * dma_tx_descriptor_length];
 	}
 
 	for ( i = 0; i < ATM_PORT_NUMBER; i++ )
@@ -1492,26 +1510,38 @@ static inline void clear_priv_data(void)
 	for ( i = 0; i < MAX_PVC_NUMBER; i++ ) {
 		if ( g_atm_priv_data.conn[i].tx_skb != NULL ) {
 			for ( j = 0; j < dma_tx_descriptor_length; j++ )
-				if ( g_atm_priv_data.conn[i].tx_skb[j] != NULL )
+				if ( g_atm_priv_data.conn[i].tx_skb[j] != NULL ) {
+					unmap_tx_skb(i, j);
 					dev_kfree_skb_any(g_atm_priv_data.conn[i].tx_skb[j]);
+				}
 		}
 	}
 
+	kfree(g_atm_priv_data.tx_dma_base);
 	kfree(g_atm_priv_data.tx_skb_base);
-	kfree(g_atm_priv_data.tx_desc_base);
-	kfree(g_atm_priv_data.oam_buf_base);
-	kfree(g_atm_priv_data.oam_desc_base);
+	if ( g_atm_priv_data.tx_desc_base != NULL )
+		dma_free_coherent(g_atm_dev, MAX_PVC_NUMBER * dma_tx_descriptor_length * sizeof(struct tx_descriptor),
+				  g_atm_priv_data.tx_desc_base, g_atm_priv_data.tx_desc_dma);
+	if ( g_atm_priv_data.oam_buf_base != NULL )
+		dma_free_coherent(g_atm_dev, RX_DMA_CH_OAM_DESC_LEN * RX_DMA_CH_OAM_BUF_SIZE,
+				  g_atm_priv_data.oam_buf_base, g_atm_priv_data.oam_buf_dma);
+	if ( g_atm_priv_data.oam_desc_base != NULL )
+		dma_free_coherent(g_atm_dev, RX_DMA_CH_OAM_DESC_LEN * sizeof(struct rx_descriptor),
+				  g_atm_priv_data.oam_desc_base, g_atm_priv_data.oam_desc_dma);
 
 	if ( g_atm_priv_data.aal_desc_base != NULL ) {
 		for ( i = 0; i < dma_rx_descriptor_length; i++ ) {
 			if ( g_atm_priv_data.aal_desc[i].sop || g_atm_priv_data.aal_desc[i].eop ) { //  descriptor initialized
 				skb = get_skb_rx_pointer(g_atm_priv_data.aal_desc[i].dataptr);
+				dma_unmap_single(g_atm_dev,
+						 ((dma_addr_t)g_atm_priv_data.aal_desc[i].dataptr << 2) - sizeof(struct sk_buff *),
+						 RX_TOTAL_BUFFER_SIZE, DMA_BIDIRECTIONAL);
 				dev_kfree_skb_any(skb);
 			}
 		}
+		dma_free_coherent(g_atm_dev, dma_rx_descriptor_length * sizeof(struct rx_descriptor),
+				  g_atm_priv_data.aal_desc_base, g_atm_priv_data.aal_desc_dma);
 	}
-
-	kfree(g_atm_priv_data.aal_desc_base);
 }
 
 static inline void init_rx_tables(void)
@@ -1567,11 +1597,11 @@ static inline void init_rx_tables(void)
 	wrx_dma_channel_config.rlcfg  = 0;
 
 	wrx_dma_channel_config.deslen = RX_DMA_CH_OAM_DESC_LEN;
-	wrx_dma_channel_config.desba  = ((unsigned int)g_atm_priv_data.oam_desc >> 2) & 0x0FFFFFFF;
+	wrx_dma_channel_config.desba  = (g_atm_priv_data.oam_desc_dma >> 2) & 0x0FFFFFFF;
 	*WRX_DMA_CHANNEL_CONFIG(RX_DMA_CH_OAM) = wrx_dma_channel_config;
 
 	wrx_dma_channel_config.deslen = dma_rx_descriptor_length;
-	wrx_dma_channel_config.desba  = ((unsigned int)g_atm_priv_data.aal_desc >> 2) & 0x0FFFFFFF;
+	wrx_dma_channel_config.desba  = (g_atm_priv_data.aal_desc_dma >> 2) & 0x0FFFFFFF;
 	*WRX_DMA_CHANNEL_CONFIG(RX_DMA_CH_AAL) = wrx_dma_channel_config;
 
 	/*
@@ -1664,7 +1694,7 @@ static inline void init_tx_tables(void)
 	/*  normal connection   */
 	wtx_dma_channel_config.deslen = dma_tx_descriptor_length;
 	for ( ; i < MAX_TX_DMA_CHANNEL_NUMBER ; i++ ) {
-		wtx_dma_channel_config.desba = ((unsigned int)g_atm_priv_data.conn[i - FIRST_QSB_QID].tx_desc >> 2) & 0x0FFFFFFF;
+		wtx_dma_channel_config.desba = (unsigned int)((g_atm_priv_data.tx_desc_dma + (i - FIRST_QSB_QID) * dma_tx_descriptor_length * sizeof(struct tx_descriptor)) >> 2) & 0x0FFFFFFF;
 		*WTX_DMA_CHANNEL_CONFIG(i) = wtx_dma_channel_config;
 	}
 }
@@ -1757,6 +1787,8 @@ static int ltq_atm_probe(struct platform_device *pdev)
 	char ver_str[256];
 
 	check_parameters();
+
+	g_atm_dev = &pdev->dev;
 
 	ret = init_priv_data();
 	if ( ret != 0 ) {
