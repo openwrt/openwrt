@@ -9,6 +9,8 @@
 / {
 	compatible = "tel,x1pro","qcom,ipq4019";
 	aliases {
+		ethernet0 = &gmac;
+		label-mac-device = &wifi0;
 		led-boot = &led_status;
 		led-failsafe = &led_status;
 		led-running = &led_status;
@@ -198,6 +200,43 @@
 	pinctrl-names = "default";
 	reset-gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <2000>;
+};
+
+&gmac {
+	status = "okay";
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_art_1006 2>;
+};
+
+&switch {
+	status = "okay";
+};
+
+&swport1 {
+	status = "okay";
+	label = "lan1";
+};
+
+&swport2 {
+	status = "okay";
+	label = "lan2";
+};
+
+&swport3 {
+	status = "okay";
+	label = "lan3";
+};
+
+&swport4 {
+	status = "okay";
+	label = "lan4";
+};
+
+&swport5 {
+	status = "okay";
+	label = "wan";
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_art_1006 1>;
 };
 
 &wifi0 {
