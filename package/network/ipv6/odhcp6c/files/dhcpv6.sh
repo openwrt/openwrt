@@ -45,6 +45,7 @@ proto_dhcpv6_init_config() {
 	proto_config_add_boolean fakeroutes
 	proto_config_add_boolean sourcefilter
 	proto_config_add_boolean keep_ra_dnslifetime
+	proto_config_add_boolean ignore_ra_onlink
 	proto_config_add_int "ra_holdoff"
 	proto_config_add_int 'verbose:range(0, 7)'
 	proto_config_add_boolean dynamic
@@ -81,6 +82,7 @@ proto_dhcpv6_setup() {
 	local delegate zone_dslite zone_map zone_464xlat zone encaplimit_dslite
 	local encaplimit_map skpriority soltimeout fakeroutes sourcefilter
 	local keep_ra_dnslifetime ra_holdoff verbose mtu_dslite dynamic
+	local ignore_ra_onlink
 
 	local ip6prefix ip6prefixes
 
@@ -91,6 +93,7 @@ proto_dhcpv6_setup() {
 	json_get_vars delegate zone_dslite zone_map zone_464xlat zone encaplimit_dslite
 	json_get_vars encaplimit_map skpriority soltimeout fakeroutes sourcefilter
 	json_get_vars keep_ra_dnslifetime ra_holdoff verbose mtu_dslite dynamic
+	json_get_vars ignore_ra_onlink
 	json_get_var metric metric
 
 	json_for_each_item proto_dhcpv6_add_prefix ip6prefix ip6prefixes
@@ -165,6 +168,8 @@ proto_dhcpv6_setup() {
 	[ -n "$userclass" ] && append opts "-u$userclass"
 
 	[ "$keep_ra_dnslifetime" = "1" ] && append opts "-L"
+
+	[ "$ignore_ra_onlink" = "1" ] && append opts "--ignore-ra-onlink"
 
 	[ -n "$skpriority" ] && append opts "-K$skpriority"
 
