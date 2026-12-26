@@ -2,6 +2,7 @@
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 #include <linux/etherdevice.h>
+#include <linux/math64.h>
 #include <linux/regmap.h>
 #include <linux/soc/realtek/otto_table.h>
 #include <linux/string.h>
@@ -647,8 +648,8 @@ static int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 static int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging;
-	int t, err;
+	u32 val, aging, t;
+	int err;
 
 	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
 	if (err)
@@ -657,11 +658,10 @@ static int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned lon
 
 	t &= 0x7FFFFF;
 	t = t * 128 / 625; /* Aging time in seconds. 0: L2 aging disabled */
-	pr_debug("L2 AGING time: %d sec\n", t);
+	pr_debug("L2 AGING time: %u sec\n", t);
 
-	t = (msec * 625 + 127000) / 128000;
-	t = t > 0x7FFFFF ? 0x7FFFFF : t;
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF | t, t);
+	t = min_t(u64, div_u64((u64)msec * 625 + 127000, 128000), 0x7FFFFF);
+	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF, t);
 	if (err)
 		return err;
 	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
@@ -967,8 +967,8 @@ static int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 static int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging;
-	int t, err;
+	u32 val, aging, t;
+	int err;
 
 	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
 	if (err)
@@ -977,11 +977,10 @@ static int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned lon
 
 	t &= 0x1FFFFF;
 	t = t * 3 / 5; /* Aging time in seconds. 0: L2 aging disabled */
-	pr_debug("L2 AGING time: %d sec\n", t);
+	pr_debug("L2 AGING time: %u sec\n", t);
 
-	t = (msec * 5 + 2000) / 3000;
-	t = t > 0x1FFFFF ? 0x1FFFFF : t;
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
+	t = min_t(u64, div_u64((u64)msec * 5 + 2000, 3000), 0x1FFFFF);
+	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF, t);
 	if (err)
 		return err;
 	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
