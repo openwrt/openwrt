@@ -1,0 +1,920 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiwei Cao <bfdeh@126.com>
+Date: Fri, 18 Dec 2026 12:35:05 +0800
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: add support for RTL8370MB-CG
+
+The RTL8370MB-CG is an eight-port member of the RTL8367 family. It
+reports chip ID 0x6368 with version 0x0010, which the driver rejects as
+an unrecognized switch.
+
+Add a chip info entry for it. Two of its external interfaces are
+described: port 8 (EXT1, SGMII only) and port 9 (EXT2, SGMII and HSGMII).
+The datasheet states "Only Extension GMAC2 supports HSGMII", so the
+HSGMII flag is not advertised for EXT1.
+
+Unlike the RTL8367S, whose single SerDes is muxed to EXT1 (MAC8) through
+the MAC8 select bits of the SDS MISC register, the RTL8370MB-CG HSGMII
+SerDes sits on EXT2 (MAC9) and is muxed through a dedicated SerDes mode
+register (0x1d92), while its forced link state lives in a second SerDes
+MISC register (0x1dc1). Its SerDes tuning is a fixed sequence that does
+not depend on the chip option register, and its rate limiters belong to
+its two SerDes ports (8 and 9). Teach the SerDes PCS path about these
+differences, keeping the RTL8367S behaviour unchanged.
+
+Give the chip its own init jam table instead of reusing the RTL8365MB-VC
+one. The vendor driver's 8370B init does not write the 8367C pad, RGMII,
+combo-media and flow-control registers, so those are left at their reset
+defaults; only the two entries an 8-port device actually needs are kept,
+with the ability-lock bypass widened from ports 0-4 to all eight user
+ports.
+
+Describe the SerDes of each external interface with data instead of
+keying on the chip id: &struct rtl8365mb_sds_info holds the forced-link,
+mux and MAC-interface-mode registers, the rate limiter and line-rate-bypass
+locations and the tuning tables, and is attached to the extint that
+carries the SerDes. The two mux hardware flavours in the family (a mode
+field that is parked while tuning, versus plain select bits driven after
+tuning) are expressed with the same fields, and each keeps its original
+register write order. The driver resolves which SerDes is wired to a CPU
+port at setup; the PHY long-link values become chip_info data as well.
+Both RTL8370MB-CG external interfaces get a SerDes description: EXT2
+(port 9, SerDes 0, MAC9) with SGMII and HSGMII, and EXT1 (port 8, SerDes 1,
+MAC8) with SGMII only, as the datasheet reserves HSGMII for EXT2. The
+SerDes index is carried in the description and selects bit 0 of the
+SDS_INDACS command word, so the indirect accesses reach the right SerDes.
+All register references in the descriptions go through named macros, with
+new RTL8370MB_* definitions for the registers this chip adds, and the
+identifiers specific to this chip use an rtl8370mb_/RTL8370MB_ prefix.
+The SerDes interface modes are now advertised for the external interface
+that is wired as a CPU port (resolved from the device tree) rather than
+for whichever external interface the chip happens to describe. All
+in-tree users wire the SerDes port as the CPU port, so they are
+unaffected; a device tree that uses a SerDes port as a user port (for
+example to drive an SFP) no longer gets SGMII or 2500base-x advertised
+on it.
+
+Finally apply the chip's long-link PHY parameters. The vendor driver
+programs one OCP 0xA4B4 value per user port in its own 8370B init
+sequence, which the shared RTL8365MB-VC jam table does not cover; they
+are independent of the vendor PHY microcode patch and only need an
+auto-negotiation restart to take effect. The microcode patch itself is
+left out for now.
+
+Tested on netis NR109GPE V2 (MT7981B + RTL8370MB-CG, HSGMII CPU port),
+including the final data-driven SerDes revision: iperf3 reaches 1 Gbit/s
+line rate in both directions through a user port with no retransmits. The
+EXT1 path has no hardware to test on yet.
+
+Signed-off-by: Zhiwei Cao <bfdeh@126.com>
+---
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -253,23 +253,38 @@
+ #define RTL8365MB_BYPASS_LINE_RATE_REG		0x03F7
+ #define RTL8365MB_BYPASS_LINE_RATE_MASK(_port)	BIT((_port) - 5)
+ 
+-/* Port 6 ingress and egress rate limiter registers. Each limit is a 19-bit
+- * value in units of 8 Kbps, split across a 16-bit LSB register (CTRL0) and a
+- * 3-bit MSB field (CTRL1). The chip resets them to 0x1FFFF; see
++/* Port rate limiter MSB field. Each limit is a 19-bit value in units of
++ * 8 Kbps, split across a 16-bit LSB register (CTRL0) and this 3-bit MSB
++ * field (CTRL1). The chip resets them to 0x1FFFF; see
+  * rtl8365mb_sds_raise_rate_limits().
+  */
++#define RTL8365MB_INGRESSBW_RATE_CTRL1_MASK		GENMASK(2, 0)
++#define RTL8365MB_EGRESSBW_CTRL1_MASK			GENMASK(2, 0)
++
++/* RTL8367S/SB: rate limiters of the SerDes port (EXT1, port 6) */
+ #define RTL8365MB_INGRESSBW_PORT6_RATE_CTRL0_REG	0x00CF
+ #define RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_REG	0x00D0
+-#define   RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_MASK	GENMASK(2, 0)
+ #define RTL8365MB_PORT6_EGRESSBW_CTRL0_REG		0x0398
+ #define RTL8365MB_PORT6_EGRESSBW_CTRL1_REG		0x0399
+-#define   RTL8365MB_PORT6_EGRESSBW_CTRL1_MASK		GENMASK(2, 0)
+ 
+-/* SerDes indirect access registers */
++/* RTL8370MB-CG: rate limiters of its two SerDes ports */
++#define RTL8370MB_INGRESSBW_PORT8_RATE_CTRL0_REG	0x010F
++#define RTL8370MB_INGRESSBW_PORT8_RATE_CTRL1_REG	0x0110
++#define RTL8370MB_PORT8_EGRESSBW_CTRL0_REG		0x039C
++#define RTL8370MB_PORT8_EGRESSBW_CTRL1_REG		0x039D
++#define RTL8370MB_INGRESSBW_PORT9_RATE_CTRL0_REG	0x012F
++#define RTL8370MB_INGRESSBW_PORT9_RATE_CTRL1_REG	0x0130
++#define RTL8370MB_PORT9_EGRESSBW_CTRL0_REG		0x039E
++#define RTL8370MB_PORT9_EGRESSBW_CTRL1_REG		0x039F
++
++/* SerDes indirect access registers. Bit 0 of the command word selects
++ * the SerDes (0 or 1).
++ */
+ #define RTL8365MB_SDS_INDACS_CMD_REG		0x6600
+ #define   RTL8365MB_SDS_INDACS_CMD_BUSY_MASK	BIT(8)
+ #define   RTL8365MB_SDS_INDACS_CMD_RUN_MASK	BIT(7)
+ #define   RTL8365MB_SDS_INDACS_CMD_WR_MASK	BIT(6)
++#define   RTL8365MB_SDS_INDACS_CMD_SDS_MASK		BIT(0)
+ #define RTL8365MB_SDS_INDACS_ADR_REG		0x6601
+ #define RTL8365MB_SDS_INDACS_DATA_REG		0x6602
+ 
+@@ -283,6 +298,34 @@
+ #define   RTL8365MB_SDS_MISC_SGMII_SPD_MASK		GENMASK(8, 7)
+ #define   RTL8365MB_SDS_MISC_MAC8_SEL_SGMII_MASK	BIT(6)
+ 
++/* RTL8370MB-CG: EXT2 (MAC9) keeps its forced link state in a second MISC
++ * register, and both SerDes are muxed through a dedicated mode register.
++ */
++#define RTL8370MB_SDS_MISC_REG				0x1DC1
++#define RTL8370MB_SDS_MUX_REG				0x1D92
++/* EXT1 (port 8, SerDes 1): enable bit + SDS 1 mode field */
++#define   RTL8370MB_SDS_MUX_EXT1_SGMII_MASK		BIT(14)
++#define   RTL8370MB_SDS_MUX_EXT1_MODE_MASK		GENMASK(12, 8)
++/* EXT2 (port 9, SerDes 0): SGMII/HSGMII enable bits + SDS 0 mode field */
++#define   RTL8370MB_SDS_MUX_EXT2_SGMII_MASK		BIT(6)
++#define   RTL8370MB_SDS_MUX_EXT2_HSGMII_MASK		BIT(7)
++#define   RTL8370MB_SDS_MUX_EXT2_MODE_MASK		GENMASK(4, 0)
++#define   RTL8370MB_SDS_MUX_MODE_DISABLE		0x1F
++#define   RTL8370MB_SDS_MUX_MODE_SGMII			0x02
++#define   RTL8370MB_SDS_MUX_MODE_HSGMII			0x12
++
++/* RTL8370MB-CG: the MAC interface mode field is written 0 before the
++ * SerDes mode is selected in the mux (vendor driver: "MII mac mode").
++ */
++#define RTL8370MB_DIGITAL_INTERFACE_SELECT_MII_MAC	0
++
++/* RTL8370MB-CG: SerDes indices used in the SDS_INDACS command word */
++#define RTL8370MB_SDS_ID_EXT1				1
++#define RTL8370MB_SDS_ID_EXT2				0
++
++/* RTL8370MB-CG: long-link PHY parameter register (PHY OCP space) */
++#define RTL8370MB_PHY_OCP_LONG_LINK			0xA4B4
++
+ /* SerDes internal registers, accessed via the SDS_INDACS registers. The BMCR
+  * data path reset holds BMCR_ANENABLE | BMCR_ISOLATE while toggling the
+  * vendor-specific low bits from phase 1 to phase 2, which triggers a data path
+@@ -299,16 +342,6 @@
+ #define RTL8365MB_SDS_REG_LINK_STATUS		0x003d
+ #define   RTL8365MB_SDS_LINK_STATUS_LINK_MASK	BIT(4)
+ 
+-/* The embedded SerDes can only be muxed to external interface 1 (MAC8),
+- * which is port 6.
+- */
+-#define RTL8365MB_SDS_EXT_INTERFACE_ID		1
+-#define RTL8365MB_SDS_EXT_INTERFACE_PORT	6
+-
+-/* Line rate bypass bit for the SerDes external interface */
+-#define RTL8365MB_SDS_BYPASS_LINE_RATE_MASK \
+-	RTL8365MB_BYPASS_LINE_RATE_MASK(RTL8365MB_SDS_EXT_INTERFACE_PORT)
+-
+ /* SerDes tuning parameter variant selector. The vendor driver picks between
+  * two sets of SerDes tuning parameters based on this chip option. Reading it
+  * requires first arming the read by writing a magic key to the arm register,
+@@ -643,6 +676,24 @@ static const struct rtl8365mb_jam_tbl_en
+ 	{ 0x1D32, 0x0002 },
+ };
+ 
++/* Chip init for the RTL8370MB-CG. The vendor driver's 8370B init does not
++ * write the 8367C pad/RGMII/combo/flow-control registers and relies on
++ * reset defaults for those, so only what an 8-port device actually needs is
++ * kept from the 8367C table, with the values corrected for this chip.
++ */
++static const struct rtl8365mb_jam_tbl_entry rtl8370mb_init_jam[] = {
++	/* Extension interfaces off until phylink configures whichever of
++	 * them is wired as the CPU port: the EXT0/EXT1 fields (including
++	 * port 8) read as DISABLE here; EXT2 (port 9) is configured later
++	 * through the second select register.
++	 */
++	{ 0x1305, 0xC000 },
++	/* Bypass the PHY ability lock on all eight user ports; the 8367C
++	 * table only covers ports 0-4.
++	 */
++	{ 0x1349, 0x00FF },
++};
++
+ /* SGMII SerDes tuning parameters, lifted from the vendor driver sources. The
+  * vendor driver keeps two variants of this table and selects between them
+  * based on the chip option register; these are the values for a non-zero
+@@ -667,6 +718,185 @@ static const struct rtl8365mb_jam_tbl_en
+ 	{ 0x0424, 0xD810 }, { 0x0001, 0x0F80 }, { 0x002E, 0x83F2 },
+ };
+ 
++/* RTL8370MB-CG SerDes tuning parameters, lifted from the vendor driver. The
++ * RTL8370MB-CG has its own SerDes with a fixed tuning sequence that does not
++ * depend on the chip option register, so there is a single variant per
++ * SerDes and mode. The extra page 0x21 register 9 entry on EXT2 HSGMII is
++ * described by the vendor as optimising HSGMII performance while RGMII
++ * is in use.
++ */
++static const struct rtl8365mb_jam_tbl_entry rtl8370mb_sds_jam_sgmii_ext2[] = {
++	{ 0x0500, 0x942C }, { 0x0480, 0x942C }, { 0x0425, 0x8DC3 },
++};
++
++static const struct rtl8365mb_jam_tbl_entry rtl8370mb_sds_jam_hsgmii_ext2[] = {
++	{ 0x0500, 0x942C }, { 0x0480, 0x942C }, { 0x0425, 0x8DC3 },
++	{ 0x0429, 0x3931 },
++};
++
++static const struct rtl8365mb_jam_tbl_entry rtl8370mb_sds_jam_sgmii_ext1[] = {
++	{ 0x0421, 0xEC91 }, { 0x0485, 0x5825 },
++};
++
++/**
++ * struct rtl8365mb_sds_info - SerDes description of one external interface
++ * @sds_id: SerDes index, bit 0 of the SDS_INDACS command word
++ * @sds_misc_reg: register holding the SerDes forced link state
++ * @intf_select_reg: DIGITAL_INTERFACE_SELECT register of this interface
++ * @intf_select_shift: bit shift of the mode field in @intf_select_reg
++ * @intf_select_sgmii: mode field value for SGMII
++ * @intf_select_hsgmii: mode field value for HSGMII
++ * @mux_reg: SerDes mux register
++ * @mux_sgmii_mask: bit selecting SGMII in @mux_reg
++ * @mux_hsgmii_mask: bit selecting HSGMII in @mux_reg
++ * @mux_mode_mask: mode field in @mux_reg, 0 if the mux has none
++ * @mux_mode_disable: value parking the mux while the SerDes is tuned
++ * @mux_mode_sgmii: mode field value for SGMII
++ * @mux_mode_hsgmii: mode field value for HSGMII
++ * @probe_option: only use the SerDes when the chip option register is
++ *                 non-zero (the RTL8367S tuning depends on it)
++ * @bypass_mask: BYPASS_LINE_RATE mask of the SerDes port
++ * @ingress_ctrl0: ingress rate limiter LSB register
++ * @ingress_ctrl1: ingress rate limiter MSB register
++ * @egress_ctrl0: egress rate limiter LSB register
++ * @egress_ctrl1: egress rate limiter MSB register
++ * @jam_sgmii: SerDes tuning table for SGMII
++ * @jam_sgmii_size: size of @jam_sgmii
++ * @jam_hsgmii: SerDes tuning table for HSGMII
++ * @jam_hsgmii_size: size of @jam_hsgmii
++ *
++ * Everything the SerDes PCS path needs to bring up the SerDes of one
++ * external interface. Two hardware flavours exist in this family, both
++ * expressed with the same fields:
++ *
++ *  - A mux with a mode field (RTL8370MB-CG): the MAC interface mode is
++ *    selected first, the mux is parked in @mux_mode_disable while the
++ *    SerDes is tuned, then set to the requested mode.
++ *  - A mux made of plain select bits (RTL8367S): the SerDes is tuned
++ *    first, then the select bit and the MAC interface mode are set.
++ */
++struct rtl8365mb_sds_info {
++	u8 sds_id;
++	u16 sds_misc_reg;
++	u16 intf_select_reg;
++	u16 intf_select_shift;
++	u16 intf_select_sgmii;
++	u16 intf_select_hsgmii;
++	u16 mux_reg;
++	u16 mux_sgmii_mask;
++	u16 mux_hsgmii_mask;
++	u16 mux_mode_mask;
++	u16 mux_mode_disable;
++	u16 mux_mode_sgmii;
++	u16 mux_mode_hsgmii;
++	bool probe_option;
++	u16 bypass_mask;
++	u16 ingress_ctrl0;
++	u16 ingress_ctrl1;
++	u16 egress_ctrl0;
++	u16 egress_ctrl1;
++	const struct rtl8365mb_jam_tbl_entry *jam_sgmii;
++	size_t jam_sgmii_size;
++	const struct rtl8365mb_jam_tbl_entry *jam_hsgmii;
++	size_t jam_hsgmii_size;
++};
++
++/* RTL8367S/SB: the single embedded SerDes is hard-wired to external
++ * interface 1 (MAC8), i.e. port 6. The SerDes is muxed through the
++ * MAC8 select bits of the MISC register that also holds its forced link
++ * state, and the tuning depends on the chip option register.
++ */
++static const struct rtl8365mb_sds_info rtl8365mb_sds_8367s = {
++	.sds_id			= 0,
++	.sds_misc_reg		= RTL8365MB_SDS_MISC_REG,
++	.intf_select_reg	= RTL8365MB_DIGITAL_INTERFACE_SELECT_REG0,
++	.intf_select_shift	= RTL8365MB_DIGITAL_INTERFACE_SELECT_MODE_OFFSET(1),
++	.intf_select_sgmii	= RTL8365MB_EXT_PORT_MODE_SGMII,
++	.intf_select_hsgmii	= RTL8365MB_EXT_PORT_MODE_HSGMII,
++	.mux_reg		= RTL8365MB_SDS_MISC_REG,
++	.mux_sgmii_mask		= RTL8365MB_SDS_MISC_MAC8_SEL_SGMII_MASK,
++	.mux_hsgmii_mask	= RTL8365MB_SDS_MISC_MAC8_SEL_HSGMII_MASK,
++	.probe_option		= true,
++	.bypass_mask		= RTL8365MB_BYPASS_LINE_RATE_MASK(6),
++	.ingress_ctrl0		= RTL8365MB_INGRESSBW_PORT6_RATE_CTRL0_REG,
++	.ingress_ctrl1		= RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_REG,
++	.egress_ctrl0		= RTL8365MB_PORT6_EGRESSBW_CTRL0_REG,
++	.egress_ctrl1		= RTL8365MB_PORT6_EGRESSBW_CTRL1_REG,
++	.jam_sgmii		= rtl8365mb_sds_jam_sgmii,
++	.jam_sgmii_size		= ARRAY_SIZE(rtl8365mb_sds_jam_sgmii),
++	.jam_hsgmii		= rtl8365mb_sds_jam_hsgmii,
++	.jam_hsgmii_size	= ARRAY_SIZE(rtl8365mb_sds_jam_hsgmii),
++};
++
++/* RTL8370MB-CG EXT2 (port 9, SerDes 0, MAC9): the HSGMII-capable SerDes. It
++ * is muxed through a dedicated mode register and its forced link state
++ * lives in a second MISC register. The tuning is a fixed sequence that
++ * does not depend on the chip option register.
++ */
++static const struct rtl8365mb_sds_info rtl8370mb_sds_ext2 = {
++	.sds_id			= RTL8370MB_SDS_ID_EXT2,
++	.sds_misc_reg		= RTL8370MB_SDS_MISC_REG,
++	.intf_select_reg	= RTL8365MB_DIGITAL_INTERFACE_SELECT_REG1,
++	.intf_select_shift	= RTL8365MB_DIGITAL_INTERFACE_SELECT_MODE_OFFSET(2),
++	.intf_select_sgmii	= RTL8370MB_DIGITAL_INTERFACE_SELECT_MII_MAC,
++	.intf_select_hsgmii	= RTL8370MB_DIGITAL_INTERFACE_SELECT_MII_MAC,
++	.mux_reg		= RTL8370MB_SDS_MUX_REG,
++	.mux_sgmii_mask		= RTL8370MB_SDS_MUX_EXT2_SGMII_MASK,
++	.mux_hsgmii_mask	= RTL8370MB_SDS_MUX_EXT2_HSGMII_MASK,
++	.mux_mode_mask		= RTL8370MB_SDS_MUX_EXT2_MODE_MASK,
++	.mux_mode_disable	= RTL8370MB_SDS_MUX_MODE_DISABLE,
++	.mux_mode_sgmii		= RTL8370MB_SDS_MUX_MODE_SGMII,
++	.mux_mode_hsgmii	= RTL8370MB_SDS_MUX_MODE_HSGMII,
++	.bypass_mask		= RTL8365MB_BYPASS_LINE_RATE_MASK(9),
++	.ingress_ctrl0		= RTL8370MB_INGRESSBW_PORT9_RATE_CTRL0_REG,
++	.ingress_ctrl1		= RTL8370MB_INGRESSBW_PORT9_RATE_CTRL1_REG,
++	.egress_ctrl0		= RTL8370MB_PORT9_EGRESSBW_CTRL0_REG,
++	.egress_ctrl1		= RTL8370MB_PORT9_EGRESSBW_CTRL1_REG,
++	.jam_sgmii		= rtl8370mb_sds_jam_sgmii_ext2,
++	.jam_sgmii_size		= ARRAY_SIZE(rtl8370mb_sds_jam_sgmii_ext2),
++	.jam_hsgmii		= rtl8370mb_sds_jam_hsgmii_ext2,
++	.jam_hsgmii_size	= ARRAY_SIZE(rtl8370mb_sds_jam_hsgmii_ext2),
++};
++
++/* RTL8370MB-CG EXT1 (port 8, SerDes 1, MAC8): SGMII only, the datasheet
++ * reserves HSGMII for EXT2. The forced link state shares the MAC8 MISC
++ * register with the RTL8367S, but the SerDes itself is SerDes 1 and is
++ * muxed through its own enable bit and mode field of the mode register.
++ */
++static const struct rtl8365mb_sds_info rtl8370mb_sds_ext1 = {
++	.sds_id			= RTL8370MB_SDS_ID_EXT1,
++	.sds_misc_reg		= RTL8365MB_SDS_MISC_REG,
++	.intf_select_reg	= RTL8365MB_DIGITAL_INTERFACE_SELECT_REG0,
++	.intf_select_shift	= RTL8365MB_DIGITAL_INTERFACE_SELECT_MODE_OFFSET(1),
++	.intf_select_sgmii	= RTL8370MB_DIGITAL_INTERFACE_SELECT_MII_MAC,
++	.intf_select_hsgmii	= 0,
++	.mux_reg		= RTL8370MB_SDS_MUX_REG,
++	.mux_sgmii_mask		= RTL8370MB_SDS_MUX_EXT1_SGMII_MASK,
++	.mux_hsgmii_mask	= 0,
++	.mux_mode_mask		= RTL8370MB_SDS_MUX_EXT1_MODE_MASK,
++	.mux_mode_disable	= RTL8370MB_SDS_MUX_MODE_DISABLE,
++	.mux_mode_sgmii		= RTL8370MB_SDS_MUX_MODE_SGMII,
++	.mux_mode_hsgmii	= 0,
++	.bypass_mask		= RTL8365MB_BYPASS_LINE_RATE_MASK(8),
++	.ingress_ctrl0		= RTL8370MB_INGRESSBW_PORT8_RATE_CTRL0_REG,
++	.ingress_ctrl1		= RTL8370MB_INGRESSBW_PORT8_RATE_CTRL1_REG,
++	.egress_ctrl0		= RTL8370MB_PORT8_EGRESSBW_CTRL0_REG,
++	.egress_ctrl1		= RTL8370MB_PORT8_EGRESSBW_CTRL1_REG,
++	.jam_sgmii		= rtl8370mb_sds_jam_sgmii_ext1,
++	.jam_sgmii_size		= ARRAY_SIZE(rtl8370mb_sds_jam_sgmii_ext1),
++	.jam_hsgmii		= NULL,
++	.jam_hsgmii_size	= 0,
++};
++
++/* Long-link PHY parameters for the RTL8370MB-CG, one per user port. Lifted
++ * from the vendor driver's _rtk_switch_init_8370b(), which applies them after
++ * its PHY microcode patch; the two are independent, and these only need an
++ * auto-negotiation restart to take effect.
++ */
++static const u16 rtl8370mb_phy_long_link[RTL8365MB_PHYADDRMAX + 1] = {
++	0x0210, 0x03e8, 0x0218, 0x03f0, 0x0220, 0x03f8, 0x0208, 0x03e0,
++};
++
+ enum rtl8365mb_phy_interface_mode {
+ 	RTL8365MB_PHY_INTERFACE_MODE_INVAL = 0,
+ 	RTL8365MB_PHY_INTERFACE_MODE_INTERNAL = BIT(0),
+@@ -683,6 +913,7 @@ enum rtl8365mb_phy_interface_mode {
+  * @port: the port with an external interface
+  * @id: the external interface ID, which is either 0, 1, or 2
+  * @supported_interfaces: a bitmask of supported PHY interface modes
++ * @sds: SerDes description, NULL if this interface has no SerDes
+  *
+  * Represents a mapping: port -> { id, supported_interfaces }. To be embedded
+  * in &struct rtl8365mb_chip_info for every port with an external interface.
+@@ -691,6 +922,7 @@ struct rtl8365mb_extint {
+ 	int port;
+ 	int id;
+ 	unsigned int supported_interfaces;
++	const struct rtl8365mb_sds_info *sds;
+ };
+ 
+ /**
+@@ -701,6 +933,8 @@ struct rtl8365mb_extint {
+  * @extints: available external interfaces
+  * @jam_table: chip-specific initialization jam table
+  * @jam_size: size of the chip's jam table
++ * @phy_long_link: long-link PHY parameter per user port, NULL if none
++ * @phy_long_link_ocp: PHY OCP register the long-link values are written to
+  *
+  * These data are specific to a given chip in the family of switches supported
+  * by this driver. When adding support for another chip in the family, a new
+@@ -713,6 +947,8 @@ struct rtl8365mb_chip_info {
+ 	const struct rtl8365mb_extint extints[RTL8365MB_MAX_NUM_EXTINTS];
+ 	const struct rtl8365mb_jam_tbl_entry *jam_table;
+ 	size_t jam_size;
++	const u16 *phy_long_link;
++	u16 phy_long_link_ocp;
+ };
+ 
+ /* Chip info for each supported switch in the family */
+@@ -734,7 +970,8 @@ static const struct rtl8365mb_chip_info
+ 		.chip_id = 0x6367,
+ 		.chip_ver = 0x00A0,
+ 		.extints = {
+-			{ 6, 1, PHY_INTF(SGMII) | PHY_INTF(HSGMII) },
++			{ 6, 1, PHY_INTF(SGMII) | PHY_INTF(HSGMII),
++			  &rtl8365mb_sds_8367s },
+ 			{ 7, 2, PHY_INTF(MII) | PHY_INTF(TMII) |
+ 				PHY_INTF(RMII) | PHY_INTF(RGMII) },
+ 		},
+@@ -748,7 +985,8 @@ static const struct rtl8365mb_chip_info
+ 		.extints = {
+ 			{ 6, 1, PHY_INTF(MII) | PHY_INTF(TMII) |
+ 				PHY_INTF(RMII) | PHY_INTF(RGMII) |
+-				PHY_INTF(SGMII) | PHY_INTF(HSGMII) },
++				PHY_INTF(SGMII) | PHY_INTF(HSGMII),
++			  &rtl8365mb_sds_8367s },
+ 			{ 7, 2, PHY_INTF(MII) | PHY_INTF(TMII) |
+ 				PHY_INTF(RMII) | PHY_INTF(RGMII) },
+ 		},
+@@ -768,6 +1006,29 @@ static const struct rtl8365mb_chip_info
+ 		.jam_table = rtl8365mb_init_jam_8365mb_vc,
+ 		.jam_size = ARRAY_SIZE(rtl8365mb_init_jam_8365mb_vc),
+ 	},
++	{
++		/* Eight user ports plus two external interfaces. EXT2 (port 9,
++		 * MAC9) carries a HSGMII-capable SerDes and EXT1 (port 8,
++		 * MAC8) is SGMII only; either may be wired as the CPU port.
++		 */
++		.name = "RTL8370MB-CG",
++		.chip_id = 0x6368,
++		.chip_ver = 0x0010,
++		.extints = {
++			{ 8, 1, PHY_INTF(MII) | PHY_INTF(TMII) |
++				PHY_INTF(RMII) | PHY_INTF(RGMII) |
++				PHY_INTF(SGMII),
++			  &rtl8370mb_sds_ext1 },
++			{ 9, 2, PHY_INTF(MII) | PHY_INTF(TMII) |
++				PHY_INTF(RMII) | PHY_INTF(RGMII) |
++				PHY_INTF(SGMII) | PHY_INTF(HSGMII),
++			  &rtl8370mb_sds_ext2 },
++		},
++		.jam_table = rtl8370mb_init_jam,
++		.jam_size = ARRAY_SIZE(rtl8370mb_init_jam),
++		.phy_long_link = rtl8370mb_phy_long_link,
++		.phy_long_link_ocp = RTL8370MB_PHY_OCP_LONG_LINK,
++	},
+ };
+ 
+ enum rtl8365mb_stp_state {
+@@ -860,6 +1121,7 @@ struct rtl8365mb {
+ 	struct mutex mib_lock;
+ 	struct rtl8365mb_port ports[RTL8365MB_MAX_NUM_PORTS];
+ 	struct phylink_pcs pcs;
++	const struct rtl8365mb_sds_info *sds;
+ 	bool sds_supported;
+ };
+ 
+@@ -1165,6 +1427,21 @@ static int rtl8365mb_ext_config_rgmii(st
+ 	return 0;
+ }
+ 
++/* Register holding the forced link state of the SerDes in use */
++static u16 rtl8365mb_sds_misc_reg(struct rtl8365mb *mb)
++{
++	return mb->sds->sds_misc_reg;
++}
++
++static u16 rtl8365mb_sds_cmd(struct realtek_priv *priv, bool write)
++{
++	struct rtl8365mb *mb = priv->chip_data;
++
++	return RTL8365MB_SDS_INDACS_CMD_RUN_MASK |
++	       (write ? RTL8365MB_SDS_INDACS_CMD_WR_MASK : 0) |
++	       field_prep(RTL8365MB_SDS_INDACS_CMD_SDS_MASK, mb->sds->sds_id);
++}
++
+ static int rtl8365mb_sds_write(struct realtek_priv *priv, u16 addr, u16 data)
+ {
+ 	int ret;
+@@ -1182,8 +1459,7 @@ static int rtl8365mb_sds_write(struct re
+ 	 * completion before the next access, matching the vendor driver.
+ 	 */
+ 	return regmap_write(priv->map, RTL8365MB_SDS_INDACS_CMD_REG,
+-			    RTL8365MB_SDS_INDACS_CMD_RUN_MASK |
+-			    RTL8365MB_SDS_INDACS_CMD_WR_MASK);
++			    rtl8365mb_sds_cmd(priv, true));
+ }
+ 
+ static int rtl8365mb_sds_read(struct realtek_priv *priv, u16 addr, u16 *data)
+@@ -1196,7 +1472,7 @@ static int rtl8365mb_sds_read(struct rea
+ 		return ret;
+ 
+ 	ret = regmap_write(priv->map, RTL8365MB_SDS_INDACS_CMD_REG,
+-			   RTL8365MB_SDS_INDACS_CMD_RUN_MASK);
++			   rtl8365mb_sds_cmd(priv, false));
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1231,22 +1507,20 @@ static int rtl8365mb_sds_read(struct rea
+ static int rtl8365mb_sds_probe_option(struct realtek_priv *priv)
+ {
+ 	struct rtl8365mb *mb = priv->chip_data;
+-	const struct rtl8365mb_extint *extint;
+ 	u32 option;
+ 	int ret;
+-	int i;
+ 
+-	/* Nothing to probe if no external interface is wired to the SerDes */
+-	for (i = 0; i < RTL8365MB_MAX_NUM_EXTINTS; i++) {
+-		extint = &mb->chip_info->extints[i];
++	/* Nothing to probe if no SerDes is wired to a CPU port */
++	if (!mb->sds)
++		return 0;
+ 
+-		if (extint->supported_interfaces &
+-		    (RTL8365MB_PHY_INTERFACE_MODE_SGMII |
+-		     RTL8365MB_PHY_INTERFACE_MODE_HSGMII))
+-			break;
+-	}
+-	if (i == RTL8365MB_MAX_NUM_EXTINTS)
++	/* Parts whose SerDes tuning does not depend on the chip option use
++	 * a fixed sequence; advertise the SerDes modes unconditionally.
++	 */
++	if (!mb->sds->probe_option) {
++		mb->sds_supported = true;
+ 		return 0;
++	}
+ 
+ 	ret = regmap_write(priv->map, RTL8365MB_SDS_OPTION_ARM_REG,
+ 			   RTL8365MB_SDS_OPTION_ARM_KEY);
+@@ -1272,11 +1546,11 @@ static int rtl8365mb_sds_probe_option(st
+ 	return 0;
+ }
+ 
+-/* The vendor driver raises the port 6 ingress and egress rate limiters to
+- * their maximum in its switch init, unconditionally for the whole chip
+- * family. The chip reset in rtl8365mb_setup() puts them back to their reset
+- * default of 0x1FFFF, a ~1.048 Gbps limit which caps the aggregate
+- * throughput of an HSGMII CPU port at roughly 1 Gbps. The vendor
++/* The vendor driver raises the SerDes port's ingress and egress rate
++ * limiters to their maximum in its switch init, unconditionally for the
++ * whole chip family. The chip reset in rtl8365mb_setup() puts them back to
++ * their reset default of 0x1FFFF, a ~1.048 Gbps limit which caps the
++ * aggregate throughput of an HSGMII CPU port at roughly 1 Gbps. The vendor
+  * documentation describes the reset default as disabling the limiter, but
+  * the cap has been observed on hardware. Raise them likewise, to 0x7FFFF
+  * (~4.19 Gbps, above the HSGMII line rate). The related HSGMII scheduler
+@@ -1285,28 +1559,30 @@ static int rtl8365mb_sds_probe_option(st
+  */
+ static int rtl8365mb_sds_raise_rate_limits(struct realtek_priv *priv)
+ {
++	struct rtl8365mb *mb = priv->chip_data;
++	const struct rtl8365mb_sds_info *sds = mb->sds;
+ 	int ret;
+ 
+-	ret = regmap_write(priv->map, RTL8365MB_INGRESSBW_PORT6_RATE_CTRL0_REG,
+-			   0xFFFF);
++	if (!sds)
++		return 0;
++
++	ret = regmap_write(priv->map, sds->ingress_ctrl0, 0xFFFF);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_update_bits(priv->map,
+-				 RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_REG,
+-				 RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_MASK,
+-				 RTL8365MB_INGRESSBW_PORT6_RATE_CTRL1_MASK);
++	ret = regmap_update_bits(priv->map, sds->ingress_ctrl1,
++				 RTL8365MB_INGRESSBW_RATE_CTRL1_MASK,
++				 RTL8365MB_INGRESSBW_RATE_CTRL1_MASK);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_write(priv->map, RTL8365MB_PORT6_EGRESSBW_CTRL0_REG,
+-			   0xFFFF);
++	ret = regmap_write(priv->map, sds->egress_ctrl0, 0xFFFF);
+ 	if (ret)
+ 		return ret;
+ 
+-	return regmap_update_bits(priv->map, RTL8365MB_PORT6_EGRESSBW_CTRL1_REG,
+-				  RTL8365MB_PORT6_EGRESSBW_CTRL1_MASK,
+-				  RTL8365MB_PORT6_EGRESSBW_CTRL1_MASK);
++	return regmap_update_bits(priv->map, sds->egress_ctrl1,
++				  RTL8365MB_EGRESSBW_CTRL1_MASK,
++				  RTL8365MB_EGRESSBW_CTRL1_MASK);
+ }
+ 
+ static int rtl8365mb_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
+@@ -1315,27 +1591,41 @@ static int rtl8365mb_pcs_config(struct p
+ 				bool permit_pause_to_mac)
+ {
+ 	const struct rtl8365mb_jam_tbl_entry *sds_jam;
+-	const int id = RTL8365MB_SDS_EXT_INTERFACE_ID;
+ 	struct rtl8365mb *mb = pcs_to_rtl8365mb(pcs);
++	const struct rtl8365mb_sds_info *sds;
+ 	struct realtek_priv *priv;
++	bool hsgmii;
+ 	size_t sds_jam_size;
+-	u32 mode;
++	u16 mux_sel;
+ 	u16 val;
+ 	int ret;
+ 	int i;
+ 
+ 	priv = mb->priv;
++	sds = mb->sds;
++	if (!sds)
++		return -ENODEV;
++
++	hsgmii = interface == PHY_INTERFACE_MODE_2500BASEX;
++
++	/* An interface without an HSGMII tuning table (EXT1 of the
++	 * RTL8370MB-CG) must not be driven at 2.5G. phylink_get_caps()
++	 * never offers the mode on such a port; this only guards against
++	 * a caller that bypasses it.
++	 */
++	if (hsgmii && !sds->jam_hsgmii)
++		return -EINVAL;
+ 
+-	if (interface == PHY_INTERFACE_MODE_2500BASEX) {
+-		sds_jam = rtl8365mb_sds_jam_hsgmii;
+-		sds_jam_size = ARRAY_SIZE(rtl8365mb_sds_jam_hsgmii);
+-		mode = RTL8365MB_EXT_PORT_MODE_HSGMII;
++	if (hsgmii) {
++		sds_jam = sds->jam_hsgmii;
++		sds_jam_size = sds->jam_hsgmii_size;
+ 	} else {
+-		sds_jam = rtl8365mb_sds_jam_sgmii;
+-		sds_jam_size = ARRAY_SIZE(rtl8365mb_sds_jam_sgmii);
+-		mode = RTL8365MB_EXT_PORT_MODE_SGMII;
++		sds_jam = sds->jam_sgmii;
++		sds_jam_size = sds->jam_sgmii_size;
+ 	}
+ 
++	mux_sel = hsgmii ? sds->mux_hsgmii_mask : sds->mux_sgmii_mask;
++
+ 	/* Hold the embedded DW8051 microcontroller in reset and keep it
+ 	 * disabled. The vendor driver loads firmware into it to manage the
+ 	 * SerDes link, but the firmware only duplicates work that phylink
+@@ -1358,10 +1648,31 @@ static int rtl8365mb_pcs_config(struct p
+ 	 * modes except TMII.
+ 	 */
+ 	ret = regmap_update_bits(priv->map, RTL8365MB_BYPASS_LINE_RATE_REG,
+-				 RTL8365MB_SDS_BYPASS_LINE_RATE_MASK, 0);
++				 sds->bypass_mask, 0);
+ 	if (ret)
+ 		return ret;
+ 
++	/* A mux with a mode field is parked while the SerDes is tuned, and
++	 * the MAC interface mode is selected up front.
++	 */
++	if (sds->mux_mode_mask) {
++		val = (hsgmii ? sds->intf_select_hsgmii : sds->intf_select_sgmii)
++		      << sds->intf_select_shift;
++		ret = regmap_update_bits(priv->map, sds->intf_select_reg,
++					 0xF << sds->intf_select_shift, val);
++		if (ret)
++			return ret;
++
++		val = mux_sel | field_prep(sds->mux_mode_mask,
++					   sds->mux_mode_disable);
++		ret = regmap_update_bits(priv->map, sds->mux_reg,
++					 sds->mux_sgmii_mask |
++					 sds->mux_hsgmii_mask |
++					 sds->mux_mode_mask, val);
++		if (ret)
++			return ret;
++	}
++
+ 	/* Tune the SerDes with vendor-prescribed parameters */
+ 	for (i = 0; i < sds_jam_size; i++) {
+ 		ret = rtl8365mb_sds_write(priv, sds_jam[i].reg,
+@@ -1370,23 +1681,34 @@ static int rtl8365mb_pcs_config(struct p
+ 			return ret;
+ 	}
+ 
+-	/* Mux the SerDes to MAC8 in the requested mode */
+-	ret = regmap_update_bits(priv->map, RTL8365MB_SDS_MISC_REG,
+-				 RTL8365MB_SDS_MISC_MAC8_SEL_SGMII_MASK |
+-					 RTL8365MB_SDS_MISC_MAC8_SEL_HSGMII_MASK,
+-				 mode == RTL8365MB_EXT_PORT_MODE_SGMII ?
+-					 RTL8365MB_SDS_MISC_MAC8_SEL_SGMII_MASK :
+-					 RTL8365MB_SDS_MISC_MAC8_SEL_HSGMII_MASK);
+-	if (ret)
+-		return ret;
++	if (sds->mux_mode_mask) {
++		/* Hand the tuned SerDes over to the MAC in the requested mode */
++		val = mux_sel | field_prep(sds->mux_mode_mask,
++					   hsgmii ? sds->mux_mode_hsgmii :
++						    sds->mux_mode_sgmii);
++		ret = regmap_update_bits(priv->map, sds->mux_reg,
++					 sds->mux_sgmii_mask |
++					 sds->mux_hsgmii_mask |
++					 sds->mux_mode_mask, val);
++		if (ret)
++			return ret;
++	} else {
++		/* A mux made of plain select bits is driven after the SerDes
++		 * has been tuned, before the MAC interface mode.
++		 */
++		ret = regmap_update_bits(priv->map, sds->mux_reg,
++					 sds->mux_sgmii_mask |
++					 sds->mux_hsgmii_mask, mux_sel);
++		if (ret)
++			return ret;
+ 
+-	val = mode << RTL8365MB_DIGITAL_INTERFACE_SELECT_MODE_OFFSET(id);
+-	ret = regmap_update_bits(priv->map,
+-				 RTL8365MB_DIGITAL_INTERFACE_SELECT_REG(id),
+-				 RTL8365MB_DIGITAL_INTERFACE_SELECT_MODE_MASK(id),
+-				 val);
+-	if (ret)
+-		return ret;
++		val = (hsgmii ? sds->intf_select_hsgmii : sds->intf_select_sgmii)
++		      << sds->intf_select_shift;
++		ret = regmap_update_bits(priv->map, sds->intf_select_reg,
++					 0xF << sds->intf_select_shift, val);
++		if (ret)
++			return ret;
++	}
+ 
+ 	/* Take the SerDes out of reset. The vendor driver does this only
+ 	 * after the SerDes mux and the interface mode are configured.
+@@ -1471,7 +1793,7 @@ static void rtl8365mb_pcs_get_state(stru
+ 	/* The speed and duplex are forced; read them back from the values
+ 	 * programmed into the SerDes MISC register.
+ 	 */
+-	ret = regmap_read(priv->map, RTL8365MB_SDS_MISC_REG, &val);
++	ret = regmap_read(priv->map, rtl8365mb_sds_misc_reg(mb), &val);
+ 	if (ret) {
+ 		state->link = false;
+ 		return;
+@@ -1535,7 +1857,8 @@ static void rtl8365mb_pcs_link_up(struct
+ 	 * force from rtl8365mb_phylink_mac_link_up(), where the resolved pause
+ 	 * modes are known.
+ 	 */
+-	ret = regmap_update_bits(priv->map, RTL8365MB_SDS_MISC_REG, mask, val);
++	ret = regmap_update_bits(priv->map, rtl8365mb_sds_misc_reg(mb), mask,
++				 val);
+ 	if (ret) {
+ 		dev_err(priv->dev, "failed to force SerDes link: %pe\n",
+ 			ERR_PTR(ret));
+@@ -1656,16 +1979,18 @@ static void rtl8365mb_phylink_get_caps(s
+ 	if (extint->supported_interfaces & RTL8365MB_PHY_INTERFACE_MODE_RGMII)
+ 		phy_interface_set_rgmii(config->supported_interfaces);
+ 
+-	if (extint->supported_interfaces & RTL8365MB_PHY_INTERFACE_MODE_SGMII &&
+-	    mb->sds_supported)
+-		__set_bit(PHY_INTERFACE_MODE_SGMII,
+-			  config->supported_interfaces);
++	if (extint->sds && extint->sds == mb->sds && mb->sds_supported) {
++		if (extint->supported_interfaces &
++		    RTL8365MB_PHY_INTERFACE_MODE_SGMII)
++			__set_bit(PHY_INTERFACE_MODE_SGMII,
++				  config->supported_interfaces);
+ 
+-	if (extint->supported_interfaces & RTL8365MB_PHY_INTERFACE_MODE_HSGMII &&
+-	    mb->sds_supported) {
+-		__set_bit(PHY_INTERFACE_MODE_2500BASEX,
+-			  config->supported_interfaces);
+-		config->mac_capabilities |= MAC_2500FD;
++		if (extint->supported_interfaces &
++		    RTL8365MB_PHY_INTERFACE_MODE_HSGMII) {
++			__set_bit(PHY_INTERFACE_MODE_2500BASEX,
++				  config->supported_interfaces);
++			config->mac_capabilities |= MAC_2500FD;
++		}
+ 	}
+ }
+ 
+@@ -1676,8 +2001,11 @@ rtl8365mb_phylink_mac_select_pcs(struct
+ 	struct dsa_port *dp = dsa_phylink_to_port(config);
+ 	struct realtek_priv *priv = dp->ds->priv;
+ 	struct rtl8365mb *mb = priv->chip_data;
++	const struct rtl8365mb_extint *extint =
++		rtl8365mb_get_port_extint(priv, dp->index);
+ 
+-	if (rtl8365mb_interface_is_serdes(interface))
++	if (rtl8365mb_interface_is_serdes(interface) && mb->sds &&
++	    extint && extint->sds == mb->sds)
+ 		return &mb->pcs;
+ 
+ 	return NULL;
+@@ -1763,11 +2091,13 @@ static void rtl8365mb_phylink_mac_link_u
+ 	struct realtek_priv *priv = dp->ds->priv;
+ 	struct rtl8365mb_port *p;
+ 	struct rtl8365mb *mb;
++	const struct rtl8365mb_extint *extint;
+ 	u8 port = dp->index;
+ 	int ret;
+ 
+ 	mb = priv->chip_data;
+ 	p = &mb->ports[port];
++	extint = rtl8365mb_get_port_extint(priv, port);
+ 	schedule_delayed_work(&p->mib_work, 0);
+ 
+ 	/* The SerDes forced link state is programmed by the PCS in
+@@ -1795,9 +2125,12 @@ static void rtl8365mb_phylink_mac_link_u
+ 		 * bit set, while the MAC force pause bits alone have no
+ 		 * effect on this port. This is done here rather than in
+ 		 * rtl8365mb_pcs_link_up() because pcs_link_up() carries no
+-		 * pause information.
++		 * pause information. The bits belong to the SerDes wired to
++		 * the CPU port (mb->sds), so a SerDes user port leaves them
++		 * untouched.
+ 		 */
+-		if (rtl8365mb_interface_is_serdes(interface)) {
++		if (rtl8365mb_interface_is_serdes(interface) && mb->sds &&
++		    extint && extint->sds == mb->sds) {
+ 			u32 val = 0;
+ 
+ 			if (tx_pause)
+@@ -1806,7 +2139,7 @@ static void rtl8365mb_phylink_mac_link_u
+ 				val |= RTL8365MB_SDS_MISC_SGMII_RXFC_MASK;
+ 
+ 			ret = regmap_update_bits(priv->map,
+-						 RTL8365MB_SDS_MISC_REG,
++						 rtl8365mb_sds_misc_reg(mb),
+ 						 RTL8365MB_SDS_MISC_SGMII_TXFC_MASK |
+ 							 RTL8365MB_SDS_MISC_SGMII_RXFC_MASK,
+ 						 val);
+@@ -2954,6 +3287,46 @@ static int rtl8365mb_change_tag_protocol
+ 	return rtl8365mb_cpu_config(priv);
+ }
+ 
++/* Write the long-link PHY parameters and restart auto-negotiation on
++ * every PHY that is powered up, so that the new values take effect.
++ * The values themselves are described by the chip data; see
++ * rtl8370mb_phy_long_link[].
++ */
++static int rtl8365mb_phy_long_link_init(struct realtek_priv *priv,
++					const u16 *long_link, u16 ocp_reg)
++{
++	int ret;
++	int i;
++	int val;
++
++	for (i = 0; i < RTL8365MB_PHYADDRMAX + 1; i++) {
++		ret = rtl8365mb_phy_ocp_write(priv, i, ocp_reg, long_link[i]);
++		if (ret)
++			return ret;
++	}
++
++	/* Restart auto-negotiation on every PHY that is not powered down, so
++	 * that the new parameters take effect.
++	 */
++	for (i = 0; i < RTL8365MB_PHYADDRMAX + 1; i++) {
++		val = rtl8365mb_phy_read(priv, i, MII_BMCR);
++		if (val < 0)
++			return val;
++
++		if (val & BMCR_PDOWN)
++			continue;
++
++		ret = rtl8365mb_phy_write(priv, i, MII_BMCR,
++					  val | BMCR_ANRESTART);
++		if (ret)
++			return ret;
++	}
++
++	dev_info(priv->dev, "applied long-link PHY parameters\n");
++
++	return 0;
++}
++
+ static int rtl8365mb_switch_init(struct realtek_priv *priv)
+ {
+ 	struct rtl8365mb *mb = priv->chip_data;
+@@ -2981,6 +3354,16 @@ static int rtl8365mb_switch_init(struct
+ 			return ret;
+ 	}
+ 
++	/* Long-link PHY parameters go through the PHY OCP space and so
++	 * cannot be expressed in the plain jam table above.
++	 */
++	if (ci->phy_long_link) {
++		ret = rtl8365mb_phy_long_link_init(priv, ci->phy_long_link,
++						   ci->phy_long_link_ocp);
++		if (ret)
++			return ret;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -3028,6 +3411,19 @@ static int rtl8365mb_setup(struct dsa_sw
+ 		goto out_error;
+ 	}
+ 
++	/* Resolve which SerDes is wired to the CPU port, if any. Only one
++	 * SerDes CPU port is supported.
++	 */
++	dsa_switch_for_each_cpu_port(dp, ds) {
++		const struct rtl8365mb_extint *extint =
++			rtl8365mb_get_port_extint(priv, dp->index);
++
++		if (extint && extint->sds) {
++			mb->sds = extint->sds;
++			break;
++		}
++	}
++
+ 	ret = rtl8365mb_sds_probe_option(priv);
+ 	if (ret) {
+ 		dev_err(priv->dev, "failed to probe SerDes chip option: %pe\n",

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiwei Cao <bfdeh@126.com>
+Date: Wed, 23 Dec 2026 14:18:18 +0800
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: fix learning limit register of ports 8-10
+
+Ports 0-7 have their learning limit register at 0x0A20-0x0A27, but the
+two system-wide limit registers sit at 0x0A28-0x0A29 and ports 8-10
+continue at 0x0A2A-0x0A2C. The driver's linear 0x0A20 + port formula
+misses that gap. Setup disables learning on every port (11 on all family
+members, unused ones included), so on every chip it wrote the two
+system-wide limit control registers - and port 8's limit register a
+second time - instead of the limit registers of ports 8-10. The vendor
+driver uses the port >= 8 offset for the whole family
+(rtl8367c_asicdrv_lut.c, rtl8367c_setAsicLutLearnLimitNo(): ports < 8 use
+LUT_PORT_LEARN_LIMITNO_REG(port), ports >= 8 use
+REG_LUT_PORT8_LEARN_LIMITNO + port - 8; rtl8367c_reg.h: PORT0-7 at
+0x0A20-0x0A27, SYS_LEARN_LIMITNO at 0x0A28, LRN_SYS_LMT_CTRL at 0x0A29,
+PORT8-10 at 0x0A2A-0x0A2C).
+
+Tested on netis NR109GPE V2 (RTL8370MB-CG), where the CPU port (port 9)
+now gets its own learning limit instead of the system-wide limit control
+register. Not exercised on the other family members.
+
+Signed-off-by: Zhiwei Cao <bfdeh@126.com>
+---
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -367,10 +367,14 @@
+ #define   RTL8365MB_CFG0_MAX_LEN_MASK	GENMASK(13, 0)
+ #define RTL8365MB_CFG0_MAX_LEN_MAX	0x3FFF
+ 
+-/* Port learning limit registers */
++/* Port learning limit registers. Ports 0-7 map to 0x0A20-0x0A27, but the
++ * two system-wide limit registers sit at 0x0A28-0x0A29, and ports 8-10
++ * (the largest family members have 11 ports) continue at 0x0A2A-0x0A2C.
++ */
+ #define RTL8365MB_LUT_PORT_LEARN_LIMIT_BASE		0x0A20
+ #define RTL8365MB_LUT_PORT_LEARN_LIMIT_REG(_physport) \
+-		(RTL8365MB_LUT_PORT_LEARN_LIMIT_BASE + (_physport))
++	(RTL8365MB_LUT_PORT_LEARN_LIMIT_BASE + (_physport) + \
++	 ((_physport) >= 8 ? 2 : 0))
+ 
+ /* Port isolation (forwarding mask) registers */
+ #define RTL8365MB_PORT_ISOLATION_REG_BASE		0x08A2
