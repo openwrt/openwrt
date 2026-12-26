@@ -147,6 +147,7 @@ platform_do_upgrade() {
 	sercomm,na502s|\
 	sim,simax1800t|\
 	sim,simax1800u|\
+	snr,cpe-ax1|\
 	tplink,ec330-g5u-v1|\
 	tplink,ex220-v1-nand|\
 	wifire,s1500-nbn|\
