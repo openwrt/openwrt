@@ -352,7 +352,7 @@ UBOOT_TARGETS:= \
 	vgv7519_brn vgv7519_nor vgv7519_ram
 
 define CompressVR9Firmware
-	$(STAGING_DIR_HOST)/bin/lzma e \
+	$(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(FIRMWARE_LANTIQ_SOURCE)/xrx200_phy$(1)_a$(2)$(3).bin \
 		$(PKG_BUILD_DIR)/arch/mips/cpu/mips32/vrx200/fw_phy$(1)_a$(2)x.blob
 endef

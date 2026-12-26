@@ -114,7 +114,7 @@ endef
 
 define Build/Compile
 	$(call Build/Compile/U-Boot)
-	$(if $(LZMA_COMPRESS), $(STAGING_DIR_HOST)/bin/lzma e \
+	$(if $(LZMA_COMPRESS), $(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(PKG_BUILD_DIR)/u-boot.bin \
 		$(PKG_BUILD_DIR)/u-boot.lzma)
 endef
