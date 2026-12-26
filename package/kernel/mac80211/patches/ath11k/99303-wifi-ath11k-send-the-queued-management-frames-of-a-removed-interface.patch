@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:01:14 +0100
+Subject: [PATCH] wifi: ath11k: send the queued management frames of a removed interface
+
+ath11k_mac_op_remove_interface() leaves the frames of the vif on
+wmi_mgmt_tx_queue, or in the hands of the work, which waits for the
+conf_mutex. The work then finds that the vdev is gone and drops them, such
+as the deauthentication of an AP that is taken down. To find that out it
+reads the arvif, which is freed with the interface.
+
+mac80211 has stopped to transmit on the vif at this point. Flush the work
+while the vdev still exists.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7643,6 +7643,7 @@ static void ath11k_mac_op_remove_interfa
+ 
+ 	cancel_delayed_work_sync(&arvif->connection_loss_work);
+ 	cancel_work_sync(&arvif->bcn_tx_work);
++	flush_work(&ar->wmi_mgmt_tx_work);
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 

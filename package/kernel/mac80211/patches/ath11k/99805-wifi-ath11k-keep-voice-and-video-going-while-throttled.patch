@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:24:57 +0100
+Subject: [PATCH] wifi: ath11k: keep voice and video going while throttled
+
+The thermal cooling device of ath11k throttles with a duty cycle, and
+in the off part of it the firmware stops all data queues. At a throttle
+state of 50 a voice call loses its airtime for as long as a download
+does, although the download is what heats the radio.
+
+The throttle command has a priority field that selects the queues to
+stop. Stop only the background and best effort queues in all states
+below the highest. Keep stopping every queue in the highest state,
+where the radio has to go silent, so that voice or video traffic alone
+cannot keep a hot radio from cooling down.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/thermal.c
++++ b/drivers/net/wireless/ath/ath11k/thermal.c
+@@ -148,7 +148,12 @@ int ath11k_thermal_set_throttling(struct
+ 	param.levelconf[0].tmplwm = ATH11K_THERMAL_TEMP_LOW_MARK;
+ 	param.levelconf[0].tmphwm = ATH11K_THERMAL_TEMP_HIGH_MARK;
+ 	param.levelconf[0].dcoffpercent = throttle_state;
+-	param.levelconf[0].priority = 0; /* disable all data tx queues */
++
++	/* The highest state has to silence the radio, voice and video included */
++	if (throttle_state < ATH11K_THERMAL_THROTTLE_MAX)
++		param.levelconf[0].priority = WMI_THERM_THROT_PRIO_BK_BE;
++	else
++		param.levelconf[0].priority = WMI_THERM_THROT_PRIO_ALL;
+ 
+ 	ret = ath11k_wmi_send_thermal_mitigation_param_cmd(ar, &param);
+ 	if (ret) {
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -4053,6 +4053,14 @@ struct wmi_11d_new_cc_ev {
+ 	u32 new_alpha2;
+ } __packed;
+ 
++/* Which data queues the firmware stops in the off part of the duty cycle */
++enum wmi_therm_throt_prio {
++	WMI_THERM_THROT_PRIO_ALL	= 0,
++	WMI_THERM_THROT_PRIO_BK		= 1,
++	WMI_THERM_THROT_PRIO_BK_BE	= 2,
++	WMI_THERM_THROT_PRIO_BK_BE_VI	= 3,
++};
++
+ #define THERMAL_LEVELS  1
+ struct tt_level_config {
+ 	u32 tmplwm;

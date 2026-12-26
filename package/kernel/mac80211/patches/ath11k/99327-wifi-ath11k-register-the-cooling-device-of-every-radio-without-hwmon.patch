@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:46:01 +0100
+Subject: [PATCH] wifi: ath11k: register the cooling device of every radio without hwmon
+
+ath11k_thermal_register() returns from the loop over the radios when the
+hwmon core is not reachable, for example with a built-in ath11k and hwmon
+as a module. Only the first radio then gets its cooling device. The others
+cannot be throttled by the thermal framework.
+
+Skip only the hwmon sensor of the radio and go on with the next one.
+
+Fixes: a41d10348b01 ("ath11k: add thermal sensor device support")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/thermal.c
++++ b/drivers/net/wireless/ath/ath11k/thermal.c
+@@ -198,7 +198,7 @@ int ath11k_thermal_register(struct ath11
+ 		}
+ 
+ 		if (!IS_REACHABLE(CONFIG_HWMON))
+-			return 0;
++			continue;
+ 
+ 		hwmon_dev = devm_hwmon_device_register_with_groups(&ar->hw->wiphy->dev,
+ 								   "ath11k_hwmon", ar,

@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:36:05 +0100
+Subject: [PATCH] wifi: ath11k: report the channel access delay
+
+A slow link can have too low a rate or too long a wait for the channel.
+ath11k only shows the rate.
+
+The PPDU statistics of the firmware carry when a PPDU was scheduled and
+when it started on air. Add up the time between them per access category,
+together with the time on air, and sort it into a histogram. Show both in
+the radio's debugfs file tx_delay; a write starts over. A PPDU inside a
+burst has no backoff and is counted in a row of its own.
+
+The access category of the backoff is at the end of the TLV. The file stays
+empty with a firmware whose TLV ends before it.
+
+On an IPQ8074 AP with WLAN.HK.2.12-01460 that sent one station a TCP
+download and 5 Mbit/s of voice for 10 seconds, a best effort PPDU waited
+512 us on average and a voice PPDU 1179 us.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -772,8 +772,33 @@ struct ath11k_dbg_htt_stats {
+ 
+ #define MAX_MODULE_ID_BITMAP_WORDS	16
+ 
++#define ATH11K_TX_DELAY_BUCKETS	12
++
++/**
++ * struct ath11k_tx_delay_stats - delay and airtime of transmitted PPDUs
++ * @ppdus: number of PPDUs
++ * @access_us: total channel access delay
++ * @tx_us: total time on air of the PPDUs without the responses
++ * @fes_us: total time of the frame exchanges, responses included
++ * @access_max_us: longest channel access delay
++ * @buckets: PPDUs by channel access delay. The first bucket is for less than
++ *	32 us, the limit doubles from bucket to bucket and the last has none.
++ */
++struct ath11k_tx_delay_stats {
++	u64 ppdus;
++	u64 access_us;
++	u64 tx_us;
++	u64 fes_us;
++	u32 access_max_us;
++	u32 buckets[ATH11K_TX_DELAY_BUCKETS];
++};
++
+ struct ath11k_debug {
+ 	struct dentry *debugfs_pdev;
++	/* per AC and, as the last one, for PPDUs without a backoff, protected by
++	 * data_lock
++	 */
++	struct ath11k_tx_delay_stats tx_delay[WME_NUM_AC + 1];
+ 	struct ath11k_dbg_htt_stats htt_stats;
+ 	u32 extd_tx_stats;
+ 	u32 extd_rx_stats;
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -1879,6 +1879,100 @@ static const struct file_operations fops
+ 	.owner = THIS_MODULE,
+ };
+ 
++void ath11k_debugfs_add_tx_delay(struct ath11k *ar,
++				 const struct htt_ppdu_stats_common *common)
++{
++	struct ath11k_tx_delay_stats *stats;
++	u32 delay;
++	u8 ac;
++
++	lockdep_assert_held(&ar->data_lock);
++
++	/* the entry of a flush report, which is not about a PPDU on air */
++	if (!common->fes_duration_us)
++		return;
++
++	if (common->info1 &
++	    cpu_to_le32(HTT_PPDU_STATS_COMMON_INFO1_BACKOFF_AC_VALID)) {
++		ac = le32_get_bits(common->info1,
++				   HTT_PPDU_STATS_COMMON_INFO1_BACKOFF_AC);
++		stats = &ar->debug.tx_delay[ac];
++		delay = common->ppdu_start_tstmp_us -
++			common->ppdu_sch_eval_start_tstmp_us;
++		stats->access_us += delay;
++		stats->access_max_us = max(stats->access_max_us, delay);
++		stats->buckets[min(fls(delay / 32), ATH11K_TX_DELAY_BUCKETS - 1)]++;
++	} else {
++		stats = &ar->debug.tx_delay[WME_NUM_AC];
++	}
++
++	stats->ppdus++;
++	stats->tx_us += le32_get_bits(common->info0,
++				      HTT_PPDU_STATS_COMMON_INFO0_TX_TIME_US);
++	stats->fes_us += common->fes_duration_us;
++}
++
++static int ath11k_tx_delay_show(struct seq_file *s, void *unused)
++{
++	static const char * const names[] = { "BE", "BK", "VI", "VO", "burst" };
++	struct ath11k_tx_delay_stats *stats, *all;
++	struct ath11k *ar = s->private;
++	int i, j;
++
++	all = kmalloc_array(ARRAY_SIZE(names), sizeof(*all), GFP_KERNEL);
++	if (!all)
++		return -ENOMEM;
++
++	spin_lock_bh(&ar->data_lock);
++	memcpy(all, ar->debug.tx_delay, sizeof(ar->debug.tx_delay));
++	spin_unlock_bh(&ar->data_lock);
++
++	seq_puts(s, "average per PPDU in us\n");
++	seq_printf(s, "%-5s %10s %7s %7s %7s %7s\n", "", "ppdus", "access", "max",
++		   "tx", "fes");
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		stats = &all[i];
++		if (!stats->ppdus)
++			continue;
++
++		seq_printf(s, "%-5s %10llu %7llu %7u %7llu %7llu\n",
++			   names[i], stats->ppdus,
++			   div64_u64(stats->access_us, stats->ppdus),
++			   stats->access_max_us,
++			   div64_u64(stats->tx_us, stats->ppdus),
++			   div64_u64(stats->fes_us, stats->ppdus));
++	}
++
++	seq_puts(s, "\nPPDUs by channel access delay in us\n     ");
++	for (j = 0; j < ATH11K_TX_DELAY_BUCKETS - 1; j++)
++		seq_printf(s, "  <%7u", 32 << j);
++	seq_printf(s, " >=%7u\n", 32 << (j - 1));
++	for (i = 0; i < WME_NUM_AC; i++) {
++		seq_printf(s, "%-5s", names[i]);
++		for (j = 0; j < ATH11K_TX_DELAY_BUCKETS; j++)
++			seq_printf(s, " %9u", all[i].buckets[j]);
++		seq_puts(s, "\n");
++	}
++
++	kfree(all);
++
++	return 0;
++}
++
++static ssize_t ath11k_tx_delay_write(struct file *file, const char __user *ubuf,
++				     size_t count, loff_t *ppos)
++{
++	struct ath11k *ar = ((struct seq_file *)file->private_data)->private;
++
++	spin_lock_bh(&ar->data_lock);
++	memset(ar->debug.tx_delay, 0, sizeof(ar->debug.tx_delay));
++	spin_unlock_bh(&ar->data_lock);
++
++	return count;
++}
++
++DEFINE_SHOW_STORE_ATTRIBUTE(ath11k_tx_delay);
++
+ int ath11k_debugfs_register(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+@@ -1928,6 +2022,9 @@ int ath11k_debugfs_register(struct ath11
+ 	debugfs_create_file("ps_state_enable", 0600, ar->debug.debugfs_pdev, ar,
+ 			    &fops_ps_state_enable);
+ 
++	debugfs_create_file("tx_delay", 0600, ar->debug.debugfs_pdev, ar,
++			    &ath11k_tx_delay_fops);
++
+ 	if (test_bit(WMI_TLV_SERVICE_TPC_STATS_EVENT, ab->wmi_ab.svc_map)) {
+ 		__skb_queue_head_init(&ar->debug.tpc_events);
+ 		init_completion(&ar->debug.tpc_complete);
+--- a/drivers/net/wireless/ath/ath11k/debugfs.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs.h
+@@ -264,6 +264,8 @@ void ath11k_debugfs_fw_stats_process(str
+ 
+ void ath11k_debugfs_fw_stats_init(struct ath11k *ar);
+ void ath11k_debugfs_tpc_stats_event(struct ath11k_base *ab, struct sk_buff *skb);
++void ath11k_debugfs_add_tx_delay(struct ath11k *ar,
++				 const struct htt_ppdu_stats_common *common);
+ 
+ static inline bool ath11k_debugfs_is_pktlog_lite_mode_enabled(struct ath11k *ar)
+ {
+@@ -350,6 +352,12 @@ static inline void ath11k_debugfs_tpc_st
+ {
+ }
+ 
++static inline void
++ath11k_debugfs_add_tx_delay(struct ath11k *ar,
++			    const struct htt_ppdu_stats_common *common)
++{
++}
++
+ static inline int ath11k_debugfs_is_extd_tx_stats_enabled(struct ath11k *ar)
+ {
+ 	return 0;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -1405,8 +1405,24 @@ struct htt_ppdu_stats_common {
+ 	 */
+ 	u16 phy_mode;
+ 	u16 bw_mhz;
++	/* All fields below are missing in the TLV of older firmware. */
++	__le32 cca_delta_time_us;
++	__le32 rxfrm_delta_time_us;
++	__le32 txfrm_delta_time_us;
++	__le32 info0; /* %HTT_PPDU_STATS_COMMON_INFO0_ */
++	__le32 ppdu_start_tstmp_u32_us;
++	__le32 info1; /* %HTT_PPDU_STATS_COMMON_INFO1_ */
+ } __packed;
+ 
++#define HTT_PPDU_STATS_COMMON_MIN_LEN \
++	offsetofend(struct htt_ppdu_stats_common, bw_mhz)
++
++/* time on air of the PPDU itself, without the response to it */
++#define HTT_PPDU_STATS_COMMON_INFO0_TX_TIME_US		GENMASK(15, 0)
++/* not set for a PPDU inside a SIFS burst */
++#define HTT_PPDU_STATS_COMMON_INFO1_BACKOFF_AC_VALID	BIT(17)
++#define HTT_PPDU_STATS_COMMON_INFO1_BACKOFF_AC		GENMASK(19, 18)
++
+ enum htt_ppdu_stats_gi {
+ 	HTT_PPDU_STATS_SGI_0_8_US,
+ 	HTT_PPDU_STATS_SGI_0_4_US,
+@@ -1557,6 +1573,8 @@ struct htt_ppdu_user_stats {
+ 
+ struct htt_ppdu_stats {
+ 	struct htt_ppdu_stats_common common;
++	/* length of the TLV that common came in */
++	u16 common_len;
+ 	struct htt_ppdu_user_stats user_stats[HTT_PPDU_STATS_MAX_USERS];
+ };
+ 
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1694,13 +1694,14 @@ static int ath11k_htt_tlv_ppdu_stats_par
+ 
+ 	switch (tag) {
+ 	case HTT_PPDU_STATS_TAG_COMMON:
+-		if (len < sizeof(struct htt_ppdu_stats_common)) {
++		if (len < HTT_PPDU_STATS_COMMON_MIN_LEN) {
+ 			ath11k_warn(ab, "Invalid len %d for the tag 0x%x\n",
+ 				    len, tag);
+ 			return -EINVAL;
+ 		}
+ 		memcpy((void *)&ppdu_info->ppdu_stats.common, ptr,
+-		       sizeof(struct htt_ppdu_stats_common));
++		       min(len, sizeof(struct htt_ppdu_stats_common)));
++		ppdu_info->ppdu_stats.common_len = len;
+ 		break;
+ 	case HTT_PPDU_STATS_TAG_USR_RATE:
+ 		if (len < sizeof(struct htt_ppdu_stats_user_rate)) {
+@@ -2107,6 +2108,9 @@ static void ath11k_htt_update_ppdu_stats
+ {
+ 	u8 user;
+ 
++	if (ppdu_stats->common_len >= sizeof(ppdu_stats->common))
++		ath11k_debugfs_add_tx_delay(ar, &ppdu_stats->common);
++
+ 	for (user = 0; user < HTT_PPDU_STATS_MAX_USERS; user++)
+ 		ath11k_update_per_peer_tx_stats(ar, ppdu_stats, user);
+ }

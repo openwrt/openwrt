@@ -1,0 +1,36 @@
+From 30ad3bdc1c6c793b2cbf2c72594bab0cf24e1264 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 11:42:25 +0100
+Subject: [PATCH wireless-next v2 1/2] wifi: nl80211: fix the policy of the
+ per-TID TX rate
+
+A fixed or limited TX rate for a TID cannot be set.
+NL80211_TID_CONFIG_ATTR_TX_RATE holds one nested attribute per band, as
+NL80211_ATTR_TX_RATES does, but its policy describes what is inside of a
+band. The rates of the 5 GHz band (1) are taken for
+NL80211_TXRATE_LEGACY (1), and the kernel refuses them:
+
+  # iw dev wlan0 set tidconf tids 0x60 bitrates fixed vht-mcs-5 1:1
+  kernel reports: NLA_F_NESTED not expected
+  command failed: Invalid argument (-22)
+
+Make it a nested array, with that policy for each band.
+nl80211_parse_tx_bitrate_mask() checks the band numbers.
+
+Fixes: 9a5f64886237 ("nl80211: Add support to configure TID specific Tx rate configuration")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/wireless/nl80211.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -591,7 +591,7 @@ nl80211_tid_config_attr_policy[NL80211_T
+ 	[NL80211_TID_CONFIG_ATTR_TX_RATE_TYPE] =
+ 			NLA_POLICY_MAX(NLA_U8, NL80211_TX_RATE_FIXED),
+ 	[NL80211_TID_CONFIG_ATTR_TX_RATE] =
+-			NLA_POLICY_NESTED(nl80211_txattr_policy),
++			NLA_POLICY_NESTED_ARRAY(nl80211_txattr_policy),
+ };
+ 
+ static const struct nla_policy

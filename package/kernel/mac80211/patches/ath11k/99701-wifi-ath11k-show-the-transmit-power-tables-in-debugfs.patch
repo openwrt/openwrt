@@ -1,0 +1,739 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:52 +0100
+Subject: [PATCH] wifi: ath11k: show the transmit power tables in debugfs
+
+When a radio sends with less power than expected, the driver cannot tell
+whether the regulatory limit, the CTL limit of the board or the target
+power of the rate is the reason.
+
+A firmware with WMI_SERVICE_TPC_STATS_EVENT reports these tables. Add the
+file tpc_stats to the radio's debugfs directory, which requests them and
+prints the regulatory limits, the power per rate, bandwidth and number of
+chains, and the CTL table. The CTL table is printed by its dimensions,
+because the meaning of its mode index is not documented for these chips.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -784,6 +784,11 @@ struct ath11k_debug {
+ 	u32 mem_offset;
+ 	u32 module_id_bitmap[MAX_MODULE_ID_BITMAP_WORDS];
+ 	struct ath11k_debug_dbr *dbr_debug[WMI_DIRECT_BUF_MAX];
++	/* set while a TPC stats report is collected, protected by data_lock */
++	bool tpc_request;
++	/* the parts of the report, protected by data_lock */
++	struct sk_buff_head tpc_events;
++	struct completion tpc_complete;
+ };
+ 
+ struct ath11k_per_peer_tx_stats {
+--- a/drivers/net/wireless/ath/ath11k/debugfs.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/seq_file.h>
+ #include <linux/vmalloc.h>
+ 
+ #include "debugfs.h"
+@@ -1416,6 +1417,468 @@ static const struct file_operations fops
+ 	.llseek = default_llseek,
+ };
+ 
++#define ATH11K_TPC_STATS_TIMEOUT	(1 * HZ)
++/* The largest table the firmware interface describes has 1496 bytes. */
++#define ATH11K_TPC_TABLE_MAX_SIZE	4096
++
++enum ath11k_tpc_table_kind {
++	ATH11K_TPC_REG_POWER,
++	ATH11K_TPC_RATE_POWER,
++	ATH11K_TPC_CTL_POWER,
++};
++
++struct ath11k_tpc_table {
++	struct list_head list;
++	enum ath11k_tpc_table_kind kind;
++	u32 type;
++	u32 dim[WMI_TPC_NUM_DIMS];
++	/* bytes the next array TLV has for this table */
++	u32 pending;
++	u32 filled;
++	u32 size;
++	u8 data[] __counted_by(size);
++};
++
++struct ath11k_tpc_stats {
++	struct wmi_tpc_configs config;
++	struct list_head tables;
++};
++
++/* The order of the rates in a rate table. Rates with more spatial streams than
++ * the table was made for are left out, and the 160 MHz rates are left out on
++ * chips without 160 MHz.
++ */
++static const struct ath11k_tpc_rate_mode {
++	const char *name;
++	u8 num_rates;
++	u8 max_nss;
++	bool bw160;
++} ath11k_tpc_rate_modes[] = {
++	{ "CCK", 4, 1 },
++	{ "OFDM", 8, 1 },
++	{ "HT20", 8, 4 },
++	{ "HT40", 8, 4 },
++	{ "VHT20", 12, 8 },
++	{ "VHT40", 12, 8 },
++	{ "VHT80", 12, 8 },
++	{ "VHT160", 12, 4, true },
++	{ "HE20", 12, 8 },
++	{ "HE40", 12, 8 },
++	{ "HE80", 12, 8 },
++	{ "HE160", 12, 4, true },
++};
++
++void ath11k_debugfs_tpc_stats_event(struct ath11k_base *ab, struct sk_buff *skb)
++{
++	const struct wmi_pdev_get_tpc_stats_event *ev;
++	const struct wmi_tlv *tlv = (const void *)skb->data;
++	struct ath11k_debug *debug;
++	struct sk_buff *copy;
++	struct ath11k *ar;
++
++	if (skb->len < sizeof(*tlv) + sizeof(*ev) ||
++	    FIELD_GET(WMI_TLV_TAG, tlv->header) != WMI_TAG_PDEV_GET_TPC_STATS_EVENT) {
++		ath11k_warn(ab, "invalid tpc stats event\n");
++		return;
++	}
++
++	ev = (const void *)tlv->value;
++
++	rcu_read_lock();
++
++	ar = ath11k_mac_get_ar_by_pdev_id(ab, le32_to_cpu(ev->pdev_id));
++	if (!ar) {
++		ath11k_warn(ab, "tpc stats event for unknown pdev %u\n",
++			    le32_to_cpu(ev->pdev_id));
++		goto unlock_rcu;
++	}
++
++	debug = &ar->debug;
++
++	spin_lock_bh(&ar->data_lock);
++
++	if (!debug->tpc_request)
++		goto unlock;
++
++	/* The parts are counted from 0. A part of an older report which came
++	 * too late does not fit in.
++	 */
++	if (!ev->event_count)
++		__skb_queue_purge(&debug->tpc_events);
++	if (le32_to_cpu(ev->event_count) != skb_queue_len(&debug->tpc_events))
++		goto unlock;
++
++	copy = skb_clone(skb, GFP_ATOMIC);
++	if (!copy)
++		goto unlock;
++
++	__skb_queue_tail(&debug->tpc_events, copy);
++
++	if (ev->end_of_event) {
++		debug->tpc_request = false;
++		complete(&debug->tpc_complete);
++	}
++
++unlock:
++	spin_unlock_bh(&ar->data_lock);
++unlock_rcu:
++	rcu_read_unlock();
++}
++
++static int ath11k_tpc_stats_request(struct ath11k *ar, struct sk_buff_head *events)
++{
++	struct ath11k_debug *debug = &ar->debug;
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (ar->state != ATH11K_STATE_ON)
++		return -ENETDOWN;
++
++	reinit_completion(&debug->tpc_complete);
++
++	spin_lock_bh(&ar->data_lock);
++	debug->tpc_request = true;
++	spin_unlock_bh(&ar->data_lock);
++
++	ret = ath11k_wmi_send_pdev_get_tpc_stats_cmd(ar);
++	if (!ret && !wait_for_completion_timeout(&debug->tpc_complete,
++						 ATH11K_TPC_STATS_TIMEOUT))
++		ret = -ETIMEDOUT;
++
++	spin_lock_bh(&ar->data_lock);
++	debug->tpc_request = false;
++	skb_queue_splice_init(&debug->tpc_events, events);
++	spin_unlock_bh(&ar->data_lock);
++
++	return ret;
++}
++
++static int ath11k_tpc_table_add(struct ath11k_tpc_stats *stats,
++				enum ath11k_tpc_table_kind kind, u32 type,
++				u32 len, const __le32 *dim, u32 elem_size)
++{
++	struct ath11k_tpc_table *table;
++	u64 size = elem_size;
++	int i;
++
++	table = list_last_entry_or_null(&stats->tables, struct ath11k_tpc_table,
++					list);
++	if (table && table->kind == kind && table->type == type &&
++	    table->filled < table->size)
++		goto pending;
++
++	for (i = 0; i < WMI_TPC_NUM_DIMS; i++) {
++		size *= le32_to_cpu(dim[i]);
++		if (!size || size > ATH11K_TPC_TABLE_MAX_SIZE)
++			return -EINVAL;
++	}
++
++	table = kzalloc_flex(*table, data, size);
++	if (!table)
++		return -ENOMEM;
++
++	table->kind = kind;
++	table->type = type;
++	table->size = size;
++	for (i = 0; i < WMI_TPC_NUM_DIMS; i++)
++		table->dim[i] = le32_to_cpu(dim[i]);
++	list_add_tail(&table->list, &stats->tables);
++
++pending:
++	table->pending = min(len, table->size - table->filled);
++
++	return 0;
++}
++
++static int ath11k_tpc_stats_parse_header(struct ath11k_base *ab, u16 tag, u16 len,
++					 const void *ptr, void *data)
++{
++	const struct wmi_tpc_rates_array *rates = ptr;
++	const struct wmi_tpc_reg_power *reg = ptr;
++	const struct wmi_tpc_ctl_power *ctl = ptr;
++	struct ath11k_tpc_stats *stats = data;
++	__le32 dim[WMI_TPC_NUM_DIMS];
++
++	switch (tag) {
++	case WMI_TAG_TPC_CONFIGS:
++		if (len < sizeof(stats->config))
++			return -EINVAL;
++		memcpy(&stats->config, ptr, sizeof(stats->config));
++		return 0;
++	case WMI_TAG_TPC_REG_POWER:
++		if (len < sizeof(*reg))
++			return -EINVAL;
++		return ath11k_tpc_table_add(stats, ATH11K_TPC_REG_POWER,
++					    le32_to_cpu(reg->type),
++					    le32_to_cpu(reg->len), reg->dim,
++					    sizeof(__le16));
++	case WMI_TAG_TPC_RATES_ARRAY:
++		if (len < sizeof(*rates))
++			return -EINVAL;
++		dim[0] = cpu_to_le32(le32_to_cpu(rates->len) / sizeof(__le16));
++		dim[1] = cpu_to_le32(1);
++		dim[2] = cpu_to_le32(1);
++		dim[3] = cpu_to_le32(1);
++		return ath11k_tpc_table_add(stats, ATH11K_TPC_RATE_POWER,
++					    le32_to_cpu(rates->type),
++					    le32_to_cpu(rates->len), dim,
++					    sizeof(__le16));
++	case WMI_TAG_TPC_CTL_POWER:
++		if (len < sizeof(*ctl))
++			return -EINVAL;
++		return ath11k_tpc_table_add(stats, ATH11K_TPC_CTL_POWER,
++					    le32_to_cpu(ctl->type),
++					    le32_to_cpu(ctl->len), ctl->dim,
++					    sizeof(s8));
++	default:
++		return 0;
++	}
++}
++
++static int ath11k_tpc_stats_parse(struct ath11k_base *ab, u16 tag, u16 len,
++				  const void *ptr, void *data)
++{
++	struct ath11k_tpc_stats *stats = data;
++	struct ath11k_tpc_table *table;
++	u32 n;
++
++	switch (tag) {
++	case WMI_TAG_ARRAY_STRUCT:
++		return ath11k_wmi_tlv_iter(ab, ptr, len,
++					   ath11k_tpc_stats_parse_header, stats);
++	case WMI_TAG_ARRAY_INT16:
++	case WMI_TAG_ARRAY_BYTE:
++		list_for_each_entry(table, &stats->tables, list) {
++			n = min(table->pending, len);
++			memcpy(table->data + table->filled, ptr, n);
++			table->filled += n;
++			table->pending -= n;
++			ptr += n;
++			len -= n;
++		}
++		return 0;
++	default:
++		return 0;
++	}
++}
++
++static void ath11k_tpc_stats_free(struct ath11k_tpc_stats *stats)
++{
++	struct ath11k_tpc_table *table, *tmp;
++
++	list_for_each_entry_safe(table, tmp, &stats->tables, list)
++		kfree(table);
++	kfree(stats);
++}
++
++static void ath11k_tpc_show_powers(struct seq_file *s,
++				   const struct ath11k_tpc_table *table)
++{
++	u32 num = table->filled, i, row;
++	const __le16 *reg = NULL;
++
++	if (table->kind == ATH11K_TPC_REG_POWER) {
++		reg = (const __le16 *)table->data;
++		num /= sizeof(*reg);
++	}
++
++	for (i = 0; i < num; i++) {
++		if (!(i % table->dim[0])) {
++			row = i / table->dim[0];
++			seq_printf(s, "%s[%u][%u][%u]", i ? "\n" : "",
++				   row / table->dim[1] / table->dim[2],
++				   row / table->dim[1] % table->dim[2],
++				   row % table->dim[1]);
++		}
++		seq_printf(s, " %4d", reg ? (s16)le16_to_cpu(reg[i]) :
++					    (s8)table->data[i]);
++	}
++	seq_puts(s, "\n");
++}
++
++static bool ath11k_tpc_find_rate_layout(u32 num_rates, u32 *max_nss, bool *bw160)
++{
++	const struct ath11k_tpc_rate_mode *mode;
++	u32 nss, i, total, total_160;
++
++	for (nss = 1; nss <= 8; nss++) {
++		total = 0;
++		total_160 = 0;
++
++		for (i = 0; i < ARRAY_SIZE(ath11k_tpc_rate_modes); i++) {
++			mode = &ath11k_tpc_rate_modes[i];
++			if (mode->bw160)
++				total_160 += mode->num_rates * min(nss, mode->max_nss);
++			else
++				total += mode->num_rates * min(nss, mode->max_nss);
++		}
++
++		if (num_rates == total || num_rates == total + total_160) {
++			*max_nss = nss;
++			*bw160 = num_rates != total;
++			return true;
++		}
++	}
++
++	return false;
++}
++
++static void ath11k_tpc_show_rates(struct seq_file *s, const char *name, u32 nss,
++				  const s8 *power, u32 num)
++{
++	u32 user, i;
++
++	for (user = 0; user < 2; user++) {
++		seq_printf(s, "%-6s nss %u %s", name, nss, user ? "MU" : "SU");
++		for (i = 0; i < num; i++)
++			seq_printf(s, " %4d", power[2 * i + user]);
++		seq_puts(s, "\n");
++	}
++}
++
++static void ath11k_tpc_show_rate_table(struct seq_file *s,
++				       const struct ath11k_tpc_table *table,
++				       u32 num_rates)
++{
++	const s8 *power = (const s8 *)table->data;
++	const struct ath11k_tpc_rate_mode *mode;
++	u32 num = table->filled / 2;
++	u32 max_nss, nss, i;
++	bool bw160;
++
++	/* The DL OFDMA table has its own, undocumented order. */
++	if (table->type > 1 || num_rates > num ||
++	    !ath11k_tpc_find_rate_layout(num_rates, &max_nss, &bw160)) {
++		for (i = 0; i < num; i++)
++			seq_printf(s, "rate %u SU %d MU %d\n", i, power[2 * i],
++				   power[2 * i + 1]);
++		return;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ath11k_tpc_rate_modes); i++) {
++		mode = &ath11k_tpc_rate_modes[i];
++		if (mode->bw160 && !bw160)
++			continue;
++
++		for (nss = 1; nss <= min(max_nss, mode->max_nss); nss++) {
++			ath11k_tpc_show_rates(s, mode->name, nss, power,
++					      mode->num_rates);
++			power += 2 * mode->num_rates;
++		}
++	}
++}
++
++static int ath11k_tpc_stats_show(struct seq_file *s, void *unused)
++{
++	static const char * const reg_types[] = {
++		"all", "CDD", "STBC", "beamforming",
++	};
++	static const char * const rate_types[] = {
++		"below 4 chains", "above 4 chains", "DL OFDMA",
++	};
++	static const char * const ctl_types[] = {
++		"all", "160 MHz", "DL OFDMA", "UL OFDMA",
++	};
++	const struct ath11k_tpc_stats *stats = s->private;
++	const struct wmi_tpc_configs *config = &stats->config;
++	const struct ath11k_tpc_table *table;
++	u32 type;
++
++	seq_puts(s, "powers in 0.25 dBm\n");
++	seq_printf(s, "frequency %u phy mode %u tx chains %u rates %u\n",
++		   le32_to_cpu(config->chan_freq), le32_to_cpu(config->phy_mode),
++		   le32_to_cpu(config->num_tx_chain),
++		   le32_to_cpu(config->rate_max));
++	seq_printf(s, "regulatory domain 0x%x max power %u max antenna gain %u\n",
++		   le32_to_cpu(config->reg_domain),
++		   le32_to_cpu(config->max_rd_power),
++		   le32_to_cpu(config->max_antenna_gain));
++	seq_printf(s, "user antenna gain %d power limit %u ctl 0x%x flags 0x%x\n",
++		   (s32)le32_to_cpu(config->user_antenna_gain),
++		   le32_to_cpu(config->power_limit), le32_to_cpu(config->ctl),
++		   le32_to_cpu(config->flags));
++
++	list_for_each_entry(table, &stats->tables, list) {
++		type = table->type;
++
++		switch (table->kind) {
++		case ATH11K_TPC_REG_POWER:
++			seq_printf(s, "\nregulatory limit, %s\n",
++				   type < ARRAY_SIZE(reg_types) ?
++				   reg_types[type] : "unknown");
++			ath11k_tpc_show_powers(s, table);
++			break;
++		case ATH11K_TPC_RATE_POWER:
++			seq_printf(s, "\ntarget power, %s, a column per rate\n",
++				   type < ARRAY_SIZE(rate_types) ?
++				   rate_types[type] : "unknown");
++			ath11k_tpc_show_rate_table(s, table,
++						   le32_to_cpu(config->rate_max));
++			break;
++		case ATH11K_TPC_CTL_POWER:
++			seq_printf(s, "\nCTL limit, %s, [chains][beamforming][mode], a column per stream\n",
++				   type < ARRAY_SIZE(ctl_types) ?
++				   ctl_types[type] : "unknown");
++			ath11k_tpc_show_powers(s, table);
++			break;
++		}
++	}
++
++	return 0;
++}
++
++static int ath11k_open_tpc_stats(struct inode *inode, struct file *file)
++{
++	struct ath11k *ar = inode->i_private;
++	struct ath11k_tpc_stats *stats;
++	struct sk_buff_head events;
++	struct sk_buff *skb;
++	int ret;
++
++	stats = kzalloc_obj(*stats);
++	if (!stats)
++		return -ENOMEM;
++
++	INIT_LIST_HEAD(&stats->tables);
++	__skb_queue_head_init(&events);
++
++	mutex_lock(&ar->conf_mutex);
++	ret = ath11k_tpc_stats_request(ar, &events);
++	mutex_unlock(&ar->conf_mutex);
++
++	while ((skb = __skb_dequeue(&events))) {
++		if (!ret)
++			ret = ath11k_wmi_tlv_iter(ar->ab, skb->data, skb->len,
++						  ath11k_tpc_stats_parse, stats);
++		kfree_skb(skb);
++	}
++
++	if (!ret)
++		ret = single_open(file, ath11k_tpc_stats_show, stats);
++	if (ret)
++		ath11k_tpc_stats_free(stats);
++
++	return ret;
++}
++
++static int ath11k_release_tpc_stats(struct inode *inode, struct file *file)
++{
++	struct seq_file *s = file->private_data;
++
++	ath11k_tpc_stats_free(s->private);
++
++	return single_release(inode, file);
++}
++
++static const struct file_operations fops_tpc_stats = {
++	.open = ath11k_open_tpc_stats,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = ath11k_release_tpc_stats,
++	.owner = THIS_MODULE,
++};
++
+ int ath11k_debugfs_register(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+@@ -1465,6 +1928,13 @@ int ath11k_debugfs_register(struct ath11
+ 	debugfs_create_file("ps_state_enable", 0600, ar->debug.debugfs_pdev, ar,
+ 			    &fops_ps_state_enable);
+ 
++	if (test_bit(WMI_TLV_SERVICE_TPC_STATS_EVENT, ab->wmi_ab.svc_map)) {
++		__skb_queue_head_init(&ar->debug.tpc_events);
++		init_completion(&ar->debug.tpc_complete);
++		debugfs_create_file("tpc_stats", 0400, ar->debug.debugfs_pdev, ar,
++				    &fops_tpc_stats);
++	}
++
+ 	if (test_bit(WMI_TLV_SERVICE_PEER_POWER_SAVE_DURATION_SUPPORT,
+ 		     ar->ab->wmi_ab.svc_map)) {
+ 		debugfs_create_file("ps_timekeeper_enable", 0600,
+--- a/drivers/net/wireless/ath/ath11k/debugfs.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs.h
+@@ -263,6 +263,7 @@ void ath11k_debugfs_unregister(struct at
+ void ath11k_debugfs_fw_stats_process(struct ath11k *ar, struct ath11k_fw_stats *stats);
+ 
+ void ath11k_debugfs_fw_stats_init(struct ath11k *ar);
++void ath11k_debugfs_tpc_stats_event(struct ath11k_base *ab, struct sk_buff *skb);
+ 
+ static inline bool ath11k_debugfs_is_pktlog_lite_mode_enabled(struct ath11k *ar)
+ {
+@@ -344,6 +345,11 @@ static inline void ath11k_debugfs_fw_sta
+ {
+ }
+ 
++static inline void ath11k_debugfs_tpc_stats_event(struct ath11k_base *ab,
++						  struct sk_buff *skb)
++{
++}
++
+ static inline int ath11k_debugfs_is_extd_tx_stats_enabled(struct ath11k *ar)
+ {
+ 	return 0;
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -177,11 +177,10 @@ static const int ath11k_hw_mode_pri_map[
+ 	PRIMAP(WMI_HOST_HW_MODE_MAX),
+ };
+ 
+-static int
+-ath11k_wmi_tlv_iter(struct ath11k_base *ab, const void *ptr, size_t len,
+-		    int (*iter)(struct ath11k_base *ab, u16 tag, u16 len,
+-				const void *ptr, void *data),
+-		    void *data)
++int ath11k_wmi_tlv_iter(struct ath11k_base *ab, const void *ptr, size_t len,
++			int (*iter)(struct ath11k_base *ab, u16 tag, u16 len,
++				    const void *ptr, void *data),
++			void *data)
+ {
+ 	const void *begin = ptr;
+ 	const struct wmi_tlv *tlv;
+@@ -1814,6 +1813,40 @@ int ath11k_wmi_send_pdev_temperature_cmd
+ 	return ret;
+ }
+ 
++int ath11k_wmi_send_pdev_get_tpc_stats_cmd(struct ath11k *ar)
++{
++	struct ath11k_pdev_wmi *wmi = ar->wmi;
++	struct wmi_pdev_get_tpc_stats_cmd *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct wmi_pdev_get_tpc_stats_cmd *)skb->data;
++	cmd->tlv_header = cpu_to_le32(FIELD_PREP(WMI_TLV_TAG,
++						 WMI_TAG_PDEV_GET_TPC_STATS_CMD) |
++				      FIELD_PREP(WMI_TLV_LEN,
++						 sizeof(*cmd) - TLV_HDR_SIZE));
++	cmd->pdev_id = cpu_to_le32(ar->pdev->pdev_id);
++	cmd->param = cpu_to_le32(WMI_TPC_STATS_EVENT_SEND_REG |
++				 WMI_TPC_STATS_EVENT_SEND_RATE |
++				 WMI_TPC_STATS_EVENT_SEND_CTL);
++
++	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "cmd pdev get tpc stats pdev id %d\n",
++		   ar->pdev->pdev_id);
++
++	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_PDEV_GET_TPC_STATS_CMDID);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to send WMI_PDEV_GET_TPC_STATS cmd: %d\n",
++			    ret);
++		dev_kfree_skb(skb);
++	}
++
++	return ret;
++}
++
+ int ath11k_wmi_send_bcn_offload_control_cmd(struct ath11k *ar,
+ 					    u32 vdev_id, u32 bcn_ctrl_op)
+ {
+@@ -9200,6 +9233,9 @@ static void ath11k_wmi_tlv_op_rx(struct
+ 	case WMI_PDEV_TEMPERATURE_EVENTID:
+ 		ath11k_wmi_pdev_temperature_event(ab, skb);
+ 		break;
++	case WMI_PDEV_GET_TPC_STATS_EVENTID:
++		ath11k_debugfs_tpc_stats_event(ab, skb);
++		break;
+ 	case WMI_PDEV_DMA_RING_BUF_RELEASE_EVENTID:
+ 		ath11k_wmi_pdev_dma_ring_buf_release_event(ab, skb);
+ 		break;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -666,6 +666,7 @@ enum wmi_tlv_event_id {
+ 	WMI_PDEV_RAP_INFO_EVENTID,
+ 	WMI_CHAN_RF_CHARACTERIZATION_INFO_EVENTID,
+ 	WMI_SERVICE_READY_EXT2_EVENTID,
++	WMI_PDEV_GET_TPC_STATS_EVENTID = WMI_SERVICE_READY_EXT2_EVENTID + 2,
+ 	WMI_VDEV_START_RESP_EVENTID = WMI_TLV_CMD(WMI_GRP_VDEV),
+ 	WMI_VDEV_STOPPED_EVENTID,
+ 	WMI_VDEV_INSTALL_KEY_COMPLETE_EVENTID,
+@@ -1147,6 +1148,7 @@ enum wmi_tlv_tag {
+ 	WMI_TAG_ARRAY_BYTE,
+ 	WMI_TAG_ARRAY_STRUCT,
+ 	WMI_TAG_ARRAY_FIXED_STRUCT,
++	WMI_TAG_ARRAY_INT16,
+ 	WMI_TAG_LAST_ARRAY_ENUM = 31,
+ 	WMI_TAG_SERVICE_READY_EVENT,
+ 	WMI_TAG_HAL_REG_CAPABILITIES,
+@@ -1900,6 +1902,12 @@ enum wmi_tlv_tag {
+ 	WMI_TAG_PDEV_SRG_OBSS_BSSID_ENABLE_BITMAP_CMD,
+ 	WMI_TAG_PDEV_NON_SRG_OBSS_COLOR_ENABLE_BITMAP_CMD,
+ 	WMI_TAG_PDEV_NON_SRG_OBSS_BSSID_ENABLE_BITMAP_CMD,
++	WMI_TAG_PDEV_GET_TPC_STATS_CMD = 0x38B,
++	WMI_TAG_PDEV_GET_TPC_STATS_EVENT,
++	WMI_TAG_TPC_CONFIGS,
++	WMI_TAG_TPC_REG_POWER,
++	WMI_TAG_TPC_RATES_ARRAY,
++	WMI_TAG_TPC_CTL_POWER,
+ 	WMI_TAG_REGULATORY_RULE_EXT_STRUCT = 0x3A9,
+ 	WMI_TAG_REG_CHAN_LIST_CC_EXT_EVENT,
+ 	WMI_TAG_VDEV_SET_TPC_POWER_CMD = 0x3B5,
+@@ -2133,6 +2141,7 @@ enum wmi_tlv_service {
+ 	WMI_TLV_SERVICE_EXT2_MSG = 220,
+ 	WMI_TLV_SERVICE_PEER_POWER_SAVE_DURATION_SUPPORT = 246,
+ 	WMI_TLV_SERVICE_SRG_SRP_SPATIAL_REUSE_SUPPORT = 249,
++	WMI_TLV_SERVICE_TPC_STATS_EVENT = 251,
+ 	WMI_TLV_SERVICE_MBSS_PARAM_IN_VDEV_START_SUPPORT = 253,
+ 	WMI_TLV_SERVICE_PASSIVE_SCAN_START_TIME_ENHANCE = 263,
+ 
+@@ -4992,6 +5001,65 @@ struct wmi_pdev_radar_ev {
+ 	s32 sidx;
+ } __packed;
+ 
++#define WMI_TPC_STATS_EVENT_SEND_REG	BIT(0)
++#define WMI_TPC_STATS_EVENT_SEND_RATE	BIT(1)
++#define WMI_TPC_STATS_EVENT_SEND_CTL	BIT(2)
++
++struct wmi_pdev_get_tpc_stats_cmd {
++	__le32 tlv_header;
++	__le32 pdev_id;
++	__le32 param;
++} __packed;
++
++struct wmi_pdev_get_tpc_stats_event {
++	__le32 pdev_id;
++	__le32 end_of_event;
++	__le32 event_count;
++} __packed;
++
++/* Powers are in units of 0.25 dBm. */
++struct wmi_tpc_configs {
++	__le32 reg_domain;
++	__le32 chan_freq;
++	__le32 phy_mode;
++	__le32 max_antenna_gain;
++	__le32 max_rd_power;
++	__le32 user_antenna_gain;
++	__le32 power_limit;
++	__le32 rate_max;
++	__le32 num_tx_chain;
++	__le32 ctl;
++	__le32 flags;
++} __packed;
++
++#define WMI_TPC_NUM_DIMS	4
++
++/* An s16 array TLV with dim[1] rows of dim[0] powers follows. */
++struct wmi_tpc_reg_power {
++	__le32 type;
++	__le32 len;
++	__le32 dim[WMI_TPC_NUM_DIMS];
++} __packed;
++
++/* An array TLV with a pair of s8 powers for each rate follows, the first of
++ * them for SU and the second for MU.
++ */
++struct wmi_tpc_rates_array {
++	__le32 type;
++	__le32 len;
++} __packed;
++
++/* An s8 array TLV follows, dim[0] is its innermost dimension. A table can be
++ * split over several events.
++ */
++struct wmi_tpc_ctl_power {
++	__le32 type;
++	__le32 len;
++	__le32 end;
++	__le32 count;
++	__le32 dim[WMI_TPC_NUM_DIMS];
++} __packed;
++
+ struct wmi_pdev_temperature_event {
+ 	/* temperature value in Celsius degree */
+ 	s32 temp;
+@@ -6526,6 +6594,10 @@ enum wmi_wmm_params_type {
+ 	WMI_WMM_PARAM_TYPE_11AX_MU_EDCA = 1,
+ };
+ 
++int ath11k_wmi_tlv_iter(struct ath11k_base *ab, const void *ptr, size_t len,
++			int (*iter)(struct ath11k_base *ab, u16 tag, u16 len,
++				    const void *ptr, void *data),
++			void *data);
+ const void **ath11k_wmi_tlv_parse_alloc(struct ath11k_base *ab,
+ 					struct sk_buff *skb, gfp_t gfp);
+ int ath11k_wmi_cmd_send(struct ath11k_pdev_wmi *wmi, struct sk_buff *skb,
+@@ -6599,6 +6671,7 @@ int ath11k_wmi_pdev_bss_chan_info_reques
+ int ath11k_wmi_send_stats_request_cmd(struct ath11k *ar,
+ 				      struct stats_request_params *param);
+ int ath11k_wmi_send_pdev_temperature_cmd(struct ath11k *ar);
++int ath11k_wmi_send_pdev_get_tpc_stats_cmd(struct ath11k *ar);
+ int ath11k_wmi_send_peer_flush_tids_cmd(struct ath11k *ar,
+ 					u8 peer_addr[ETH_ALEN],
+ 					struct peer_flush_params *param);

@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:35:00 +0100
+Subject: [PATCH] wifi: ath11k: give a monitor only the frames it asked for
+
+A monitor interface can leave out control frames and the frames of other
+networks, for example with "iw dev mon0 set monitor none". ath11k takes
+note of the flags and does nothing with them. The hardware copies every
+frame on the channel to memory, the CPU processes it, and the user gets
+it. On a busy channel most of that is acknowledgments and the traffic
+of the neighbours.
+
+The filter of the monitor rings has separate bits for frames that are
+sent to this device and for all others, by frame type. Set those of the
+others from the flags, and set them again when the flags change.
+
+Frames for this device stay enabled in the hardware. The signal
+strength of a station that only receives comes from its block acks.
+Drop control frames later instead when no monitor wants them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -7073,6 +7073,7 @@ static int ath11k_dp_rx_mon_deliver(stru
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct sk_buff *mon_skb, *skb_next, *header;
+ 	struct ieee80211_rx_status *rxs = &dp->rx_status;
++	struct ieee80211_hdr *hdr;
+ 	bool fcs_err = false;
+ 
+ 	mon_skb = ath11k_dp_rx_mon_merg_msdus(ar, mac_id, head_msdu,
+@@ -7081,6 +7082,11 @@ static int ath11k_dp_rx_mon_deliver(stru
+ 	if (!mon_skb)
+ 		goto mon_deliver_fail;
+ 
++	hdr = (struct ieee80211_hdr *)mon_skb->data;
++	if (ieee80211_is_ctl(hdr->frame_control) &&
++	    !(READ_ONCE(ar->filter_flags) & FIF_CONTROL))
++		goto mon_deliver_fail;
++
+ 	header = mon_skb;
+ 
+ 	/* Do not clear rxs->flag here to preserve FCS presence information
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2547,18 +2547,38 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struc
+ 	return 0;
+ }
+ 
+-static void ath11k_dp_tx_monitor_pkt_filter(struct htt_rx_ring_tlv_filter *filter)
++static void ath11k_dp_tx_monitor_pkt_filter(struct ath11k *ar,
++					    struct htt_rx_ring_tlv_filter *filter)
+ {
+-	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0 |
+-				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
+-	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1 |
+-				    HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
+-	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2 |
+-				    HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
++	/* The statistics of the stations need all frames sent to this device.
++	 * Those that no monitor asked for are dropped on delivery.
++	 */
++	filter->pkt_filter_flags0 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS0;
++	filter->pkt_filter_flags1 = HTT_RX_MON_FP_MGMT_FILTER_FLAGS1;
++	filter->pkt_filter_flags2 = HTT_RX_MON_FP_CTRL_FILTER_FLASG2;
+ 	filter->pkt_filter_flags3 = HTT_RX_MON_FP_CTRL_FILTER_FLASG3 |
+-				    HTT_RX_MON_MO_CTRL_FILTER_FLASG3 |
+-				    HTT_RX_MON_FP_DATA_FILTER_FLASG3 |
+-				    HTT_RX_MON_MO_DATA_FILTER_FLASG3;
++				    HTT_RX_MON_FP_DATA_FILTER_FLASG3;
++
++	if (ar->filter_flags & FIF_BCN_PRBRESP_PROMISC)
++		filter->pkt_filter_flags0 |=
++			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_BEACON |
++			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_PROBE_RESP;
++
++	if (ar->filter_flags & FIF_PROBE_REQ)
++		filter->pkt_filter_flags0 |=
++			HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS0_PROBE_REQ;
++
++	if (!(ar->filter_flags & FIF_OTHER_BSS))
++		return;
++
++	filter->pkt_filter_flags0 |= HTT_RX_MON_MO_MGMT_FILTER_FLAGS0;
++	filter->pkt_filter_flags1 |= HTT_RX_MON_MO_MGMT_FILTER_FLAGS1;
++	filter->pkt_filter_flags3 |= HTT_RX_MON_MO_DATA_FILTER_FLASG3;
++
++	if (ar->filter_flags & FIF_CONTROL) {
++		filter->pkt_filter_flags2 |= HTT_RX_MON_MO_CTRL_FILTER_FLASG2;
++		filter->pkt_filter_flags3 |= HTT_RX_MON_MO_CTRL_FILTER_FLASG3;
++	}
+ }
+ 
+ /* The status ring serves the statistics of the stations, the packet log and
+@@ -2594,7 +2614,7 @@ int ath11k_dp_tx_htt_mon_status_ring_con
+ 				HTT_RX_FILTER_TLV_FLAGS_ATTENTION;
+ 
+ 		if (monitor)
+-			ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
++			ath11k_dp_tx_monitor_pkt_filter(ar, &tlv_filter);
+ 	}
+ 
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+@@ -2617,25 +2637,35 @@ int ath11k_dp_tx_htt_mon_status_ring_con
+ 
+ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset)
+ {
+-	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct ath11k_base *ab = ar->ab;
+-	struct htt_rx_ring_tlv_filter tlv_filter = {};
+-	int ret = 0, ring_id = 0, i;
++	int ret;
+ 
+ 	if (ab->hw_params.full_monitor_mode) {
+-		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab,
+-							 dp->mac_id, !reset);
++		ret = ath11k_dp_tx_htt_rx_full_mon_setup(ab, ar->dp.mac_id,
++							 !reset);
+ 		if (ret < 0) {
+ 			ath11k_err(ab, "failed to setup full monitor %d\n", ret);
+ 			return ret;
+ 		}
+ 	}
+ 
++	return ath11k_dp_tx_htt_monitor_filter_config(ar, reset);
++}
++
++int ath11k_dp_tx_htt_monitor_filter_config(struct ath11k *ar, bool reset)
++{
++	struct ath11k_pdev_dp *dp = &ar->dp;
++	struct ath11k_base *ab = ar->ab;
++	struct htt_rx_ring_tlv_filter tlv_filter = {};
++	int ret = 0, ring_id = 0, i;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
+ 	ring_id = dp->rxdma_mon_buf_ring.refill_buf_ring.ring_id;
+ 
+ 	if (!reset) {
+ 		tlv_filter.rx_filter = HTT_RX_MON_FILTER_TLV_FLAGS_MON_BUF_RING;
+-		ath11k_dp_tx_monitor_pkt_filter(&tlv_filter);
++		ath11k_dp_tx_monitor_pkt_filter(ar, &tlv_filter);
+ 	}
+ 
+ 	if (ab->hw_params.rxdma1_enable) {
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -54,6 +54,7 @@ ath11k_dp_tx_htt_h2t_ext_stats_req(struc
+ 				   struct htt_ext_stats_cfg_params *cfg_params,
+ 				   u64 cookie);
+ int ath11k_dp_tx_htt_monitor_mode_ring_config(struct ath11k *ar, bool reset);
++int ath11k_dp_tx_htt_monitor_filter_config(struct ath11k *ar, bool reset);
+ int ath11k_dp_tx_htt_mon_status_ring_config(struct ath11k *ar, bool enable);
+ 
+ int ath11k_dp_tx_htt_rx_filter_setup(struct ath11k_base *ab, u32 ring_id,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -8190,11 +8190,21 @@ static void ath11k_mac_op_configure_filt
+ 					   u64 multicast)
+ {
+ 	struct ath11k *ar = hw->priv;
++	bool changed;
++	int ret;
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
+ 	*total_flags &= SUPPORTED_FILTERS;
+-	ar->filter_flags = *total_flags;
++	changed = ar->filter_flags != *total_flags;
++	WRITE_ONCE(ar->filter_flags, *total_flags);
++
++	if (changed && test_bit(ATH11K_FLAG_MONITOR_STARTED, &ar->monitor_flags)) {
++		ret = ath11k_dp_tx_htt_monitor_filter_config(ar, false);
++		if (ret)
++			ath11k_warn(ar->ab, "failed to set monitor filter: %d\n",
++				    ret);
++	}
+ 
+ 	mutex_unlock(&ar->conf_mutex);
+ }

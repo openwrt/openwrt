@@ -1,0 +1,279 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:54:17 +0100
+Subject: [PATCH] wifi: ath11k: time the frames of a station in the hardware queues
+
+CoDel only measures how long a frame waits in mac80211. How long it then
+stays in the queues of the hardware is not visible, although this is the
+part of the latency that the AQL limits are meant to bound.
+
+Add the station debugfs file tx_latency. Writing 1 to it starts to take
+the time from queueing a frame to its completion by the hardware, per
+access category with average, maximum and histogram. Frames that the
+firmware completes, among them those it drops, are not timed. This needs
+two clock reads per frame of that station; as long as it is off, a frame
+costs two tests.
+
+A firmware restart clears the times and stops the timing. The first line
+of the file says whether it runs.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -122,6 +122,7 @@ enum ath11k_skb_flags {
+ 	ATH11K_SKB_HW_80211_ENCAP = BIT(0),
+ 	ATH11K_SKB_CIPHER_SET = BIT(1),
+ 	ATH11K_SKB_STA = BIT(2),
++	ATH11K_SKB_TIMED = BIT(3),
+ 	ATH11K_SKB_HAS_RATE = BIT(4),
+ };
+ 
+@@ -143,7 +144,12 @@ struct ath11k_skb_cb {
+ 		u8 pkt_offset;
+ 	};
+ 	u8 flags;
+-	u32 cipher;
++	union {
++		/* until the frame has its entry in the TCL ring */
++		u32 cipher;
++		/* after that, if ATH11K_SKB_TIMED is set */
++		u32 tx_time_us;
++	};
+ 	struct ath11k *ar;
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
+@@ -671,6 +677,24 @@ struct ath11k_tx_flush_stats {
+ 	u64 msdus;
+ };
+ 
++#define ATH11K_TX_LATENCY_BUCKETS	12
++
++/**
++ * struct ath11k_tx_latency_stats - time from queueing a frame to its completion
++ *	by the hardware. Frames that the firmware completes are not in it.
++ * @frames: number of frames
++ * @sum_us: total of their times
++ * @max_us: longest time
++ * @buckets: frames by time. The first bucket is for less than 128 us, the limit
++ *	doubles from bucket to bucket and the last has none.
++ */
++struct ath11k_tx_latency_stats {
++	u64 frames;
++	u64 sum_us;
++	u32 max_us;
++	u32 buckets[ATH11K_TX_LATENCY_BUCKETS];
++};
++
+ struct ath11k_sta {
+ 	/* mac80211 does not repeat these after a restart, must be first */
+ 	struct ath11k_tid_conf tid_conf[IEEE80211_NUM_UPS];
+@@ -709,6 +733,8 @@ struct ath11k_sta {
+ #ifdef CPTCFG_ATH11K_DEBUGFS
+ 	/* protected by ab->base_lock */
+ 	struct ath11k_tx_flush_stats tx_flush[HTT_PPDU_STATS_FLUSH_MAX];
++	struct ath11k_tx_latency_stats tx_latency[WME_NUM_AC];
++	bool time_tx;
+ #endif
+ 
+ #ifdef CPTCFG_MAC80211_DEBUGFS
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/seq_file.h>
++#include <linux/string_choices.h>
+ #include <linux/vmalloc.h>
+ 
+ #include "debugfs_sta.h"
+@@ -1027,6 +1028,76 @@ static int ath11k_tx_flush_show(struct s
+ }
+ DEFINE_SHOW_ATTRIBUTE(ath11k_tx_flush);
+ 
++void ath11k_debugfs_sta_add_tx_latency(struct ath11k_sta *arsta, u8 tid, u32 tx_time_us)
++{
++	struct ath11k_tx_latency_stats *stats = &arsta->tx_latency[ath11k_tid_to_ac(tid)];
++	u32 latency = (u32)ktime_to_us(ktime_get()) - tx_time_us;
++
++	lockdep_assert_held(&arsta->arvif->ar->ab->base_lock);
++
++	stats->frames++;
++	stats->sum_us += latency;
++	stats->max_us = max(stats->max_us, latency);
++	stats->buckets[min(fls(latency / 128), ATH11K_TX_LATENCY_BUCKETS - 1)]++;
++}
++
++static int ath11k_tx_latency_show(struct seq_file *s, void *unused)
++{
++	static const char * const names[WME_NUM_AC] = { "BE", "BK", "VI", "VO" };
++	struct ieee80211_sta *sta = s->private;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_base *ab = arsta->arvif->ar->ab;
++	struct ath11k_tx_latency_stats stats[WME_NUM_AC];
++	bool enabled;
++	int i, j;
++
++	spin_lock_bh(&ab->base_lock);
++	memcpy(stats, arsta->tx_latency, sizeof(stats));
++	enabled = arsta->time_tx;
++	spin_unlock_bh(&ab->base_lock);
++
++	seq_printf(s, "timing %s\n", str_on_off(enabled));
++	seq_printf(s, "%-2s %10s %8s %8s", "", "frames", "avg us", "max us");
++	for (j = 0; j < ATH11K_TX_LATENCY_BUCKETS - 1; j++)
++		seq_printf(s, "  <%6u", 128 << j);
++	seq_printf(s, " >=%6u\n", 128 << (j - 1));
++
++	for (i = 0; i < WME_NUM_AC; i++) {
++		seq_printf(s, "%-2s %10llu %8llu %8u", names[i], stats[i].frames,
++			   stats[i].frames ?
++			   div64_u64(stats[i].sum_us, stats[i].frames) : 0,
++			   stats[i].max_us);
++		for (j = 0; j < ATH11K_TX_LATENCY_BUCKETS; j++)
++			seq_printf(s, " %8u", stats[i].buckets[j]);
++		seq_puts(s, "\n");
++	}
++
++	return 0;
++}
++
++static ssize_t ath11k_tx_latency_write(struct file *file, const char __user *ubuf,
++				       size_t count, loff_t *ppos)
++{
++	struct ieee80211_sta *sta = ((struct seq_file *)file->private_data)->private;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_base *ab = arsta->arvif->ar->ab;
++	bool enable;
++	int ret;
++
++	ret = kstrtobool_from_user(ubuf, count, &enable);
++	if (ret)
++		return ret;
++
++	spin_lock_bh(&ab->base_lock);
++	if (enable)
++		memset(arsta->tx_latency, 0, sizeof(arsta->tx_latency));
++	WRITE_ONCE(arsta->time_tx, enable);
++	spin_unlock_bh(&ab->base_lock);
++
++	return count;
++}
++DEFINE_SHOW_STORE_ATTRIBUTE(ath11k_tx_latency);
++
+ void ath11k_debugfs_sta_op_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			       struct ieee80211_sta *sta, struct dentry *dir)
+ {
+@@ -1043,6 +1114,7 @@ void ath11k_debugfs_sta_op_add(struct ie
+ 			    &fops_htt_peer_stats);
+ 
+ 	debugfs_create_file("tx_flush", 0400, dir, sta, &ath11k_tx_flush_fops);
++	debugfs_create_file("tx_latency", 0600, dir, sta, &ath11k_tx_latency_fops);
+ 
+ 	debugfs_create_file("peer_pktlog", 0644, dir, sta,
+ 			    &fops_peer_pktlog);
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.h
+@@ -21,9 +21,16 @@ void ath11k_debugfs_sta_add_tx_stats(str
+ 				     u8 legacy_rate_idx);
+ void ath11k_debugfs_sta_add_tx_flush(struct ath11k_base *ab,
+ 				     const struct htt_ppdu_stats_flush *flush);
++void ath11k_debugfs_sta_add_tx_latency(struct ath11k_sta *arsta, u8 tid,
++				       u32 tx_time_us);
+ void ath11k_debugfs_sta_update_txcompl(struct ath11k *ar,
+ 				       struct hal_tx_status *ts);
+ 
++static inline bool ath11k_debugfs_sta_times_tx(struct ath11k_sta *arsta)
++{
++	return arsta && READ_ONCE(arsta->time_tx);
++}
++
+ #else /* CPTCFG_ATH11K_DEBUGFS */
+ 
+ #define ath11k_debugfs_sta_op_add NULL
+@@ -41,11 +48,21 @@ ath11k_debugfs_sta_add_tx_flush(struct a
+ {
+ }
+ 
++static inline void
++ath11k_debugfs_sta_add_tx_latency(struct ath11k_sta *arsta, u8 tid, u32 tx_time_us)
++{
++}
++
+ static inline void ath11k_debugfs_sta_update_txcompl(struct ath11k *ar,
+ 						     struct hal_tx_status *ts)
+ {
+ }
+ 
++static inline bool ath11k_debugfs_sta_times_tx(struct ath11k_sta *arsta)
++{
++	return false;
++}
++
+ #endif /* CPTCFG_ATH11K_DEBUGFS */
+ 
+ #endif /* _ATH11K_DEBUGFS_STA_H_ */
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -284,6 +284,16 @@ bool ath11k_dp_tx_idr_has_room(struct dp
+ 	return data_race(tx_ring->num_free) >= n;
+ }
+ 
++/* The cipher in @skb_cb is lost, so the frame must not need another ring */
++static void ath11k_dp_tx_take_time(struct ath11k_sta *arsta, struct ath11k_skb_cb *skb_cb)
++{
++	if (likely(!ath11k_debugfs_sta_times_tx(arsta)))
++		return;
++
++	skb_cb->tx_time_us = ktime_to_us(ktime_get());
++	skb_cb->flags |= ATH11K_SKB_TIMED;
++}
++
+ static bool ath11k_dp_tx_is_complete(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct ieee80211_hdr *hdr = (void *)skb->data;
+@@ -619,6 +629,7 @@ tcl_ring_sel:
+ 		goto fail_unmap_dma;
+ 	}
+ 
++	ath11k_dp_tx_take_time(arsta, skb_cb);
+ 	ath11k_hal_tx_cmd_desc_setup(ab, hal_tcl_desc +
+ 					 sizeof(struct hal_tlv_hdr), &ti);
+ 
+@@ -1126,6 +1137,7 @@ static int ath11k_dp_tx_ext(struct ath11
+ 	 * id holds.
+ 	 */
+ 	skb_cb->tso_left = n;
++	ath11k_dp_tx_take_time(arsta, skb_cb);
+ 
+ 	ti.encap_type = HAL_TCL_ENCAP_TYPE_ETHERNET;
+ 	ti.addr_search_flags = arvif->hal_addr_search_flags;
+@@ -1737,6 +1749,7 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	struct ath11k_peer *peer;
+ 	struct ieee80211_vif *vif;
+ 	u8 sta_addr[ETH_ALEN];
++	u32 tx_time_us;
+ 	u8 flags;
+ 	bool ok;
+ 	u8 try_cnt;
+@@ -1765,6 +1778,7 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	/* info->status below overwrites skb_cb */
+ 	vif = skb_cb->vif;
+ 	flags = skb_cb->flags;
++	tx_time_us = skb_cb->tx_time_us;
+ 	memcpy(sta_addr, skb_cb->sta_addr, ETH_ALEN);
+ 
+ 	info = IEEE80211_SKB_CB(msdu);
+@@ -1822,6 +1836,12 @@ static void ath11k_dp_tx_complete_msdu(s
+ 				  msdu);
+ 		return;
+ 	}
++	if (unlikely(flags & ATH11K_SKB_TIMED)) {
++		spin_lock_bh(&ab->base_lock);
++		ath11k_debugfs_sta_add_tx_latency(ath11k_sta_to_arsta(c->sta), ts->tid,
++						  tx_time_us);
++		spin_unlock_bh(&ab->base_lock);
++	}
+ 	status.sta = c->sta;
+ 	status.skb = msdu;
+ 	status.info = info;

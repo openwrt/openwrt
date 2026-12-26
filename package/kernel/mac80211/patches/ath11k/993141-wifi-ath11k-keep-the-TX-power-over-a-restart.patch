@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 09:53:13 +0100
+Subject: [PATCH] wifi: ath11k: keep the TX power over a restart
+
+The driver sends the TX power of the radio only when it differs from
+the value it sent last. After a firmware restart the firmware is back
+at its maximum, but the driver still has the old value and skips the
+command when mac80211 adds the interfaces again. The radio then
+transmits at the maximum the channel allows, whatever user space has
+set.
+
+Forget the value whenever the radio starts.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -724,8 +724,6 @@ static void ath11k_pdev_caps_update(stru
+ 	 */
+ 	ar->min_tx_power = 0;
+ 
+-	ar->txpower_limit_2g = ar->max_tx_power;
+-	ar->txpower_limit_5g = ar->max_tx_power;
+ 	ar->txpower_scale = WMI_HOST_TP_SCALE_MAX;
+ }
+ 
+@@ -6896,6 +6894,8 @@ static int ath11k_mac_op_start(struct ie
+ 
+ 	ath11k_reg_update_chan_list(ar, false);
+ 
++	ar->txpower_limit_2g = 0;
++	ar->txpower_limit_5g = 0;
+ 	ar->num_started_vdevs = 0;
+ 	ar->num_created_vdevs = 0;
+ 	ar->num_peers = 0;

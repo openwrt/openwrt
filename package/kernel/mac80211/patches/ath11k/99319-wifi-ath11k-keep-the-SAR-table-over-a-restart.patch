@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:18:07 +0100
+Subject: [PATCH] wifi: ath11k: keep the SAR table over a restart
+
+User space sets the SAR limits of the device once. The driver passes
+them to the firmware and does not keep them, and mac80211 does not
+repeat them. After a firmware restart the device transmits without the
+limits, until user space happens to set them again.
+
+Keep the table and send it whenever the radio starts, as ath10k does
+with its SAR limits. The start fails if the firmware does not take the
+table.
+
+Fixes: 652f69ed9c1b ("ath11k: Add support for SAR")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -833,6 +833,9 @@ struct ath11k {
+ 	/* pdev_idx starts from 0 whereas pdev->pdev_id starts with 1 */
+ 	u8 pdev_idx;
+ 	u8 lmac_id;
++	/* the table user space has set, protected by conf_mutex */
++	u8 bios_sar_tbl[BIOS_SAR_TABLE_LEN];
++	bool has_bios_sar;
+ 
+ 	struct completion peer_assoc_done;
+ 	struct completion peer_delete_done;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6810,6 +6810,25 @@ void ath11k_mac_sta_report_txrate(struct
+ 	arsta->last_txrate = arsta->txrate;
+ }
+ 
++static int ath11k_mac_send_bios_sar(struct ath11k *ar, const u8 *sar_tbl)
++{
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	ret = ath11k_wmi_pdev_set_bios_geo_table_param(ar);
++	if (ret) {
++		ath11k_warn(ar->ab, "failed to set geo table: %d\n", ret);
++		return ret;
++	}
++
++	ret = ath11k_wmi_pdev_set_bios_sar_table_param(ar, sar_tbl);
++	if (ret)
++		ath11k_warn(ar->ab, "failed to set sar power: %d\n", ret);
++
++	return ret;
++}
++
+ static int ath11k_mac_op_start(struct ieee80211_hw *hw)
+ {
+ 	struct ath11k *ar = hw->priv;
+@@ -6931,6 +6950,13 @@ static int ath11k_mac_op_start(struct ie
+ 		goto err;
+ 	}
+ 
++	/* the firmware may have been restarted and must not exceed the limits */
++	if (ar->has_bios_sar) {
++		ret = ath11k_mac_send_bios_sar(ar, ar->bios_sar_tbl);
++		if (ret)
++			goto err;
++	}
++
+ 	__ath11k_set_antenna(ar, ar->cfg_tx_chainmask, ar->cfg_rx_chainmask);
+ 
+ 	/* TODO: Do we need to enable ANI? */
+@@ -10005,8 +10031,8 @@ static int ath11k_mac_op_set_bios_sar_sp
+ {
+ 	struct ath11k *ar = hw->priv;
+ 	const struct cfg80211_sar_sub_specs *sspec;
++	u8 sar_tbl[BIOS_SAR_TABLE_LEN] = {};
+ 	int ret, index;
+-	u8 *sar_tbl;
+ 	u32 i;
+ 
+ 	if (!sar || sar->type != NL80211_SAR_TYPE_POWER ||
+@@ -10021,18 +10047,6 @@ static int ath11k_mac_op_set_bios_sar_sp
+ 		goto exit;
+ 	}
+ 
+-	ret = ath11k_wmi_pdev_set_bios_geo_table_param(ar);
+-	if (ret) {
+-		ath11k_warn(ar->ab, "failed to set geo table: %d\n", ret);
+-		goto exit;
+-	}
+-
+-	sar_tbl = kzalloc(BIOS_SAR_TABLE_LEN, GFP_KERNEL);
+-	if (!sar_tbl) {
+-		ret = -ENOMEM;
+-		goto exit;
+-	}
+-
+ 	sspec = sar->sub_specs;
+ 	for (i = 0; i < sar->num_sub_specs; i++) {
+ 		if (sspec->freq_range_index >= (BIOS_SAR_TABLE_LEN >> 1)) {
+@@ -10050,11 +10064,12 @@ static int ath11k_mac_op_set_bios_sar_sp
+ 		sspec++;
+ 	}
+ 
+-	ret = ath11k_wmi_pdev_set_bios_sar_table_param(ar, sar_tbl);
++	ret = ath11k_mac_send_bios_sar(ar, sar_tbl);
+ 	if (ret)
+-		ath11k_warn(ar->ab, "failed to set sar power: %d", ret);
++		goto exit;
+ 
+-	kfree(sar_tbl);
++	memcpy(ar->bios_sar_tbl, sar_tbl, sizeof(sar_tbl));
++	ar->has_bios_sar = true;
+ exit:
+ 	mutex_unlock(&ar->conf_mutex);
+ 

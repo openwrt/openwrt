@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:36:51 +0100
+Subject: [PATCH] wifi: mac80211: offer a group key to the driver after one used in software
+
+The driver may leave a key to software, for example when it has no free
+slot. From then on it gets no other key with the same key index either:
+ieee80211_key_replace() offers the new key only if the old one was in
+hardware. The group frames of the interface stay encrypted in software
+until the key is removed, however often it is changed.
+
+Before commit 62872a9b9a10 ("mac80211: Fix PTK rekey freezes and clear
+text leak") every new key was offered. Do that again for group keys. A
+pairwise key would need the aggregation sessions stopped for the change,
+so leave these alone.
+
+Fixes: 62872a9b9a10 ("mac80211: Fix PTK rekey freezes and clear text leak")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -509,6 +509,9 @@ static int ieee80211_key_replace(struct
+ 
+ 			if (new)
+ 				ret = ieee80211_key_enable_hw_accel(new);
++		} else if (new && !pairwise && !new->local->wowlan) {
++			/* the driver may take this one */
++			ret = ieee80211_key_enable_hw_accel(new);
+ 		}
+ 	} else {
+ 		if (!new->local->wowlan) {

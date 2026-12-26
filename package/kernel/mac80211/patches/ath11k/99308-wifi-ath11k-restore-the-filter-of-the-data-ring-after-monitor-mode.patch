@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:06:56 +0100
+Subject: [PATCH] wifi: ath11k: restore the filter of the data ring after monitor mode
+
+Chips without a separate monitor ring, such as QCA6390 and WCN6855,
+receive a monitor's frames through the ring for data. When a monitor
+starts, ath11k opens the filter of this ring for all frames of all
+networks. Nothing closes it again when the monitor stops, so a station
+goes on with the filter of the monitor until the firmware is restarted.
+
+Send the filter for data then: unicast, multicast and null data frames
+for this device and block ack requests, as ath12k sets it for WCN7850.
+
+Fixes: 701e48a43e15 ("ath11k: add packet log support for QCA6390")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -1051,6 +1051,15 @@ enum htt_rx_data_pkt_filter_tlv_flasg3 {
+ 		HTT_RX_FILTER_TLV_FLAGS_PER_MSDU_HEADER | \
+ 		HTT_RX_FILTER_TLV_FLAGS_ATTENTION)
+ 
++#define HTT_RX_FILTER_TLV_FLAGS_DATA_BUF_RING \
++		(HTT_RX_FILTER_TLV_FLAGS_MPDU_START | \
++		HTT_RX_FILTER_TLV_FLAGS_MSDU_START | \
++		HTT_RX_FILTER_TLV_FLAGS_RX_PACKET | \
++		HTT_RX_FILTER_TLV_FLAGS_MSDU_END | \
++		HTT_RX_FILTER_TLV_FLAGS_MPDU_END | \
++		HTT_RX_FILTER_TLV_FLAGS_PACKET_HEADER | \
++		HTT_RX_FILTER_TLV_FLAGS_ATTENTION)
++
+ struct htt_rx_ring_selection_cfg_cmd {
+ 	u32 info0;
+ 	u32 info1;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2427,8 +2427,15 @@ int ath11k_dp_tx_htt_monitor_mode_ring_c
+ 						       HAL_RXDMA_MONITOR_BUF,
+ 						       DP_RXDMA_REFILL_RING_SIZE,
+ 						       &tlv_filter);
+-	} else if (!reset) {
+-		/* set in monitor mode only */
++	} else {
++		if (reset) {
++			/* Back to what a station or an AP receives */
++			tlv_filter.rx_filter = HTT_RX_FILTER_TLV_FLAGS_DATA_BUF_RING;
++			tlv_filter.pkt_filter_flags2 =
++				HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR;
++			tlv_filter.pkt_filter_flags3 = HTT_RX_FP_DATA_FILTER_FLASG3;
++		}
++
+ 		for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+ 			ring_id = dp->rx_mac_buf_ring[i].ring_id;
+ 			ret = ath11k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,

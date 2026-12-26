@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:17:16 +0100
+Subject: [PATCH] wifi: ath11k: do not warn about a vdev without an interface
+
+ath11k_wmi_vdev_up() looks up the interface of the vdev, to find a station
+that uses a non-transmitted BSSID. The monitor vdev that the driver starts
+next to other interfaces has none, and every start of it logs
+
+  No VIF found for vdev 3
+
+The lookups for the vdev statistics allow for this as well, and all other
+callers of ath11k_mac_get_arvif() print a warning of their own. Drop the
+one inside.
+
+Fixes: 7d992bd4615c ("wifi: ath11k: Add support to connect to non-transmit MBSSID profiles")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -584,10 +584,6 @@ struct ath11k_vif *ath11k_mac_get_arvif(
+ 						   flags,
+ 						   ath11k_get_arvif_iter,
+ 						   &arvif_iter);
+-	if (!arvif_iter.arvif) {
+-		ath11k_warn(ar->ab, "No VIF found for vdev %d\n", vdev_id);
+-		return NULL;
+-	}
+ 
+ 	return arvif_iter.arvif;
+ }

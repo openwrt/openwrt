@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:50:08 +0100
+Subject: [PATCH] wifi: ath11k: print the uplink trigger and scheduler statistics
+
+Whether the firmware uses uplink OFDMA and MU-MIMO, and why it does not
+schedule downlink OFDMA, cannot be seen with ath11k. The firmware counts
+both.
+
+Add the HTT statistics types 26 (uplink OFDMA), 27 (uplink MU-MIMO) and
+49 (OFDMA decisions of the scheduler and the average channel access
+latency), which ath12k has already. A firmware that does not know a type
+does not answer, and the read fails with a timeout as for any other type.
+
+These TLVs have grown over time and new members were only appended.
+Describe each of them in a table and print the members that the length of
+the TLV covers, so that an older firmware is not read past its end.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs.h
+@@ -39,10 +39,13 @@ enum ath11k_dbg_htt_ext_stats_type {
+ 	ATH11K_DBG_HTT_EXT_STATS_TX_SOUNDING_INFO           =  22,
+ 	ATH11K_DBG_HTT_EXT_STATS_PDEV_OBSS_PD_STATS	    =  23,
+ 	ATH11K_DBG_HTT_EXT_STATS_RING_BACKPRESSURE_STATS    =  24,
++	ATH11K_DBG_HTT_EXT_STATS_PDEV_UL_TRIG_STATS         =  26,
++	ATH11K_DBG_HTT_EXT_STATS_PDEV_UL_MUMIMO_TRIG_STATS  =  27,
+ 	ATH11K_DBG_HTT_EXT_STATS_PEER_CTRL_PATH_TXRX_STATS  =  29,
+ 	ATH11K_DBG_HTT_EXT_STATS_PDEV_TX_RATE_TXBF_STATS    =  31,
+ 	ATH11K_DBG_HTT_EXT_STATS_TXBF_OFDMA		    =  32,
+ 	ATH11K_DBG_HTT_EXT_PHY_COUNTERS_AND_PHY_STATS	    =  37,
++	ATH11K_DBG_HTT_EXT_STATS_PDEV_SCHED_ALGO            =  49,
+ 
+ 	/* keep this last */
+ 	ATH11K_DBG_HTT_NUM_EXT_STATS,
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
+@@ -4161,6 +4161,166 @@ void htt_print_peer_ctrl_path_txrx_stats
+ 	stats_req->buf_len = len;
+ }
+ 
++/* A member of a statistics TLV with rows * cols values of size bytes each */
++struct htt_stats_field {
++	const char *name;
++	u16 offset;
++	u8 rows;
++	u8 cols;
++	u8 size;
++	bool is_signed;
++};
++
++#define HTT_STATS_FIELD(_tlv, _member, _rows, _size, _signed)			\
++	{									\
++		.name = #_member,						\
++		.offset = offsetof(struct _tlv, _member),			\
++		.rows = (_rows),						\
++		.cols = sizeof_field(struct _tlv, _member) / (_size) / (_rows),	\
++		.size = (_size),						\
++		.is_signed = (_signed),						\
++	}
++
++#define HTT_STATS_U32(_tlv, _member)	HTT_STATS_FIELD(_tlv, _member, 1, 4, false)
++#define HTT_STATS_S32(_tlv, _member)	HTT_STATS_FIELD(_tlv, _member, 1, 4, true)
++#define HTT_STATS_U32_2D(_tlv, _member)						\
++	HTT_STATS_FIELD(_tlv, _member,						\
++			ARRAY_SIZE(((struct _tlv *)NULL)->_member), 4, false)
++
++static s64 htt_stats_field_value(const struct htt_stats_field *field, const void *ptr)
++{
++	u32 val;
++
++	if (field->size == 1)
++		return field->is_signed ? *(const s8 *)ptr : *(const u8 *)ptr;
++
++	val = le32_to_cpup(ptr);
++
++	return field->is_signed ? (s32)val : val;
++}
++
++/* Members are only ever appended to a TLV, print those that the firmware knows */
++static void htt_print_stats_fields(const void *tag_buf, u16 tag_len, const char *title,
++				   const struct htt_stats_field *fields,
++				   int num_fields, struct debug_htt_stats_req *stats_req)
++{
++	u32 buf_len = ATH11K_HTT_STATS_BUF_SIZE;
++	const struct htt_stats_field *field;
++	u32 len = stats_req->buf_len;
++	u8 *buf = stats_req->buf;
++	const void *ptr;
++	int i, row, col;
++
++	len += scnprintf(buf + len, buf_len - len, "%s:\n", title);
++
++	for (i = 0; i < num_fields; i++) {
++		field = &fields[i];
++		if (field->offset + field->rows * field->cols * field->size > tag_len)
++			break;
++
++		ptr = tag_buf + field->offset;
++		for (row = 0; row < field->rows; row++) {
++			len += scnprintf(buf + len, buf_len - len, "%s", field->name);
++			if (field->rows > 1)
++				len += scnprintf(buf + len, buf_len - len, "[%d]", row);
++			len += scnprintf(buf + len, buf_len - len, " =");
++
++			for (col = 0; col < field->cols; col++) {
++				if (field->cols > 1)
++					len += scnprintf(buf + len, buf_len - len,
++							 " %d:", col);
++				else
++					len += scnprintf(buf + len, buf_len - len, " ");
++				len += scnprintf(buf + len, buf_len - len, "%lld%s",
++						 htt_stats_field_value(field, ptr),
++						 col < field->cols - 1 ? "," : "\n");
++				ptr += field->size;
++			}
++		}
++	}
++
++	len += scnprintf(buf + len, buf_len - len, "\n");
++
++	stats_req->buf_len = len;
++}
++
++static const struct htt_stats_field htt_ul_trigger_fields[] = {
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, mac_id),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, rx_11ax_ul_ofdma),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_mcs),
++	HTT_STATS_U32_2D(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_gi),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_nss),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_bw),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_stbc),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, ul_ofdma_rx_ldpc),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, rx_ulofdma_data_ru_size_ppdu),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, rx_ulofdma_non_data_ru_size_ppdu),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, uplink_sta_aid),
++	HTT_STATS_S32(htt_rx_pdev_ul_trigger_stats_tlv, uplink_sta_target_rssi),
++	HTT_STATS_S32(htt_rx_pdev_ul_trigger_stats_tlv, uplink_sta_fd_rssi),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv, uplink_sta_power_headroom),
++	HTT_STATS_U32_2D(htt_rx_pdev_ul_trigger_stats_tlv, reduced_ul_ofdma_rx_bw),
++	HTT_STATS_U32(htt_rx_pdev_ul_trigger_stats_tlv,
++		      ul_ofdma_basic_trigger_rx_qos_null_only),
++};
++
++static const struct htt_stats_field htt_ul_ofdma_user_fields[] = {
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, user_index),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_non_data_ppdu),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_data_ppdu),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_mpdu_ok),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_mpdu_fail),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_non_data_nusers),
++	HTT_STATS_U32(htt_rx_pdev_ul_ofdma_user_stats_tlv, rx_ulofdma_data_nusers),
++};
++
++static const struct htt_stats_field htt_ul_mumimo_trig_fields[] = {
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, mac_id),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, rx_11ax_ul_mumimo),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_mcs),
++	HTT_STATS_U32_2D(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_gi),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_nss),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_bw),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_stbc),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_ldpc),
++	HTT_STATS_U32(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_mcs_ext),
++	HTT_STATS_U32_2D(htt_rx_pdev_ul_mumimo_trig_stats_tlv, ul_mumimo_rx_gi_ext),
++};
++
++static const struct htt_stats_field htt_sched_algo_ofdma_fields[] = {
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv, mac_id),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      rate_based_dlofdma_enabled_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      rate_based_dlofdma_disabled_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      rate_based_dlofdma_probing_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      rate_based_dlofdma_monitoring_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      chan_acc_lat_based_dlofdma_enabled_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      chan_acc_lat_based_dlofdma_disabled_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      chan_acc_lat_based_dlofdma_monitoring_count),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      downgrade_to_dl_su_ru_alloc_fail),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      candidate_list_single_user_disable_ofdma),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      dl_cand_list_dropped_high_ul_qos_weight),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      ax_dlofdma_disabled_due_to_pipelining),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      dlofdma_disabled_su_only_eligible),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      dlofdma_disabled_consec_no_mpdus_tried),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv,
++		      dlofdma_disabled_consec_no_mpdus_success),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv, txbf_ofdma_ineligibility_stat),
++	HTT_STATS_U32(htt_pdev_sched_algo_ofdma_stats_tlv, avg_chan_acc_lat_hist),
++};
++
+ static int ath11k_dbg_htt_ext_stats_parse(struct ath11k_base *ab,
+ 					  u16 tag, u16 len, const void *tag_buf,
+ 					  void *user_data)
+@@ -4512,6 +4672,30 @@ static int ath11k_dbg_htt_ext_stats_pars
+ 	case HTT_STATS_RING_BACKPRESSURE_STATS_TAG:
+ 		htt_print_backpressure_stats_tlv_v(tag_buf, user_data);
+ 		break;
++	case HTT_STATS_RX_PDEV_UL_TRIG_STATS_TAG:
++		htt_print_stats_fields(tag_buf, len, "HTT_RX_PDEV_UL_TRIGGER_STATS_TLV",
++				       htt_ul_trigger_fields,
++				       ARRAY_SIZE(htt_ul_trigger_fields), stats_req);
++		break;
++	case HTT_STATS_RX_PDEV_UL_OFDMA_USER_STATS_TAG:
++		htt_print_stats_fields(tag_buf, len,
++				       "HTT_RX_PDEV_UL_OFDMA_USER_STATS_TLV",
++				       htt_ul_ofdma_user_fields,
++				       ARRAY_SIZE(htt_ul_ofdma_user_fields), stats_req);
++		break;
++	case HTT_STATS_RX_PDEV_UL_MUMIMO_TRIG_STATS_TAG:
++		htt_print_stats_fields(tag_buf, len,
++				       "HTT_RX_PDEV_UL_MUMIMO_TRIG_STATS_TLV",
++				       htt_ul_mumimo_trig_fields,
++				       ARRAY_SIZE(htt_ul_mumimo_trig_fields), stats_req);
++		break;
++	case HTT_STATS_PDEV_SCHED_ALGO_OFDMA_STATS_TAG:
++		htt_print_stats_fields(tag_buf, len,
++				       "HTT_PDEV_SCHED_ALGO_OFDMA_STATS_TLV",
++				       htt_sched_algo_ofdma_fields,
++				       ARRAY_SIZE(htt_sched_algo_ofdma_fields),
++				       stats_req);
++		break;
+ 	case HTT_STATS_PDEV_TX_RATE_TXBF_STATS_TAG:
+ 		htt_print_pdev_tx_rate_txbf_stats_tlv(tag_buf, stats_req);
+ 		break;
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.h
+@@ -103,6 +103,9 @@ enum htt_tlv_tag_t {
+ 	HTT_STATS_PDEV_OBSS_PD_TAG                          = 88,
+ 	HTT_STATS_HW_WAR_TAG				    = 89,
+ 	HTT_STATS_RING_BACKPRESSURE_STATS_TAG		    = 90,
++	HTT_STATS_RX_PDEV_UL_TRIG_STATS_TAG		    = 94,
++	HTT_STATS_RX_PDEV_UL_OFDMA_USER_STATS_TAG	    = 95,
++	HTT_STATS_RX_PDEV_UL_MUMIMO_TRIG_STATS_TAG	    = 97,
+ 	HTT_STATS_PEER_CTRL_PATH_TXRX_STATS_TAG		    = 101,
+ 	HTT_STATS_PDEV_TX_RATE_TXBF_STATS_TAG		    = 108,
+ 	HTT_STATS_TXBF_OFDMA_NDPA_STATS_TAG		    = 113,
+@@ -113,6 +116,7 @@ enum htt_tlv_tag_t {
+ 	HTT_STATS_PHY_STATS_TAG				    = 122,
+ 	HTT_STATS_PHY_RESET_COUNTERS_TAG		    = 123,
+ 	HTT_STATS_PHY_RESET_STATS_TAG			    = 124,
++	HTT_STATS_PDEV_SCHED_ALGO_OFDMA_STATS_TAG	    = 165,
+ 
+ 	HTT_STATS_MAX_TAG,
+ };
+@@ -2017,6 +2021,92 @@ struct htt_peer_ctrl_path_txrx_stats_tlv
+ 	u32 peer_rx_mgmt_subtype[ATH11K_STATS_MGMT_FRM_TYPE_MAX];
+ };
+ 
++#define HTT_RX_UL_NUM_RU_SIZE_COUNTERS			7
++#define HTT_RX_PDEV_STATS_NUM_REDUCED_CHAN_TYPES	2
++#define HTT_RX_PDEV_STATS_NUM_EXTRA_MCS_COUNTERS	2
++#define HTT_RX_UL_MAX_UPLINK_RSSI_TRACK			5
++
++struct htt_rx_pdev_ul_trigger_stats_tlv {
++	__le32 mac_id;
++	__le32 rx_11ax_ul_ofdma;
++	__le32 ul_ofdma_rx_mcs[HTT_RX_PDEV_STATS_NUM_MCS_COUNTERS];
++	__le32 ul_ofdma_rx_gi[HTT_RX_PDEV_STATS_NUM_GI_COUNTERS]
++			     [HTT_RX_PDEV_STATS_NUM_MCS_COUNTERS];
++	__le32 ul_ofdma_rx_nss[HTT_RX_PDEV_STATS_NUM_SPATIAL_STREAMS];
++	__le32 ul_ofdma_rx_bw[HTT_RX_PDEV_STATS_NUM_BW_COUNTERS];
++	__le32 ul_ofdma_rx_stbc;
++	__le32 ul_ofdma_rx_ldpc;
++	/* PPDUs per RU size: 26, 52, 106, 242, 484, 996 and 2x996 tones */
++	__le32 rx_ulofdma_data_ru_size_ppdu[HTT_RX_UL_NUM_RU_SIZE_COUNTERS];
++	__le32 rx_ulofdma_non_data_ru_size_ppdu[HTT_RX_UL_NUM_RU_SIZE_COUNTERS];
++	/* The stations that answered last, one index per station: the power the
++	 * AP asked for and the one it received in dBm, the headroom in dB
++	 */
++	__le32 uplink_sta_aid[HTT_RX_UL_MAX_UPLINK_RSSI_TRACK];
++	__le32 uplink_sta_target_rssi[HTT_RX_UL_MAX_UPLINK_RSSI_TRACK];
++	__le32 uplink_sta_fd_rssi[HTT_RX_UL_MAX_UPLINK_RSSI_TRACK];
++	__le32 uplink_sta_power_headroom[HTT_RX_UL_MAX_UPLINK_RSSI_TRACK];
++	__le32 reduced_ul_ofdma_rx_bw[HTT_RX_PDEV_STATS_NUM_REDUCED_CHAN_TYPES]
++				     [HTT_RX_PDEV_STATS_NUM_BW_COUNTERS];
++	/* Answers to a basic trigger that carried no data */
++	__le32 ul_ofdma_basic_trigger_rx_qos_null_only;
++} __packed;
++
++struct htt_rx_pdev_ul_ofdma_user_stats_tlv {
++	__le32 user_index;
++	__le32 rx_ulofdma_non_data_ppdu;
++	__le32 rx_ulofdma_data_ppdu;
++	__le32 rx_ulofdma_mpdu_ok;
++	__le32 rx_ulofdma_mpdu_fail;
++	__le32 rx_ulofdma_non_data_nusers;
++	__le32 rx_ulofdma_data_nusers;
++} __packed;
++
++struct htt_rx_pdev_ul_mumimo_trig_stats_tlv {
++	__le32 mac_id;
++	__le32 rx_11ax_ul_mumimo;
++	__le32 ul_mumimo_rx_mcs[HTT_RX_PDEV_STATS_NUM_MCS_COUNTERS];
++	__le32 ul_mumimo_rx_gi[HTT_RX_PDEV_STATS_NUM_GI_COUNTERS]
++			      [HTT_RX_PDEV_STATS_NUM_MCS_COUNTERS];
++	__le32 ul_mumimo_rx_nss[HTT_RX_PDEV_STATS_NUM_SPATIAL_STREAMS];
++	__le32 ul_mumimo_rx_bw[HTT_RX_PDEV_STATS_NUM_BW_COUNTERS];
++	__le32 ul_mumimo_rx_stbc;
++	__le32 ul_mumimo_rx_ldpc;
++	/* MCS 12 and 13 */
++	__le32 ul_mumimo_rx_mcs_ext[HTT_RX_PDEV_STATS_NUM_EXTRA_MCS_COUNTERS];
++	__le32 ul_mumimo_rx_gi_ext[HTT_RX_PDEV_STATS_NUM_GI_COUNTERS]
++				  [HTT_RX_PDEV_STATS_NUM_EXTRA_MCS_COUNTERS];
++} __packed;
++
++#define HTT_NUM_AC_WMM					4
++#define HTT_SCHED_OFDMA_TXBF_INELIGIBILITY_MAX		8
++#define HTT_MAX_NUM_CHAN_ACC_LAT_INTR			9
++
++/* One counter per AC where not noted otherwise */
++struct htt_pdev_sched_algo_ofdma_stats_tlv {
++	__le32 mac_id;
++	__le32 rate_based_dlofdma_enabled_count[HTT_NUM_AC_WMM];
++	__le32 rate_based_dlofdma_disabled_count[HTT_NUM_AC_WMM];
++	__le32 rate_based_dlofdma_probing_count[HTT_NUM_AC_WMM];
++	__le32 rate_based_dlofdma_monitoring_count[HTT_NUM_AC_WMM];
++	__le32 chan_acc_lat_based_dlofdma_enabled_count[HTT_NUM_AC_WMM];
++	__le32 chan_acc_lat_based_dlofdma_disabled_count[HTT_NUM_AC_WMM];
++	__le32 chan_acc_lat_based_dlofdma_monitoring_count[HTT_NUM_AC_WMM];
++	__le32 downgrade_to_dl_su_ru_alloc_fail[HTT_NUM_AC_WMM];
++	__le32 candidate_list_single_user_disable_ofdma[HTT_NUM_AC_WMM];
++	__le32 dl_cand_list_dropped_high_ul_qos_weight[HTT_NUM_AC_WMM];
++	__le32 ax_dlofdma_disabled_due_to_pipelining[HTT_NUM_AC_WMM];
++	__le32 dlofdma_disabled_su_only_eligible[HTT_NUM_AC_WMM];
++	__le32 dlofdma_disabled_consec_no_mpdus_tried[HTT_NUM_AC_WMM];
++	__le32 dlofdma_disabled_consec_no_mpdus_success[HTT_NUM_AC_WMM];
++	/* Per reason */
++	__le32 txbf_ofdma_ineligibility_stat[HTT_SCHED_OFDMA_TXBF_INELIGIBILITY_MAX];
++	/* Average channel access latency: less than 100, 200, 300, 400, 500,
++	 * 1000, 1500 and 2000 us, and 2000 us or more
++	 */
++	__le32 avg_chan_acc_lat_hist[HTT_MAX_NUM_CHAN_ACC_LAT_INTR];
++} __packed;
++
+ #ifdef CPTCFG_ATH11K_DEBUGFS
+ 
+ void ath11k_debugfs_htt_stats_init(struct ath11k *ar);

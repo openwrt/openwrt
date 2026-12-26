@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:48:03 +0100
+Subject: [PATCH] wifi: ath11k: print the sent management frames in the peer stats
+
+The peer_tx_mgmt_subtype list of the peer control path statistics is
+filled from peer_rx_mgmt_subtype, so both lists show the received
+frames. Print the counters of the sent ones there.
+
+Fixes: ac83b6034cfa ("ath11k: add HTT stats support for new stats")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
+@@ -4148,7 +4148,7 @@ void htt_print_peer_ctrl_path_txrx_stats
+ 	for (i = 0; i < ATH11K_STATS_MGMT_FRM_TYPE_MAX - 1; i++)
+ 		len += scnprintf(buf + len, buf_len - len, "%s:%u\n",
+ 				 mgmt_frm_type[i],
+-				 htt_stat_buf->peer_rx_mgmt_subtype[i]);
++				 htt_stat_buf->peer_tx_mgmt_subtype[i]);
+ 
+ 	len += scnprintf(buf + len, buf_len - len, "peer_rx_mgmt_subtype:\n");
+ 	for (i = 0; i < ATH11K_STATS_MGMT_FRM_TYPE_MAX - 1; i++)

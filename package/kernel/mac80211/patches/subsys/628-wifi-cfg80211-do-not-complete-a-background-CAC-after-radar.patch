@@ -1,0 +1,95 @@
+From b2f438ca01d334396819159232b934bac472905c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 11:42:26 +0100
+Subject: [PATCH wireless-next v2 2/2] wifi: cfg80211: do not complete a
+ background CAC after radar
+
+background_cac_done_wk has to wait for the wiphy mutex. When radar is
+reported in the meantime, cancel_delayed_work() no longer stops it: the
+work sets the channel, which was just marked unavailable, to available
+and tells userspace that the CAC is finished. An AP can then start on a
+channel with radar. The same happens when the report comes while the
+driver stops its chain, and when the driver aborts the CAC.
+
+When the interface goes down, the work finishes a CAC without an owner.
+When a new CAC is started, it finishes that one at once.
+
+Return from the work when nobody owns the CAC, or when the work is
+queued again for a new one. Look for the abort work once the driver has
+stopped. It runs next, both are on the same ordered workqueue. mt7915
+and mt7996 report radar without the wiphy mutex, so a report that they
+are already handling when they stop can still be too late.
+
+The abort work took from cancel_delayed_work() whether userspace already
+knows about the radar. Remember the radar event instead.
+
+Fixes: 1507b1531981 ("cfg80211: move offchan_cac_event to a dedicated work")
+Fixes: 92fecd274455 ("wifi: cfg80211: fix background CAC")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/wireless/core.h |  2 ++
+ net/wireless/mlme.c | 19 ++++++++++++++++++-
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+--- a/net/wireless/core.h
++++ b/net/wireless/core.h
+@@ -95,6 +95,8 @@ struct cfg80211_registered_device {
+ 	struct cfg80211_chan_def background_radar_chandef;
+ 	struct delayed_work background_cac_done_wk;
+ 	struct work_struct background_cac_abort_wk;
++	/* radar ended the CAC, userspace has been told */
++	bool background_radar_hit;
+ 
+ 	/* netlink port which started critical protocol (0 means not started) */
+ 	u32 crit_proto_nlportid;
+--- a/net/wireless/mlme.c
++++ b/net/wireless/mlme.c
+@@ -1174,6 +1174,7 @@ void __cfg80211_radar_event(struct wiphy
+ 	cfg80211_set_dfs_state(wiphy, chandef, NL80211_DFS_UNAVAILABLE);
+ 
+ 	if (offchan) {
++		WRITE_ONCE(rdev->background_radar_hit, true);
+ 		cancel_delayed_work(&rdev->background_cac_done_wk);
+ 		queue_work(cfg80211_wq, &rdev->background_cac_abort_wk);
+ 	}
+@@ -1287,7 +1288,8 @@ __cfg80211_background_cac_event(struct c
+ 		break;
+ 	case NL80211_RADAR_CAC_ABORTED:
+ 		cfg80211_set_cac_state(wiphy, chandef, false);
+-		if (!cancel_delayed_work(&rdev->background_cac_done_wk))
++		cancel_delayed_work(&rdev->background_cac_done_wk);
++		if (READ_ONCE(rdev->background_radar_hit))
+ 			return;
+ 		break;
+ 	case NL80211_RADAR_CAC_STARTED:
+@@ -1311,8 +1313,21 @@ void cfg80211_background_cac_done_wk(str
+ 
+ 	guard(wiphy)(&rdev->wiphy);
+ 
++	/* The CAC was stopped, or a new one started, while this work waited
++	 * for the mutex.
++	 */
++	if (!rdev->background_radar_wdev ||
++	    delayed_work_pending(&rdev->background_cac_done_wk))
++		return;
++
+ 	rdev_set_radar_background(rdev, NULL);
+ 
++	/* The driver can report radar or an abort until it has stopped. The
++	 * abort work runs after this one.
++	 */
++	if (work_pending(&rdev->background_cac_abort_wk))
++		return;
++
+ 	__cfg80211_background_cac_event(rdev, rdev->background_radar_wdev,
+ 					&rdev->background_radar_chandef,
+ 					NL80211_RADAR_CAC_FINISHED);
+@@ -1366,6 +1381,8 @@ cfg80211_start_background_radar_detectio
+ 	    delayed_work_pending(&rdev->background_cac_done_wk))
+ 		return -EBUSY;
+ 
++	WRITE_ONCE(rdev->background_radar_hit, false);
++
+ 	err = rdev_set_radar_background(rdev, chandef);
+ 	if (err)
+ 		return err;

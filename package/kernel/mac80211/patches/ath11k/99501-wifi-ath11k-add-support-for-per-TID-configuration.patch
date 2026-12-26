@@ -1,0 +1,585 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:59:42 +0100
+Subject: [PATCH] wifi: ath11k: add support for per-TID configuration
+
+nl80211 can set, per interface or per station, how the frames of a TID
+are sent: without an ACK, without aggregation or with a limited number
+of retries. ath11k does not implement it, so for example a voice frame
+that is already late is retried as often as a bulk frame, and the frames
+behind it wait.
+
+The firmware takes such a configuration for one TID of one peer with
+WMI_PEER_TID_CONFIGURATIONS_CMDID and announces it with
+WMI_TLV_SERVICE_PEER_TID_CONFIGS_SUPPORT. Keep the settings of the
+interface and of its stations in the driver, and send what results from
+the two when one of them changes and when a station associates. A new
+peer starts with the defaults, and mac80211 does not repeat the
+configuration after a firmware restart.
+
+Turn A-MPDUs off with a limit of one MPDU per PPDU, and on again with a
+limit of zero, which stands for the default. The firmware can also
+disable aggregation, but that does not say whether A-MSDUs are included,
+and enabling it again is not enough: TCP in such a TID stayed at 20
+Mbit/s on IPQ8074 and only came back to 93 Mbit/s when a limit was sent
+along.
+
+Without ACKs there is no block ack, so a TID without ACKs has
+aggregation disabled.
+
+The limit belongs to the longer form of the command, which the firmware
+announces with WMI_TLV_SERVICE_EXT_PEER_TID_CONFIGS_SUPPORT and the host
+asks for with a flag in the resource configuration. Without it
+aggregation would stay off, so offer neither the A-MPDU nor the ACK
+setting then.
+
+The firmware has one retry limit for frames of any length, so only the
+long retry limit is offered. The command also has a field for a rate, but
+the firmware of IPQ8074 ignores it: a TID fixed at 6 Mbit/s, without ACKs
+and aggregation, still carried 28 Mbit/s. Do not offer a rate.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -397,10 +397,22 @@ struct ath11k_reg_tpc_power_info {
+ 	struct ath11k_chan_power_info chan_power_info[ATH11K_NUM_PWR_LEVELS];
+ };
+ 
++/* What user space has configured for a TID. The vif and each of its stations
++ * have their own set, a field that is set for the station wins.
++ */
++struct ath11k_tid_conf {
++	/* BIT(NL80211_TID_CONFIG_ATTR_*) of the fields below that are set */
++	u32 set;
++	u8 retries;
++	bool noack;
++	bool ampdu;
++};
++
+ struct ath11k_vif {
+ 	/* Set by user space and not repeated by mac80211 after a restart, must
+ 	 * be first.
+ 	 */
++	struct ath11k_tid_conf tid_conf[IEEE80211_NUM_UPS];
+ 	struct cfg80211_bitrate_mask user_bitrate_mask;
+ 	bool has_user_bitrate_mask;
+ 
+@@ -627,7 +639,14 @@ struct ath11k_per_peer_cfr_capture {
+ };
+ 
+ struct ath11k_sta {
++	/* mac80211 does not repeat these after a restart, must be first */
++	struct ath11k_tid_conf tid_conf[IEEE80211_NUM_UPS];
++	bool use_4addr_set;
++	bool decap_offload;
++
+ 	struct ath11k_vif *arvif;
++	/* bitmap of the TIDs that are sent without asking for an ACK */
++	u8 noack_tids;
+ 
+ 	/* the following are protected by ar->data_lock */
+ 	u32 changed; /* IEEE80211_RC_* */
+@@ -659,8 +678,6 @@ struct ath11k_sta {
+ 	bool aggr_mode;
+ #endif
+ 
+-	bool use_4addr_set;
+-	bool decap_offload;
+ 	u16 tcl_metadata;
+ 	u16 ast_hash;
+ 	u16 ast_idx;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3181,6 +3181,104 @@ static int ath11k_mac_set_sta_txpwr(stru
+ 	return ret;
+ }
+ 
++static const struct ath11k_tid_conf *
++ath11k_mac_get_tid_conf(struct ath11k_sta *arsta, u8 tid,
++			enum nl80211_tid_config_attr attr)
++{
++	if (arsta->tid_conf[tid].set & BIT(attr))
++		return &arsta->tid_conf[tid];
++
++	if (arsta->arvif->tid_conf[tid].set & BIT(attr))
++		return &arsta->arvif->tid_conf[tid];
++
++	return NULL;
++}
++
++/* Send the settings of a TID that belong to the attributes in changed */
++static int ath11k_mac_send_tid_conf(struct ath11k *ar, struct ieee80211_sta *sta,
++				    u8 tid, u32 changed)
++{
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_vif *arvif = arsta->arvif;
++	struct wmi_peer_tid_conf_arg arg = {
++		.vdev_id = arvif->vdev_id,
++		.peer_addr = sta->addr,
++		.tid = tid,
++	};
++	const struct ath11k_tid_conf *conf;
++	bool noack;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!changed || !sta->wme)
++		return 0;
++
++	conf = ath11k_mac_get_tid_conf(arsta, tid, NL80211_TID_CONFIG_ATTR_NOACK);
++	noack = conf && conf->noack;
++
++	if (changed & BIT(NL80211_TID_CONFIG_ATTR_NOACK)) {
++		arg.ack_policy = noack ? WMI_PEER_TID_ACK_POLICY_NOACK :
++					 WMI_PEER_TID_ACK_POLICY_ACK;
++
++		/* Without ACKs there is no block ack for an A-MPDU */
++		changed |= BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
++
++		if (noack)
++			WRITE_ONCE(arsta->noack_tids, arsta->noack_tids | BIT(tid));
++		else
++			WRITE_ONCE(arsta->noack_tids, arsta->noack_tids & ~BIT(tid));
++	}
++
++	if (changed & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL)) {
++		conf = ath11k_mac_get_tid_conf(arsta, tid,
++					       NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
++		if (noack) {
++			arg.aggr_control = WMI_PEER_TID_AGGR_CONTROL_DISABLE;
++		} else {
++			/* After a disable, this brings A-MPDUs back only when
++			 * it comes with a limit. 0 is the default limit.
++			 */
++			arg.aggr_control = WMI_PEER_TID_AGGR_CONTROL_ENABLE;
++			arg.ext_valid = WMI_PEER_TID_EXT_MAX_MPDU_IN_PPDU;
++			arg.max_mpdu_in_ppdu = conf && !conf->ampdu ? 1 : 0;
++		}
++	}
++
++	if (changed & BIT(NL80211_TID_CONFIG_ATTR_RETRY_LONG)) {
++		conf = ath11k_mac_get_tid_conf(arsta, tid,
++					       NL80211_TID_CONFIG_ATTR_RETRY_LONG);
++		if (conf)
++			arg.sw_retry_threshold = conf->retries;
++		else
++			arg.sw_retry_threshold = WMI_PEER_TID_SW_RETRY_DEFAULT;
++	}
++
++	return ath11k_wmi_set_peer_tid_conf(ar, &arg);
++}
++
++/* A new peer has the defaults of the firmware */
++static int ath11k_mac_restore_tid_conf(struct ath11k *ar,
++				       struct ieee80211_sta *sta)
++{
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	u32 set;
++	int ret;
++	u8 tid;
++
++	for (tid = 0; tid < ARRAY_SIZE(arsta->tid_conf); tid++) {
++		set = arsta->tid_conf[tid].set | arsta->arvif->tid_conf[tid].set;
++
++		ret = ath11k_mac_send_tid_conf(ar, sta, tid, set);
++		if (ret) {
++			ath11k_warn(ar->ab, "failed to configure tid %d of STA %pM: %d\n",
++				    tid, sta->addr, ret);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
+ static void ath11k_bss_assoc(struct ieee80211_hw *hw,
+ 			     struct ieee80211_vif *vif,
+ 			     struct ieee80211_bss_conf *bss_conf)
+@@ -3241,6 +3339,8 @@ static void ath11k_bss_assoc(struct ieee
+ 	if (ap_sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC)
+ 		ath11k_mac_set_sta_txpwr(ar, arvif, ap_sta);
+ 
++	ath11k_mac_restore_tid_conf(ar, ap_sta);
++
+ 	ret = ath11k_setup_peer_smps(ar, arvif, bss_conf->bssid,
+ 				     &ap_sta->deflink.ht_cap,
+ 				     le16_to_cpu(ap_sta->deflink.he_6ghz_capa.capa));
+@@ -5197,6 +5297,10 @@ static int ath11k_station_assoc(struct a
+ 	if (sta->deflink.txpwr.type != NL80211_TX_POWER_AUTOMATIC)
+ 		ath11k_mac_set_sta_txpwr(ar, arvif, sta);
+ 
++	ret = ath11k_mac_restore_tid_conf(ar, sta);
++	if (ret)
++		return ret;
++
+ 	ret = ath11k_setup_peer_smps(ar, arvif, sta->addr,
+ 				     &sta->deflink.ht_cap,
+ 				     le16_to_cpu(sta->deflink.he_6ghz_capa.capa));
+@@ -6856,6 +6960,7 @@ static int ath11k_mac_tx(struct ieee8021
+ 	struct ath11k_sta *arsta = NULL;
+ 	bool is_prb_rsp;
+ 	int ret;
++	u8 tid;
+ 
+ 	/* These need info->control, which skb_cb overlays */
+ 	if (unlikely(ath11k_mac_tx_lacks_gtk(arvif, control->sta, skb))) {
+@@ -6891,6 +6996,13 @@ static int ath11k_mac_tx(struct ieee8021
+ 		arsta = ath11k_sta_to_arsta(control->sta);
+ 		memcpy(skb_cb->sta_addr, control->sta->addr, ETH_ALEN);
+ 		skb_cb->flags |= ATH11K_SKB_STA;
++
++		/* The status of a frame without an ACK must not say it is lost */
++		tid = skb->priority & IEEE80211_QOS_CTL_TID_MASK;
++		if (unlikely(READ_ONCE(arsta->noack_tids) & BIT(tid)) &&
++		    (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP ||
++		     ieee80211_is_data_qos(hdr->frame_control)))
++			info->flags |= IEEE80211_TX_CTL_NO_ACK;
+ 	}
+ 
+ 	/*
+@@ -9802,6 +9914,156 @@ out:
+ 	return ret;
+ }
+ 
++/* Send what changed for the TIDs of a station, or of all stations of the vif */
++static int ath11k_mac_update_tid_conf(struct ath11k *ar, struct ath11k_vif *arvif,
++				      struct ieee80211_sta *sta,
++				      const u32 changed[IEEE80211_NUM_UPS])
++{
++	struct ieee80211_sta *pos;
++	int ret;
++	u8 tid;
++
++	for_each_station(pos, ar->hw) {
++		if (sta ? pos != sta : ath11k_sta_to_arsta(pos)->arvif != arvif)
++			continue;
++
++		for (tid = 0; tid < IEEE80211_NUM_UPS; tid++) {
++			ret = ath11k_mac_send_tid_conf(ar, pos, tid, changed[tid]);
++			if (ret) {
++				ath11k_warn(ar->ab, "failed to configure tid %d of STA %pM: %d\n",
++					    tid, pos->addr, ret);
++				return ret;
++			}
++		}
++	}
++
++	return 0;
++}
++
++static int ath11k_mac_parse_tid_conf(const struct cfg80211_tid_cfg *cfg,
++				     struct ath11k_tid_conf *conf)
++{
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_NOACK))
++		conf->noack = cfg->noack == NL80211_TID_CONFIG_ENABLE;
++
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_RETRY_LONG))
++		conf->retries = cfg->retry_long;
++
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL))
++		conf->ampdu = cfg->ampdu == NL80211_TID_CONFIG_ENABLE;
++
++	conf->set |= cfg->mask;
++
++	/* An A-MPDU needs a block ack. Turning ACKs off suspends aggregation that
++	 * was turned on before.
++	 */
++	if (cfg->mask & BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL) &&
++	    conf->ampdu && conf->noack)
++		return -EINVAL;
++
++	return 0;
++}
++
++/* The vif can be an AP_VLAN interface, for which the driver has no vdev */
++static struct ath11k_vif *ath11k_mac_tid_conf_arvif(struct ieee80211_vif *vif,
++						    struct ieee80211_sta *sta)
++{
++	if (sta)
++		return ath11k_sta_to_arsta(sta)->arvif;
++
++	if (vif->type == NL80211_IFTYPE_AP_VLAN)
++		return NULL;
++
++	return ath11k_vif_to_arvif(vif);
++}
++
++static int ath11k_mac_op_set_tid_config(struct ieee80211_hw *hw,
++					struct ieee80211_vif *vif,
++					struct ieee80211_sta *sta,
++					struct cfg80211_tid_config *tid_config)
++{
++	struct ath11k_tid_conf conf[IEEE80211_NUM_UPS], *cur;
++	struct ath11k *ar = hw->priv;
++	u32 changed[IEEE80211_NUM_UPS] = {};
++	struct cfg80211_tid_cfg *cfg;
++	struct ath11k_vif *arvif;
++	int i, tid, ret = 0;
++
++	arvif = ath11k_mac_tid_conf_arvif(vif, sta);
++	if (!arvif || (sta && !sta->wme))
++		return -EOPNOTSUPP;
++
++	mutex_lock(&ar->conf_mutex);
++
++	cur = sta ? ath11k_sta_to_arsta(sta)->tid_conf : arvif->tid_conf;
++	memcpy(conf, cur, sizeof(conf));
++
++	for (i = 0; i < tid_config->n_tid_conf; i++) {
++		cfg = &tid_config->tid_conf[i];
++
++		for (tid = 0; tid < IEEE80211_NUM_UPS; tid++) {
++			if (!(cfg->tids & BIT(tid)))
++				continue;
++
++			ret = ath11k_mac_parse_tid_conf(cfg, &conf[tid]);
++			if (ret)
++				goto out;
++
++			changed[tid] |= cfg->mask;
++		}
++	}
++
++	memcpy(cur, conf, sizeof(conf));
++	ret = ath11k_mac_update_tid_conf(ar, arvif, sta, changed);
++
++out:
++	mutex_unlock(&ar->conf_mutex);
++	return ret;
++}
++
++static int ath11k_mac_op_reset_tid_config(struct ieee80211_hw *hw,
++					  struct ieee80211_vif *vif,
++					  struct ieee80211_sta *sta, u8 tids)
++{
++	struct ath11k *ar = hw->priv;
++	u32 changed[IEEE80211_NUM_UPS] = {};
++	struct ieee80211_sta *pos;
++	struct ath11k_sta *arsta;
++	struct ath11k_vif *arvif;
++	int tid, ret;
++
++	arvif = ath11k_mac_tid_conf_arvif(vif, sta);
++	if (!arvif)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&ar->conf_mutex);
++
++	for (tid = 0; tid < IEEE80211_NUM_UPS; tid++) {
++		if (!(tids & BIT(tid)))
++			continue;
++
++		if (!sta) {
++			changed[tid] |= arvif->tid_conf[tid].set;
++			memset(&arvif->tid_conf[tid], 0, sizeof(arvif->tid_conf[tid]));
++		}
++
++		/* A reset of the vif includes its stations */
++		for_each_station(pos, hw) {
++			arsta = ath11k_sta_to_arsta(pos);
++			if (sta ? pos != sta : arsta->arvif != arvif)
++				continue;
++
++			changed[tid] |= arsta->tid_conf[tid].set;
++			memset(&arsta->tid_conf[tid], 0, sizeof(arsta->tid_conf[tid]));
++		}
++	}
++
++	ret = ath11k_mac_update_tid_conf(ar, arvif, sta, changed);
++
++	mutex_unlock(&ar->conf_mutex);
++	return ret;
++}
++
+ static int
+ ath11k_mac_op_set_bitrate_mask(struct ieee80211_hw *hw,
+ 			       struct ieee80211_vif *vif,
+@@ -10692,7 +10954,6 @@ static int ath11k_mac_op_sta_state(struc
+ 	enum ieee80211_ap_reg_power power_type;
+ 	struct cur_regulatory_info *reg_info;
+ 	struct ath11k_peer *peer;
+-	bool use_4addr, decap_offload;
+ 	int ret = 0;
+ 
+ 	/* cancel must be done outside the mutex to avoid deadlock */
+@@ -10704,12 +10965,7 @@ static int ath11k_mac_op_sta_state(struc
+ 
+ 	if (old_state == IEEE80211_STA_NOTEXIST &&
+ 	    new_state == IEEE80211_STA_NONE) {
+-		/* Not repeated when mac80211 adds the station after a recovery */
+-		use_4addr = arsta->use_4addr_set;
+-		decap_offload = arsta->decap_offload;
+-		memset(arsta, 0, sizeof(*arsta));
+-		arsta->use_4addr_set = use_4addr;
+-		arsta->decap_offload = decap_offload;
++		memset_after(arsta, 0, decap_offload);
+ 		arsta->arvif = arvif;
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+@@ -11094,6 +11350,8 @@ static const struct ieee80211_ops ath11k
+ 	.ipv6_addr_change = ath11k_mac_op_ipv6_changed,
+ #endif
+ 	.get_txpower                    = ath11k_mac_op_get_txpower,
++	.set_tid_config			= ath11k_mac_op_set_tid_config,
++	.reset_tid_config		= ath11k_mac_op_reset_tid_config,
+ 
+ 	.set_sar_specs			= ath11k_mac_op_set_bios_sar_specs,
+ 	.remain_on_channel		= ath11k_mac_op_remain_on_channel,
+@@ -11582,6 +11840,22 @@ static int __ath11k_mac_register(struct
+ 	ar->hw->vif_data_size = sizeof(struct ath11k_vif);
+ 	ar->hw->sta_data_size = sizeof(struct ath11k_sta);
+ 
++	if (test_bit(WMI_TLV_SERVICE_PEER_TID_CONFIGS_SUPPORT, ab->wmi_ab.svc_map)) {
++		ar->hw->wiphy->tid_config_support.vif =
++			BIT(NL80211_TID_CONFIG_ATTR_RETRY_LONG);
++		/* Turning aggregation on again takes the MPDU limit */
++		if (test_bit(WMI_TLV_SERVICE_EXT_PEER_TID_CONFIGS_SUPPORT,
++			     ab->wmi_ab.svc_map))
++			ar->hw->wiphy->tid_config_support.vif |=
++				BIT(NL80211_TID_CONFIG_ATTR_NOACK) |
++				BIT(NL80211_TID_CONFIG_ATTR_AMPDU_CTRL);
++		ar->hw->wiphy->tid_config_support.peer =
++			ar->hw->wiphy->tid_config_support.vif;
++		ar->hw->wiphy->tid_config_support.max_retry =
++			WMI_PEER_TID_SW_RETRY_MAX;
++		ar->hw->wiphy->max_data_retry_count = WMI_PEER_TID_SW_RETRY_MAX;
++	}
++
+ 	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
+ 	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_AQL);
+ 	wiphy_ext_feature_set(ar->hw->wiphy,
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -1267,6 +1267,46 @@ int ath11k_wmi_set_peer_param(struct ath
+ 	return ret;
+ }
+ 
++int ath11k_wmi_set_peer_tid_conf(struct ath11k *ar,
++				 const struct wmi_peer_tid_conf_arg *arg)
++{
++	struct ath11k_pdev_wmi *wmi = ar->wmi;
++	struct wmi_peer_tid_configurations_cmd *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct wmi_peer_tid_configurations_cmd *)skb->data;
++	cmd->tlv_header = FIELD_PREP(WMI_TLV_TAG,
++				     WMI_TAG_PEER_TID_CONFIGURATIONS_CMD) |
++			  FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE);
++	cmd->vdev_id = arg->vdev_id;
++	ether_addr_copy(cmd->peer_macaddr.addr, arg->peer_addr);
++	cmd->tid_num = arg->tid;
++	cmd->ack_policy = arg->ack_policy;
++	cmd->aggr_control = arg->aggr_control;
++	cmd->sw_retry_threshold = arg->sw_retry_threshold;
++	cmd->ext_valid_bitmap = arg->ext_valid;
++	cmd->max_num_mpdu_in_ppdu = arg->max_mpdu_in_ppdu;
++
++	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_PEER_TID_CONFIGURATIONS_CMDID);
++	if (ret) {
++		ath11k_warn(ar->ab,
++			    "failed to send WMI_PEER_TID_CONFIGURATIONS cmd\n");
++		dev_kfree_skb(skb);
++	}
++
++	ath11k_dbg(ar->ab, ATH11K_DBG_WMI,
++		   "cmd peer tid configurations vdev %d peer %pM tid %d ack %d aggr %d retry %d ext 0x%x mpdus %d\n",
++		   arg->vdev_id, arg->peer_addr, arg->tid, arg->ack_policy,
++		   arg->aggr_control, arg->sw_retry_threshold, arg->ext_valid, arg->max_mpdu_in_ppdu);
++
++	return ret;
++}
++
+ int ath11k_wmi_send_peer_flush_tids_cmd(struct ath11k *ar,
+ 					u8 peer_addr[ETH_ALEN],
+ 					struct peer_flush_params *param)
+@@ -4584,6 +4624,10 @@ int ath11k_wmi_cmd_init(struct ath11k_ba
+ 		     ab->wmi_ab.svc_map))
+ 		config.max_num_group_keys = ATH11K_MAX_GROUP_KEYS;
+ 
++	if (test_bit(WMI_TLV_SERVICE_EXT_PEER_TID_CONFIGS_SUPPORT,
++		     ab->wmi_ab.svc_map))
++		config.flag1 |= WMI_RSRC_CFG_FLAG1_PEER_TID_EXT;
++
+ 	memcpy(&wmi_ab->wlan_resource_config, &config, sizeof(config));
+ 
+ 	init_param.res_cfg = &wmi_ab->wlan_resource_config;
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -2357,6 +2357,7 @@ struct wmi_init_cmd {
+ #define WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 BIT(5)
+ #define WMI_RSRC_CFG_FLAG2_CALC_NEXT_DTIM_COUNT_SET BIT(9)
+ #define WMI_RSRC_CFG_FLAG1_ACK_RSSI BIT(18)
++#define WMI_RSRC_CFG_FLAG1_PEER_TID_EXT BIT(22)
+ 
+ #define WMI_CFG_HOST_SERVICE_FLAG_REG_CC_EXT 4
+ 
+@@ -3155,6 +3156,54 @@ struct wmi_peer_set_param_cmd {
+ 	u32 param_value;
+ } __packed;
+ 
++enum wmi_peer_tid_ack_policy {
++	WMI_PEER_TID_ACK_POLICY_IGNORE,
++	WMI_PEER_TID_ACK_POLICY_ACK,
++	WMI_PEER_TID_ACK_POLICY_NOACK,
++};
++
++enum wmi_peer_tid_aggr_control {
++	WMI_PEER_TID_AGGR_CONTROL_IGNORE,
++	WMI_PEER_TID_AGGR_CONTROL_ENABLE,
++	WMI_PEER_TID_AGGR_CONTROL_DISABLE,
++};
++
++#define WMI_PEER_TID_EXT_MAX_MPDU_IN_PPDU	BIT(1)
++
++/* the default of WMI_VDEV_PARAM_AGG_SW_RETRY_TH */
++#define WMI_PEER_TID_SW_RETRY_DEFAULT	15
++#define WMI_PEER_TID_SW_RETRY_MAX	30
++
++/* The firmware leaves a setting alone when its field is 0 */
++struct wmi_peer_tid_conf_arg {
++	u32 vdev_id;
++	const u8 *peer_addr;
++	u32 tid;
++	enum wmi_peer_tid_ack_policy ack_policy;
++	enum wmi_peer_tid_aggr_control aggr_control;
++	u32 sw_retry_threshold;
++	/* WMI_PEER_TID_EXT_*, what of the fields below is valid */
++	u32 ext_valid;
++	/* 0 for the default of the firmware */
++	u32 max_mpdu_in_ppdu;
++};
++
++struct wmi_peer_tid_configurations_cmd {
++	u32 tlv_header;
++	u32 vdev_id;
++	struct wmi_mac_addr peer_macaddr;
++	u32 tid_num;
++	u32 ack_policy;
++	u32 aggr_control;
++	u32 rate_control;
++	u32 rcode_rcflags;
++	u32 sw_retry_threshold;
++	u32 ext_valid_bitmap;
++	u32 rts_cts;
++	u32 max_num_mpdu_in_ppdu;
++	u32 max_num_msdu_in_mpdu;
++} __packed;
++
+ struct wmi_peer_flush_tids_cmd {
+ 	u32 tlv_header;
+ 	u32 vdev_id;
+@@ -6495,6 +6544,8 @@ int ath11k_wmi_vdev_start(struct ath11k
+ 			  bool restart);
+ int ath11k_wmi_set_peer_param(struct ath11k *ar, const u8 *peer_addr,
+ 			      u32 vdev_id, u32 param_id, u32 param_val);
++int ath11k_wmi_set_peer_tid_conf(struct ath11k *ar,
++				 const struct wmi_peer_tid_conf_arg *arg);
+ int ath11k_wmi_pdev_set_param(struct ath11k *ar, u32 param_id,
+ 			      u32 param_value, u8 pdev_id);
+ int ath11k_wmi_pdev_set_ps_mode(struct ath11k *ar, int vdev_id,

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:24:58 +0100
+Subject: [PATCH] wifi: ath11k: keep the maximum A-MPDU length of mesh interfaces
+
+ath11k_mac_filter_he_cap_mesh() clears two capabilities of the third HE
+MAC capabilities octet in the fourth octet as well. There 0x10,
+Broadcast TWT Support, is the upper bit of the Maximum A-MPDU Length
+Exponent Extension. A radio that supports an extension of 3 announces 1
+on a mesh interface, and the peers limit their A-MPDUs to a quarter of
+the length.
+
+Clear only the capability of the fourth octet. 0x40, MU Cascading in the
+third octet, is Flexible TWT Schedule Support in the fourth, which stays
+cleared.
+
+Fixes: 13591a1c3899 ("ath11k: register HE mesh capabilities")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5955,9 +5955,7 @@ ath11k_mac_filter_he_cap_mesh(struct iee
+ 	    IEEE80211_HE_MAC_CAP2_MU_CASCADING;
+ 	he_cap_elem->mac_cap_info[2] &= ~m;
+ 
+-	m = IEEE80211_HE_MAC_CAP3_FLEX_TWT_SCHED |
+-	    IEEE80211_HE_MAC_CAP2_BCAST_TWT |
+-	    IEEE80211_HE_MAC_CAP2_MU_CASCADING;
++	m = IEEE80211_HE_MAC_CAP3_FLEX_TWT_SCHED;
+ 	he_cap_elem->mac_cap_info[3] &= ~m;
+ 
+ 	m = IEEE80211_HE_MAC_CAP4_BSRP_BQRP_A_MPDU_AGG |

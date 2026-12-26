@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:27:37 +0100
+Subject: [PATCH] wifi: ath11k: name the newer status codes of a TWT dialog
+
+The firmware has more status codes for a refused TWT dialog than ath11k
+knows. For a broadcast TWT dialog, WLAN.HK.2.12-01460 on IPQ8074 answers
+16, broadcast TWT is not enabled, and ath11k prints "unknown error".
+
+Add the codes that exist without multi-link operation, and print the
+number as well, so that a code without a name can be looked up.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.12-01460-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -8907,6 +8907,22 @@ static const char *ath11k_wmi_twt_add_di
+ 		return "no response";
+ 	case WMI_ADD_TWT_STATUS_DENIED:
+ 		return "denied";
++	case WMI_ADD_TWT_STATUS_AP_PARAMS_NOT_IN_RANGE:
++		return "ap parameters not in range";
++	case WMI_ADD_TWT_STATUS_AP_IE_VALIDATION_FAILED:
++		return "invalid twt element of the ap";
++	case WMI_ADD_TWT_STATUS_ROAM_IN_PROGRESS:
++		return "roaming in progress";
++	case WMI_ADD_TWT_STATUS_CHAN_SW_IN_PROGRESS:
++		return "channel switch in progress";
++	case WMI_ADD_TWT_STATUS_SCAN_IN_PROGRESS:
++		return "scan in progress";
++	case WMI_ADD_TWT_STATUS_DIALOG_ID_BUSY:
++		return "dialog id busy";
++	case WMI_ADD_TWT_STATUS_BTWT_NOT_ENABLED:
++		return "broadcast twt disabled";
++	case WMI_ADD_TWT_STATUS_RTWT_NOT_ENABLED:
++		return "restricted twt disabled";
+ 	case WMI_ADD_TWT_STATUS_UNKNOWN_ERROR:
+ 		fallthrough;
+ 	default:
+@@ -8940,9 +8956,10 @@ static void ath11k_wmi_twt_add_dialog_ev
+ 
+ 	if (ev->status)
+ 		ath11k_warn(ab,
+-			    "wmi add twt dialog event vdev %d dialog id %d status %s\n",
++			    "wmi add twt dialog event vdev %d dialog id %d status %s (%u)\n",
+ 			    ev->vdev_id, ev->dialog_id,
+-			    ath11k_wmi_twt_add_dialog_event_status(ev->status));
++			    ath11k_wmi_twt_add_dialog_event_status(ev->status),
++			    ev->status);
+ 
+ exit:
+ 	kfree(tb);
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -5614,6 +5614,14 @@ enum  wmi_twt_add_dialog_status {
+ 	WMI_ADD_TWT_STATUS_NO_RESPONSE,
+ 	WMI_ADD_TWT_STATUS_DENIED,
+ 	WMI_ADD_TWT_STATUS_UNKNOWN_ERROR,
++	WMI_ADD_TWT_STATUS_AP_PARAMS_NOT_IN_RANGE,
++	WMI_ADD_TWT_STATUS_AP_IE_VALIDATION_FAILED,
++	WMI_ADD_TWT_STATUS_ROAM_IN_PROGRESS,
++	WMI_ADD_TWT_STATUS_CHAN_SW_IN_PROGRESS,
++	WMI_ADD_TWT_STATUS_SCAN_IN_PROGRESS,
++	WMI_ADD_TWT_STATUS_DIALOG_ID_BUSY,
++	WMI_ADD_TWT_STATUS_BTWT_NOT_ENABLED,
++	WMI_ADD_TWT_STATUS_RTWT_NOT_ENABLED,
+ };
+ 
+ struct wmi_twt_add_dialog_event {

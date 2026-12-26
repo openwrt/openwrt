@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:31:23 +0100
+Subject: [PATCH] wifi: ath11k: split the steps of a vdev channel switch
+
+ath11k_mac_vdev_start_restart() fills in the channel, sends the command,
+waits for the answer and does the work that follows a start, for one vdev.
+A command that restarts several vdevs needs the first and the last step on
+their own.
+
+Move them to ath11k_mac_vdev_fill_channel() and ath11k_mac_vdev_started(),
+and the switch of one vdev out of the loop in ath11k_mac_update_vif_chan().
+ath11k_wmi_put_wmi_channel() takes the channel instead of the vdev start
+argument it is part of.
+
+No functional change.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -8346,6 +8346,83 @@ static void ath11k_mac_op_remove_chanctx
+ 	mutex_unlock(&ar->conf_mutex);
+ }
+ 
++static void
++ath11k_mac_vdev_fill_channel(struct ath11k_vif *arvif,
++			     struct ieee80211_chanctx_conf *ctx,
++			     struct wmi_channel_arg *channel)
++{
++	const struct cfg80211_chan_def *chandef = &ctx->def;
++
++	channel->freq = chandef->chan->center_freq;
++	channel->band_center_freq1 = chandef->center_freq1;
++	channel->band_center_freq2 = chandef->center_freq2;
++	channel->mode = ath11k_phymodes[chandef->chan->band][chandef->width];
++
++	channel->min_power = 0;
++	channel->max_power = chandef->chan->max_power;
++	channel->max_reg_power = chandef->chan->max_reg_power;
++	channel->max_antenna_gain = chandef->chan->max_antenna_gain;
++
++	if (arvif->vdev_type == WMI_VDEV_TYPE_AP) {
++		/* For now allow DFS for AP mode */
++		channel->chan_radar =
++			!!(chandef->chan->flags & IEEE80211_CHAN_RADAR);
++
++		channel->freq2_radar = ctx->radar_enabled;
++
++		channel->passive = channel->chan_radar;
++	}
++
++	channel->passive |= !!(chandef->chan->flags & IEEE80211_CHAN_NO_IR);
++}
++
++static void
++ath11k_mac_vdev_started(struct ath11k_vif *arvif,
++			struct ieee80211_chanctx_conf *ctx)
++{
++	struct ath11k *ar = arvif->ar;
++	struct ath11k_base *ab = ar->ab;
++	const struct cfg80211_chan_def *chandef = &ctx->def;
++	unsigned int dfs_cac_time;
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	/* TODO: For now we only set TPC power here. However when
++	 * channel changes, say CSA, it should be updated again.
++	 */
++	if (ath11k_mac_supports_station_tpc(ar, arvif, chandef)) {
++		ath11k_mac_fill_reg_tpc_info(ar, arvif->vif, &arvif->chanctx);
++		ath11k_wmi_send_vdev_set_tpc_power(ar, arvif->vdev_id,
++						   &arvif->reg_tpc_info);
++	}
++
++	ath11k_dbg(ab, ATH11K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
++		   arvif->vif->addr, arvif->vdev_id);
++
++	/* Enable CAC Flag in the driver by checking the all sub-channel's DFS
++	 * state as NL80211_DFS_USABLE which indicates CAC needs to be
++	 * done before channel usage. This flags is used to drop rx packets.
++	 * during CAC.
++	 */
++	/* TODO Set the flag for other interface types as required */
++	if (arvif->vdev_type == WMI_VDEV_TYPE_AP && ctx->radar_enabled &&
++	    cfg80211_chandef_dfs_usable(ar->hw->wiphy, chandef)) {
++		set_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
++		dfs_cac_time = cfg80211_chandef_dfs_cac_time(ar->hw->wiphy,
++							     chandef);
++		ath11k_dbg(ab, ATH11K_DBG_MAC,
++			   "cac started dfs_cac_time %u center_freq %d center_freq1 %d for vdev %d\n",
++			   dfs_cac_time, chandef->chan->center_freq,
++			   chandef->center_freq1, arvif->vdev_id);
++	}
++
++	ret = ath11k_mac_set_txbf_conf(arvif);
++	if (ret)
++		ath11k_warn(ab, "failed to set txbf conf for vdev %d: %d\n",
++			    arvif->vdev_id, ret);
++}
++
+ static int
+ ath11k_mac_vdev_start_restart(struct ath11k_vif *arvif,
+ 			      struct ieee80211_chanctx_conf *ctx,
+@@ -8354,9 +8431,7 @@ ath11k_mac_vdev_start_restart(struct ath
+ 	struct ath11k *ar = arvif->ar;
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct wmi_vdev_start_req_arg arg = {};
+-	const struct cfg80211_chan_def *chandef = &ctx->def;
+ 	int ret = 0;
+-	unsigned int dfs_cac_time;
+ 
+ 	lockdep_assert_held(&ar->conf_mutex);
+ 
+@@ -8366,16 +8441,7 @@ ath11k_mac_vdev_start_restart(struct ath
+ 	arg.dtim_period = arvif->dtim_period;
+ 	arg.bcn_intval = arvif->beacon_interval;
+ 
+-	arg.channel.freq = chandef->chan->center_freq;
+-	arg.channel.band_center_freq1 = chandef->center_freq1;
+-	arg.channel.band_center_freq2 = chandef->center_freq2;
+-	arg.channel.mode =
+-		ath11k_phymodes[chandef->chan->band][chandef->width];
+-
+-	arg.channel.min_power = 0;
+-	arg.channel.max_power = chandef->chan->max_power;
+-	arg.channel.max_reg_power = chandef->chan->max_reg_power;
+-	arg.channel.max_antenna_gain = chandef->chan->max_antenna_gain;
++	ath11k_mac_vdev_fill_channel(arvif, ctx, &arg.channel);
+ 
+ 	arg.pref_tx_streams = ar->num_tx_chains;
+ 	arg.pref_rx_streams = ar->num_rx_chains;
+@@ -8396,21 +8462,11 @@ ath11k_mac_vdev_start_restart(struct ath
+ 		arg.ssid_len = arvif->u.ap.ssid_len;
+ 		arg.hidden_ssid = arvif->u.ap.hidden_ssid;
+ 
+-		/* For now allow DFS for AP mode */
+-		arg.channel.chan_radar =
+-			!!(chandef->chan->flags & IEEE80211_CHAN_RADAR);
+-
+-		arg.channel.freq2_radar = ctx->radar_enabled;
+-
+-		arg.channel.passive = arg.channel.chan_radar;
+-
+ 		spin_lock_bh(&ab->base_lock);
+ 		arg.regdomain = ar->ab->dfs_region;
+ 		spin_unlock_bh(&ab->base_lock);
+ 	}
+ 
+-	arg.channel.passive |= !!(chandef->chan->flags & IEEE80211_CHAN_NO_IR);
+-
+ 	ath11k_dbg(ab, ATH11K_DBG_MAC,
+ 		   "vdev %d start center_freq %d phymode %s\n",
+ 		   arg.vdev_id, arg.channel.freq,
+@@ -8430,42 +8486,10 @@ ath11k_mac_vdev_start_restart(struct ath
+ 		return ret;
+ 	}
+ 
+-	/* TODO: For now we only set TPC power here. However when
+-	 * channel changes, say CSA, it should be updated again.
+-	 */
+-	if (ath11k_mac_supports_station_tpc(ar, arvif, chandef)) {
+-		ath11k_mac_fill_reg_tpc_info(ar, arvif->vif, &arvif->chanctx);
+-		ath11k_wmi_send_vdev_set_tpc_power(ar, arvif->vdev_id,
+-						   &arvif->reg_tpc_info);
+-	}
+-
+ 	if (!restart)
+ 		ar->num_started_vdevs++;
+ 
+-	ath11k_dbg(ab, ATH11K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
+-		   arvif->vif->addr, arvif->vdev_id);
+-
+-	/* Enable CAC Flag in the driver by checking the all sub-channel's DFS
+-	 * state as NL80211_DFS_USABLE which indicates CAC needs to be
+-	 * done before channel usage. This flags is used to drop rx packets.
+-	 * during CAC.
+-	 */
+-	/* TODO Set the flag for other interface types as required */
+-	if (arvif->vdev_type == WMI_VDEV_TYPE_AP && ctx->radar_enabled &&
+-	    cfg80211_chandef_dfs_usable(ar->hw->wiphy, chandef)) {
+-		set_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
+-		dfs_cac_time = cfg80211_chandef_dfs_cac_time(ar->hw->wiphy,
+-							     chandef);
+-		ath11k_dbg(ab, ATH11K_DBG_MAC,
+-			   "cac started dfs_cac_time %u center_freq %d center_freq1 %d for vdev %d\n",
+-			   dfs_cac_time, arg.channel.freq, chandef->center_freq1,
+-			   arg.vdev_id);
+-	}
+-
+-	ret = ath11k_mac_set_txbf_conf(arvif);
+-	if (ret)
+-		ath11k_warn(ab, "failed to set txbf conf for vdev %d: %d\n",
+-			    arvif->vdev_id, ret);
++	ath11k_mac_vdev_started(arvif, ctx);
+ 
+ 	return 0;
+ }
+@@ -8634,12 +8658,62 @@ void ath11k_mac_radar_detected(struct at
+ }
+ 
+ static void
++ath11k_mac_vdev_switch_chan(const struct ieee80211_vif_chanctx_switch *sw)
++{
++	struct ath11k_vif *arvif = ath11k_vif_to_arvif(sw->vif);
++	struct ath11k_base *ab = arvif->ar->ab;
++	int ret;
++
++	if (WARN_ON(!arvif->is_started))
++		return;
++
++	/* change_chanctx can be called even before vdev_up from
++	 * ieee80211_start_ap->ieee80211_vif_use_channel->
++	 * ieee80211_recalc_radar_chanctx.
++	 *
++	 * Firmware expect vdev_restart only if vdev is up.
++	 * If vdev is down then it expect vdev_stop->vdev_start.
++	 */
++	if (arvif->is_up) {
++		ret = ath11k_mac_vdev_restart(arvif, sw->new_ctx);
++		if (ret) {
++			ath11k_warn(ab, "failed to restart vdev %d: %d\n",
++				    arvif->vdev_id, ret);
++			arvif->csa_up_pending = false;
++			return;
++		}
++	} else {
++		ret = ath11k_mac_vdev_stop(arvif);
++		if (ret) {
++			ath11k_warn(ab, "failed to stop vdev %d: %d\n",
++				    arvif->vdev_id, ret);
++			return;
++		}
++
++		ret = ath11k_mac_vdev_start(arvif, sw->new_ctx);
++		if (ret)
++			ath11k_warn(ab, "failed to start vdev %d: %d\n",
++				    arvif->vdev_id, ret);
++
++		return;
++	}
++
++	if (arvif->csa_up_pending)
++		return;
++
++	ret = ath11k_mac_setup_bcn_tmpl(arvif);
++	if (ret)
++		ath11k_warn(ab, "failed to update bcn tmpl during csa: %d\n",
++			    ret);
++
++	ath11k_mac_vdev_up_after_switch(arvif);
++}
++
++static void
+ ath11k_mac_update_vif_chan(struct ath11k *ar,
+ 			   struct ieee80211_vif_chanctx_switch *vifs,
+ 			   int n_vifs)
+ {
+-	struct ath11k_base *ab = ar->ab;
+-	struct ath11k_vif *arvif;
+ 	int ret;
+ 	int i;
+ 	bool monitor_vif = false;
+@@ -8652,53 +8726,8 @@ ath11k_mac_update_vif_chan(struct ath11k
+ 
+ 	/* TODO: Update ar->rx_channel */
+ 
+-	for (i = 0; i < n_vifs; i++) {
+-		arvif = ath11k_vif_to_arvif(vifs[i].vif);
+-
+-		if (WARN_ON(!arvif->is_started))
+-			continue;
+-
+-		/* change_chanctx can be called even before vdev_up from
+-		 * ieee80211_start_ap->ieee80211_vif_use_channel->
+-		 * ieee80211_recalc_radar_chanctx.
+-		 *
+-		 * Firmware expect vdev_restart only if vdev is up.
+-		 * If vdev is down then it expect vdev_stop->vdev_start.
+-		 */
+-		if (arvif->is_up) {
+-			ret = ath11k_mac_vdev_restart(arvif, vifs[i].new_ctx);
+-			if (ret) {
+-				ath11k_warn(ab, "failed to restart vdev %d: %d\n",
+-					    arvif->vdev_id, ret);
+-				arvif->csa_up_pending = false;
+-				continue;
+-			}
+-		} else {
+-			ret = ath11k_mac_vdev_stop(arvif);
+-			if (ret) {
+-				ath11k_warn(ab, "failed to stop vdev %d: %d\n",
+-					    arvif->vdev_id, ret);
+-				continue;
+-			}
+-
+-			ret = ath11k_mac_vdev_start(arvif, vifs[i].new_ctx);
+-			if (ret)
+-				ath11k_warn(ab, "failed to start vdev %d: %d\n",
+-					    arvif->vdev_id, ret);
+-
+-			continue;
+-		}
+-
+-		if (arvif->csa_up_pending)
+-			continue;
+-
+-		ret = ath11k_mac_setup_bcn_tmpl(arvif);
+-		if (ret)
+-			ath11k_warn(ab, "failed to update bcn tmpl during csa: %d\n",
+-				    ret);
+-
+-		ath11k_mac_vdev_up_after_switch(arvif);
+-	}
++	for (i = 0; i < n_vifs; i++)
++		ath11k_mac_vdev_switch_chan(&vifs[i]);
+ 
+ 	/* Restart the internal monitor vdev on new channel */
+ 	if (!monitor_vif &&
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -962,57 +962,57 @@ int ath11k_wmi_vdev_down(struct ath11k *
+ }
+ 
+ static void ath11k_wmi_put_wmi_channel(struct wmi_channel *chan,
+-				       struct wmi_vdev_start_req_arg *arg)
++				       const struct wmi_channel_arg *arg)
+ {
+-	u32 center_freq1 = arg->channel.band_center_freq1;
++	u32 center_freq1 = arg->band_center_freq1;
+ 
+ 	memset(chan, 0, sizeof(*chan));
+ 
+-	chan->mhz = arg->channel.freq;
+-	chan->band_center_freq1 = arg->channel.band_center_freq1;
++	chan->mhz = arg->freq;
++	chan->band_center_freq1 = arg->band_center_freq1;
+ 
+-	if (arg->channel.mode == MODE_11AX_HE160) {
+-		if (arg->channel.freq > arg->channel.band_center_freq1)
++	if (arg->mode == MODE_11AX_HE160) {
++		if (arg->freq > arg->band_center_freq1)
+ 			chan->band_center_freq1 = center_freq1 + 40;
+ 		else
+ 			chan->band_center_freq1 = center_freq1 - 40;
+ 
+-		chan->band_center_freq2 = arg->channel.band_center_freq1;
++		chan->band_center_freq2 = arg->band_center_freq1;
+ 
+-	} else if ((arg->channel.mode == MODE_11AC_VHT80_80) ||
+-		   (arg->channel.mode == MODE_11AX_HE80_80)) {
+-		chan->band_center_freq2 = arg->channel.band_center_freq2;
++	} else if (arg->mode == MODE_11AC_VHT80_80 ||
++		   arg->mode == MODE_11AX_HE80_80) {
++		chan->band_center_freq2 = arg->band_center_freq2;
+ 	} else {
+ 		chan->band_center_freq2 = 0;
+ 	}
+ 
+-	chan->info |= FIELD_PREP(WMI_CHAN_INFO_MODE, arg->channel.mode);
+-	if (arg->channel.passive)
++	chan->info |= FIELD_PREP(WMI_CHAN_INFO_MODE, arg->mode);
++	if (arg->passive)
+ 		chan->info |= WMI_CHAN_INFO_PASSIVE;
+-	if (arg->channel.allow_ibss)
++	if (arg->allow_ibss)
+ 		chan->info |= WMI_CHAN_INFO_ADHOC_ALLOWED;
+-	if (arg->channel.allow_ht)
++	if (arg->allow_ht)
+ 		chan->info |= WMI_CHAN_INFO_ALLOW_HT;
+-	if (arg->channel.allow_vht)
++	if (arg->allow_vht)
+ 		chan->info |= WMI_CHAN_INFO_ALLOW_VHT;
+-	if (arg->channel.allow_he)
++	if (arg->allow_he)
+ 		chan->info |= WMI_CHAN_INFO_ALLOW_HE;
+-	if (arg->channel.ht40plus)
++	if (arg->ht40plus)
+ 		chan->info |= WMI_CHAN_INFO_HT40_PLUS;
+-	if (arg->channel.chan_radar)
++	if (arg->chan_radar)
+ 		chan->info |= WMI_CHAN_INFO_DFS;
+-	if (arg->channel.freq2_radar)
++	if (arg->freq2_radar)
+ 		chan->info |= WMI_CHAN_INFO_DFS_FREQ2;
+ 
+ 	chan->reg_info_1 = FIELD_PREP(WMI_CHAN_REG_INFO1_MAX_PWR,
+-				      arg->channel.max_power) |
++				      arg->max_power) |
+ 		FIELD_PREP(WMI_CHAN_REG_INFO1_MAX_REG_PWR,
+-			   arg->channel.max_reg_power);
++			   arg->max_reg_power);
+ 
+ 	chan->reg_info_2 = FIELD_PREP(WMI_CHAN_REG_INFO2_ANT_MAX,
+-				      arg->channel.max_antenna_gain) |
++				      arg->max_antenna_gain) |
+ 		FIELD_PREP(WMI_CHAN_REG_INFO2_MAX_TX_PWR,
+-			   arg->channel.max_power);
++			   arg->max_power);
+ }
+ 
+ int ath11k_wmi_vdev_start(struct ath11k *ar, struct wmi_vdev_start_req_arg *arg,
+@@ -1070,7 +1070,7 @@ int ath11k_wmi_vdev_start(struct ath11k
+ 	ptr = skb->data + sizeof(*cmd);
+ 	chan = ptr;
+ 
+-	ath11k_wmi_put_wmi_channel(chan, arg);
++	ath11k_wmi_put_wmi_channel(chan, &arg->channel);
+ 
+ 	chan->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_CHANNEL) |
+ 			   FIELD_PREP(WMI_TLV_LEN,

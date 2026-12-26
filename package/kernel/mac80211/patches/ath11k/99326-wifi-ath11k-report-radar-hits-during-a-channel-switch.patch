@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:24:57 +0100
+Subject: [PATCH] wifi: ath11k: report radar hits during a channel switch
+
+The firmware can report radar while mac80211 switches the channel context
+of an AP: on the old channel until the vdev is restarted, on the new one
+from then on. ath11k passes the hit to ieee80211_radar_detected() without
+a context, which marks every context the driver knows, except those that
+replace another one. During the switch only the old context is marked. It
+is freed before the work that handles the mark gets the wiphy mutex.
+
+A hit on the new channel is then lost, and the AP keeps transmitting on a
+channel with radar. A hit on the old channel is lost as well, and the
+channel stays available although it has to be left alone for 30 minutes.
+
+Handle the event in a wiphy work, which runs after the switch. Find the
+context by the frequency in the event and report the hit for this context
+only. If the frequency belongs to the channel that was left, mark that
+channel unavailable. If the channel is not known, report every context as
+before.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -903,6 +903,19 @@ struct ath11k {
+ 	struct ath11k_spectral spectral;
+ #endif
+ 	bool dfs_block_radar_events;
++
++	/* Radar hits wait here for the wiphy mutex, so that a channel switch
++	 * in progress is over when they are reported.
++	 */
++	struct wiphy_work radar_work;
++	/* protected by data_lock, 0 when the channel is not known */
++	u32 radar_freq;
++	bool radar_pending;
++	/* The channel that a switch left while a radar hit was waiting,
++	 * protected by the wiphy mutex.
++	 */
++	struct cfg80211_chan_def prev_chandef;
++
+ 	struct ath11k_thermal thermal;
+ 	u32 vdev_id_11d_scan;
+ 	struct completion completed_11d_scan;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -7155,6 +7155,9 @@ static void ath11k_mac_op_stop(struct ie
+ 
+ 	synchronize_rcu();
+ 
++	wiphy_work_cancel(hw->wiphy, &ar->radar_work);
++	ar->radar_pending = false;
++
+ 	atomic_set(&ar->num_pending_mgmt_tx, 0);
+ }
+ 
+@@ -8151,6 +8154,76 @@ ath11k_mac_change_chanctx_fill_iter(void
+ 	arg->next_vif++;
+ }
+ 
++static bool ath11k_mac_chandef_has_freq(const struct cfg80211_chan_def *def,
++					u32 freq)
++{
++	int half_width = cfg80211_chandef_get_width(def) / 2;
++
++	if (!def->chan)
++		return false;
++
++	if (def->width == NL80211_CHAN_WIDTH_80P80)
++		half_width = 40;
++
++	return abs((int)freq - (int)def->center_freq1) < half_width ||
++	       (def->center_freq2 &&
++		abs((int)freq - (int)def->center_freq2) < half_width);
++}
++
++struct ath11k_mac_radar_arg {
++	u32 freq;
++	struct ieee80211_chanctx_conf *ctx;
++};
++
++static void ath11k_mac_radar_iter(struct ieee80211_hw *hw,
++				  struct ieee80211_chanctx_conf *ctx,
++				  void *data)
++{
++	struct ath11k_mac_radar_arg *arg = data;
++
++	if (ath11k_mac_chandef_has_freq(&ctx->def, arg->freq))
++		arg->ctx = ctx;
++}
++
++static void ath11k_mac_radar_work(struct wiphy *wiphy, struct wiphy_work *work)
++{
++	struct ath11k *ar = container_of(work, struct ath11k, radar_work);
++	struct ath11k_mac_radar_arg arg = {};
++	struct cfg80211_chan_def prev;
++
++	spin_lock_bh(&ar->data_lock);
++	arg.freq = ar->radar_freq;
++	ar->radar_pending = false;
++	spin_unlock_bh(&ar->data_lock);
++
++	ieee80211_iter_chan_contexts_mtx(ar->hw, ath11k_mac_radar_iter, &arg);
++
++	prev = ar->prev_chandef;
++	ar->prev_chandef.chan = NULL;
++
++	if (!arg.ctx && prev.chan &&
++	    (!arg.freq || ath11k_mac_chandef_has_freq(&prev, arg.freq))) {
++		cfg80211_radar_event(wiphy, &prev, GFP_KERNEL);
++		if (arg.freq)
++			return;
++	}
++
++	ieee80211_radar_detected(ar->hw, arg.ctx);
++}
++
++void ath11k_mac_radar_detected(struct ath11k *ar, u32 freq)
++{
++	spin_lock_bh(&ar->data_lock);
++	/* The work reports one channel. After hits on two, report all. */
++	if (ar->radar_pending && ar->radar_freq != freq)
++		freq = 0;
++	ar->radar_freq = freq;
++	ar->radar_pending = true;
++	spin_unlock_bh(&ar->data_lock);
++
++	wiphy_work_queue(ar->hw->wiphy, &ar->radar_work);
++}
++
+ static void
+ ath11k_mac_update_vif_chan(struct ath11k *ar,
+ 			   struct ieee80211_vif_chanctx_switch *vifs,
+@@ -8987,8 +9060,19 @@ ath11k_mac_op_switch_vif_chanctx(struct
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_MAC,
+ 		   "chanctx switch n_vifs %d mode %d\n",
+ 		   n_vifs, mode);
++	if (n_vifs)
++		ar->prev_chandef = vifs[0].old_ctx->def;
++
+ 	ath11k_mac_update_vif_chan(ar, vifs, n_vifs);
+ 
++	/* A hit on the old channel is reported before the answer to the
++	 * restart, so none can follow.
++	 */
++	spin_lock_bh(&ar->data_lock);
++	if (!ar->radar_pending)
++		ar->prev_chandef.chan = NULL;
++	spin_unlock_bh(&ar->data_lock);
++
+ 	mutex_unlock(&ar->conf_mutex);
+ 
+ 	return 0;
+@@ -11548,6 +11632,7 @@ int ath11k_mac_allocate(struct ath11k_ba
+ 		INIT_WORK(&ar->channel_update_work, ath11k_regd_update_chan_list_work);
+ 		INIT_LIST_HEAD(&ar->channel_update_queue);
+ 		INIT_WORK(&ar->regd_update_work, ath11k_regd_update_work);
++		wiphy_work_init(&ar->radar_work, ath11k_mac_radar_work);
+ 
+ 		INIT_WORK(&ar->wmi_mgmt_tx_work, ath11k_mgmt_over_wmi_tx_work);
+ 		skb_queue_head_init(&ar->wmi_mgmt_tx_queue);
+--- a/drivers/net/wireless/ath/ath11k/mac.h
++++ b/drivers/net/wireless/ath/ath11k/mac.h
+@@ -172,6 +172,7 @@ enum nl80211_he_ru_alloc ath11k_mac_phy_
+ enum nl80211_he_ru_alloc ath11k_mac_he_ru_tones_to_nl80211_he_ru_alloc(u16 ru_tones);
+ enum ath11k_supported_bw ath11k_mac_mac80211_bw_to_ath11k_bw(enum rate_info_bw bw);
+ enum hal_encrypt_type ath11k_dp_tx_get_encrypt_type(u32 cipher);
++void ath11k_mac_radar_detected(struct ath11k *ar, u32 freq);
+ void ath11k_mac_handle_beacon(struct ath11k *ar, struct sk_buff *skb);
+ void ath11k_mac_handle_beacon_miss(struct ath11k *ar, u32 vdev_id);
+ void ath11k_mac_bcn_tx_event(struct ath11k_vif *arvif);
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -8588,7 +8588,7 @@ ath11k_wmi_pdev_dfs_radar_detected_event
+ 	if (ar->dfs_block_radar_events)
+ 		ath11k_info(ab, "DFS Radar detected, but ignored as requested\n");
+ 	else
+-		ieee80211_radar_detected(ar->hw, NULL);
++		ath11k_mac_radar_detected(ar, ev->chan_freq);
+ 
+ exit:
+ 	rcu_read_unlock();

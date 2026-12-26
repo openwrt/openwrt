@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 07:25:45 +0100
+Subject: [PATCH] wifi: ath11k: transmit an injected data frame to any address
+
+The hardware looks up the receiver of a data frame, and an AP has a peer
+only for its stations. A unicast data frame that is injected on an AP for
+any other address never gets on the air.
+
+Send it with the WMI command for management frames, which needs no peer.
+Its send parameters have a bit that says that the frame is a data frame.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6565,7 +6565,7 @@ static int ath11k_mac_mgmt_tx_wmi(struct
+ 	dma_addr_t paddr;
+ 	int buf_id;
+ 	int ret;
+-	bool tx_params_valid = false;
++	bool cfr_capture = false;
+ 	bool peer_in_unassoc_pool;
+ 
+ 	ATH11K_SKB_CB(skb)->ar = ar;
+@@ -6610,13 +6610,13 @@ static int ath11k_mac_mgmt_tx_wmi(struct
+ 	if (ar->cfr_enabled &&
+ 	    ieee80211_is_probe_resp(hdr->frame_control) &&
+ 	    peer_in_unassoc_pool)
+-		tx_params_valid = true;
++		cfr_capture = true;
+ 
+ 	if (peer_in_unassoc_pool)
+ 		ath11k_cfr_update_unassoc_pool_entry(ar, hdr->addr1);
+ 
+ 	ret = ath11k_wmi_mgmt_send(ar, arvif->vdev_id, buf_id, skb,
+-				   tx_params_valid);
++				   cfr_capture);
+ 	if (ret) {
+ 		ath11k_warn(ar->ab, "failed to send mgmt frame: %d\n", ret);
+ 		goto err_unmap_buf;
+@@ -6956,6 +6956,22 @@ static bool ath11k_mac_tx_lacks_gtk(stru
+ 	       !ieee80211_has_protected(hdr->frame_control);
+ }
+ 
++/* The hardware looks up the receiver of a data frame, and an AP has a peer
++ * only for its stations.
++ */
++static bool ath11k_mac_tx_lacks_peer(struct ieee80211_vif *vif,
++				     struct ieee80211_sta *sta,
++				     struct ieee80211_key_conf *key,
++				     struct sk_buff *skb)
++{
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++
++	return unlikely(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_INJECTED) &&
++	       vif->type == NL80211_IFTYPE_AP && !sta && !key &&
++	       ieee80211_is_data(hdr->frame_control) &&
++	       !is_multicast_ether_addr(hdr->addr1);
++}
++
+ static int ath11k_mac_tx(struct ieee80211_hw *hw,
+ 			 struct ieee80211_tx_control *control,
+ 			 struct sk_buff *skb, int held_ring)
+@@ -6991,7 +7007,8 @@ static int ath11k_mac_tx(struct ieee8021
+ 
+ 	if (info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) {
+ 		skb_cb->flags |= ATH11K_SKB_HW_80211_ENCAP;
+-	} else if (ieee80211_is_mgmt(hdr->frame_control)) {
++	} else if (ieee80211_is_mgmt(hdr->frame_control) ||
++		   ath11k_mac_tx_lacks_peer(vif, control->sta, key, skb)) {
+ 		is_prb_rsp = ieee80211_is_probe_resp(hdr->frame_control);
+ 		ret = ath11k_mac_mgmt_tx(ar, skb, is_prb_rsp);
+ 		if (ret) {
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -704,10 +704,13 @@ static u32 ath11k_wmi_mgmt_get_freq(stru
+ }
+ 
+ int ath11k_wmi_mgmt_send(struct ath11k *ar, u32 vdev_id, u32 buf_id,
+-			 struct sk_buff *frame, bool tx_params_valid)
++			 struct sk_buff *frame, bool cfr_capture)
+ {
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)frame->data;
+ 	struct ath11k_pdev_wmi *wmi = ar->wmi;
+ 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(frame);
++	bool is_data = ieee80211_is_data(hdr->frame_control);
++	bool tx_params_valid = cfr_capture || is_data;
+ 	struct wmi_mgmt_send_cmd *cmd;
+ 	struct wmi_mgmt_send_params *params;
+ 	struct wmi_tlv *frame_tlv;
+@@ -736,7 +739,7 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+ 	cmd->paddr_hi = upper_32_bits(ATH11K_SKB_CB(frame)->paddr);
+ 	cmd->frame_len = frame->len;
+ 	cmd->buf_len = buf_len;
+-	cmd->tx_params_valid = !!tx_params_valid;
++	cmd->tx_params_valid = tx_params_valid;
+ 
+ 	frame_tlv = (struct wmi_tlv *)(skb->data + sizeof(*cmd));
+ 	frame_tlv->header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_ARRAY_BYTE) |
+@@ -752,7 +755,10 @@ int ath11k_wmi_mgmt_send(struct ath11k *
+ 		params->tlv_header = FIELD_PREP(WMI_TLV_TAG, WMI_TAG_TX_SEND_PARAMS) |
+ 				     FIELD_PREP(WMI_TLV_LEN,
+ 						sizeof(*params) - TLV_HDR_SIZE);
+-		params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
++		if (is_data)
++			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_FRAME_TYPE;
++		if (cfr_capture)
++			params->tx_params_dword1 |= WMI_TX_PARAMS_DWORD1_CFR_CAPTURE;
+ 	}
+ 
+ 	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_MGMT_TX_SEND_CMDID);
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -6531,7 +6531,7 @@ int ath11k_wmi_cmd_send(struct ath11k_pd
+ 			u32 cmd_id);
+ struct sk_buff *ath11k_wmi_alloc_skb(struct ath11k_wmi_base *wmi_sc, u32 len);
+ int ath11k_wmi_mgmt_send(struct ath11k *ar, u32 vdev_id, u32 buf_id,
+-			 struct sk_buff *frame, bool tx_params_valid);
++			 struct sk_buff *frame, bool cfr_capture);
+ int ath11k_wmi_p2p_go_bcn_ie(struct ath11k *ar, u32 vdev_id,
+ 			     const u8 *p2p_ie);
+ int ath11k_wmi_bcn_tmpl(struct ath11k *ar, u32 vdev_id,

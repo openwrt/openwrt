@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:50:13 +0100
+Subject: [PATCH] wifi: ath11k: print vdev and parameter in the right order
+
+The debug message of ath11k_set_vdev_param_to_all_vifs() prints the
+parameter number as vdev and the vdev as parameter.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -8877,7 +8877,7 @@ ath11k_set_vdev_param_to_all_vifs(struct
+ 	mutex_lock(&ar->conf_mutex);
+ 	list_for_each_entry(arvif, &ar->arvifs, list) {
+ 		ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "setting mac vdev %d param %d value %d\n",
+-			   param, arvif->vdev_id, value);
++			   arvif->vdev_id, param, value);
+ 
+ 		ret = ath11k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+ 						    param, value);

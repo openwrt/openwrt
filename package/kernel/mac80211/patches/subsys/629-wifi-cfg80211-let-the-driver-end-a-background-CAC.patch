@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:38:55 +0100
+Subject: [PATCH] wifi: cfg80211: let the driver end a background CAC
+
+cfg80211 ends a background CAC with a timer and reports the channel as
+available. The error that the driver returns when the chain is stopped is
+ignored, so a channel is also released when the device could not watch it.
+
+Some devices time the CAC themselves. The firmware of the Qualcomm 802.11ax
+chips watches the channel next to its normal operation and reports the end.
+It can only start when the AP is up on another channel, which is after the
+timer of cfg80211 has started.
+
+Report the CAC as aborted when the driver returns an error at its end. Let
+a driver return the longest time that the CAC can take and end it earlier
+with cfg80211_background_cac_done(). mt7915, mt7996 and mac80211_hwsim
+return zero and keep the timer.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -5769,6 +5769,11 @@ struct mgmt_frame_regs {
+  *	radar channel.
+  *	The caller is expected to set chandef pointer to NULL in order to
+  *	disable background CAC/radar detection.
++ *	If the driver returns zero, the CAC takes the time that the regulatory
++ *	rules ask for. A driver whose device times the CAC returns the longest
++ *	time in ms that it can take instead, and calls
++ *	cfg80211_background_cac_done() at its end. An error for a NULL chandef
++ *	at the end of a CAC means that the channel can't be used.
+  * @add_link_station: Add a link to a station.
+  * @mod_link_station: Modify a link of a station.
+  * @del_link_station: Remove a link of a station.
+@@ -10443,6 +10448,16 @@ unsigned int cfg80211_cac_start_after_cs
+ 					  unsigned int link_id);
+ 
+ /**
++ * cfg80211_background_cac_done - end of a CAC on an offchannel dedicated chain
++ * @wiphy: the wiphy
++ *
++ * A driver that returned a time from set_radar_background calls this function
++ * when its device has completed the Channel Availability Check (CAC). cfg80211
++ * then calls set_radar_background with a NULL chandef for the result.
++ */
++void cfg80211_background_cac_done(struct wiphy *wiphy);
++
++/**
+  * cfg80211_background_cac_abort - Channel Availability Check offchan abort event
+  * @wiphy: the wiphy
+  *
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4875,6 +4875,11 @@ struct ieee80211_flow_stats {
+  *	radar channel.
+  *	The caller is expected to set chandef pointer to NULL in order to
+  *	disable background CAC/radar detection.
++ *	If the driver returns zero, the CAC takes the time that the regulatory
++ *	rules ask for. A driver whose device times the CAC returns the longest
++ *	time in ms that it can take instead, and calls
++ *	cfg80211_background_cac_done() at its end. An error for a NULL chandef
++ *	at the end of a CAC means that the channel can't be used.
+  * @net_fill_forward_path: Called from .ndo_fill_forward_path in order to
+  *	resolve a path for hardware flow offloading
+  * @can_activate_links: Checks if a specific active_links bitmap is
+--- a/net/wireless/mlme.c
++++ b/net/wireless/mlme.c
+@@ -1307,6 +1307,7 @@ void cfg80211_background_cac_done_wk(str
+ {
+ 	struct delayed_work *delayed_work = to_delayed_work(work);
+ 	struct cfg80211_registered_device *rdev;
++	int err;
+ 
+ 	rdev = container_of(delayed_work, struct cfg80211_registered_device,
+ 			    background_cac_done_wk);
+@@ -1320,7 +1321,7 @@ void cfg80211_background_cac_done_wk(str
+ 	    delayed_work_pending(&rdev->background_cac_done_wk))
+ 		return;
+ 
+-	rdev_set_radar_background(rdev, NULL);
++	err = rdev_set_radar_background(rdev, NULL);
+ 
+ 	/* The driver can report radar or an abort until it has stopped. The
+ 	 * abort work runs after this one.
+@@ -1330,11 +1331,21 @@ void cfg80211_background_cac_done_wk(str
+ 
+ 	__cfg80211_background_cac_event(rdev, rdev->background_radar_wdev,
+ 					&rdev->background_radar_chandef,
+-					NL80211_RADAR_CAC_FINISHED);
++					err ? NL80211_RADAR_CAC_ABORTED :
++					      NL80211_RADAR_CAC_FINISHED);
+ 
+ 	rdev->background_radar_wdev = NULL;
+ }
+ 
++void cfg80211_background_cac_done(struct wiphy *wiphy)
++{
++	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
++
++	if (delayed_work_pending(&rdev->background_cac_done_wk))
++		mod_delayed_work(cfg80211_wq, &rdev->background_cac_done_wk, 0);
++}
++EXPORT_SYMBOL(cfg80211_background_cac_done);
++
+ void cfg80211_background_cac_abort_wk(struct work_struct *work)
+ {
+ 	struct cfg80211_registered_device *rdev;
+@@ -1384,10 +1395,10 @@ cfg80211_start_background_radar_detectio
+ 	WRITE_ONCE(rdev->background_radar_hit, false);
+ 
+ 	err = rdev_set_radar_background(rdev, chandef);
+-	if (err)
++	if (err < 0)
+ 		return err;
+ 
+-	cac_time_ms = cfg80211_chandef_dfs_cac_time(&rdev->wiphy, chandef);
++	cac_time_ms = err ?: cfg80211_chandef_dfs_cac_time(&rdev->wiphy, chandef);
+ 	if (!cac_time_ms)
+ 		cac_time_ms = IEEE80211_DFS_MIN_CAC_TIME_MS;
+ 

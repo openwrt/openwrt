@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 04:03:50 +0100
+Subject: [PATCH] wifi: ath11k: give mac80211 802.11 frames of a station without decap offload
+
+With frame_mode=2 ath11k hands the received data frames to mac80211 as
+802.3 frames. mac80211 takes those only from a station that can use its
+fast RX path, which excludes TKIP, and drops the others. A TKIP station
+can connect, but none of its data frames arrive, and a frame with a wrong
+MIC is not reported either.
+
+mac80211 tells the driver with sta_set_decap_offload() which stations may
+use the offload. Implement it, and give the frames of the others, and
+those with a wrong MIC, their 802.11 header back.
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -647,6 +647,7 @@ struct ath11k_sta {
+ #endif
+ 
+ 	bool use_4addr_set;
++	bool decap_offload;
+ 	u16 tcl_metadata;
+ 
+ 	/* A pairwise key mac80211 removed but the firmware still holds,
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3080,6 +3080,10 @@ static int ath11k_dp_rx_h_mpdu_state(str
+ 			check_sa = decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+ 				   ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer);
+ 		}
++		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && peer->sta &&
++		    rxcb->is_first_msdu &&
++		    !READ_ONCE(ath11k_sta_to_arsta(peer->sta)->decap_offload))
++			rxcb->eth_native = true;
+ 	} else {
+ 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
+ 	}
+@@ -5979,6 +5983,8 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ 	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
+ 			 RX_FLAG_DECRYPTED);
+ 
++	/* mac80211 reports the error only for an 802.11 frame */
++	rxcb->eth_native = true;
+ 	if (ath11k_dp_rx_h_undecap(ar, msdu, desc,
+ 				   HAL_ENCRYPT_TYPE_TKIP_MIC, status, false))
+ 		return true;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5482,6 +5482,14 @@ out:
+ 	mutex_unlock(&ar->conf_mutex);
+ }
+ 
++static void ath11k_mac_op_sta_set_decap_offload(struct ieee80211_hw *hw,
++						struct ieee80211_vif *vif,
++						struct ieee80211_sta *sta,
++						bool enabled)
++{
++	WRITE_ONCE(ath11k_sta_to_arsta(sta)->decap_offload, enabled);
++}
++
+ static void ath11k_mac_op_sta_rc_update(struct ieee80211_hw *hw,
+ 					struct ieee80211_vif *vif,
+ 					struct ieee80211_link_sta *link_sta,
+@@ -10562,7 +10570,7 @@ static int ath11k_mac_op_sta_state(struc
+ 	enum ieee80211_ap_reg_power power_type;
+ 	struct cur_regulatory_info *reg_info;
+ 	struct ath11k_peer *peer;
+-	bool use_4addr;
++	bool use_4addr, decap_offload;
+ 	int ret = 0;
+ 
+ 	/* cancel must be done outside the mutex to avoid deadlock */
+@@ -10576,8 +10584,10 @@ static int ath11k_mac_op_sta_state(struc
+ 	    new_state == IEEE80211_STA_NONE) {
+ 		/* Not repeated when mac80211 adds the station after a recovery */
+ 		use_4addr = arsta->use_4addr_set;
++		decap_offload = arsta->decap_offload;
+ 		memset(arsta, 0, sizeof(*arsta));
+ 		arsta->use_4addr_set = use_4addr;
++		arsta->decap_offload = decap_offload;
+ 		arsta->arvif = arvif;
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+@@ -10925,6 +10935,7 @@ static const struct ieee80211_ops ath11k
+ 	.sta_state                      = ath11k_mac_op_sta_state,
+ 	.sta_pre_rcu_remove		= ath11k_mac_op_sta_pre_rcu_remove,
+ 	.sta_set_4addr                  = ath11k_mac_op_sta_set_4addr,
++	.sta_set_decap_offload		= ath11k_mac_op_sta_set_decap_offload,
+ 	.sta_set_txpwr			= ath11k_mac_op_sta_set_txpwr,
+ 	.link_sta_rc_update		= ath11k_mac_op_sta_rc_update,
+ 	.conf_tx                        = ath11k_mac_op_conf_tx,

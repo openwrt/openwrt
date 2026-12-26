@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:15:37 +0100
+Subject: [PATCH] wifi: ath11k: keep the HE settings of a BSS over a restart
+
+mac80211 passes the BSS color, the OBSS PD thresholds, TWT and FILS
+discovery or unsolicited probe responses to the driver when an AP starts
+or when they change. ieee80211_reconfig() repeats none of them after
+a firmware restart, and the new firmware does not know them. The AP then
+sends its HE frames without the BSS color its beacons announce, and it
+has lost spatial reuse, TWT and, on 6 GHz, the frames that make it
+discoverable. As a client, BSS color collision detection and TWT are
+gone.
+
+mac80211 still holds all of them in the BSS configuration. Take them
+from there while the interfaces are added again.
+
+Fixes: 6d293d447670 ("ath11k: add TWT support")
+Fixes: 3f8be640077a ("ath11k: add spatial reuse support")
+Fixes: beb2f77297b0 ("ath11k: add handling for BSS color")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -3561,6 +3561,32 @@ static bool ath11k_mac_supports_station_
+ 		chandef->chan->band == NL80211_BAND_6GHZ;
+ }
+ 
++/*
++ * The settings of a BSS that mac80211 passes when they are made or change, but does
++ * not repeat after a firmware restart.
++ */
++static u64 ath11k_mac_bss_lost_on_restart(struct ieee80211_vif *vif,
++					  struct ieee80211_bss_conf *info)
++{
++	u64 changed = 0;
++
++	/* the setting is one of the radio, leave it alone when this BSS has no TWT */
++	if (info->twt_requester || info->twt_responder)
++		changed |= BSS_CHANGED_TWT;
++
++	if (vif->type == NL80211_IFTYPE_AP && info->he_support)
++		changed |= BSS_CHANGED_HE_OBSS_PD;
++
++	if (info->he_bss_color.enabled)
++		changed |= BSS_CHANGED_HE_BSS_COLOR;
++
++	if (info->fils_discovery.max_interval ||
++	    info->unsol_bcast_probe_resp_interval)
++		changed |= BSS_CHANGED_FILS_DISCOVERY;
++
++	return changed;
++}
++
+ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
+ 					   struct ieee80211_vif *vif,
+ 					   struct ieee80211_bss_conf *info,
+@@ -3583,6 +3609,9 @@ static void ath11k_mac_op_bss_info_chang
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
++	if (ar->state == ATH11K_STATE_RESTARTED)
++		changed |= ath11k_mac_bss_lost_on_restart(vif, info);
++
+ 	if (changed & BSS_CHANGED_BEACON_INT) {
+ 		arvif->beacon_interval = info->beacon_int;
+ 

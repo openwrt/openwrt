@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:38:49 +0100
+Subject: [PATCH] wifi: ath11k: count the frames the firmware drops per station
+
+mac80211 sees that a frame was not acknowledged, but not why. A station
+that is out of range, a queue that is too long and a deleted block ack
+session look the same.
+
+The firmware reports dropped frames with the reason in the flush TLV of
+the PPDU statistics, which ath11k does not use. Request it again, count the
+MPDUs and MSDUs per reason and show them in the station's debugfs file
+tx_flush.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -661,6 +661,16 @@ struct ath11k_per_peer_cfr_capture {
+ 	u32 cfr_period;
+ };
+ 
++/**
++ * struct ath11k_tx_flush_stats - frames the firmware dropped for one reason
++ * @mpdus: number of MPDUs
++ * @msdus: number of MSDUs
++ */
++struct ath11k_tx_flush_stats {
++	u64 mpdus;
++	u64 msdus;
++};
++
+ struct ath11k_sta {
+ 	/* mac80211 does not repeat these after a restart, must be first */
+ 	struct ath11k_tid_conf tid_conf[IEEE80211_NUM_UPS];
+@@ -696,6 +706,11 @@ struct ath11k_sta {
+ 	struct ath11k_htt_tx_stats *tx_stats;
+ 	struct ath11k_rx_peer_stats *rx_stats;
+ 
++#ifdef CPTCFG_ATH11K_DEBUGFS
++	/* protected by ab->base_lock */
++	struct ath11k_tx_flush_stats tx_flush[HTT_PPDU_STATS_FLUSH_MAX];
++#endif
++
+ #ifdef CPTCFG_MAC80211_DEBUGFS
+ 	/* protected by conf_mutex */
+ 	bool aggr_mode;
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.c
+@@ -4,6 +4,7 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ 
++#include <linux/seq_file.h>
+ #include <linux/vmalloc.h>
+ 
+ #include "debugfs_sta.h"
+@@ -973,6 +974,59 @@ static const struct file_operations fops
+ 	.llseek = default_llseek,
+ };
+ 
++void ath11k_debugfs_sta_add_tx_flush(struct ath11k_base *ab,
++				     const struct htt_ppdu_stats_flush *flush)
++{
++	u16 peer_id = le32_get_bits(flush->info1, HTT_PPDU_STATS_FLUSH_INFO1_SW_PEER_ID);
++	u32 reason = le32_to_cpu(flush->drop_reason);
++	struct ath11k_tx_flush_stats *stats;
++	struct ath11k_peer *peer;
++
++	if (reason >= HTT_PPDU_STATS_FLUSH_MAX)
++		return;
++
++	spin_lock_bh(&ab->base_lock);
++
++	peer = ath11k_peer_find_by_id(ab, peer_id);
++	if (peer && peer->sta) {
++		stats = &ath11k_sta_to_arsta(peer->sta)->tx_flush[reason];
++		stats->mpdus += le32_get_bits(flush->info0,
++					      HTT_PPDU_STATS_FLUSH_INFO0_NUM_MPDU);
++		stats->msdus += le32_get_bits(flush->info0,
++					      HTT_PPDU_STATS_FLUSH_INFO0_NUM_MSDU);
++	}
++
++	spin_unlock_bh(&ab->base_lock);
++}
++
++static int ath11k_tx_flush_show(struct seq_file *s, void *unused)
++{
++	static const char * const reasons[HTT_PPDU_STATS_FLUSH_MAX] = {
++		[HTT_PPDU_STATS_FLUSH_PEER_DELETE] = "peer deleted",
++		[HTT_PPDU_STATS_FLUSH_TID_DELETE] = "tid deleted",
++		[HTT_PPDU_STATS_FLUSH_TTL_EXCEEDED] = "too old",
++		[HTT_PPDU_STATS_FLUSH_EXCESS_RETRIES] = "too many retries",
++		[HTT_PPDU_STATS_FLUSH_REINJECT] = "reinjected",
++	};
++	struct ath11k_tx_flush_stats stats[HTT_PPDU_STATS_FLUSH_MAX];
++	struct ieee80211_sta *sta = s->private;
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(sta);
++	struct ath11k_base *ab = arsta->arvif->ar->ab;
++	int i;
++
++	spin_lock_bh(&ab->base_lock);
++	memcpy(stats, arsta->tx_flush, sizeof(stats));
++	spin_unlock_bh(&ab->base_lock);
++
++	seq_printf(s, "%-16s %10s %10s\n", "reason", "mpdus", "msdus");
++	for (i = 0; i < ARRAY_SIZE(stats); i++)
++		seq_printf(s, "%-16s %10llu %10llu\n", reasons[i],
++			   stats[i].mpdus, stats[i].msdus);
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(ath11k_tx_flush);
++
+ void ath11k_debugfs_sta_op_add(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			       struct ieee80211_sta *sta, struct dentry *dir)
+ {
+@@ -988,6 +1042,8 @@ void ath11k_debugfs_sta_op_add(struct ie
+ 	debugfs_create_file("htt_peer_stats", 0400, dir, sta,
+ 			    &fops_htt_peer_stats);
+ 
++	debugfs_create_file("tx_flush", 0400, dir, sta, &ath11k_tx_flush_fops);
++
+ 	debugfs_create_file("peer_pktlog", 0644, dir, sta,
+ 			    &fops_peer_pktlog);
+ 
+--- a/drivers/net/wireless/ath/ath11k/debugfs_sta.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs_sta.h
+@@ -19,6 +19,8 @@ void ath11k_debugfs_sta_op_add(struct ie
+ void ath11k_debugfs_sta_add_tx_stats(struct ath11k_sta *arsta,
+ 				     struct ath11k_per_peer_tx_stats *peer_stats,
+ 				     u8 legacy_rate_idx);
++void ath11k_debugfs_sta_add_tx_flush(struct ath11k_base *ab,
++				     const struct htt_ppdu_stats_flush *flush);
+ void ath11k_debugfs_sta_update_txcompl(struct ath11k *ar,
+ 				       struct hal_tx_status *ts);
+ 
+@@ -33,6 +35,12 @@ ath11k_debugfs_sta_add_tx_stats(struct a
+ {
+ }
+ 
++static inline void
++ath11k_debugfs_sta_add_tx_flush(struct ath11k_base *ab,
++				const struct htt_ppdu_stats_flush *flush)
++{
++}
++
+ static inline void ath11k_debugfs_sta_update_txcompl(struct ath11k *ar,
+ 						     struct hal_tx_status *ts)
+ {
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -699,12 +699,14 @@ enum htt_ppdu_stats_tag_type {
+ 
+ /*
+  * The TLVs ath11k_htt_tlv_ppdu_stats_parse() keeps: the PPDU airtime, the
+- * rate of each user, the retry counts and the acked bytes.
++ * rate of each user, the retry counts, the acked bytes and the frames the
++ * firmware dropped, which it reports only when it drops some.
+  */
+ #define HTT_PPDU_STATS_TAG_USED (BIT(HTT_PPDU_STATS_TAG_COMMON) \
+ 				| BIT(HTT_PPDU_STATS_TAG_USR_RATE) \
+ 				| BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_COMMON) \
+-				| BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_ACK_BA_STATUS))
++				| BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_ACK_BA_STATUS) \
++				| BIT(HTT_PPDU_STATS_TAG_USR_COMPLTN_FLUSH))
+ 
+ #define HTT_PPDU_STATS_TAG_PKTLOG  (BIT(HTT_PPDU_STATS_TAG_USR_MPDU_ENQ_BITMAP_64) | \
+ 				    BIT(HTT_PPDU_STATS_TAG_USR_MPDU_ENQ_BITMAP_256) | \
+@@ -1559,6 +1561,27 @@ struct htt_ppdu_stats_usr_cmpltn_ack_ba_
+ 	u32 success_bytes;
+ } __packed;
+ 
++enum htt_ppdu_stats_flush_reason {
++	HTT_PPDU_STATS_FLUSH_PEER_DELETE,
++	HTT_PPDU_STATS_FLUSH_TID_DELETE,
++	HTT_PPDU_STATS_FLUSH_TTL_EXCEEDED,
++	HTT_PPDU_STATS_FLUSH_EXCESS_RETRIES,
++	HTT_PPDU_STATS_FLUSH_REINJECT,
++
++	/* keep last */
++	HTT_PPDU_STATS_FLUSH_MAX,
++};
++
++#define HTT_PPDU_STATS_FLUSH_INFO0_NUM_MPDU	GENMASK(16, 8)
++#define HTT_PPDU_STATS_FLUSH_INFO0_NUM_MSDU	GENMASK(30, 17)
++#define HTT_PPDU_STATS_FLUSH_INFO1_SW_PEER_ID	GENMASK(31, 16)
++
++struct htt_ppdu_stats_flush {
++	__le32 drop_reason; /* enum htt_ppdu_stats_flush_reason */
++	__le32 info0; /* %HTT_PPDU_STATS_FLUSH_INFO0_ */
++	__le32 info1; /* %HTT_PPDU_STATS_FLUSH_INFO1_ */
++} __packed;
++
+ struct htt_ppdu_user_stats {
+ 	u16 peer_id;
+ 	u32 tlv_flags;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -1762,6 +1762,15 @@ static int ath11k_htt_tlv_ppdu_stats_par
+ 		       sizeof(struct htt_ppdu_stats_usr_cmpltn_ack_ba_status));
+ 		user_stats->tlv_flags |= BIT(tag);
+ 		break;
++	case HTT_PPDU_STATS_TAG_USR_COMPLTN_FLUSH:
++		if (len < sizeof(struct htt_ppdu_stats_flush)) {
++			ath11k_warn(ab, "Invalid len %d for the tag 0x%x\n",
++				    len, tag);
++			return -EINVAL;
++		}
++
++		ath11k_debugfs_sta_add_tx_flush(ab, ptr);
++		break;
+ 	}
+ 	return 0;
+ }
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -2364,7 +2364,7 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
+ 
+ /*
+  * The TLVs the driver does not parse (user common, scheduler command status,
+- * flush, user array) go only to pktlog and the trace point. The pktlog lite
++ * user array) go only to pktlog and the trace point. The pktlog lite
+  * mode asks for its own set, and the full pktlog, the monitor and the
+  * extended statistics debugfs file keep the whole default set. The monitor
+  * also gets the frames the firmware sends.
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -11071,7 +11071,9 @@ static int ath11k_mac_op_sta_state(struc
+ 	    new_state == IEEE80211_STA_NONE) {
+ 		/* debugfs reads arvif without a lock */
+ 		arsta->arvif = arvif;
++		spin_lock_bh(&ar->ab->base_lock);
+ 		memset_after(arsta, 0, arvif);
++		spin_unlock_bh(&ar->ab->base_lock);
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+ 

@@ -1,0 +1,911 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:30:59 +0100
+Subject: [PATCH] wifi: ath11k: let tc flower pick the receive ring of a flow
+
+The hardware spreads received flows over four REO rings by a hash, and
+the interrupt of a ring decides which CPU does all the work for its
+flows. Two heavy flows with the same hash bucket share one CPU while
+others are idle, and nothing can move one of them.
+
+The RX flow search engine can. It looks up the addresses, ports and
+protocol of every received TCP or UDP frame in a table in host memory,
+and the entry it finds names the ring. Offer it through the existing
+net_setup_tc() operation:
+
+  tc qdisc add dev wlan0 clsact
+  tc filter add dev wlan0 ingress protocol ip flower skip_sw \
+      ip_proto tcp src_ip 192.168.1.20 src_port 40000 \
+      dst_ip 192.0.2.1 dst_port 443 \
+      action skbedit queue_mapping 2 skip_sw
+
+A replace of the filter with another queue_mapping moves the flow.
+
+An entry has no field for the BSS, so it matches the flow on every
+interface of the SoC. Filters for the same flow, on several interfaces or
+at several prios, share one entry. It names the ring of the filter with
+the lowest prio, and of the newest one at the same prio. A drop would
+also hit the interfaces without the filter, so it is refused.
+
+The table is allocated and handed to the firmware with the first filter,
+so nothing changes for a device without one. A filter that changes while
+the firmware is down changes only the table, and the firmware gets the
+table when it starts.
+
+An entry has fields for a packet and a byte count, but IPQ8074 leaves them
+at zero, so tc shows no hardware counters for a filter.
+
+Only IPQ8074 and IPQ6018 are enabled. IPQ5018 and QCN9074 lay out the
+entry differently.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/Makefile |   1 +
+ drivers/net/wireless/ath/ath11k/core.c   |  17 +
+ drivers/net/wireless/ath/ath11k/core.h   |   2 +
+ drivers/net/wireless/ath/ath11k/dp.h     |  56 ++++
+ drivers/net/wireless/ath/ath11k/fse.c    | 522 +++++++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/fse.h    |  67 ++++
+ drivers/net/wireless/ath/ath11k/hw.h     |   1 +
+ drivers/net/wireless/ath/ath11k/mac.c    |   3 +
+ drivers/net/wireless/ath/ath11k/wmi.h    |   1 +
+ 9 files changed, 670 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/Makefile
++++ b/drivers/net/wireless/ath/ath11k/Makefile
+@@ -19,6 +19,7 @@ ath11k-y += core.o \
+ 	    hw.o \
+ 	    pcic.o \
+ 	    fw.o \
++	    fse.o \
+ 	    p2p.o
+ 
+ ath11k-$(CPTCFG_ATH11K_DEBUGFS) += debugfs.o debugfs_htt_stats.o debugfs_sta.o
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -209,6 +209,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.smp2p_wow_exit = false,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = true,
+ 		.cfr_support = true,
+ 		.cfr_num_stream_bufs = 255,
+ 		.cfr_stream_buf_size = 8200,
+@@ -298,6 +299,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = false,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = true,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -390,6 +392,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = true,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -477,6 +480,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = false,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -569,6 +573,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = true,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -659,6 +664,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = true,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = true,
+ 		.cfr_num_stream_bufs = 255,
+ 		.cfr_stream_buf_size = 8200,
+@@ -744,6 +750,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = true,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -830,6 +837,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = false,
+ 		.support_dual_stations = false,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -921,6 +929,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.smp2p_wow_exit = false,
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = true,
++		.supports_rx_fse = false,
+ 		.cfr_support = false,
+ 		.cfr_num_stream_bufs = 0,
+ 		.cfr_stream_buf_size = 0,
+@@ -1011,6 +1020,7 @@ static struct ath11k_hw_params ath11k_hw
+ 		.support_fw_mac_sequence = true,
+ 		.support_dual_stations = true,
+ 		.pdev_suspend = false,
++		.supports_rx_fse = false,
+ 		.cfr_support = true,
+ 		.cfr_num_stream_bufs = 255,
+ 		.cfr_stream_buf_size = 8200,
+@@ -2120,6 +2130,8 @@ exit:
+ 
+ static void ath11k_core_stop(struct ath11k_base *ab)
+ {
++	ath11k_fse_stop(ab);
++
+ 	if (!test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+ 		ath11k_qmi_firmware_stop(ab);
+ 
+@@ -2381,6 +2393,8 @@ static int ath11k_core_start(struct ath1
+ 		goto err_reo_cleanup;
+ 	}
+ 
++	ath11k_fse_start(ab);
++
+ 	return 0;
+ 
+ err_reo_cleanup:
+@@ -2501,6 +2515,7 @@ static int ath11k_core_reconfigure_on_cr
+ 	ath11k_dp_pdev_free(ab);
+ 	ath11k_cfr_deinit(ab);
+ 	ath11k_spectral_deinit(ab);
++	ath11k_fse_stop(ab);
+ 	ath11k_wmi_detach(ab);
+ 	ath11k_dp_pdev_reo_cleanup(ab);
+ 	mutex_unlock(&ab->core_lock);
+@@ -3400,6 +3415,7 @@ void ath11k_core_free(struct ath11k_base
+ {
+ 	destroy_workqueue(ab->workqueue_aux);
+ 	destroy_workqueue(ab->workqueue);
++	ath11k_fse_free(ab);
+ 
+ 	kfree(ab);
+ }
+@@ -3455,6 +3471,7 @@ struct ath11k_base *ath11k_core_alloc(st
+ 	init_completion(&ab->htc_suspend);
+ 	init_completion(&ab->wow.wakeup_completed);
+ 	init_completion(&ab->restart_completed);
++	ath11k_fse_init(ab);
+ 
+ 	ab->dev = dev;
+ 	ab->hif.bus = bus;
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -37,6 +37,7 @@
+ #include "fw.h"
+ #include "coredump.h"
+ #include "cfr.h"
++#include "fse.h"
+ 
+ #define SM(_v, _f) (((_v) << _f##_LSB) & _f##_MASK)
+ 
+@@ -1142,6 +1143,7 @@ struct ath11k_base {
+ 	struct ath11k_htc htc;
+ 
+ 	struct ath11k_dp dp;
++	struct ath11k_fse fse;
+ 
+ 	void __iomem *mem;
+ 	void __iomem *mem_ce;
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -435,6 +435,8 @@ enum htt_h2t_msg_type {
+ 	HTT_H2T_MSG_TYPE_RX_RING_SELECTION_CFG	= 0xc,
+ 	HTT_H2T_MSG_TYPE_EXT_STATS_CFG		= 0x10,
+ 	HTT_H2T_MSG_TYPE_PPDU_STATS_CFG		= 0x11,
++	HTT_H2T_MSG_TYPE_RX_FSE_SETUP_CFG	= 0x12,
++	HTT_H2T_MSG_TYPE_RX_FSE_OPERATION_CFG	= 0x13,
+ 	HTT_H2T_MSG_TYPE_RX_FULL_MONITOR_MODE	= 0x17,
+ };
+ 
+@@ -1145,6 +1147,60 @@ struct htt_rx_full_monitor_mode_cfg_cmd
+ 	u32 cfg;
+ } __packed;
+ 
++/* HTT_H2T_MSG_TYPE_RX_FSE_SETUP_CFG and HTT_H2T_MSG_TYPE_RX_FSE_OPERATION_CFG
++ *
++ * details:
++ *    The setup message tells the firmware where in host memory the table of
++ *    the RX flow search engine is, and with which Toeplitz key a flow is
++ *    placed in it. The operation message follows a change of the table.
++ *
++ *    A pdev_id of 0 addresses all radios of the SoC, 1 to 3 a single one.
++ */
++#define HTT_RX_FSE_CMD_INFO0_MSG_TYPE			GENMASK(7, 0)
++#define HTT_RX_FSE_CMD_INFO0_PDEV_ID			GENMASK(15, 8)
++
++#define HTT_RX_FSE_SETUP_CMD_INFO1_NUM_RECORDS		GENMASK(19, 0)
++#define HTT_RX_FSE_SETUP_CMD_INFO1_MAX_SEARCH		GENMASK(27, 20)
++#define HTT_RX_FSE_SETUP_CMD_INFO1_IPV4_PREFIX		GENMASK(29, 28)
++
++/* What precedes an IPv4 address in the 128 bits the hardware compares. */
++enum htt_rx_fse_ipv4_prefix {
++	HTT_RX_FSE_IPV4_DOCUMENTATION	= 0,	/* 2001:db8::/96 */
++	HTT_RX_FSE_IPV4_MAPPED		= 1,	/* ::ffff:0:0/96 */
++	HTT_RX_FSE_IPV4_COMPATIBLE	= 2,	/* ::/96 */
++	HTT_RX_FSE_IPV4_NAT64		= 3,	/* 64:ff9b::/96 */
++};
++
++struct htt_rx_fse_setup_cmd {
++	__le32 info0;
++	__le32 info1;
++	__le32 base_addr_lo;
++	__le32 base_addr_hi;
++	/* 315 bits, the lowest first */
++	__le32 key[10];
++} __packed;
++
++#define HTT_RX_FSE_OPERATION_CMD_INFO1_IPSEC		BIT(0)
++#define HTT_RX_FSE_OPERATION_CMD_INFO1_OPERATION	GENMASK(7, 1)
++
++enum htt_rx_fse_operation {
++	HTT_RX_FSE_CACHE_INVALIDATE_NONE	= 0,
++	HTT_RX_FSE_CACHE_INVALIDATE_ENTRY	= 1,
++	HTT_RX_FSE_CACHE_INVALIDATE_FULL	= 2,
++	HTT_RX_FSE_DISABLE			= 3,
++	HTT_RX_FSE_ENABLE			= 4,
++};
++
++struct htt_rx_fse_operation_cmd {
++	__le32 info0;
++	__le32 info1;
++	/* The flow, only used by HTT_RX_FSE_CACHE_INVALIDATE_ENTRY */
++	__be32 saddr[4];
++	__be32 daddr[4];
++	__le32 ports;
++	__le32 l4_proto;
++} __packed;
++
+ /* HTT message target->host */
+ 
+ enum htt_t2h_msg_type {
+--- /dev/null
++++ b/drivers/net/wireless/ath/ath11k/fse.c
+@@ -0,0 +1,522 @@
++// SPDX-License-Identifier: BSD-3-Clause-Clear
++/*
++ * Copyright (c) 2026 Julius Bairaktaris <julius@bairaktaris.de>
++ */
++
++#include <linux/dma-mapping.h>
++#include <linux/random.h>
++#include <net/flow_offload.h>
++#include <net/mac80211.h>
++#include <net/pkt_cls.h>
++
++#include "core.h"
++#include "debug.h"
++#include "fse.h"
++
++/* The bits of an entry that are hashed: addresses, ports and L4 protocol. */
++#define ATH11K_FSE_TUPLE_BITS	296
++#define ATH11K_FSE_HASH_BITS	20
++
++/*
++ * The first of the REO destination indications that carry a flow hash. The
++ * reo_setup() hooks map them to the rings SW1 to SW4 in turn.
++ */
++#define ATH11K_FSE_REO_DEST_HASH	16
++
++struct ath11k_fse_rule {
++	struct list_head list;
++	unsigned long cookie;
++	u32 prio;
++	u32 idx;
++	struct ath11k_fse_entry entry;
++};
++
++bool ath11k_fse_supported(struct ath11k_base *ab)
++{
++	return ab->hw_params.supports_rx_fse &&
++	       test_bit(WMI_TLV_SERVICE_RX_FSE_SUPPORT, ab->wmi_ab.svc_map);
++}
++
++/* Toeplitz hash, taken from the last bit of the tuple and of the key on. */
++static u32 ath11k_fse_hash(const struct ath11k_fse *fse,
++			   const struct ath11k_fse_entry *entry)
++{
++	const __le32 *tuple = (const __le32 *)entry;
++	u32 hash = 0;
++	int bit;
++
++	for (bit = 0; bit < ATH11K_FSE_TUPLE_BITS; bit++)
++		if (le32_to_cpu(tuple[bit / 32]) & BIT(bit % 32))
++			hash ^= bitmap_read(fse->key, bit, ATH11K_FSE_HASH_BITS);
++
++	return hash % ATH11K_FSE_NUM_ENTRIES;
++}
++
++/*
++ * A firmware that is down gets the whole table when it starts, so a message it
++ * cannot take until then is not an error.
++ */
++static int ath11k_fse_htt_send(struct ath11k_base *ab, const void *cmd, int len)
++{
++	struct sk_buff *skb;
++	int ret;
++
++	if (!ab->fse.ready)
++		return 0;
++
++	skb = ath11k_htc_alloc_skb(ab, len);
++	if (!skb)
++		return -ENOMEM;
++
++	skb_put_data(skb, cmd, len);
++
++	ret = ath11k_htc_send(&ab->htc, ab->dp.eid, skb);
++	if (ret)
++		dev_kfree_skb_any(skb);
++
++	return ret == -ESHUTDOWN ? 0 : ret;
++}
++
++static int ath11k_fse_htt_setup(struct ath11k_base *ab)
++{
++	struct ath11k_fse *fse = &ab->fse;
++	struct htt_rx_fse_setup_cmd cmd = {};
++	u32 key[ATH11K_FSE_KEY_WORDS];
++
++	cmd.info0 = le32_encode_bits(HTT_H2T_MSG_TYPE_RX_FSE_SETUP_CFG,
++				     HTT_RX_FSE_CMD_INFO0_MSG_TYPE);
++	cmd.info1 = le32_encode_bits(ATH11K_FSE_NUM_ENTRIES,
++				     HTT_RX_FSE_SETUP_CMD_INFO1_NUM_RECORDS) |
++		    le32_encode_bits(ATH11K_FSE_MAX_SEARCH,
++				     HTT_RX_FSE_SETUP_CMD_INFO1_MAX_SEARCH) |
++		    le32_encode_bits(HTT_RX_FSE_IPV4_COMPATIBLE,
++				     HTT_RX_FSE_SETUP_CMD_INFO1_IPV4_PREFIX);
++	cmd.base_addr_lo = cpu_to_le32(lower_32_bits(fse->paddr));
++	cmd.base_addr_hi = cpu_to_le32(upper_32_bits(fse->paddr));
++
++	bitmap_to_arr32(key, fse->key, ATH11K_FSE_KEY_BITS);
++	cpu_to_le32_array(key, ARRAY_SIZE(key));
++	memcpy(cmd.key, key, sizeof(cmd.key));
++
++	return ath11k_fse_htt_send(ab, &cmd, sizeof(cmd));
++}
++
++/*
++ * IPQ8074 cannot invalidate a single entry of its cache, so all of it is
++ * dropped whenever an entry changes.
++ */
++static int ath11k_fse_htt_flush(struct ath11k_base *ab)
++{
++	struct htt_rx_fse_operation_cmd cmd = {};
++
++	cmd.info0 = le32_encode_bits(HTT_H2T_MSG_TYPE_RX_FSE_OPERATION_CFG,
++				     HTT_RX_FSE_CMD_INFO0_MSG_TYPE);
++	cmd.info1 = le32_encode_bits(HTT_RX_FSE_CACHE_INVALIDATE_FULL,
++				     HTT_RX_FSE_OPERATION_CMD_INFO1_OPERATION);
++
++	return ath11k_fse_htt_send(ab, &cmd, sizeof(cmd));
++}
++
++static void ath11k_fse_table_free(struct ath11k_base *ab)
++{
++	struct ath11k_fse *fse = &ab->fse;
++
++	if (!fse->table)
++		return;
++
++	dma_free_coherent(ab->dev,
++			  ATH11K_FSE_NUM_ENTRIES * sizeof(*fse->table),
++			  fse->table, fse->paddr);
++	fse->table = NULL;
++}
++
++static int ath11k_fse_table_alloc(struct ath11k_base *ab)
++{
++	struct ath11k_fse *fse = &ab->fse;
++	u32 key[ATH11K_FSE_KEY_WORDS];
++	int ret;
++
++	if (fse->table)
++		return 0;
++
++	fse->table = dma_alloc_coherent(ab->dev,
++					ATH11K_FSE_NUM_ENTRIES * sizeof(*fse->table),
++					&fse->paddr, GFP_KERNEL);
++	if (!fse->table)
++		return -ENOMEM;
++
++	get_random_bytes(key, sizeof(key));
++	bitmap_from_arr32(fse->key, key, ATH11K_FSE_KEY_BITS);
++
++	ret = ath11k_fse_htt_setup(ab);
++	if (ret)
++		ath11k_fse_table_free(ab);
++
++	return ret;
++}
++
++/*
++ * All rules of a slot are for the same flow. The first one decides: the lowest
++ * prio, as in tc, and of these the newest.
++ */
++static const struct ath11k_fse_rule *
++ath11k_fse_slot_rule(const struct ath11k_fse *fse, u32 idx)
++{
++	const struct ath11k_fse_rule *rule;
++
++	list_for_each_entry(rule, &fse->rules, list)
++		if (rule->idx == idx)
++			return rule;
++
++	return NULL;
++}
++
++static void ath11k_fse_slot_write(struct ath11k_fse *fse, u32 idx)
++{
++	const struct ath11k_fse_rule *rule = ath11k_fse_slot_rule(fse, idx);
++	struct ath11k_fse_entry *entry = &fse->table[idx];
++
++	if (!rule) {
++		WRITE_ONCE(entry->info0, 0);
++		return;
++	}
++
++	*entry = rule->entry;
++
++	/* The entry becomes valid once the rest of it is in memory. */
++	dma_wmb();
++	WRITE_ONCE(entry->info0,
++		   rule->entry.info0 | cpu_to_le32(ATH11K_FSE_INFO0_VALID));
++}
++
++/* The slot that has the flow already, or a free one. */
++static int ath11k_fse_slot_find(const struct ath11k_fse *fse,
++				const struct ath11k_fse_entry *entry)
++{
++	u32 idx = ath11k_fse_hash(fse, entry);
++	const struct ath11k_fse_rule *rule;
++	int i, slot = -ENOSPC;
++
++	for (i = 0; i < ATH11K_FSE_MAX_SEARCH; i++) {
++		rule = ath11k_fse_slot_rule(fse, idx);
++		if (!rule) {
++			if (slot < 0)
++				slot = idx;
++		} else if (!memcmp(&rule->entry, entry,
++				   offsetof(struct ath11k_fse_entry, metadata))) {
++			return idx;
++		}
++
++		idx = (idx + 1) % ATH11K_FSE_NUM_ENTRIES;
++	}
++
++	return slot;
++}
++
++static void ath11k_fse_rule_insert(struct ath11k_fse *fse,
++				   struct ath11k_fse_rule *rule)
++{
++	struct ath11k_fse_rule *pos;
++
++	list_for_each_entry(pos, &fse->rules, list)
++		if (pos->prio >= rule->prio)
++			break;
++
++	list_add_tail(&rule->list, &pos->list);
++}
++
++static struct ath11k_fse_rule *
++ath11k_fse_rule_find(struct ath11k_fse *fse, unsigned long cookie)
++{
++	struct ath11k_fse_rule *rule;
++
++	list_for_each_entry(rule, &fse->rules, list)
++		if (rule->cookie == cookie)
++			return rule;
++
++	return NULL;
++}
++
++static int ath11k_fse_match_parse(struct flow_cls_offload *cls,
++				  struct ath11k_fse_entry *entry)
++{
++	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
++	struct netlink_ext_ack *extack = cls->common.extack;
++	struct flow_match_control control;
++	struct flow_match_basic basic;
++	struct flow_match_ports ports;
++
++	if (rule->match.dissector->used_keys &
++	    ~(BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
++	      BIT_ULL(FLOW_DISSECTOR_KEY_PORTS))) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Only addresses, ports and L4 protocol can be matched");
++		return -EOPNOTSUPP;
++	}
++
++	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
++	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC) ||
++	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
++		goto err_mask;
++
++	if (flow_rule_match_has_control_flags(rule, extack))
++		return -EOPNOTSUPP;
++
++	flow_rule_match_basic(rule, &basic);
++	if (basic.mask->ip_proto != 0xff ||
++	    (basic.key->ip_proto != IPPROTO_TCP &&
++	     basic.key->ip_proto != IPPROTO_UDP)) {
++		NL_SET_ERR_MSG_MOD(extack, "Only TCP and UDP can be matched");
++		return -EOPNOTSUPP;
++	}
++
++	flow_rule_match_control(rule, &control);
++	switch (control.key->addr_type) {
++	case FLOW_DISSECTOR_KEY_IPV4_ADDRS: {
++		struct flow_match_ipv4_addrs addrs;
++
++		flow_rule_match_ipv4_addrs(rule, &addrs);
++		if (addrs.mask->src != htonl(INADDR_BROADCAST) ||
++		    addrs.mask->dst != htonl(INADDR_BROADCAST))
++			goto err_mask;
++
++		entry->saddr[3] = cpu_to_le32(ntohl(addrs.key->src));
++		entry->daddr[3] = cpu_to_le32(ntohl(addrs.key->dst));
++		break;
++	}
++	case FLOW_DISSECTOR_KEY_IPV6_ADDRS: {
++		struct flow_match_ipv6_addrs addrs;
++		int i;
++
++		flow_rule_match_ipv6_addrs(rule, &addrs);
++		if (memchr_inv(addrs.mask, 0xff, sizeof(*addrs.mask)))
++			goto err_mask;
++
++		for (i = 0; i < ARRAY_SIZE(entry->saddr); i++) {
++			entry->saddr[i] =
++				cpu_to_le32(ntohl(addrs.key->src.s6_addr32[i]));
++			entry->daddr[i] =
++				cpu_to_le32(ntohl(addrs.key->dst.s6_addr32[i]));
++		}
++		break;
++	}
++	default:
++		goto err_mask;
++	}
++
++	flow_rule_match_ports(rule, &ports);
++	if (ports.mask->ports != cpu_to_be32(U32_MAX))
++		goto err_mask;
++
++	entry->ports = le32_encode_bits(ntohs(ports.key->src),
++					ATH11K_FSE_PORTS_SRC) |
++		       le32_encode_bits(ntohs(ports.key->dst),
++					ATH11K_FSE_PORTS_DST);
++	entry->info0 = le32_encode_bits(basic.key->ip_proto,
++					ATH11K_FSE_INFO0_L4_PROTO);
++
++	return 0;
++
++err_mask:
++	NL_SET_ERR_MSG_MOD(extack,
++			   "Both addresses and both ports must be matched in full");
++	return -EOPNOTSUPP;
++}
++
++static int ath11k_fse_action_parse(struct flow_cls_offload *cls,
++				   struct ath11k_fse_entry *entry)
++{
++	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
++	struct netlink_ext_ack *extack = cls->common.extack;
++	const struct flow_action_entry *act = &rule->action.entries[0];
++
++	/*
++	 * A table entry does not know the BSS a frame came from. That does no
++	 * harm to a frame that is only put on another ring, so this is the one
++	 * action on offer.
++	 */
++	if (!flow_offload_has_one_action(&rule->action) ||
++	    act->id != FLOW_ACTION_RX_QUEUE_MAPPING) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Only one skbedit queue_mapping action can be offloaded");
++		return -EOPNOTSUPP;
++	}
++
++	/* The hardware does not fill in the counters of an entry. */
++	if (act->hw_stats != FLOW_ACTION_HW_STATS_DISABLED &&
++	    !flow_action_basic_hw_stats_check(&rule->action, extack))
++		return -EOPNOTSUPP;
++
++	if (act->rx_queue >= DP_REO_DST_RING_MAX) {
++		NL_SET_ERR_MSG_FMT_MOD(extack, "There are only %u receive rings",
++				       DP_REO_DST_RING_MAX);
++		return -EINVAL;
++	}
++
++	entry->info1 = le32_encode_bits(ATH11K_FSE_REO_DEST_HASH + act->rx_queue,
++					ATH11K_FSE_INFO1_REO_DEST);
++
++	return 0;
++}
++
++static int ath11k_fse_rule_add(struct ath11k_base *ab,
++			       struct flow_cls_offload *cls)
++{
++	struct netlink_ext_ack *extack = cls->common.extack;
++	struct ath11k_fse *fse = &ab->fse;
++	struct ath11k_fse_rule *rule;
++	int ret;
++
++	rule = kzalloc_obj(*rule);
++	if (!rule)
++		return -ENOMEM;
++
++	rule->cookie = cls->cookie;
++	rule->prio = cls->common.prio;
++
++	ret = ath11k_fse_match_parse(cls, &rule->entry);
++	if (ret)
++		goto err_free;
++
++	ret = ath11k_fse_action_parse(cls, &rule->entry);
++	if (ret)
++		goto err_free;
++
++	ret = ath11k_fse_table_alloc(ab);
++	if (ret)
++		goto err_free;
++
++	ret = ath11k_fse_slot_find(fse, &rule->entry);
++	if (ret < 0) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "The slots for the hash of this flow are taken");
++		goto err_free;
++	}
++
++	rule->idx = ret;
++	ath11k_fse_rule_insert(fse, rule);
++	ath11k_fse_slot_write(fse, rule->idx);
++
++	ret = ath11k_fse_htt_flush(ab);
++	if (ret)
++		goto err_remove;
++
++	return 0;
++
++err_remove:
++	list_del(&rule->list);
++	ath11k_fse_slot_write(fse, rule->idx);
++err_free:
++	kfree(rule);
++	return ret;
++}
++
++static int ath11k_fse_rule_del(struct ath11k_base *ab,
++			       struct flow_cls_offload *cls)
++{
++	struct ath11k_fse *fse = &ab->fse;
++	struct ath11k_fse_rule *rule;
++
++	/*
++	 * On a block shared by several interfaces each of them has added the
++	 * rule under the same cookie, and each call removes one of them.
++	 */
++	rule = ath11k_fse_rule_find(fse, cls->cookie);
++	if (!rule)
++		return -ENOENT;
++
++	list_del(&rule->list);
++	ath11k_fse_slot_write(fse, rule->idx);
++	ath11k_fse_htt_flush(ab);
++	kfree(rule);
++
++	return 0;
++}
++
++static int ath11k_fse_block_cb(enum tc_setup_type type, void *type_data,
++			       void *cb_priv)
++{
++	struct flow_cls_offload *cls = type_data;
++	struct net_device *dev = cb_priv;
++	struct ieee80211_hw *hw = wiphy_to_ieee80211_hw(dev->ieee80211_ptr->wiphy);
++	struct ath11k *ar = hw->priv;
++	struct ath11k_base *ab = ar->ab;
++
++	if (type != TC_SETUP_CLSFLOWER)
++		return -EOPNOTSUPP;
++
++	guard(mutex)(&ab->fse.lock);
++
++	switch (cls->command) {
++	case FLOW_CLS_REPLACE:
++		if (!tc_cls_can_offload_and_chain0(dev, &cls->common))
++			return -EOPNOTSUPP;
++
++		return ath11k_fse_rule_add(ab, cls);
++	case FLOW_CLS_DESTROY:
++		return ath11k_fse_rule_del(ab, cls);
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++int ath11k_fse_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    struct net_device *dev, enum tc_setup_type type,
++			    void *type_data)
++{
++	static LIST_HEAD(block_cb_list);
++
++	/*
++	 * This must not depend on hw-tc-offload, which can change between a bind
++	 * and its unbind: tc takes -EOPNOTSUPP from an unbind as a device that
++	 * was never bound, and the callback stays.
++	 */
++	if (type != TC_SETUP_BLOCK || !(hw->netdev_features & NETIF_F_HW_TC))
++		return -EOPNOTSUPP;
++
++	return flow_block_cb_setup_simple(type_data, &block_cb_list,
++					  ath11k_fse_block_cb, dev, dev, true);
++}
++
++void ath11k_fse_start(struct ath11k_base *ab)
++{
++	struct ath11k_fse *fse = &ab->fse;
++	const struct ath11k_fse_rule *rule;
++	int ret;
++
++	guard(mutex)(&fse->lock);
++
++	fse->ready = true;
++
++	if (!fse->table)
++		return;
++
++	list_for_each_entry(rule, &fse->rules, list)
++		ath11k_fse_slot_write(fse, rule->idx);
++
++	ret = ath11k_fse_htt_setup(ab);
++	if (ret)
++		ath11k_warn(ab, "failed to set up the flow search table: %d\n",
++			    ret);
++}
++
++void ath11k_fse_stop(struct ath11k_base *ab)
++{
++	guard(mutex)(&ab->fse.lock);
++
++	ab->fse.ready = false;
++}
++
++void ath11k_fse_init(struct ath11k_base *ab)
++{
++	mutex_init(&ab->fse.lock);
++	INIT_LIST_HEAD(&ab->fse.rules);
++}
++
++void ath11k_fse_free(struct ath11k_base *ab)
++{
++	ath11k_fse_table_free(ab);
++}
+--- /dev/null
++++ b/drivers/net/wireless/ath/ath11k/fse.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: BSD-3-Clause-Clear */
++/*
++ * Copyright (c) 2026 Julius Bairaktaris <julius@bairaktaris.de>
++ */
++
++#ifndef ATH11K_FSE_H
++#define ATH11K_FSE_H
++
++#include <linux/bitmap.h>
++#include <linux/mutex.h>
++#include <linux/netdevice.h>
++#include <linux/types.h>
++
++struct ath11k_base;
++struct ieee80211_hw;
++struct ieee80211_vif;
++
++/* Must be a power of two. */
++#define ATH11K_FSE_NUM_ENTRIES	1024
++/* Slots the hardware tries from the hashed one on, as in Qualcomm's driver. */
++#define ATH11K_FSE_MAX_SEARCH	2
++
++#define ATH11K_FSE_KEY_BITS	315
++#define ATH11K_FSE_KEY_WORDS	DIV_ROUND_UP(ATH11K_FSE_KEY_BITS, 32)
++
++struct ath11k_fse_entry {
++	/*
++	 * The first byte of an address is the MSB of its word. An IPv4 address
++	 * is the last word.
++	 */
++	__le32 saddr[4];
++	__le32 daddr[4];
++	__le32 ports;
++	__le32 info0;
++	__le32 metadata;
++	__le32 info1;
++	__le32 msdu_bytes;
++	__le32 timestamp;
++} __packed;
++
++#define ATH11K_FSE_PORTS_SRC		GENMASK(15, 0)
++#define ATH11K_FSE_PORTS_DST		GENMASK(31, 16)
++#define ATH11K_FSE_INFO0_L4_PROTO	GENMASK(7, 0)
++#define ATH11K_FSE_INFO0_VALID		BIT(8)
++#define ATH11K_FSE_INFO1_REO_DEST	GENMASK(4, 0)
++
++struct ath11k_fse {
++	/* Protects the table, the rules and the HTT messages about them. */
++	struct mutex lock;
++	/* The firmware takes HTT messages. */
++	bool ready;
++	struct ath11k_fse_entry *table;
++	dma_addr_t paddr;
++	DECLARE_BITMAP(key, ATH11K_FSE_KEY_WORDS * 32);
++	struct list_head rules;
++};
++
++void ath11k_fse_init(struct ath11k_base *ab);
++void ath11k_fse_free(struct ath11k_base *ab);
++void ath11k_fse_start(struct ath11k_base *ab);
++void ath11k_fse_stop(struct ath11k_base *ab);
++bool ath11k_fse_supported(struct ath11k_base *ab);
++int ath11k_fse_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			    struct net_device *dev, enum tc_setup_type type,
++			    void *type_data);
++
++#endif /* ATH11K_FSE_H */
+--- a/drivers/net/wireless/ath/ath11k/hw.h
++++ b/drivers/net/wireless/ath/ath11k/hw.h
+@@ -235,6 +235,7 @@ struct ath11k_hw_params {
+ 	bool support_fw_mac_sequence;
+ 	bool support_dual_stations;
+ 	bool pdev_suspend;
++	bool supports_rx_fse;
+ 	bool cfr_support;
+ 	u32 cfr_num_stream_bufs;
+ 	u32 cfr_stream_buf_size;
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -11427,6 +11427,7 @@ static const struct ieee80211_ops ath11k
+ 	.flush				= ath11k_mac_op_flush,
+ 	.flush_sta			= ath11k_mac_op_flush_sta,
+ 	.sta_statistics			= ath11k_mac_op_sta_statistics,
++	.net_setup_tc			= ath11k_fse_net_setup_tc,
+ 	CFG80211_TESTMODE_CMD(ath11k_tm_cmd)
+ 
+ #ifdef CONFIG_PM
+@@ -11998,6 +11999,8 @@ static int __ath11k_mac_register(struct
+ 
+ 	if (!test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags)) {
+ 		ar->hw->netdev_features = NETIF_F_HW_CSUM;
++		if (ath11k_fse_supported(ab))
++			ar->hw->netdev_features |= NETIF_F_HW_TC;
+ 		ieee80211_hw_set(ar->hw, SW_CRYPTO_CONTROL);
+ 		ieee80211_hw_set(ar->hw, SUPPORT_FAST_XMIT);
+ 
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -2128,6 +2128,7 @@ enum wmi_tlv_service {
+ 	WMI_TLV_SERVICE_DSM_ROAM_FILTER = 211,
+ 	WMI_TLV_SERVICE_PACKET_CAPTURE_SUPPORT = 212,
+ 	WMI_TLV_SERVICE_PER_PEER_HTT_STATS_RESET = 213,
++	WMI_TLV_SERVICE_RX_FSE_SUPPORT = 218,
+ 	WMI_TLV_SERVICE_FREQINFO_IN_METADATA = 219,
+ 	WMI_TLV_SERVICE_EXT2_MSG = 220,
+ 	WMI_TLV_SERVICE_PEER_POWER_SAVE_DURATION_SUPPORT = 246,
