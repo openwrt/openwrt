@@ -1,6 +1,6 @@
-From f992336a598ce4508b75e25dff755715f38b9b8e Mon Sep 17 00:00:00 2001
+From f0ba7f385de12d237f31c9439256647b25294a01 Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
-Date: Sat, 16 May 2026 16:31:09 -0700
+Date: Wed, 3 Jun 2026 16:07:53 -0700
 Subject: [PATCH] net: ibm: emac: Clear MAL descriptors without memset
 
 Clear MAL descriptor rings with explicit field stores instead of
@@ -8,10 +8,14 @@ memset().  The descriptor rings are carved from MAL coherent DMA memory,
 which may be mapped uncached on 32-bit powerpc.  The optimized memset()
 path can use dcbz there and trigger an alignment warning.
 
+Use WRITE_ONCE() for each field to prevent the compiler from merging
+the stores back into a memset() call.
+
 The skb tracking arrays remain ordinary CPU memory and still use memset().
 
-Assisted-by: Codex:GPT-5.5
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20260603230754.5535-1-rosenp@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 ---
  drivers/net/ethernet/ibm/emac/core.c | 15 +++++++++++++--
  1 file changed, 13 insertions(+), 2 deletions(-)
@@ -27,16 +31,16 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
 +	int i;
 +
 +	for (i = 0; i < count; i++) {
-+		desc[i].ctrl = 0;
-+		desc[i].data_len = 0;
-+		desc[i].data_ptr = 0;
++		WRITE_ONCE(desc[i].ctrl, 0);
++		WRITE_ONCE(desc[i].data_len, 0);
++		WRITE_ONCE(desc[i].data_ptr, 0);
 +	}
 +}
 +
  static int
  __emac_prepare_rx_skb(struct sk_buff *skb, struct emac_instance *dev, int slot)
  {
-@@ -3091,8 +3102,8 @@ static int emac_probe(struct platform_de
+@@ -3088,8 +3099,8 @@ static int emac_probe(struct platform_de
  	DBG(dev, "rx_desc %p" NL, dev->rx_desc);
  
  	/* Clean rings */

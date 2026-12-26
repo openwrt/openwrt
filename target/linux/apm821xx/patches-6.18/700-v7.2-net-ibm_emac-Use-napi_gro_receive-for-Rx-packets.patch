@@ -1,7 +1,7 @@
-From 286eda6cb8c69e38ef83b2e73b14bb92b482ad9d Mon Sep 17 00:00:00 2001
+From da91508bdd1d4438d431bf7f95de85968cce3f0e Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
-Date: Thu, 21 May 2026 13:52:11 -0700
-Subject: [PATCH] net: ibm_emac: Use napi_gro_receive() for Rx packets
+Date: Thu, 21 May 2026 14:59:08 -0700
+Subject: [PATCH] net: ibm: emac: Use napi_gro_receive() for Rx packets
 
 emac_poll_rx() already runs in NAPI context and TAH-equipped EMACs set
 CHECKSUM_UNNECESSARY on verified frames, which lets GRO coalesce TCP
@@ -47,15 +47,16 @@ After:
 [ 10][RX-C]   0.00-10.00  sec   181 MBytes   152 Mbits/sec    0            sender
 [ 10][RX-C]   0.00-10.00  sec   181 MBytes   152 Mbits/sec                  receiver
 
-Assisted-by: Claude:Opus-4.7
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20260521215908.257118-1-rosenp@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 ---
  drivers/net/ethernet/ibm/emac/core.c | 5 +----
  1 file changed, 1 insertion(+), 4 deletions(-)
 
 --- a/drivers/net/ethernet/ibm/emac/core.c
 +++ b/drivers/net/ethernet/ibm/emac/core.c
-@@ -1739,7 +1739,6 @@ static inline int emac_rx_sg_append(stru
+@@ -1728,7 +1728,6 @@ static inline int emac_rx_sg_append(stru
  /* NAPI poll context */
  static int emac_poll_rx(void *param, int budget)
  {
@@ -63,7 +64,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	struct emac_instance *dev = param;
  	int slot = dev->rx_slot, received = 0;
  
-@@ -1796,7 +1795,7 @@ static int emac_poll_rx(void *param, int
+@@ -1785,7 +1784,7 @@ static int emac_poll_rx(void *param, int
  		skb->protocol = eth_type_trans(skb, dev->ndev);
  		emac_rx_csum(dev, skb, ctrl);
  
@@ -72,7 +73,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	next:
  		++dev->stats.rx_packets;
  	skip:
-@@ -1840,8 +1839,6 @@ static int emac_poll_rx(void *param, int
+@@ -1829,8 +1828,6 @@ static int emac_poll_rx(void *param, int
  		goto next;
  	}
  
