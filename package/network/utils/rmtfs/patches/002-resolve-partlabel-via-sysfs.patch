@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Sat, 12 Dec 2026 18:43:03 +0900
+Subject: [PATCH] storage: resolve partition labels via sysfs
+
+With -P, rmtfs opens the EFS partitions as /dev/disk/by-partlabel/<label>,
+a directory that only exists when udev (or a compatible device manager)
+creates it. OpenWrt does not create it and does not ship libudev.
+
+If the directory does not exist, scan /sys/class/block/*/uevent for a
+PARTNAME matching the label and open /dev/<DEVNAME> instead. If the
+directory exists, the behaviour is unchanged.
+
+The A/B slot suffix fallback (-S) is only implemented for the
+by-partlabel directory; it is not applied to the sysfs lookup.
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+--- a/storage.c
++++ b/storage.c
+@@ -1,5 +1,6 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -12,6 +13,7 @@
+ #define STORAGE_MAX_SIZE (16 * 1024 * 1024)
+ 
+ #define BY_PARTLABEL_PATH "/dev/disk/by-partlabel"
++#define UEVENT_LINE_LEN 128
+ 
+ #define MIN(x, y) ((x) < (y) ? (x) : (y))
+ 
+@@ -109,6 +111,48 @@ static int fd_open(struct rmtfd *rmtfd,
+ 	return 0;
+ }
+ 
++/*
++ * Without udev there is no /dev/disk/by-partlabel: find the block device
++ * whose PARTNAME matches in /sys/class/block/<dev>/uevent instead.
++ */
++static int resolve_partlabel(const char *label, char *out, size_t outlen)
++{
++	char path[300], line[UEVENT_LINE_LEN], devname[UEVENT_LINE_LEN];
++	struct dirent *de;
++	DIR *dir;
++	FILE *f;
++	int found = 0;
++
++	dir = opendir("/sys/class/block");
++	if (!dir)
++		return -1;
++
++	while (!found && (de = readdir(dir))) {
++		if (de->d_name[0] == '.')
++			continue;
++		snprintf(path, sizeof(path), "/sys/class/block/%s/uevent", de->d_name);
++		f = fopen(path, "r");
++		if (!f)
++			continue;
++		devname[0] = '\0';
++		while (fgets(line, sizeof(line), f)) {
++			line[strcspn(line, "\n")] = '\0';
++			if (!strncmp(line, "DEVNAME=", 8))
++				snprintf(devname, sizeof(devname), "%s", line + 8);
++			else if (!strncmp(line, "PARTNAME=", 9) && !strcmp(line + 9, label))
++				found = 1;
++		}
++		fclose(f);
++		if (found && devname[0])
++			snprintf(out, outlen, "/dev/%s", devname);
++		else
++			found = 0;
++	}
++	closedir(dir);
++
++	return found ? 0 : -1;
++}
++
+ struct rmtfd *storage_open(unsigned node, const char *path, const char *slot_suffix)
+ {
+ 	char *fspath;
+@@ -155,7 +199,16 @@ found:
+ 	pathlen = strlen(storage_dir) + strlen(file) + 2 + strnlen(slot_suffix, SLOT_SUFFIX_LEN);
+ 	fspath = alloca(pathlen);
+ 	snprintf(fspath, pathlen, "%s/%s", storage_dir, file);
+-	ret = fd_open(rmtfd, fspath, part);
++	/* No udev (e.g. OpenWrt): look the partition up in sysfs directly */
++	if (storage_use_partitions && access(storage_dir, F_OK)) {
++		char devpath[sizeof("/dev/") + UEVENT_LINE_LEN];
++
++		ret = resolve_partlabel(file, devpath, sizeof(devpath));
++		if (!ret)
++			ret = fd_open(rmtfd, devpath, part);
++	} else {
++		ret = fd_open(rmtfd, fspath, part);
++	}
+ 	if (ret) {
+ 		/* Try again with the slot suffix before giving up */
+ 		if (!slot_suffix)

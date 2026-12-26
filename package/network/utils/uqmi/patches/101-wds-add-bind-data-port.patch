@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Mon, 14 Dec 2026 06:58:10 +0900
+Subject: [PATCH] wds: add --bind-data-port
+
+Add the WDS "Bind Data Port" request. Modems that use BAM-DMUX (e.g.
+Qualcomm MSM8916) have one raw-ip netdev per channel, and a data session
+is only attached to it if the WDS client was bound to the SIO data port
+of the channel first.
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+ uqmi/commands-wds.c | 43 +++++++++++++++++++++++++++++++++++++++++++
+ uqmi/commands-wds.h |  2 ++
+ 2 files changed, 45 insertions(+)
+
+--- a/uqmi/commands-wds.c
++++ b/uqmi/commands-wds.c
+@@ -481,6 +481,49 @@ cmd_wds_bind_mux_prepare(struct qmi_dev
+ 	return QMI_CMD_REQUEST;
+ }
+ 
++#define cmd_wds_bind_data_port_cb no_cb
++
++static bool
++wds_parse_sio_port(const char *arg, uint16_t *port)
++{
++	unsigned long val;
++	char *end;
++
++	if (!strncasecmp(arg, "a2-mux-rmnet", 12)) {
++		/* BAM-DMUX channels */
++		val = strtoul(arg + 12, &end, 10);
++		if (end == arg + 12 || *end || val > 7)
++			return false;
++
++		*port = QMI_SIO_PORT_A2_MUX_RMNET0 + val;
++		return true;
++	}
++
++	val = strtoul(arg, &end, 0);
++	if (end == arg || *end || !val || val > 0xffff)
++		return false;
++
++	*port = val;
++	return true;
++}
++
++static enum qmi_cmd_result
++cmd_wds_bind_data_port_prepare(struct qmi_dev *qmi, struct qmi_request *req,
++			       struct qmi_msg *msg, char *arg)
++{
++	struct qmi_wds_bind_data_port_request bind_req = {};
++	uint16_t port;
++
++	if (!wds_parse_sio_port(arg, &port)) {
++		uqmi_add_error("Invalid value (valid: a2-mux-rmnet<0-7> or SIO port number)");
++		return QMI_CMD_EXIT;
++	}
++
++	qmi_set(&bind_req, data_port, port);
++	qmi_set_wds_bind_data_port_request(msg, &bind_req);
++	return QMI_CMD_REQUEST;
++}
++
+ #define cmd_wds_ep_iface_cb no_cb
+ 
+ static enum qmi_cmd_result
+--- a/uqmi/commands-wds.h
++++ b/uqmi/commands-wds.h
+@@ -43,6 +43,7 @@
+ 	__uqmi_command(wds_set_pdp_type, pdp-type, required, CMD_TYPE_OPTION), \
+ 	__uqmi_command(wds_no_roaming, no-roaming, required, CMD_TYPE_OPTION), \
+ 	__uqmi_command(wds_get_current_settings, get-current-settings, no, QMI_SERVICE_WDS), \
++	__uqmi_command(wds_bind_data_port, bind-data-port, required, QMI_SERVICE_WDS), \
+ 	__uqmi_command(wds_bind_mux, bind-mux, required, QMI_SERVICE_WDS), \
+ 	__uqmi_command(wds_ep_type, endpoint-type, required, CMD_TYPE_OPTION), \
+ 	__uqmi_command(wds_ep_iface, endpoint-iface, required, CMD_TYPE_OPTION), \
+@@ -83,6 +84,7 @@
+ 		"    --no-roaming false|true         To allow roaming, set to false\n" \
+ 		"  --delete-profile <val>,#:         Delete profile number (3gpp, 3gpp2)\n" \
+ 		"  --get-current-settings:           Get current connection settings\n" \
++		"  --bind-data-port <port>:          Bind data session to SIO data port (a2-mux-rmnet<0-7>, or number)\n" \
+ 		"  --bind-mux <id>:                  Bind data session to QMAP multiplex (use with options below)\n" \
+ 		"    --endpoint-type <type>:         Set endpoint interface type (hsusb, pcie)\n" \
+ 		"    --endpoint-iface <number>:      Set endpoint interface number\n" \

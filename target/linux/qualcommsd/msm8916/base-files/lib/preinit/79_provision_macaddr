@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# U-Boot generates the WLAN and Bluetooth addresses unless its environment
+# has wlanaddr and btaddr. The factory addresses can only be read from the
+# running modem, so read them on the first boot, store them and reboot before
+# a wireless driver is loaded. On failure macaddr_provision=failed is stored
+# and the generated addresses stay in use; delete the variable to retry.
+
+# the kernel marks boot1 read-only
+prov_store() {
+	local old out rc
+
+	old="$(cat "$ro" 2>/dev/null)"
+	echo 0 > "$ro"
+	out="$(printf '%s %s\n' "$@" | fw_setenv -c "$cfg" -s - 2>&1)"
+	rc=$?
+	echo "${old:-1}" > "$ro"
+
+	[ $rc = 0 ] || prov_log "cannot write the environment:" $out
+	return $rc
+}
+
+prov_log() {
+	echo "provision_macaddr: $*" >> "$kmsg"
+}
+
+# not all zero, not multicast
+prov_valid_mac() {
+	case "$1" in
+	00:00:00:00:00:00|[0-9a-f][13579bdf]:*)
+		return 1
+		;;
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		return 0
+		;;
+	esac
+	return 1
+}
+
+# the port appears after procd has created the device nodes
+prov_wait_port() {
+	local i=30 major minor
+
+	while [ ! -e "$sysport/dev" ]; do
+		[ $i -gt 0 ] || return 1
+		i=$((i - 1))
+		sleep 1
+	done
+
+	IFS=: read -r major minor < "$sysport/dev" &&
+		mknod "$port" c "$major" "$minor"
+}
+
+# <wlan|bt> <attempts>
+prov_get_mac() {
+	local mac try="$2"
+
+	while [ $try -gt 0 ]; do
+		mac="$(uqmi -d "$port" -t 5000 --get-mac-address "$1" 2>/dev/null)"
+		mac="${mac#\"}"
+		mac="${mac%\"}"
+		prov_valid_mac "$mac" && echo "$mac" && return 0
+		try=$((try - 1))
+		sleep 1
+	done
+	return 1
+}
+
+provision_macaddr() {
+	local dev=/dev/mmcblk0boot1
+	local ro=/sys/block/mmcblk0boot1/force_ro
+	local sysport=/sys/class/wwan/wwan0qmi0
+	local port=/dev/wwan0qmi0
+	local kmsg=/dev/kmsg
+	# /etc/fw_env.config does not exist yet
+	local cfg=/tmp/fw_env.provision
+	local vars bad= pid wlan= bt= why
+
+	printf '%s 0x0 0x4000\n%s 0x4000 0x4000\n' "$dev" "$dev" > "$cfg"
+
+	vars="$(fw_printenv -c "$cfg" 2>&1)" || bad=1
+	# fw_printenv succeeds with its built-in default if both copies are bad,
+	# and fw_setenv would then create an environment without bootcmd
+	case "$vars" in
+	*"Bad CRC"*) bad=1 ;;
+	esac
+	if [ -n "$bad" ]; then
+		prov_log "no valid environment, not provisioning"
+		return
+	fi
+
+	printf '%s\n' "$vars" | grep -Eq '^(wlanaddr|macaddr_provision)=' && return
+
+	if ! printf '%s\n' "$vars" | grep -q '^bootcmd='; then
+		prov_log "environment has no bootcmd, not provisioning"
+		return
+	fi
+
+	# a reboot now would lose the settings 80_mount_root is about to restore
+	if [ -f /sysupgrade.tgz ] || [ -f /tmp/sysupgrade.tar ]; then
+		prov_log "settings are being restored, provisioning on the next boot"
+		return
+	fi
+
+	prov_log "reading the addresses from the modem"
+
+	# -s starts the modem and stops it again on SIGTERM
+	rmtfs -P -s 2>> "$kmsg" &
+	pid=$!
+
+	why="the modem port did not appear"
+	if prov_wait_port; then
+		why="no valid WLAN address"
+		wlan="$(prov_get_mac wlan 3)"
+		[ -n "$wlan" ] && bt="$(prov_get_mac bt 1)"
+	fi
+
+	kill $pid 2>/dev/null
+	wait $pid 2>/dev/null
+	rm -f "$port"
+
+	if [ -n "$wlan" ]; then
+		if prov_store wlanaddr "$wlan" ${bt:+btaddr "$bt"}; then
+			prov_log "stored wlan $wlan bt ${bt:-none}, rebooting"
+			sync
+			reboot -f
+			return
+		fi
+		why="the addresses were not stored"
+	fi
+
+	prov_log "$why, using generated addresses"
+	prov_store macaddr_provision failed
+}
+
+boot_hook_add preinit_mount_root provision_macaddr

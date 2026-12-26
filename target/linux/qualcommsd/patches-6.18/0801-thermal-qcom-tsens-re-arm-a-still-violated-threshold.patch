@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Sat, 12 Dec 2026 19:00:25 +0900
+Subject: [PATCH] thermal: qcom: tsens: re-arm a still violated threshold on v0.1/v1
+
+v0.1 and v1 have no interrupt mask register and the uplow interrupt is
+level triggered. Since commit df715f26cb7b ("thermal/drivers/qcom: Remove
+duplicate set next trip point interrupt code") the threaded handler only
+calls thermal_zone_device_update() and relies on the thermal core calling
+.set_trips(). The core skips that when its low/high window did not change,
+and the window is computed from the rounded temperature while the hardware
+compares the raw ADC code. If the hardware still reports a violation after
+the update, nothing deasserts the interrupt and the handler runs again
+immediately: on MSM8916 this was seen as an interrupt storm of about 30000
+per second while a sensor stayed around a trip point, which triggered RT
+throttling and starved the other interrupt threads on CPU0.
+
+If the hardware still reports a violation after the update, move the
+violated threshold one ADC code beyond the current reading and pulse the
+clear bit. The thermal core programs the exact window again on its next
+change.
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+--- a/drivers/thermal/qcom/tsens.c
++++ b/drivers/thermal/qcom/tsens.c
+@@ -681,6 +681,47 @@ static irqreturn_t tsens_critical_irq_th
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * v1/v0.1 have no irq mask register and the uplow irq is level triggered.
++ * The thermal core only calls .set_trips() when its low/high window changed,
++ * so if the HW still reports a violation after thermal_zone_device_update()
++ * (e.g. SW temp rounded into the window, HW ADC code compared against it),
++ * nothing deasserts the line and the threaded handler re-fires forever.
++ * Move the violated threshold one ADC code beyond the current reading and
++ * pulse the clear bit; the core rewrites the exact window on its next change.
++ */
++static void tsens_rearm_if_still_violated(struct tsens_priv *priv,
++					  const struct tsens_sensor *s)
++{
++	struct tsens_irq_data d = {};
++	unsigned long flags;
++	u32 hw_id = s->hw_id, code;
++
++	if (tsens_version(priv) < VER_0_1 || tsens_version(priv) > VER_1_X)
++		return;
++
++	spin_lock_irqsave(&priv->ul_lock, flags);
++	if (tsens_threshold_violated(priv, hw_id, &d) > 0 &&
++	    !regmap_field_read(priv->rf[LAST_TEMP_0 + hw_id], &code)) {
++		dev_info_ratelimited(priv->dev,
++				     "sensor %u still violated after update (code %u up %u low %u), re-arming\n",
++				     hw_id, code, d.up_viol, d.low_viol);
++		if (d.up_viol) {
++			regmap_field_write(priv->rf[UP_THRESH_0 + hw_id],
++					   min_t(u32, code + 1, THRESHOLD_MAX_ADC_CODE));
++			tsens_set_interrupt(priv, hw_id, UPPER, false);
++			tsens_set_interrupt(priv, hw_id, UPPER, true);
++		}
++		if (d.low_viol) {
++			regmap_field_write(priv->rf[LOW_THRESH_0 + hw_id],
++					   code ? code - 1 : 0);
++			tsens_set_interrupt(priv, hw_id, LOWER, false);
++			tsens_set_interrupt(priv, hw_id, LOWER, true);
++		}
++	}
++	spin_unlock_irqrestore(&priv->ul_lock, flags);
++}
++
+ /**
+  * tsens_irq_thread - Threaded interrupt handler for uplow interrupts
+  * @irq: irq number
+@@ -713,6 +754,8 @@ static irqreturn_t tsens_irq_thread(int
+ 
+ 		thermal_zone_device_update(s->tzd, THERMAL_EVENT_UNSPECIFIED);
+ 
++		tsens_rearm_if_still_violated(priv, s);
++
+ 		if (tsens_version(priv) < VER_0_1) {
+ 			/* Constraint: There is only 1 interrupt control register for all
+ 			 * 11 temperature sensor. So monitoring more than 1 sensor based

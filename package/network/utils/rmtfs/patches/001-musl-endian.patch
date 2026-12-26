@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Sat, 12 Dec 2026 18:43:03 +0900
+Subject: [PATCH] sharedmem: include <endian.h> instead of <sys/endian.h>
+
+The udev-free code path (selected with -DANDROID) includes
+<sys/endian.h> for be32toh() and be64toh(). musl does not provide that
+header; these macros are available from <endian.h> (musl, glibc).
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+--- a/sharedmem.c
++++ b/sharedmem.c
+@@ -8,7 +8,7 @@
+ #ifndef ANDROID
+ #include <libudev.h>
+ #else
+-#include <sys/endian.h>
++#include <endian.h>
+ #endif
+ #include <stdbool.h>
+ #include <stdio.h>
