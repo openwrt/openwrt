@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/interrupt-controller/mips-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "lantiq,grx500", "lantiq,xrx500";
+
+	/* AX50 vendor 3.10 allocation. Disabled until explicitly selected by
+	 * the experiment: GPTC0/3A source; events GPTC1/1A, GPTC0/1A,
+	 * GPTC1/2A, GPTC1/3A for CPU0..3. Vendor IRQs 168/126/170/172
+	 * subtract MIPS_GIC_IRQ_BASE=8 to obtain shared GIC inputs.
+	 */
+	gptc_system: timer@16b00000 {
+		compatible = "lantiq,grx500-system-timer";
+		reg = <0x16b00000 0x100>, <0x16300000 0x100>;
+		reg-names = "gptc0", "gptc1";
+		clock-frequency = <200000000>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SHARED 160 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SHARED 118 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SHARED 162 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SHARED 164 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "cpu0", "cpu1", "cpu2", "cpu3";
+		status = "disabled";
+	};
+
+	aliases {
+		serial0 = &asc0;
+		serial1 = &asc1;
+		gpio0   = &gpio0;
+		gpio1   = &gpio1;
+		usb0    = &usb0;
+		usb1    = &usb1;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "mips,InterAptiv";
+			reg = <0>;
+		};
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "mips,InterAptiv";
+			reg = <1>;
+		};
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "mips,InterAptiv";
+			reg = <2>;
+		};
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "mips,InterAptiv";
+			reg = <3>;
+		};
+	};
+
+	cpu_intc: interrupt-controller {
+		compatible = "mti,cpu-interrupt-controller";
+		interrupt-controller;
+		#interrupt-cells = <1>;
+	};
+
+	ssx4@16000000 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "lantiq,ssx", "simple-bus";
+		reg = <0x16000000 0x2000000>;
+		ranges = <0x0 0x16000000 0x02000000>;
+
+		rcu0: reset-controller@0 {
+			compatible = "lantiq,rcu-grx500", "lantiq,rcu-xrx500";
+			reg = <0x000000 0x81000>;
+			#reset-cells = <1>;
+		};
+
+		cgu0: cgu@200000 {
+			compatible = "lantiq,cgu-grx500", "lantiq,cgu-xrx500";
+			reg = <0x200000 0x100000>;
+		};
+
+		ebu0: ebu@f00000 {
+			compatible = "lantiq,ebu-grx500", "lantiq,ebu-xrx500";
+			reg = <0xf00000 0x100000>,
+			      <0x1000000 0x100000>;
+			reg-names = "ebunand_reg", "hsnand_reg";
+		};
+
+		asc0: serial@600000 {
+			compatible = "lantiq,asc";
+			reg = <0x600000 0x100000>;
+			interrupt-parent = <&gic>;
+			/* Vendor Linux IRQs 111/113/114 minus MIPS_GIC_IRQ_BASE=8. */
+			interrupts = <GIC_SHARED 103 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 105 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 106 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		asc1: serial@700000 {
+			compatible = "lantiq,asc";
+			reg = <0x700000 0x100000>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SHARED 76 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 78 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SHARED 79 IRQ_TYPE_LEVEL_HIGH>;
+			status = "disabled";
+		};
+
+		gpio0: gpio@c00000 {
+			compatible = "lantiq,gpio-xrx500", "lantiq,grx500-gpio";
+			reg = <0xc00000 0x80>,
+			      <0xc80000 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SHARED 172 IRQ_TYPE_LEVEL_HIGH>;
+			lantiq,bank = <0>;
+		};
+
+		gpio1: gpio@c00100 {
+			compatible = "lantiq,gpio-xrx500", "lantiq,grx500-gpio";
+			reg = <0xc00100 0x80>,
+			      <0xc80100 0x100>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SHARED 173 IRQ_TYPE_LEVEL_HIGH>;
+			lantiq,bank = <1>;
+		};
+	};
+
+	usb0: usb@1a300000 {
+		compatible = "lantiq,grx500-dwc3";
+		reg = <0x1a300000 0x100000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		status = "disabled";
+
+		dwc3_0: dwc3@1a300000 {
+			compatible = "snps,dwc3";
+			reg = <0x1a300000 0x100000>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SHARED 54 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "dwc_usb3";
+			dr_mode = "host";
+			snps,dis_rxdet_inp3_quirk;
+			linux,sysdev_is_parent;
+		};
+	};
+
+	usb1: usb@1a500000 {
+		compatible = "lantiq,grx500-dwc3";
+		reg = <0x1a500000 0x100000>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		status = "disabled";
+
+		dwc3_1: dwc3@1a500000 {
+			compatible = "snps,dwc3";
+			reg = <0x1a500000 0x100000>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SHARED 83 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "dwc_usb3";
+			dr_mode = "host";
+			snps,dis_rxdet_inp3_quirk;
+			linux,sysdev_is_parent;
+		};
+	};
+
+	ssx6@12000000 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "lantiq,ssx", "simple-bus";
+		reg = <0x12000000 0x2000000>;
+		ranges = <0x0 0x12000000 0x02000000>;
+
+		gic: gic@320000 {
+			#interrupt-cells = <3>;
+			interrupt-controller;
+			compatible = "lantiq,gic-grx500", "mti,gic";
+			reg = <0x320000 0x20000>;
+			interrupt-parent = <&cpu_intc>;
+		};
+	};
+};

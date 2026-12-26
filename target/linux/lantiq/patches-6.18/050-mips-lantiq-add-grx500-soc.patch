@@ -1,0 +1,58 @@
+From 726413fb529ffd8192d32a9884ad0149d4b1f6e8 Mon Sep 17 00:00:00 2001
+From: Krzysztof Kucharczyk <kruchczan@gmail.com>
+Date: Sat, 12 Dec 2026 20:53:47 +0100
+Subject: [PATCH] MIPS: lantiq: add GRX500 platform selection
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adapted for Linux 6.18 from the NexeliaWRT GRX500 series based on
+Mateusz Przybylski’s Archer AX50 port.
+
+Signed-off-by: Krzysztof Kucharczyk <kruchczan@gmail.com>
+
+--- a/arch/mips/lantiq/Kconfig
++++ b/arch/mips/lantiq/Kconfig
+@@ -28,6 +28,19 @@ config SOC_FALCON
+ 	bool "FALCON"
+ 	select PINCTRL_FALCON
+ 
++config SOC_GRX500
++	bool "GRX500"
++	select EVA
++	select HAVE_PCI
++	select ARCH_HAS_RESET_CONTROLLER
++	select RESET_CONTROLLER
++	select MIPS_GIC
++	select CLKSRC_MIPS_GIC
++	select SYS_SUPPORTS_MIPS_CM
++	select SYS_SUPPORTS_MIPS_CPS
++	select MIPS_CPS
++	select MIPS_CPU_SCACHE
++
+ endchoice
+ 
+ choice
+--- a/arch/mips/lantiq/Makefile
++++ b/arch/mips/lantiq/Makefile
+@@ -2,9 +2,12 @@
+ # Copyright (C) 2010 John Crispin <john@phrozen.org>
+ #
+ 
+-obj-y := irq.o clk.o prom.o
++obj-y := clk.o prom.o
++obj-$(CONFIG_SOC_TYPE_XWAY) += irq.o
++obj-$(CONFIG_SOC_FALCON) += irq.o
+ 
+ obj-$(CONFIG_EARLY_PRINTK) += early_printk.o
+ 
+ obj-$(CONFIG_SOC_TYPE_XWAY) += xway/
+ obj-$(CONFIG_SOC_FALCON) += falcon/
++obj-$(CONFIG_SOC_GRX500) += grx500/
+--- a/arch/mips/lantiq/Platform
++++ b/arch/mips/lantiq/Platform
+@@ -6,3 +6,4 @@ cflags-$(CONFIG_LANTIQ)		+= -I$(srctree)
+ load-$(CONFIG_LANTIQ)		= 0xffffffff80002000
+ cflags-$(CONFIG_SOC_TYPE_XWAY)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/xway
+ cflags-$(CONFIG_SOC_FALCON)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/falcon
++cflags-$(CONFIG_SOC_GRX500)	+= -I$(srctree)/arch/mips/include/asm/mach-lantiq/grx500

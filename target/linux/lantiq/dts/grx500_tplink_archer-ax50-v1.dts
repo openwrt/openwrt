@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+#include "grx500.dtsi"
+
+/ {
+	model = "TP-Link Archer AX50 v1";
+	compatible = "tplink,archer-ax50-v1", "lantiq,grx500", "lantiq,xrx500";
+
+	aliases {
+		serial0 = &asc0;
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@20000000 {
+		device_type = "memory";
+		reg = <0x20000000 0x0e000000>; /* Vendor DDR base; retain conservative 224 MiB test size. */
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 21 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+
+		led_wlan2g: led-wlan2g {
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_wlan5g: led-wlan5g {
+			function = LED_FUNCTION_WLAN_5GHZ;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_wan_amber: led-wan-amber {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_AMBER>;
+			gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_wan_blue: led-wan-blue {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio0 7 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_lan: led-lan {
+			function = LED_FUNCTION_LAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_usb: led-usb {
+			function = LED_FUNCTION_USB;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio0 19 GPIO_ACTIVE_LOW>;
+		};
+
+		button-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+		};
+
+		button-lights {
+			label = "lights_toggle";
+			linux,code = <KEY_LIGHTS_TOGGLE>;
+			gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* Vendor boot log: CS1, parallel 8-bit NAND at 0x17c00000.
+	 * Hardware partition table matches U-Boot mtdparts.
+	 */
+	nand@17c00000 {
+		compatible = "lantiq,nand-xway";
+		reg = <0x17c00000 0x02000000>;
+		lantiq,cs = <1>;
+		nand-bus-width = <8>;
+		nand-ecc-mode = "soft_bch";
+		nand-ecc-strength = <4>;
+		nand-ecc-step-size = <512>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "uboot";
+				reg = <0x00000000 0x00100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "ubootconfigA";
+				reg = <0x00100000 0x00040000>;
+			};
+
+			partition@140000 {
+				label = "ubootconfigB";
+				reg = <0x00140000 0x00040000>;
+			};
+
+			partition@180000 {
+				label = "gphyfirmware";
+				reg = <0x00180000 0x00040000>;
+				read-only;
+			};
+
+			partition@1c0000 {
+				label = "calibration";
+				reg = <0x001c0000 0x00100000>;
+				read-only;
+			};
+
+			partition@2c0000 {
+				label = "system_sw";
+				reg = <0x002c0000 0x07c00000>;
+			};
+
+			partition@7ec0000 {
+				label = "res";
+				reg = <0x07ec0000 0x00140000>;
+				read-only;
+			};
+		};
+	};
+
+	/* Vendor VMB CPU_LAUNCH=0xa0000000 maps to DDR 0x20000000.
+	 * Four 176-byte mailbox slots fit in one page. Keep them out of the
+	 * Linux allocator; retain the direct map for uncached diagnostics.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		vmb-mailbox@20000000 {
+			reg = <0x20000000 0x1000>;
+		};
+
+		/* Vendor bootmem implicitly retains RAM below kernel _text.
+		 * SPL/IBL begins at a0001000; kernel load starts at a0020000.
+		 */
+		ibl-firmware@20001000 {
+			reg = <0x20001000 0x1f000>;
+		};
+	};
+};
+
+&gptc_system {
+	status = "okay";
+};
+
+&asc0 {
+	status = "okay";
+};
+
+&usb1 {
+	vbus-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};

@@ -11,6 +11,12 @@ KERNEL_ENTRY = 0x80002000
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/image.mk
 
+ifeq ($(SUBTARGET),xrx500)
+# Vendor-compatible uncached bootstrap alias; kernel links at 0x60020000.
+KERNEL_LOADADDR = 0xa0020000
+KERNEL_ENTRY = 0xa0020000
+endif
+
 ifeq ($(SUBTARGET),xway)
 	UBIFS_OPTS := -m 512 -e 15872 -c 1959
 else
@@ -177,6 +183,11 @@ endif
 ifeq ($(SUBTARGET),falcon)
 DEFAULT_SOC := falcon
 include falcon.mk
+endif
+
+ifeq ($(SUBTARGET),xrx500)
+DEFAULT_SOC := grx500
+include xrx500.mk
 endif
 
 $(eval $(call BuildImage))
