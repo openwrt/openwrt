@@ -496,7 +496,7 @@ static int bcma_fbs_probe(struct platform_device *pdev)
 	if (ret == -EPROBE_DEFER)
 		return ret;
 
-	if (is_valid_ether_addr(mac)) {
+	if (!ret) {
 		dev_info(dev, "mtd mac %pM\n", mac);
 	} else {
 		eth_random_addr(mac);
