@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Phy drivers for Airoha devices
+#
+config PHY_AIROHA_XPON
+	tristate "Airoha/EcoNet xPON PHY driver"
+	depends on ARCH_AIROHA || ECONET || COMPILE_TEST
+	depends on OF
+	depends on MFD_SYSCON
+	select GENERIC_PHY
+	help
+	  Enable the digital GPON/EPON PHY found in Airoha EN7523-family and
+	  EcoNet EN751221 SoCs. The driver programs the common xPON receiver,
+	  selects the protocol mode and runs the SoC-specific PHY bring-up.

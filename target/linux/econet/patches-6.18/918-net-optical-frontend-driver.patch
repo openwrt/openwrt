@@ -1,0 +1,21 @@
+--- a/drivers/net/Kconfig
++++ b/drivers/net/Kconfig
+@@ -520,6 +520,8 @@ source "drivers/net/hippi/Kconfig"
+ 
+ source "drivers/net/ipa/Kconfig"
+ 
++source "drivers/net/optical/Kconfig"
++
+ source "drivers/net/phy/Kconfig"
+ 
+ source "drivers/net/pse-pd/Kconfig"
+--- a/drivers/net/Makefile
++++ b/drivers/net/Makefile
+@@ -24,6 +24,7 @@ obj-$(CONFIG_NET) += loopback.o
+ obj-$(CONFIG_NETDEV_LEGACY_INIT) += Space.o
+ obj-$(CONFIG_NETCONSOLE) += netconsole.o
+ obj-$(CONFIG_NETKIT) += netkit.o
++obj-y += optical/
+ obj-y += phy/
+ obj-y += pse-pd/
+ obj-y += mdio/
