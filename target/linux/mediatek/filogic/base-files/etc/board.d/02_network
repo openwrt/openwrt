@@ -218,7 +218,8 @@ mediatek_setup_interfaces()
 	smartrg,sdg-8622|\
 	smartrg,sdg-8632|\
 	smartrg,sdg-8733a|\
-	yuncore,ax835)
+	yuncore,ax835|\
+	yuncore,fap830)
 		ucidef_set_interfaces_lan_wan lan wan
 		;;
 	keenetic,kn-1812|\
@@ -430,7 +431,8 @@ mediatek_setup_macs()
 		wan_mac=$(mtd_get_mac_ascii Bdata ethaddr_wan)
 		label_mac=$wan_mac
 		;;
-	yuncore,ax835)
+	yuncore,ax835|\
+	yuncore,fap830)
 		label_mac=$(mtd_get_mac_binary "Factory" 0x4)
 		;;
 	esac
