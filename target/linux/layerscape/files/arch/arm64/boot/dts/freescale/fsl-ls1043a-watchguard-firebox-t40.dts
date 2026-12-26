@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device Tree file for the WatchGuard Firebox T40.
+ */
+
+/dts-v1/;
+#include "watchguard-firebox-T20-T40.dtsi"
+
+/ {
+	model = "WatchGuard Firebox T40";
+	compatible = "watchguard,firebox-t40", "fsl,ls1043a";
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * The vendor bootloader hard-codes root=/dev/sda3, but OpenWrt now
+		 * boots from the squashfs rootfs on p4. Override the full cmdline so
+		 * Linux does not try to mount the bootfs-only SYSA partition as /.
+		 */
+		bootargs-override = "console=ttyS0,115200 earlycon=uart8250,mmio,0x21c0500 root=/dev/sda4 rootwait rootfstype=squashfs";
+	};
+
+	/*
+	 * GPIO1_30 appears to gate PoE power for external port 4, but it is not
+	 * exposed until the PSE control path is fully verified.
+	 */
+
+};
+
+&sata {
+	status = "okay";
+};

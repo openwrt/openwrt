@@ -1,5 +1,12 @@
 do_sysinfo_layerscape_fixup() {
 	[ -e /tmp/sysinfo/board_name ] || return
+
+	case "$(board_name)" in
+		watchguard,firebox-t20)
+			return
+			;;
+	esac
+
 	[ -e /proc/cmdline ] || return
 	cmdline=$(strings /proc/cmdline)
 	case "${cmdline}" in
