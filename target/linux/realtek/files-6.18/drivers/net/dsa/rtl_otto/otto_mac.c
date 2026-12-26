@@ -244,7 +244,6 @@ static void otto_mac_839x_set_eee(struct otto_dsa_priv *priv, int port, bool ena
 	if (port >= 48)
 		return;
 
-	enable = true;
 	pr_debug("In %s: setting port %d to %d\n", __func__, port, enable);
 	v = enable ? 0xf : 0x0;
 
