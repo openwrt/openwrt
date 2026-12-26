@@ -266,6 +266,7 @@ platform_do_upgrade() {
 		;;
 	netgear,wax610|\
 	netgear,wax610y)
+		CI_UBIPART="rootfs"
 		remove_oem_ubi_volume wifi_fw
 		remove_oem_ubi_volume ubi_rootfs
 		nand_do_upgrade "$1"
