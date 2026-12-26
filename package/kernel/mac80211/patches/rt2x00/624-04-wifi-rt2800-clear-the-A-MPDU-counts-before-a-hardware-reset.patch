@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Sat, 26 Dec 2026 23:40:00 +0000
+Subject: [PATCH] wifi: rt2800: clear the A-MPDU counts before a hardware reset
+
+rt2800_sta_add() counts the HT stations per A-MPDU length they can
+receive, and the smallest one sets the A-MPDU length for all of them,
+since the device has a single limit. After a hardware restart mac80211
+adds all stations back without removing them first, so each of them is
+counted once more. When a station with a small limit leaves, its count
+stays above zero, and the device keeps to that limit for all others,
+until the driver is loaded again.
+
+On an MT7620 AP the limit stayed at 8 kB after 16 restarts and the
+departure of the only station that takes no more, instead of going back
+to the 16 kB of the device.
+
+rt2800_pre_reset_hw() already forgets the stations before they are added
+back, so clear the counts there too.
+
+Fixes: 09db3b000619 ("rt2800: add pre_reset_hw callback")
+Assisted-by: Claude:claude-opus-5-6
+Assisted-by: Codex:gpt-6.3-astra
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -2076,6 +2076,8 @@ void rt2800_pre_reset_hw(struct rt2x00_d
+ 		RCU_INIT_POINTER(drv_data->wcid_to_sta[wcid - WCID_START], NULL);
+ 		__clear_bit(wcid - WCID_START, drv_data->sta_ids);
+ 	}
++	memset(drv_data->ampdu_factor_cnt, 0,
++	       sizeof(drv_data->ampdu_factor_cnt));
+ 
+ 	for (i = 0; i < queue->limit; i++) {
+ 		entry = &queue->entries[i];
