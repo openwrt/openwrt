@@ -33,10 +33,10 @@ Tested-by: Martin Ostertag <Martin.Ostertag@gmx.de>
  // For 10GBASE-T short-reach modules
  static void sfp_fixup_10gbaset_30m(struct sfp *sfp)
  {
-@@ -667,6 +673,7 @@ static const struct sfp_quirk sfp_quirks
+@@ -668,6 +674,7 @@ static const struct sfp_quirk sfp_quirks
+ 	SFP_QUIRK_F("Turris", "RTSFP-10G", sfp_fixup_rollball),
  
  	SFP_QUIRK_S("ZOERAX", "SFP-2.5G-T", sfp_quirk_oem_2_5g),
- 	SFP_QUIRK_S("TP-LINK", "TL-SM410U", sfp_quirk_oem_2_5g),
 +	SFP_QUIRK("ZYXEL", "PMG3000-D20B", sfp_quirk_disable_autoneg, sfp_fixup_zyxel),
  };
  

@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 29 Nov 2026 19:56:29 +0100
+Subject: [PATCH] remoteproc: qcom: wcss-sec: stop the rproc before removing its subdevices
+
+wcss_sec_probe() registers the rproc with devm_rproc_add(), so
+rproc_del() runs from devres only after wcss_sec_remove() has returned.
+wcss_sec_remove() takes the glink and ssr subdevices off rproc->subdevs
+and frees the TME-L mailbox channel first, so the rproc_stop() that
+rproc_del() does for a running WCSS walks an empty list: the glink edge
+is never unregistered and the SSR notifier chain never gets
+QCOM_SSR_BEFORE_SHUTDOWN or QCOM_SSR_AFTER_SHUTDOWN.
+
+Register with rproc_add() and call rproc_del() first in remove(), as
+qcom_q6v5_pas.c does. Undo the subdevices, the q6v5 state and the
+mailbox channel when rproc_add() fails; probe returned without them.
+
+The same code is in v14 of the series:
+https://lore.kernel.org/all/20260803-rproc-v14-3-a1f87b0b0ad2@oss.qualcomm.com/
+Drop this patch when the carried series is updated to a version that
+fixes it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/remoteproc/qcom_q6v5_wcss_sec.c
++++ b/drivers/remoteproc/qcom_q6v5_wcss_sec.c
+@@ -377,9 +377,14 @@ static int wcss_sec_probe(struct platfor
+ 					     "mbox chan for IPC is missing\n");
+ 	}
+ 
+-	ret = devm_rproc_add(&pdev->dev, rproc);
+-	if (ret)
++	ret = rproc_add(rproc);
++	if (ret) {
++		mbox_free_channel(wcss->mbox_chan);
++		qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);
++		qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
++		qcom_q6v5_deinit(&wcss->q6);
+ 		return ret;
++	}
+ 
+ 	platform_set_drvdata(pdev, rproc);
+ 
+@@ -391,6 +396,7 @@ static void wcss_sec_remove(struct platf
+ 	struct rproc *rproc = platform_get_drvdata(pdev);
+ 	struct wcss_sec *wcss = rproc->priv;
+ 
++	rproc_del(rproc);
+ 	mbox_free_channel(wcss->mbox_chan);
+ 	qcom_remove_glink_subdev(rproc, &wcss->glink_subdev);
+ 	qcom_remove_ssr_subdev(rproc, &wcss->ssr_subdev);

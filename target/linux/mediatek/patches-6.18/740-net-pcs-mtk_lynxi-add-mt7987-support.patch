@@ -10,23 +10,23 @@ Signed-off-by: Bo-Cun Chen <bc-bocun.chen@mediatek.com>
 
 --- a/drivers/net/pcs/pcs-mtk-lynxi.c
 +++ b/drivers/net/pcs/pcs-mtk-lynxi.c
-@@ -544,9 +544,12 @@ static int mtk_pcs_lynxi_probe(struct pl
+@@ -560,9 +560,12 @@ static int mtk_pcs_lynxi_probe(struct pl
  	if (IS_ERR(regmap))
  		return PTR_ERR(regmap);
  
 -	mpcs->rstc = of_reset_control_get_shared(np->parent, NULL);
 -	if (IS_ERR(mpcs->rstc))
 -		return PTR_ERR(mpcs->rstc);
-+	if (of_parse_phandle(np->parent, "resets", 0)) {
++	if (of_property_present(np->parent, "resets")) {
 +		mpcs->rstc = of_reset_control_get_shared(np->parent, NULL);
 +		if (IS_ERR(mpcs->rstc))
 +			return PTR_ERR(mpcs->rstc);
 +	} else
 +		mpcs->rstc = NULL;
  
- 	reset_control_deassert(mpcs->rstc);
- 	mpcs->sgmii_sel = devm_clk_get_enabled(dev, "sgmii_sel");
-@@ -584,6 +587,7 @@ static int mtk_pcs_lynxi_probe(struct pl
+ 	ret = devm_add_action_or_reset(dev, mtk_pcs_lynxi_reset_put, mpcs->rstc);
+ 	if (ret)
+@@ -615,6 +618,7 @@ static int mtk_pcs_lynxi_probe(struct pl
  }
  
  static const struct of_device_id mtk_pcs_lynxi_of_match[] = {

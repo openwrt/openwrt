@@ -1,6 +1,6 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 38454d6ea34a391474ff0819d502a14a3924b0db Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
-Date: Fri, 27 Nov 2026 20:40:45 -0800
+Date: Wed, 2 Dec 2026 18:07:28 -0800
 Subject: [PATCH] crypto: cesa - hash the last full SRAM chunk before the
  padding
 
@@ -29,6 +29,7 @@ them of that shape, and none of 60000 after.
 Fixes: ab270e7055e0 ("crypto: marvell/cesa - rearrange handling for sw padded hashes")
 Cc: stable@vger.kernel.org
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
 ---
  drivers/crypto/marvell/cesa/hash.c | 10 ++++++++++
  1 file changed, 10 insertions(+)

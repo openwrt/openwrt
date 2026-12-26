@@ -1,0 +1,88 @@
+From 8a357470baf98214c71453ee16bceb977301d6c1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Pali=20Roh=C3=A1r?= <pali@kernel.org>
+Date: Tue, 24 Nov 2026 06:01:17 +0100
+Subject: [PATCH] watchdog: max63xx_wdt: Add support for specifying WDI logic
+ via GPIO
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+On some boards the WDI (watchdog input) pin of the chip is connected to
+a GPIO, and only the SET pins are mapped to the register.
+
+Take the GPIO from the optional wdi-gpios property. When it is present,
+ping the watchdog through it instead of the register.
+
+Signed-off-by: Pali Rohár <pali@kernel.org>
+[pepe.schlehofer@gmail.com: use wdi-gpios, request the GPIO as an output
+ with devm_gpiod_get_optional(), ping without the lock, include
+ linux/delay.h, update the header comment]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Reviewed-by: Tzung-Bi Shih <tzungbi@kernel.org>
+Link: https://patch.msgid.link/20261124050118.87944-3-pepe.schlehofer@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ drivers/watchdog/max63xx_wdt.c | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+--- a/drivers/watchdog/max63xx_wdt.c
++++ b/drivers/watchdog/max63xx_wdt.c
+@@ -7,8 +7,9 @@
+  * Copyright (C) 2009 Marc Zyngier <maz@misterjones.org>
+  *
+  * This driver assumes the watchdog pins are memory mapped (as it is
+- * the case for the Arcom Zeus). Should it be connected over GPIOs or
+- * another interface, some abstraction will have to be introduced.
++ * the case for the Arcom Zeus). The WDI pin can be connected to a GPIO
++ * instead. Should the other pins be connected over GPIOs or another
++ * interface, some abstraction will have to be introduced.
+  */
+ 
+ #include <linux/err.h>
+@@ -19,6 +20,8 @@
+ #include <linux/kernel.h>
+ #include <linux/watchdog.h>
+ #include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/platform_device.h>
+ #include <linux/spinlock.h>
+ #include <linux/io.h>
+@@ -50,6 +53,9 @@ struct max63xx_wdt {
+ 	void __iomem *base;
+ 	spinlock_t lock;
+ 
++	/* optional GPIO connected to the WDI pin */
++	struct gpio_desc *gpio_wdi;
++
+ 	/* WDI and WSET bits write access routines */
+ 	void (*ping)(struct max63xx_wdt *wdt);
+ 	void (*set)(struct max63xx_wdt *wdt, u8 set);
+@@ -155,6 +161,13 @@ static const struct watchdog_info max63x
+ 	.identity = "max63xx Watchdog",
+ };
+ 
++static void max63xx_gpio_ping(struct max63xx_wdt *wdt)
++{
++	gpiod_set_value_cansleep(wdt->gpio_wdi, 1);
++	udelay(1);
++	gpiod_set_value_cansleep(wdt->gpio_wdi, 0);
++}
++
+ static void max63xx_mmap_ping(struct max63xx_wdt *wdt)
+ {
+ 	u8 val;
+@@ -226,6 +239,13 @@ static int max63xx_wdt_probe(struct plat
+ 	if (err)
+ 		return err;
+ 
++	wdt->gpio_wdi = devm_gpiod_get_optional(dev, "wdi", GPIOD_OUT_LOW);
++	if (IS_ERR(wdt->gpio_wdi))
++		return dev_err_probe(dev, PTR_ERR(wdt->gpio_wdi),
++				     "failed to get the WDI GPIO\n");
++	if (wdt->gpio_wdi)
++		wdt->ping = max63xx_gpio_ping;
++
+ 	platform_set_drvdata(pdev, &wdt->wdd);
+ 	watchdog_set_drvdata(&wdt->wdd, wdt);
+ 
