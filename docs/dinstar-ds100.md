@@ -55,11 +55,13 @@ BOARD=ds100 VERSION=2025 VARIANT=default \
 ```
 
 本次交付的 FIP 由 `tuqipei/bl-mt798x-dhcpd` 的 `ds100-fip` 分支、提交
-`02d7c5b04c2add6ee0e555e88ec557f2742cdb30` 构建（本仓库 Actions run
-`51874306086`，工作流 `build-ds100-fip.yml`），大小 998,220 字节，SHA-256
-`2cfc2a6e5a94e8e836171832a50ce719ef2c74f3700860b51056f70e1a2e130f`。
+`ba8a31a6d35a667e602b1fbb4c30fdb7c07ef56e` 构建（本仓库 Actions run
+`51889543721`，工作流 `build-ds100-fip.yml`），大小 998,572 字节，SHA-256
+`189375bd2158926f898d928f9baea4dabd7c61ce89b7c7a7f12daa825f5676b1`。
 U-Boot DTS 的 CPU 节点带有 `mediatek,hwver = <&hwver>`，hwver syscon 位于
 `0x08000000`；缺少该属性时 `print_cpuinfo()` 会在 `board_init_f` 中失败并挂起。
+U-Boot DTS 还包含 `gpt_clk` 和 `timer@10008000`（`mediatek,mt7986-timer`）；
+缺少该节点时加载环境会报 `Could not initialize timer (err -19)`。
 从 FIP 内嵌 U-Boot DTB 解出的 `/mtd-layout` 同时包含 `128m` 和 `256m`
 两个条目，mtdparts 分别为 120M(ubi) 与 248M(ubi)。
 
@@ -90,14 +92,14 @@ GitHub Actions 工作流：`.github/workflows/build-ds100.yml`。
 生成文件位于 `bin/targets/mediatek/filogic/`，名称包含
 `dinstar_ds100-128m` 或 `dinstar_ds100-256m`。
 
-本次交付的成功构建为 Actions run `51867968457`，构建提交
-`a300ea33e173fc1fbca3a00621da55f8170feef8`。生成的 sysupgrade 大小均为
-15,718,670 字节，SHA-256 分别为：
+本次交付的成功构建为 Actions run `51886070251`，构建提交
+`b5221c57c0968129863f0ff9d3901b081d56f42e`。生成的 sysupgrade 大小均为
+16,496,910 字节，SHA-256 分别为：
 
-- `dinstar_ds100-128m`：`23236143c272dc605cf0ba91f5eea85c2378de843c6f6f298bafa00b219b7952`
-- `dinstar_ds100-256m`：`32ea44ea145267b08fd6cfc82340133dd41998b59d100a83efa0faf07002d72c`
+- `dinstar_ds100-128m`：`4892b32bca2cba958f3304499a2271e227f9e128d4c33fe048bb261d6265b432`
+- `dinstar_ds100-256m`：`4fa146870286cefe8f54cc5d599c42debd73bce4ab1052b68fffd842b0f4fee6`
 
-manifest 共 210 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` 和
+manifest 共 262 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` 和
 `luci-i18n-5gmodem-zh-cn 4.2.32-r1`；rootfs 中包含 qmi-connector（aarch64）
 和 `fg360-mipc`。
 
