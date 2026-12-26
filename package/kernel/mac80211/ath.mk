@@ -127,7 +127,7 @@ define KernelPackage/ath/config
 
 	config PACKAGE_ATH_SPECTRAL
 		bool "Atheros spectral scan support"
-		depends on PACKAGE_ATH_DEBUG
+		depends on PACKAGE_ATH_DEBUG && PACKAGE_MAC80211_DEBUGFS
 		select KERNEL_RELAY
 		help
 		  Say Y to enable access to the FFT/spectral data via debugfs.
@@ -245,9 +245,9 @@ define KernelPackage/ath9k/config
 		depends on PACKAGE_kmod-ath9k
 		default y if (x86_64 || i386)
 
-       config ATH9K_TX99
-               bool "Enable TX99 support (WARNING: testing only, breaks normal operation!)"
-               depends on PACKAGE_kmod-ath9k
+	config ATH9K_TX99
+		bool "Enable TX99 support (WARNING: testing only, breaks normal operation!)"
+		depends on PACKAGE_kmod-ath9k && PACKAGE_MAC80211_DEBUGFS
 
 	config ATH9K_UBNTHSR
 		bool "Support for Ubiquiti UniFi Outdoor+ access point"
