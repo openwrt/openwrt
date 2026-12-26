@@ -8,6 +8,8 @@ START=93
 
 PROG=smp_affinity
 
+extra_command "edma" "Bind the interrupts of the EDMA rings, if they are there"
+
 log_msg() {
 
   local irq_name="$1" affinity="$2" irq="$3"
@@ -81,6 +83,27 @@ set_affinity() {
     done
 }
 
+enable_affinity_edma() {
+
+  local n ncpu
+
+  # The driver registers its error interrupt last: when that one is there,
+  # the twelve interrupts of the rings are there as well. When it is not,
+  # the driver has not loaded yet; the net hotplug script calls "edma"
+  # when the driver's ports show up.
+  grep -q 'edma_misc' /proc/interrupts || return
+
+  # The interrupts carry the number of the ring they belong to, counted
+  # from 0, and go to the CPU of that number. A ring is polled in softirq
+  # context on the CPU its interrupt goes to.
+  ncpu=$(grep -c '^processor' /proc/cpuinfo)
+  for n in 0 1 2 3; do
+    set_affinity "edma_rxdesc$n" $((n % ncpu))
+    set_affinity "edma_rxfill$n" $((n % ncpu))
+    set_affinity "edma_txcmpl$n" $((n % ncpu))
+  done
+}
+
 enable_affinity_ipq807x() {
 
   # assign 4 rx interrupts to each core
@@ -101,6 +124,27 @@ enable_affinity_ipq807x() {
 
 }
 
+######################################################################
+### Binds the interrupts of the EDMA rings. Called by the net hotplug
+### script when a port of the ipq807x-eth driver shows up, which is how
+### they get bound when the driver loads after boot() has run.
+######################################################################
+
+edma() {
+
+  local enable
+
+  config_load     smp_affinity
+
+  config_get_bool enable     "general" enable     1
+  config_get_bool enable_log "general" enable_log 1
+
+  [ "$enable"     -eq 1 ] && enable=true     || enable=false
+  [ "$enable_log" -eq 1 ] && enable_log=true || enable_log=false
+
+  $enable && enable_affinity_edma
+}
+
 boot() {
 
   local enable
@@ -115,6 +159,7 @@ boot() {
 
   $enable && {
     enable_affinity_ipq807x
+    enable_affinity_edma
 
     # receive steering depends on where the ring interrupts are
     [ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering reload

@@ -1,0 +1,16 @@
+#!/bin/sh
+#
+# The ipq807x-eth driver registers the interrupts of its rings before its
+# network devices. When one of its ports shows up the interrupts are there,
+# so this is where they get bound when the driver loads after the init
+# script has run. With the driver loaded before that, both bind them, to the
+# same CPUs.
+
+[ "$ACTION" = add ] || exit 0
+
+driver="$(readlink "/sys/class/net/$INTERFACE/device/driver")"
+[ "${driver##*/}" = "ipq807x-eth" ] || exit 0
+
+/etc/init.d/smp_affinity enabled || exit 0
+
+/etc/init.d/smp_affinity edma

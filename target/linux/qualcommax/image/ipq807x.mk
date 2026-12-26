@@ -127,7 +127,7 @@ define Device/buffalo_wxr-5950ax12
 	PAGESIZE := 2048
 	DEVICE_DTS_CONFIG := config@hk01
 	SOC := ipq8074
-	DEVICE_PACKAGES := ipq-wifi-buffalo_wxr-5950ax12
+	DEVICE_PACKAGES := ipq-wifi-buffalo_wxr-5950ax12 devlink
 endef
 TARGET_DEVICES += buffalo_wxr-5950ax12
 

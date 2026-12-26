@@ -449,41 +449,28 @@ to suit the TP-Link Deco X80-5G target */
 &switch {
 	status = "okay";
 
-	ports {
+	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport5: port@5 {
+		swport5: ethernet-port@5 {
 			reg = <5>;
+			status = "okay";
 			label = "wan";
 			phy-handle = <&qca8081>;
 			phy-mode = "2500base-x";
 			pcs-handle = <&uniphy1 0>;
 		};
 
-		swport6: port@6 {
+		swport6: ethernet-port@6 {
 			reg = <6>;
+			status = "okay";
 			label = "lan";
 			phy-handle = <&qca8033>;
 			phy-mode = "sgmii";
 			pcs-handle = <&uniphy2 0>;
 		};
 	};
-};
-
-&edma {
-	status = "okay";
 };
 
 &wifi {
