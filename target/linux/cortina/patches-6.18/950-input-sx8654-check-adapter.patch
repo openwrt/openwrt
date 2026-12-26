@@ -1,0 +1,36 @@
+From 9a896ffb44e449a22a69d83d7c1052cf0dcf687b Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Sat, 12 Dec 2026 22:05:48 +0300
+Subject: [PATCH] Input: sx8654 - check the I2C operations used by the
+ touchscreen
+
+Checking SMBus word reads can accept adapters that cannot receive
+the conversion data, and reject adapters with every required transfer.
+
+Both variants use i2c_master_recv() for conversion data, byte data
+transactions for registers, and SMBus byte writes for commands. Check
+these operations before touching the device.
+
+OpenAI Codex assisted with the review, change and a test covering
+all combinations of the four required capabilities and word reads.
+
+Fixes: 902cb3afab8d ("Input: add support for Semtech SX8654 I2C touchscreen controller")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/input/touchscreen/sx8654.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/input/touchscreen/sx8654.c
++++ b/drivers/input/touchscreen/sx8654.c
+@@ -407,8 +407,9 @@ static int sx8654_probe(struct i2c_clien
+ 	struct input_dev *input;
+ 	int error;
+ 
+-	if (!i2c_check_functionality(client->adapter,
+-				     I2C_FUNC_SMBUS_READ_WORD_DATA))
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C |
++				     I2C_FUNC_SMBUS_BYTE_DATA |
++				     I2C_FUNC_SMBUS_WRITE_BYTE))
+ 		return -ENXIO;
+ 
+ 	sx8654 = devm_kzalloc(&client->dev, sizeof(*sx8654), GFP_KERNEL);

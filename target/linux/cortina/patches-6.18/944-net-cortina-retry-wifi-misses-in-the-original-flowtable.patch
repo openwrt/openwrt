@@ -1,0 +1,314 @@
+From be6446ac7e371b083af7b82571cde22523a8e57e Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Tue, 8 Dec 2026 17:59:39 +0300
+Subject: [PATCH] net: cortina: retry Wi-Fi misses in the original software
+ flowtable
+
+CPU rerouting after a hardware miss must not replay ingress policy
+or account the packet twice. Retry the software forwarding path
+in the original live table. Drop stale results rather than replaying
+a changed ingress chain. Change the label when an endpoint rebinds.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../ethernet/cortina/cs7542-flowtable.rst     |   8 +-
+ .../net/ethernet/cortina/cs_wfo_native.inc    |  29 +++--
+ include/linux/cs7542_wfo_native.h             |   4 +
+ net/netfilter/nf_flow_table_ip.c              | 102 ++++++++++++++----
+ 4 files changed, 115 insertions(+), 28 deletions(-)
+
+--- a/Documentation/networking/device_drivers/ethernet/cortina/cs7542-flowtable.rst
++++ b/Documentation/networking/device_drivers/ethernet/cortina/cs7542-flowtable.rst
+@@ -64,7 +64,13 @@ forwarding.
+ 
+ The owner copies admitted wireless input into the ordinary network-engine
+ TX queue and consumes the original only after successful publication. A
+-CPU3 miss returns the unedited packet through CPU1. An edited CPU1 result
++CPU3 miss returns the unedited packet through CPU1. It retries the
++software fast path of the original live flowtable, without replaying
++preceding ingress hooks or counting the packet again. A return without a
++live binding and usable software flow is dropped. A wireless rebind gets
++another label so late returns cannot match the new binding.
++
++An edited CPU1 result
+ requires a live immutable receipt matching CLASS, HIT forwarding result,
+ format epoch, interface label, tuple and Ethernet identity before normal
+ native Wi-Fi transmission. Unknown edited results are dropped rather than
+--- a/drivers/net/ethernet/cortina/cs_wfo_native.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_native.inc
+@@ -335,6 +335,7 @@ static int cs_wfo_endpoint_register(stru
+ {
+ 	struct cs_wfo_endpoint *ep = NULL;
+ 	struct device *parent;
++	bool rebind = false;
+ 	unsigned int i, label;
+ 	int error = -ENODEV;
+ 
+@@ -372,7 +373,8 @@ static int cs_wfo_endpoint_register(stru
+ 				goto unlock;
+ 			}
+ 			ep = candidate;
+-			goto found;
++			rebind = true;
++			break;
+ 		}
+ 		if (!registered && !ep)
+ 			ep = candidate;
+@@ -384,8 +386,13 @@ static int cs_wfo_endpoint_register(stru
+ 				   cs_wfo_label_in_use, cs_wfo_label_drain, &label);
+ 	if (error)
+ 		goto unlock;
+-	ep->label = label;
+-	ep->epoch = owner->wfo_labels.epoch;
++	/* A late return from an unbound table must not use a new binding. */
++	if (rebind)
++		synchronize_net();
++	WRITE_ONCE(ep->label, label);
++	WRITE_ONCE(ep->epoch, owner->wfo_labels.epoch);
++	if (rebind)
++		goto found;
+ 	ep->kind = kind;
+ 	ep->injecting = false;
+ 	ep->paused = !netif_running(wireless) || !netif_carrier_ok(wireless);
+@@ -584,9 +591,11 @@ bool cs7542_fe_live_wfo_receive(struct c
+ 		goto unlock_drop;
+ 	for (i = 0; i < CS_WFO_ENDPOINTS; i++) {
+ 		struct cs_wfo_endpoint *ep = &owner->wfo[i];
++		const struct cs_wfo_ingress *ingress = rcu_dereference(ep->ingress);
+ 		struct net_device *dev = rcu_dereference(ep->dev);
+ 
+-		if (!dev || READ_ONCE(ep->paused) || READ_ONCE(ep->label) != label ||
++		if (!ingress || !dev || READ_ONCE(ep->paused) ||
++		    READ_ONCE(ep->label) != label ||
+ 		    !netif_running(dev) || !netif_carrier_ok(dev) ||
+ 		    !cs_wfo_plain_device(dev))
+ 			continue;
+@@ -615,13 +624,15 @@ bool cs7542_fe_live_wfo_receive(struct c
+ 			/* mac80211 remains the only 802.11/key/PN/TX-status owner. */
+ 			dev_queue_xmit(skb);
+ 		} else {
+-			/* Close admission before software ingress; its NF hook cannot
+-			 * inject this same original packet again. Re-arm requires a
+-			 * grace period and a new verified hardware transaction.
+-			 */
++			typeof(nf_flow_offload_cortina_retry) *retry;
++
+ 			cs_wfo_endpoint_fence(ep);
++			retry = symbol_get(nf_flow_offload_cortina_retry);
++			if (!retry)
++				goto unlock_drop;
+ 			skb->protocol = eth_type_trans(skb, dev);
+-			netif_receive_skb_core(skb);
++			retry(ingress->block, skb);
++			symbol_put(nf_flow_offload_cortina_retry);
+ 		}
+ 		rcu_read_unlock();
+ 		return true;
+--- a/include/linux/cs7542_wfo_native.h
++++ b/include/linux/cs7542_wfo_native.h
+@@ -56,6 +56,10 @@ struct flow_block;
+ bool cs7542_wfo_ingress(const struct flow_block *block, struct sk_buff *skb,
+ 		      const struct net_device *in, bool forward);
+ 
++/* Under RCU. Consume an unedited return via the live software flowtable. */
++void nf_flow_offload_cortina_retry(const struct flow_block *block,
++				   struct sk_buff *skb);
++
+ /* Native NE NAPI only, skb still contains its full Ethernet header. */
+ bool cs7542_fe_live_wfo_receive(struct cs7542_fe_live *owner,
+ 				unsigned int cpu, struct sk_buff *skb,
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -418,7 +418,7 @@ static bool nf_flow_offload_cortina_forw
+ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 				   struct nf_flowtable *flow_table,
+ 				   struct flow_offload_tuple_rhash *tuplehash,
+-				   struct sk_buff *skb)
++				   struct sk_buff *skb, bool retry)
+ {
+ 	enum flow_offload_tuple_dir dir;
+ 	struct flow_offload *flow;
+@@ -442,7 +442,7 @@ static int nf_flow_offload_forward(struc
+ 		return 0;
+ 	}
+ 
+-	if (IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) &&
++	if (!retry && IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) &&
+ 	    (!READ_ONCE(dev_net(skb->dev)->ipv4.sysctl_ip_fwd_update_priority) ||
+ 	     !rt_tos2priority(iph->tos)) &&
+ 	    nf_flow_offload_cortina_forward(flow_table, flow, &tuplehash->tuple, skb, ctx->in))
+@@ -469,18 +469,17 @@ static int nf_flow_offload_forward(struc
+ 	else if (READ_ONCE(dev_net(skb->dev)->ipv4.sysctl_ip_fwd_update_priority))
+ 		skb->priority = rt_tos2priority(iph->tos);
+ 
+-	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
++	if (!retry && (flow_table->flags & NF_FLOWTABLE_COUNTER))
+ 		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
+ 
+ 	return 1;
+ }
+ 
+-unsigned int
+-nf_flow_offload_ip_hook(void *priv, struct sk_buff *skb,
+-			const struct nf_hook_state *state)
++static unsigned int
++nf_flow_offload_ip(struct nf_flowtable *flow_table, struct sk_buff *skb,
++		   const struct nf_hook_state *state, bool retry)
+ {
+ 	struct flow_offload_tuple_rhash *tuplehash;
+-	struct nf_flowtable *flow_table = priv;
+ 	enum flow_offload_tuple_dir dir;
+ 	struct nf_flowtable_ctx ctx = {
+ 		.in	= state->in,
+@@ -493,11 +492,12 @@ nf_flow_offload_ip_hook(void *priv, stru
+ 
+ 	tuplehash = nf_flow_offload_lookup(&ctx, flow_table, skb);
+ 	if (!tuplehash) {
+-		nf_flow_offload_cortina(flow_table, skb, state->in, false);
++		if (!retry)
++			nf_flow_offload_cortina(flow_table, skb, state->in, false);
+ 		return NF_ACCEPT;
+ 	}
+ 
+-	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb);
++	ret = nf_flow_offload_forward(&ctx, flow_table, tuplehash, skb, retry);
+ 	if (ret == NF_FLOW_FORWARD_CONSUMED)
+ 		return NF_STOLEN;
+ 	if (ret < 0)
+@@ -549,6 +549,12 @@ nf_flow_offload_ip_hook(void *priv, stru
+ 
+ 	return nf_flow_queue_xmit(state->net, skb, &xmit);
+ }
++
++unsigned int nf_flow_offload_ip_hook(void *priv, struct sk_buff *skb,
++				     const struct nf_hook_state *state)
++{
++	return nf_flow_offload_ip(priv, skb, state, false);
++}
+ EXPORT_SYMBOL_GPL(nf_flow_offload_ip_hook);
+ 
+ static void nf_flow_nat_ipv6_tcp(struct sk_buff *skb, unsigned int thoff,
+@@ -724,7 +730,7 @@ static int nf_flow_tuple_ipv6(struct nf_
+ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
+ 					struct nf_flowtable *flow_table,
+ 					struct flow_offload_tuple_rhash *tuplehash,
+-					struct sk_buff *skb)
++					struct sk_buff *skb, bool retry)
+ {
+ 	enum flow_offload_tuple_dir dir;
+ 	struct flow_offload *flow;
+@@ -748,7 +754,8 @@ static int nf_flow_offload_ipv6_forward(
+ 		return 0;
+ 	}
+ 
+-	if (nf_flow_offload_cortina_forward(flow_table, flow, &tuplehash->tuple, skb, ctx->in))
++	if (!retry &&
++	    nf_flow_offload_cortina_forward(flow_table, flow, &tuplehash->tuple, skb, ctx->in))
+ 		return NF_FLOW_FORWARD_CONSUMED;
+ 
+ 	if (skb_try_make_writable(skb, thoff + ctx->hdrsize))
+@@ -768,7 +775,7 @@ static int nf_flow_offload_ipv6_forward(
+ 	if (flow->priority)
+ 		skb->priority = flow->priority;
+ 
+-	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
++	if (!retry && (flow_table->flags & NF_FLOWTABLE_COUNTER))
+ 		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
+ 
+ 	return 1;
+@@ -791,12 +798,11 @@ nf_flow_offload_ipv6_lookup(struct nf_fl
+ 	return flow_offload_lookup(flow_table, &tuple);
+ }
+ 
+-unsigned int
+-nf_flow_offload_ipv6_hook(void *priv, struct sk_buff *skb,
+-			  const struct nf_hook_state *state)
++static unsigned int
++nf_flow_offload_ipv6(struct nf_flowtable *flow_table, struct sk_buff *skb,
++		     const struct nf_hook_state *state, bool retry)
+ {
+ 	struct flow_offload_tuple_rhash *tuplehash;
+-	struct nf_flowtable *flow_table = priv;
+ 	enum flow_offload_tuple_dir dir;
+ 	struct nf_flowtable_ctx ctx = {
+ 		.in	= state->in,
+@@ -809,11 +815,12 @@ nf_flow_offload_ipv6_hook(void *priv, st
+ 
+ 	tuplehash = nf_flow_offload_ipv6_lookup(&ctx, flow_table, skb);
+ 	if (!tuplehash) {
+-		nf_flow_offload_cortina(flow_table, skb, state->in, false);
++		if (!retry)
++			nf_flow_offload_cortina(flow_table, skb, state->in, false);
+ 		return NF_ACCEPT;
+ 	}
+ 
+-	ret = nf_flow_offload_ipv6_forward(&ctx, flow_table, tuplehash, skb);
++	ret = nf_flow_offload_ipv6_forward(&ctx, flow_table, tuplehash, skb, retry);
+ 	if (ret == NF_FLOW_FORWARD_CONSUMED)
+ 		return NF_STOLEN;
+ 	if (ret < 0)
+@@ -865,4 +872,63 @@ nf_flow_offload_ipv6_hook(void *priv, st
+ 
+ 	return nf_flow_queue_xmit(state->net, skb, &xmit);
+ }
++
++unsigned int nf_flow_offload_ipv6_hook(void *priv, struct sk_buff *skb,
++				       const struct nf_hook_state *state)
++{
++	return nf_flow_offload_ipv6(priv, skb, state, false);
++}
+ EXPORT_SYMBOL_GPL(nf_flow_offload_ipv6_hook);
++
++#if IS_ENABLED(CONFIG_CS7542_FE_LIVE_OWNER) && defined(CONFIG_NETFILTER_INGRESS)
++/* The original ingress rules already ran before the FE took this packet. */
++void nf_flow_offload_cortina_retry(const struct flow_block *block,
++				   struct sk_buff *skb)
++{
++	struct net_device *dev = skb->dev;
++	struct nf_flowtable *flowtable;
++	const struct nf_hook_entries *entries;
++	struct nf_hook_ops **ops;
++	struct nf_hook_state state;
++	unsigned int i, verdict;
++
++	/* Treat the binding's address only as a key. An active ingress hook
++	 * under the caller's RCU lock is what permits dereferencing the table.
++	 */
++	flowtable = container_of(block, struct nf_flowtable, flow_block);
++	entries = rcu_dereference(dev->nf_hooks_ingress);
++	if (!entries)
++		goto drop;
++	ops = nf_hook_entries_get_hook_ops(entries);
++	for (i = 0; i < entries->num_hook_entries; i++) {
++		const struct nf_hook_ops *op = READ_ONCE(ops[i]);
++
++		if (op->hook_ops_type == NF_HOOK_OP_NFT_FT && op->priv == flowtable)
++			break;
++	}
++	if (i == entries->num_hook_entries)
++		goto drop;
++
++	skb->skb_iif = dev->ifindex;
++	skb_reset_network_header(skb);
++	skb_reset_mac_len(skb);
++	nf_hook_state_init(&state, NF_NETDEV_INGRESS, NFPROTO_NETDEV,
++			   dev, NULL, NULL, dev_net(dev), NULL);
++
++	/* Retry only the original table's software fast path. Without a
++	 * usable entry, the packet cannot safely rejoin the ordinary ingress
++	 * chain, which may have changed since DMA admission.
++	 */
++	if (skb->protocol == htons(ETH_P_IP))
++		verdict = nf_flow_offload_ip(flowtable, skb, &state, true);
++	else if (skb->protocol == htons(ETH_P_IPV6))
++		verdict = nf_flow_offload_ipv6(flowtable, skb, &state, true);
++	else
++		goto drop;
++	if (verdict == NF_STOLEN)
++		return;
++drop:
++	kfree_skb(skb);
++}
++EXPORT_SYMBOL_GPL(nf_flow_offload_cortina_retry);
++#endif
