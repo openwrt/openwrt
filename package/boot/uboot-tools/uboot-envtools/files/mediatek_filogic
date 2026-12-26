@@ -26,6 +26,11 @@ nradio,c8-660)
 	local envdev=/dev/mtd$(find_mtd_index "u-boot-env")
 	ubootenv_add_uci_config "$envdev" "0x0" "0x80000" "0x20000" "1"
 	;;
+dinstar,ds100-128m|\
+dinstar,ds100-256m)
+	local envdev=/dev/mtd$(find_mtd_index "u-boot-env")
+	ubootenv_add_uci_config "$envdev" "0x0" "0x80000" "0x20000" "1"
+	;;
 abt,asr3000|\
 acer,predator-w6x-ubootmod|\
 asus,rt-ax59u-ubi|\
