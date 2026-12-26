@@ -33,7 +33,7 @@ Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
  	help
 --- a/arch/arm/mach-sunxi/board.c
 +++ b/arch/arm/mach-sunxi/board.c
-@@ -178,16 +178,22 @@ static int gpio_init(void)
+@@ -182,16 +182,22 @@ static int gpio_init(void)
  	sunxi_gpio_set_cfgpin(SUNXI_GPB(1), SUN8I_GPB_UART2);
  	sunxi_gpio_set_pull(SUNXI_GPB(1), SUNXI_GPIO_PULL_UP);
  #elif CONFIG_CONS_INDEX == 4 && defined(CONFIG_MACH_SUN8I_R528)
@@ -75,7 +75,7 @@ Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
  				function = "uart0";
 --- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
 +++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
-@@ -615,7 +615,11 @@ static const struct sunxi_pinctrl_functi
+@@ -617,7 +617,11 @@ static const struct sunxi_pinctrl_functi
  #endif
  	{ "uart1",	2 },	/* PG6-PG7 */
  	{ "uart2",	7 },	/* PB0-PB1 */

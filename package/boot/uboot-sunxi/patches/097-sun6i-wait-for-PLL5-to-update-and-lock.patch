@@ -1,0 +1,52 @@
+From 6cb02f2b5254618b88166b617e5a885083717cb9 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 19:18:59 +0100
+Subject: [PATCH] sunxi: sun6i: wait for PLL5 to update and lock
+
+On the A31, PLL5 (DDR) takes a change of its configuration only once the
+self-clearing UPD bit has cleared, and the PLL then has to lock before
+the DRAM controller uses it. The fixed 5.5 ms delay does not check
+either. On sun6i, wait for UPD to clear and for the lock bit, as the
+A31 manual describes, before the delay.
+
+Based on the Theobroma Systems A31-uQ7 (Pangolin) vendor U-Boot,
+commits 49b7887bbef2 ("ARM: sun6i: Wait for PLL lock bit on PLL update")
+and 6c3ae35b571e ("sun6i: Handle PLL5 UPD/LOCK bits per specification").
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/include/asm/arch-sunxi/clock_sun6i.h |  1 +
+ arch/arm/mach-sunxi/clock_sun6i.c             | 12 ++++++++++++
+ 2 files changed, 13 insertions(+)
+
+--- a/arch/arm/include/asm/arch-sunxi/clock_sun6i.h
++++ b/arch/arm/include/asm/arch-sunxi/clock_sun6i.h
+@@ -233,6 +233,7 @@ struct sunxi_ccm_reg {
+ #define CCM_PLL5_CTRL_N(n)		((((n) - 1) & 0x1f) << 8)
+ #define CCM_PLL5_CTRL_UPD		(0x1 << 20)
+ #define CCM_PLL5_CTRL_SIGMA_DELTA_EN	(0x1 << 24)
++#define CCM_PLL5_CTRL_LOCK		(0x1 << 28)
+ #define CCM_PLL5_CTRL_EN		(0x1 << 31)
+ 
+ #ifdef CONFIG_MACH_SUNIV
+--- a/arch/arm/mach-sunxi/clock_sun6i.c
++++ b/arch/arm/mach-sunxi/clock_sun6i.c
+@@ -260,6 +260,18 @@ void clock_set_pll5(unsigned int clk, bo
+ 	       CCM_PLL5_CTRL_N(clk / (24000000 * k / m)) |
+ 	       CCM_PLL5_CTRL_K(k) | CCM_PLL5_CTRL_M(m), &ccm->pll5_cfg);
+ 
++	/*
++	 * On the A31 the fixed delay is not always enough: wait for PLL5 to
++	 * take the new settings and to lock before the DRAM controller is
++	 * brought up.
++	 */
++	if (IS_ENABLED(CONFIG_MACH_SUN6I)) {
++		while (readl(&ccm->pll5_cfg) & CCM_PLL5_CTRL_UPD)
++			;
++		while (!(readl(&ccm->pll5_cfg) & CCM_PLL5_CTRL_LOCK))
++			;
++	}
++
+ 	udelay(5500);
+ }
+ 
