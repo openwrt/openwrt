@@ -101,8 +101,9 @@ manifest 共 210 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` �
 
 - 默认 LAN 地址：`192.168.1.1`
 - 用户名：`root`
-- 初始密码由 `package/ds100/files/etc/uci-defaults/99-ds100-root-password`
-  在首次启动时设置；本地交付说明中会给出明文，公开仓库不保存明文。
+- 初始 root 密码为 `root`，由
+  `package/ds100/files/etc/uci-defaults/99-ds100-root-password` 在首次启动时
+  设置；登录后请立即在 LuCI 或 SSH 中修改。
 - 登录 LuCI 后进入 **系统 → 管理 → 路由器密码** 修改 root 密码；
   也可以在 SSH 中执行 `passwd`。修改立即用于 LuCI 和 Dropbear。
 
