@@ -22,6 +22,7 @@
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
 
 #include "otto_fdb.h"
+#include "otto_flow.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_lag.h"
@@ -637,6 +638,9 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
+
+	.devlink_param_get	= otto_l3_devlink_param_get,
+	.devlink_param_set	= otto_l3_devlink_param_set,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
@@ -700,6 +704,9 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
+
+	.devlink_param_get	= otto_l3_devlink_param_get,
+	.devlink_param_set	= otto_l3_devlink_param_set,
 
 	.port_get_default_prio	= otto_qos_port_get_default_prio,
 	.port_set_default_prio	= otto_qos_port_set_default_prio,
@@ -1093,6 +1100,12 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	err = otto_l3_probe(dev, priv);
 	if (err)
 		goto err_vlan_macs;
+	err = otto_flow_init(priv);
+	if (err)
+		dev_warn(dev, "flow offload unavailable (%d)\n", err);
+	err = otto_l3_devlink_register(priv);
+	if (err)
+		dev_warn(dev, "L3 devlink parameters unavailable (%d)\n", err);
 
 	otto_rma_setup_global(priv);
 
@@ -1145,6 +1158,10 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	if (priv->link_state_irq_requested)
 		free_irq(priv->link_state_irq, priv->ds);
 	dsa_unregister_switch(priv->ds);
+	/* Unregistering the ports unbinds their flowtables, whose callbacks
+	 * still use the flow controller.
+	 */
+	otto_flow_cleanup(priv);
 
 	otto_tc_cleanup(priv);
 
