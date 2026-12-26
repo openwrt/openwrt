@@ -1,0 +1,46 @@
+From 990f47b80aabe72f0c367701606ce1e5e4fd6575 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 23:30:02 +0100
+Subject: [PATCH ath-next v5 08/15] wifi: ath11k: decide for each REO exception
+ entry whether it is dropped
+
+ath11k_dp_process_rx_err() sets drop for an entry that is not a single
+fragment, and returns its link descriptor to the WBM idle list. It
+clears drop only when it is called, so every later entry of the same
+reap is dropped too.
+
+When such a later entry is a single fragment, its link descriptor is
+not returned before the loop, and ath11k_dp_process_rx_err_buf() only
+frees the buffer when drop is set. The fragment is lost, and the link
+descriptor never gets back to the idle list.
+
+Set drop for each entry.
+
+Fixes: 243874c64c81 ("ath11k: handle RX fragments")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3944,7 +3944,7 @@ int ath11k_dp_process_rx_err(struct ath1
+ 	dma_addr_t paddr;
+ 	u32 *desc;
+ 	bool is_frag;
+-	u8 drop = 0;
++	bool drop;
+ 
+ 	tot_n_bufs_reaped = 0;
+ 	quota = budget;
+@@ -3990,8 +3990,8 @@ int ath11k_dp_process_rx_err(struct ath1
+ 		/* Process only rx fragments with one msdu per link desc below, and drop
+ 		 * msdu's indicated due to error reasons.
+ 		 */
+-		if (!is_frag || num_msdus > 1) {
+-			drop = 1;
++		drop = !is_frag || num_msdus > 1;
++		if (drop) {
+ 			/* Return the link desc back to wbm idle list */
+ 			ath11k_dp_rx_link_desc_return(ab, desc,
+ 						      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
