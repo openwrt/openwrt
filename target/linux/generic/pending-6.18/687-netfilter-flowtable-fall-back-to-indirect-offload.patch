@@ -1,0 +1,38 @@
+From 01e89f75e5d1c6bfc3ba0779afebd3856bbd3751 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 27 Nov 2026 16:39:17 +0000
+Subject: [PATCH] netfilter: flowtable: fall back to indirect offload
+
+A device whose driver implements ndo_setup_tc() only for qdiscs gets its
+flowtable bound with TC_SETUP_FT, which such a driver rejects, and the
+flowtable is not offloaded at all, even when another driver offloads it
+through an indirect block callback.
+
+This is the case of SoCs where the Ethernet driver handles the qdiscs of
+its ports and a separate NPU driver the flows: offloading a qdisc
+silently disabled flowtable offload on that port.
+
+Use the indirect block callbacks when the driver does not support
+TC_SETUP_FT.
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ net/netfilter/nf_flow_table_offload.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -1266,10 +1266,12 @@ int nf_flow_table_offload_setup(struct n
+ 	if (!nf_flowtable_hw_offload(flowtable))
+ 		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
+ 
++	err = -EOPNOTSUPP;
+ 	if (dev->netdev_ops->ndo_setup_tc)
+ 		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
+ 						&extack);
+-	else
++	/* drivers that only offload qdiscs leave flowtables to others */
++	if (err == -EOPNOTSUPP)
+ 		err = nf_flow_table_indr_offload_cmd(&bo, flowtable, dev, cmd,
+ 						     &extack);
+ 	if (err < 0)

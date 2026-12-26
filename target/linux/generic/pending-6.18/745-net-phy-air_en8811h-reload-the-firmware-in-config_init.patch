@@ -1,0 +1,87 @@
+From 36fe7201c4a3dab7468e915353d55287b444a378 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 27 Nov 2026 21:01:18 +0000
+Subject: [PATCH] net: phy: air_en8811h: reload the firmware in config_init
+
+.config_init() runs every time the PHY is attached, so on every
+"ip link set dev up". Except for the first call after .probe(), it only
+restarts the MCU by toggling EN8811H_FW_CTRL_1 between START and FINISH,
+without loading the firmware again.
+
+On a Banana Pi BPI-RV2 (SF21H8898 2500base-x MAC) this leaves the WAN
+port dead every few link down/up cycles: the MCU reports ready, the
+copper link comes up at the negotiated speed, but no frame passes the
+PHY in either direction. The MAC counts the frames it sends, a loopback
+in the MAC side PCS returns them, but nothing reaches the link partner
+and nothing comes back. Further down/up cycles, restarting autonegotiation
+or changing the link speed do not recover it; unbinding and binding the
+PHY driver, which loads the firmware again, does.
+
+Load the firmware in .config_init() as .probe() does. With this change
+40 out of 40 down/up cycles under traffic kept the link working, while
+the unmodified driver lost it after 3, 12 and 14 cycles in three runs.
+Loading the firmware over MDIO takes about three seconds longer than
+restarting the MCU.
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ drivers/net/phy/air_en8811h.c | 30 +++++++++---------------------
+ 1 file changed, 9 insertions(+), 21 deletions(-)
+
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -524,23 +524,6 @@ en8811h_load_firmware_rel1:
+ 	return ret;
+ }
+ 
+-static int en8811h_restart_mcu(struct phy_device *phydev)
+-{
+-	int ret;
+-
+-	ret = air_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
+-				     EN8811H_FW_CTRL_1_START);
+-	if (ret < 0)
+-		return ret;
+-
+-	ret = air_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
+-				     EN8811H_FW_CTRL_1_FINISH);
+-	if (ret < 0)
+-		return ret;
+-
+-	return en8811h_wait_mcu_ready(phydev);
+-}
+-
+ static int air_hw_led_on_set(struct phy_device *phydev, u8 index, bool on)
+ {
+ 	struct en8811h_priv *priv = phydev->priv;
+@@ -1001,13 +984,18 @@ static int en8811h_config_init(struct ph
+ 	struct en8811h_priv *priv = phydev->priv;
+ 	int ret;
+ 
+-	/* If restart happened in .probe(), no need to restart now */
++	/* If the firmware was loaded in .probe(), no need to load it now.
++	 * Merely restarting the MCU is not enough: every few restarts the
++	 * PHY comes back with the MCU ready and a copper link up, but it no
++	 * longer passes frames between the SerDes and the copper side until
++	 * the firmware is loaded again.
++	 */
+ 	if (priv->mcu_needs_restart) {
+-		ret = en8811h_restart_mcu(phydev);
++		ret = en8811h_load_firmware(phydev);
+ 		if (ret < 0)
+ 			return ret;
+ 	} else {
+-		/* Next calls to .config_init() mcu needs to restart */
++		/* Next calls to .config_init() must reload the firmware */
+ 		priv->mcu_needs_restart = true;
+ 	}
+ 
+@@ -1042,7 +1030,7 @@ static int en8811h_config_init(struct ph
+ 		return ret;
+ 	}
+ 
+-	/* Configure led gpio pins as output. en8811h_restart_mcu() above
++	/* Configure led gpio pins as output. Loading the firmware above
+ 	 * resets buckpbus-mapped MCU state including this register, so it
+ 	 * must be reapplied on every .config_init() call.
+ 	 */
