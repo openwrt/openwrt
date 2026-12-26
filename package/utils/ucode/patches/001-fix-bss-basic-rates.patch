@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lutz Müller <github@topfrose.de>
+Date: Thu, 25 Dec 2026 20:00:00 +0100
+Subject: [PATCH] nl80211: pack NL80211_ATTR_BSS_BASIC_RATES as u8 array
+
+The kernel expects NL80211_ATTR_BSS_BASIC_RATES as an array of u8 rate
+values rather than u32 elements. Change the attribute spec from DT_U32
+to DT_U8 so IBSS and mesh joins do not fail with -EINVAL when
+basic_rates is configured.
+
+Suggested-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+Signed-off-by: Lutz Müller <github@topfrose.de>
+---
+ lib/nl80211.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/lib/nl80211.c
++++ b/lib/nl80211.c
+@@ -965,7 +965,7 @@ static const uc_nl_nested_spec_t nl80211
+ 		{ NL80211_ATTR_BEACON_INTERVAL, "beacon_interval", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_BEACON_TAIL, "beacon_tail", DT_STRING, DF_BINARY, NULL },
+ 		{ NL80211_ATTR_BSS, "bss", DT_NESTED, 0, &nl80211_bss_nla },
+-		{ NL80211_ATTR_BSS_BASIC_RATES, "bss_basic_rates", DT_U32, DF_ARRAY, NULL },
++		{ NL80211_ATTR_BSS_BASIC_RATES, "bss_basic_rates", DT_U8, DF_ARRAY, NULL },
+ 		{ NL80211_ATTR_CENTER_FREQ1, "center_freq1", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_CENTER_FREQ2, "center_freq2", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_CHANNEL_WIDTH, "channel_width", DT_U32, 0, NULL },

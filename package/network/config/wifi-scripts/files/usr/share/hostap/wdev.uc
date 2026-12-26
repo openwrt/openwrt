@@ -1,6 +1,6 @@
 #!/usr/bin/env ucode
 'use strict';
-import { vlist_new, is_equal, wdev_set_mesh_params, wdev_remove, wdev_set_up, phy_open, macaddr_keep, macaddr_sync } from "/usr/share/hostap/common.uc";
+import { vlist_new, is_equal, wdev_set_mesh_params, wdev_remove, wdev_set_up, phy_open, macaddr_keep, macaddr_sync, wdev_set_channel, wdev_join } from "/usr/share/hostap/common.uc";
 import { readfile, writefile, basename, readlink, glob } from "fs";
 let libubus = require("ubus");
 
@@ -84,28 +84,11 @@ function iface_start(wdev)
 
 	let htmode = wdev.htmode || "NOHT";
 	if (wdev.freq)
-		system(`iw dev ${ifname} set freq ${wdev.freq} ${htmode}`);
-	if (wdev.mode == "adhoc") {
-		let cmd = ["iw", "dev", ifname, "ibss", "join", wdev.ssid, wdev.freq, htmode, "fixed-freq" ];
-		if (wdev.bssid)
-			push(cmd, wdev.bssid);
-		for (let key in [ "beacon-interval", "basic-rates", "mcast-rate", "keys" ])
-			if (wdev[key])
-				push(cmd, key, wdev[key]);
-		system(cmd);
-	} else if (wdev.mode == "mesh") {
-		let cmd = [ "iw", "dev", ifname, "mesh", "join", wdev.ssid ];
-		if (wdev.freq) {
-			push(cmd, "freq", wdev.freq);
-			if (htmode && htmode != "NOHT")
-				push(cmd, htmode);
-		}
-		for (let key in [ "basic-rates", "mcast-rate", "beacon-interval" ])
-			if (wdev[key])
-				push(cmd, key, wdev[key]);
-		system(cmd);
-
-		wdev_set_mesh_params(ifname, wdev);
+		wdev_set_channel(ifname, wdev.freq, htmode);
+	if (wdev.mode == "adhoc" || wdev.mode == "mesh") {
+		wdev_join(ifname, wdev);
+		if (wdev.mode == "mesh")
+			wdev_set_mesh_params(ifname, wdev);
 	}
 }
 

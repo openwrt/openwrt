@@ -10,8 +10,8 @@ import * as netifd from 'wifi.netifd';
 import * as iface from 'wifi.iface';
 import * as txq from 'wifi.txq';
 import { find_phy } from 'wifi.utils';
-import * as nl80211 from 'nl80211';
 import * as fs from 'fs';
+import { phy_set_reg, phy_set_wiphy } from '/usr/share/hostap/common.uc';
 
 global.radio = ARGV[2];
 
@@ -73,7 +73,7 @@ function setup_phy(phy, config, data) {
 
 	if (config.country_code) {
 		log(`Setting country code to ${config.country_code}`);
-		system(`iw reg set ${config.country_code}`);
+		phy_set_reg(config.country_code);
 	}
 
 	set_default(config, 'rxantenna', 0xffffffff);
@@ -96,23 +96,18 @@ function setup_phy(phy, config, data) {
 		rxantenna: config.rxantenna
 	});
 
-	if (config.txpower != null)
-		config.txpower = 'fixed ' + config.txpower + '00';
-	else
-		config.txpower = 'auto';
-
 	log(`Configuring '${phy}' distance: ${config.distance}`);
-	if (antenna_changed) {
+	if (antenna_changed)
 		log(`Setting antenna for '${phy}' txantenna: ${config.txantenna}, rxantenna: ${config.rxantenna}`);
-		system(`iw phy ${phy} set antenna ${config.txantenna} ${config.rxantenna} >/dev/null 2>&1`);
-	}
-	system(`iw phy ${phy} set distance ${config.distance} >/dev/null 2>&1`);
-	system(`iw phy ${phy} set txpower ${config.txpower}`);
 
-	if (config.frag)
-		system(`iw phy ${phy} set frag ${config.frag}`);
-	if (config.rts)
-		system(`iw phy ${phy} set rts ${config.rts}`);
+	phy_set_wiphy(phy, {
+		txantenna: antenna_changed ? config.txantenna : null,
+		rxantenna: antenna_changed ? config.rxantenna : null,
+		distance: config.distance,
+		txpower: config.txpower,
+		frag: config.frag,
+		rts: config.rts,
+	});
 
 	txq.setup(phy, config);
 }
@@ -145,10 +140,13 @@ function iw_htmode(config) {
 	case "VHT80":
 	case "HE80":
 	case "EHT80":
+		return "80MHZ";
+	case "VHT160":
 	case "HE160":
 	case "EHT160":
+		return "160MHZ";
 	case "EHT320":
-		return "80MHZ";
+		return "320MHZ";
 	case "NONE":
 	case "NOHT":
 		return "NOHT";

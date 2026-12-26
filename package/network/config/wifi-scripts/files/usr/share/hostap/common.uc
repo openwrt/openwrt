@@ -175,6 +175,168 @@ function wdev_set_mesh_params(name, data)
 	return nl80211.error();
 }
 
+const tx_power_settings = {
+	auto: 0,    // NL80211_TX_POWER_AUTOMATIC
+	limit: 1,   // NL80211_TX_POWER_LIMITED
+	fixed: 2,   // NL80211_TX_POWER_FIXED
+};
+
+const chan_widths = {
+	NOHT: 0,    // NL80211_CHAN_WIDTH_20_NOHT
+	HT20: 1,    // NL80211_CHAN_WIDTH_20
+	"HT40-": 2, // NL80211_CHAN_WIDTH_40
+	"HT40+": 2, // NL80211_CHAN_WIDTH_40
+	"40": 2,    // NL80211_CHAN_WIDTH_40
+	"80MHZ": 3, // NL80211_CHAN_WIDTH_80
+	"160MHZ": 5,// NL80211_CHAN_WIDTH_160
+	"320MHZ": 13,// NL80211_CHAN_WIDTH_320
+};
+
+function phy_set_reg(country)
+{
+	nl80211.request(nl80211.const.NL80211_CMD_REQ_SET_REG, 0, {
+		reg_alpha2: country
+	});
+
+	return nl80211.error();
+}
+
+function phy_set_wiphy(phy, data)
+{
+	let phyidx = int(readfile(`/sys/class/ieee80211/${phy}/index`));
+	let err;
+
+	let set_attr = (attr) => {
+		let res = nl80211.request(nl80211.const.NL80211_CMD_SET_WIPHY, 0, {
+			wiphy: phyidx,
+			...attr,
+		});
+		if (res === false) {
+			err = nl80211.error();
+			warn(`Failed to set ${keys(attr)[0]} on ${phy}: ${err}\n`);
+		}
+	};
+
+	if (data.txantenna != null || data.rxantenna != null) {
+		let attr = {};
+		if (data.txantenna != null)
+			attr.wiphy_antenna_tx = int(data.txantenna);
+		if (data.rxantenna != null)
+			attr.wiphy_antenna_rx = int(data.rxantenna);
+		set_attr(attr);
+	}
+
+	if (data.distance != null) {
+		let cov = int((int(data.distance) + 449) / 450);
+		set_attr({ wiphy_coverage_class: cov > 255 ? 255 : cov });
+	}
+
+	if (data.txpower != null) {
+		set_attr({
+			wiphy_tx_power_setting: tx_power_settings.fixed,
+			wiphy_tx_power_level: int(data.txpower) * 100,
+		});
+	} else {
+		set_attr({ wiphy_tx_power_setting: tx_power_settings.auto });
+	}
+
+	if (data.frag)
+		set_attr({ wiphy_frag_threshold: int(data.frag) });
+
+	if (data.rts)
+		set_attr({ wiphy_rts_threshold: int(data.rts) });
+
+	return err;
+}
+
+function wdev_channel_args(freq, htmode)
+{
+	freq = int(freq);
+	htmode ??= "NOHT";
+
+	let parts = split(htmode, " ");
+	let mode = parts[0];
+	let width = chan_widths[mode] ?? chan_widths.NOHT;
+	let center1 = freq;
+
+	if (length(parts) > 1) {
+		center1 = int(parts[1]);
+	} else if (mode == "HT40+") {
+		center1 = freq + 10;
+	} else if (mode == "HT40-") {
+		center1 = freq - 10;
+	} else if (mode == "80MHZ" || mode == "160MHZ" || mode == "320MHZ") {
+		let span = (mode == "320MHZ") ? 320 : (mode == "160MHZ") ? 160 : 80;
+		let band_start;
+
+		if (freq >= 5180 && freq <= 5320)
+			band_start = 5180;
+		else if (freq >= 5500 && freq <= 5720)
+			band_start = 5500;
+		else if (freq >= 5745 && freq <= 5885)
+			band_start = 5745;
+		else if (freq >= 5955 && freq <= 7115)
+			band_start = 5955;
+
+		if (band_start) {
+			let base = band_start + int((freq - band_start) / span) * span;
+			center1 = base + (span / 2) - 10;
+		}
+	}
+
+	return {
+		wiphy_freq: freq,
+		channel_width: width,
+		center_freq1: center1,
+	};
+}
+
+function wdev_set_channel(name, freq, htmode)
+{
+	nl80211.request(nl80211.const.NL80211_CMD_SET_WIPHY, 0, {
+		dev: name,
+		...wdev_channel_args(freq, htmode),
+	});
+
+	return nl80211.error();
+}
+
+function wdev_join(name, wdev)
+{
+	let cmd = (wdev.mode == "adhoc")
+		? nl80211.const.NL80211_CMD_JOIN_IBSS
+		: nl80211.const.NL80211_CMD_JOIN_MESH;
+
+	let req = {
+		dev: name,
+		...(wdev.freq ? wdev_channel_args(wdev.freq, wdev.htmode) : {}),
+	};
+
+	if (wdev.mode == "adhoc") {
+		req.ssid = wdev.ssid;
+		req.freq_fixed = true;
+		if (wdev.bssid)
+			req.mac = wdev.bssid;
+	} else {
+		req.mesh_id = wdev.ssid;
+	}
+
+	if (wdev["beacon-interval"])
+		req.beacon_interval = int(wdev["beacon-interval"]);
+	if (wdev["mcast-rate"])
+		req.mcast_rate = int(+wdev["mcast-rate"] * 10);
+	if (wdev["basic-rates"]) {
+		req.bss_basic_rates = map(
+			split(wdev["basic-rates"], ","),
+			(r) => int(+r * 2)
+		);
+	}
+
+	nl80211.request(cmd, 0, req);
+
+	return nl80211.error();
+}
+
 function wdev_set_up(name, up)
 {
 	let ret = rtnl.request(rtnl.const.RTM_SETLINK, 0, { dev: name, change: 1, flags: up ? 1 : 0 });
@@ -452,4 +614,4 @@ function vlist_new(cb) {
 	}, vlist_proto);
 }
 
-export { wdev_remove, wdev_create, wdev_set_mesh_params, wdev_set_radio_mask, wdev_set_up, is_equal, vlist_new, phy_is_fullmac, phy_open, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, macaddr_mbssid, mld_prev_match };
+export { wdev_remove, wdev_create, wdev_set_mesh_params, phy_set_reg, phy_set_wiphy, wdev_set_channel, wdev_join, wdev_set_radio_mask, wdev_set_up, is_equal, vlist_new, phy_is_fullmac, phy_open, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, macaddr_mbssid, mld_prev_match };
