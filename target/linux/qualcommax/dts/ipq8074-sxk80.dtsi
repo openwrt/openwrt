@@ -32,13 +32,13 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 		};
 
-		wps {
+		button-wps {
 			label = "wps";
 			gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_WPS_BUTTON>;
@@ -48,38 +48,38 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_front_blue: front-blue {
+		led_front_blue: led-front-blue {
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 33 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_BLUE>;
 		};
 
-		led_front_green: front-green {
+		led_front_green: led-front-green {
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 		};
 
-		led_front_red: front-red {
+		led_front_red: led-front-red {
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 31 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_RED>;
 		};
 
-		led_front_white: front-white {
+		led_front_white: led-front-white {
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_WHITE>;
 		};
 
-		led_power_green: power-green {
+		led_power_green: led-power-green {
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_GREEN>;
 			default-state = "on";
 		};
 
-		led_power_red: power-red {
+		led_power_red: led-power-red {
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
 			color = <LED_COLOR_ID_RED>;
@@ -89,15 +89,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -105,43 +105,43 @@
 		};
 	};
 
-	leds_pins: leds_pinmux {
-		led_power_green {
+	leds_pins: leds-state {
+		led-power-green-pins {
 			pins = "gpio21";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 		};
 
-		led_power_red {
+		led-power-red-pins {
 			pins = "gpio22";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 		};
 
-		led_white {
+		led-white-pins {
 			pins = "gpio26";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 		};
 
-		led_green {
+		led-green-pins {
 			pins = "gpio29";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 		};
 
-		led_red {
+		led-red-pins {
 			pins = "gpio31";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 		};
 
-		led_blue {
+		led-blue-pins {
 			pins = "gpio33";
 			function = "gpio";
 			drive-strength = <8>;
@@ -155,9 +155,6 @@
 };
 
 &blsp1_i2c2 {
-	pinctrl-0 = <&i2c_0_pins>;
-	pinctrl-names = "default";
-
 	status = "okay";
 
 	tlc59208f@27 {
@@ -169,25 +166,21 @@
 		led@0 {
 			label = "rgb:led0";
 			reg = <0>;
-			linux,default-trigger = "default-off";
 		};
 
 		led@1 {
 			label = "rgb:led1";
 			reg = <1>;
-			linux,default-trigger = "default-off";
 		};
 
 		led@2 {
 			label = "rgb:led2";
 			reg = <2>;
-			linux,default-trigger = "default-off";
 		};
 
 		led@3 {
 			label = "rgb:led3";
 			reg = <3>;
-			linux,default-trigger = "default-off";
 		};
 	};
 };

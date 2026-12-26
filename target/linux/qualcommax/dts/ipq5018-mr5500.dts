@@ -16,7 +16,7 @@
 	gpio-leds {
 		compatible = "gpio-leds";
 
-		usb {
+		led-usb {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_USB;
 			gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
@@ -110,8 +110,6 @@
 	switch1: ethernet-switch@17 {
 		compatible = "qca,qca8337";
 		reg = <17>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;
@@ -291,9 +289,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+
 		wifi@0,0 {
 			status = "okay";
 

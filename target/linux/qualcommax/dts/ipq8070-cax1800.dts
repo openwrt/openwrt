@@ -34,7 +34,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -44,17 +44,17 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_system_red: system-red {
+		led_system_red: led-system-red {
 			label = "red:system";
 			gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_system_green: system-green {
+		led_system_green: led-system-green {
 			label = "green:system";
 			gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			label = "blue:system";
 			gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
 		};
@@ -62,15 +62,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -115,16 +115,12 @@
 };
 
 &blsp1_spi1 {
-	pinctrl-0 = <&spi_0_pins>;
-	pinctrl-names = "default";
-	cs-select = <0>;
 	status = "okay";
 
-	m25p80@0 {
+	flash@0 {
 		reg = <0>;
 		compatible = "jedec,spi-nor";
 		spi-max-frequency = <50000000>;
-		use-default-sizes;
 
 		partitions {
 			compatible = "fixed-partitions";

@@ -54,25 +54,25 @@
 		pinctrl-0 = <&leds_pins>;
 		pinctrl-names = "default";
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 24 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_system_yellow: system-yellow {
+		led_system_yellow: led-system-yellow {
 			color = <LED_COLOR_ID_YELLOW>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_net_blue: net-blue {
+		led_net_blue: led-net-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_net_yellow: net-yellow {
+		led_net_yellow: led-net-yellow {
 			color = <LED_COLOR_ID_YELLOW>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
@@ -100,10 +100,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -118,7 +114,6 @@
 		reg = <0>;
 
 		nand-ecc-engine = <&qpic_nand>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "fixed-partitions";
@@ -282,7 +277,7 @@
 &gmac0 {
 	status = "okay";
 
-	nvmem-cells = <&mac_addr_gmac0 0>;
+	nvmem-cells = <&mac_addr_gmac0>;
 	nvmem-cell-names = "mac-address";
 };
 
@@ -292,7 +287,7 @@
 
 	phy-mode = "sgmii";
 
-	nvmem-cells = <&mac_addr_gmac1 0>;
+	nvmem-cells = <&mac_addr_gmac1>;
 	nvmem-cell-names = "mac-address";
 
 	fixed-link {
@@ -356,7 +351,7 @@
 				label = "wan";
 				phy-handle = <&qca8337_0>;
 
-				nvmem-cells = <&mac_addr_gmac0 0>;
+				nvmem-cells = <&mac_addr_gmac0>;
 				nvmem-cell-names = "mac-address";
 			};
 
@@ -468,9 +463,9 @@
 &pcie0 {
 	status = "okay";
 
-	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
-
 	pcie@0 {
+		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+
 		wifi@0,0 {
 			status = "okay";
 

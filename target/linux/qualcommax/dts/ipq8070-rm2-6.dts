@@ -40,13 +40,13 @@
 	keys {
 		compatible = "gpio-keys";
 
-		wps {
+		button-wps {
 			label = "wps";
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 27 GPIO_ACTIVE_LOW>;
 		};
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
@@ -56,19 +56,19 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_status_amber: status-amber {
+		led_status_amber: led-status-amber {
 			color = <LED_COLOR_ID_AMBER>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_status_blue: status-blue {
+		led_status_blue: led-status-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_status_red: status-red {
+		led_status_red: led-status-red {
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 31 GPIO_ACTIVE_HIGH>;
@@ -84,15 +84,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
@@ -142,7 +142,7 @@
 	};
 
 	cooling-maps {
-		cpu-active {
+		map-cpu-active {
 			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			trip = <&cpu0_trip_active>;
 		};
@@ -159,7 +159,7 @@
 	};
 
 	cooling-maps {
-		cpu-active {
+		map-cpu-active {
 			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			trip = <&cpu1_trip_active>;
 		};
@@ -176,7 +176,7 @@
 	};
 
 	cooling-maps {
-		cpu-active {
+		map-cpu-active {
 			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			trip = <&cpu2_trip_active>;
 		};
@@ -193,7 +193,7 @@
 	};
 
 	cooling-maps {
-		cpu-active {
+		map-cpu-active {
 			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			trip = <&cpu3_trip_active>;
 		};
@@ -210,7 +210,7 @@
 	};
 
 	cooling-maps {
-		cluster-active {
+		map-cluster-active {
 			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 			trip = <&cluster_active>;
 		};
