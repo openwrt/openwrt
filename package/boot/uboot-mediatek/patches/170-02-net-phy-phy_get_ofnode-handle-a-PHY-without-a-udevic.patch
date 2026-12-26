@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aleksei Sviridkin <f@lex.la>
+Date: Sat, 28 Nov 2026 13:30:21 +0300
+Subject: [PATCH 2/3] net: phy: phy_get_ofnode: handle a PHY without a udevice
+
+A phy_device that phy_find_by_mask() creates and no MAC connects has
+no udevice. If it has no node either, phy_get_ofnode() passes the NULL
+dev to dev_ofnode(), which dereferences it. Return a null ofnode
+instead. The property readers assert on an invalid node, so callers
+still have to check it; the EN8811H driver does.
+
+Found on a Keenetic KN-1012 (MT7981, Airoha EN8811H): mdio probe
+configures the PHY on the legacy mtk_eth MDIO bus, and the U-Boot
+device tree has no PHY node, so the EN8811H driver takes this path on
+every boot. On sandbox, the new test without this change crashes with
+SIGSEGV.
+
+Assisted-by: LLM
+Signed-off-by: Aleksei Sviridkin <f@lex.la>
+---
+Link: https://lore.kernel.org/u-boot/20261129221519.80487-3-f@lex.la/
+---
+ include/phy.h  |  4 +++-
+ test/dm/mdio.c | 12 ++++++++++++
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+--- a/include/phy.h
++++ b/include/phy.h
+@@ -273,8 +273,10 @@ static inline ofnode phy_get_ofnode(stru
+ {
+ 	if (ofnode_valid(phydev->node))
+ 		return phydev->node;
+-	else
++	if (phydev->dev)
+ 		return dev_ofnode(phydev->dev);
++
++	return ofnode_null();
+ }
+ 
+ /**
+--- a/test/dm/mdio.c
++++ b/test/dm/mdio.c
+@@ -54,3 +54,15 @@ static int dm_test_mdio(struct unit_test
+ 	return 0;
+ }
+ DM_TEST(dm_test_mdio, UTF_SCAN_FDT);
++
++static int dm_test_mdio_phy_ofnode_no_dev(struct unit_test_state *uts)
++{
++	struct phy_device phydev = {
++		.node = ofnode_null(),
++	};
++
++	ut_assert(!ofnode_valid(phy_get_ofnode(&phydev)));
++
++	return 0;
++}
++DM_TEST(dm_test_mdio_phy_ofnode_no_dev, 0);

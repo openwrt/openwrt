@@ -2,13 +2,15 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_VERSION:=2026.07
-PKG_RELEASE:=5
+PKG_RELEASE:=7
 PKG_HASH:=78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
 PKG_BUILD_DEPENDS:=!(TARGET_ramips||TARGET_mediatek_mt7623):arm-trusted-firmware-tools/host
 PKG_PARALLEL_VARIANTS:=1
 # Boards that drive the MT7987 built-in 2.5G PHY link its firmware into U-Boot,
 # so the blobs linux-firmware stages have to exist before this package builds.
 PKG_BUILD_DEPENDS+= PACKAGE_mt7987-2p5g-phy-firmware:linux-firmware
+# The VX830v second-stage U-Boot carries the EN8811H firmware
+PKG_BUILD_DEPENDS+= PACKAGE_u-boot-mt7986_tplink_vx830v:linux-firmware
 
 ifdef CONFIG_TARGET_ramips
 UBOOT_USE_INTREE_DTC:=1
@@ -1104,6 +1106,17 @@ define U-Boot/mt7986_tplink_tl-xtr8488
   DEPENDS:=+trusted-firmware-a-mt7986-spim-nand-ddr4
 endef
 
+define U-Boot/mt7986_tplink_vx830v
+  NAME:=TP-Link VX830v (chainload)
+  BUILD_SUBTARGET:=filogic
+  BUILD_DEVICES:=tplink_vx830v
+  DEFAULT:=y if (TARGET_mediatek_filogic_Default || IB \
+	|| TARGET_mediatek_filogic_DEVICE_tplink_vx830v \
+	|| TARGET_DEVICE_mediatek_filogic_DEVICE_tplink_vx830v)
+  UBOOT_CONFIG:=mt7986_tplink_vx830v
+  UBOOT_IMAGE:=u-boot.bin
+endef
+
 define U-Boot/mt7986_xiaomi_redmi-router-ax6000
   NAME:=Xiaomi Redmi AX6000
   BUILD_SUBTARGET:=filogic
@@ -1629,6 +1642,7 @@ UBOOT_TARGETS := \
 	mt7986_tplink_tl-xdr6086 \
 	mt7986_tplink_tl-xdr6088 \
 	mt7986_tplink_tl-xtr8488 \
+	mt7986_tplink_vx830v \
 	mt7986_xiaomi_redmi-router-ax6000 \
 	mt7986_zyxel_ex5601-t0 \
 	mt7986_zyxel_wx5600-t0 \
@@ -1678,6 +1692,25 @@ endif
 
 FIP_BL31=$(STAGING_DIR_IMAGE)/$(if $(BL2_SOC),$(BL2_SOC),$(BUILD_SUBTARGET))-$(BL2_BOOTDEV)-$(if $(BL2_DDRTYPE),$(BL2_DDRTYPE)-)$(if $(BL2_DDRBLOB),$(BL2_DDRBLOB)ddr-)bl31.bin
 
+# Stock second-stage layout: legacy standalone uImage, entry at TEXT_BASE.
+# The EN8811H firmware follows U-Boot at 2 MiB, clear of its early stack.
+define Build/vx830v-chainload
+	[ "$$$$(wc -c < $(STAGING_DIR_IMAGE)/EthMD32.bin)" -eq $$$$(( 0x24000 )) ] || { \
+		echo "EthMD32.bin is not the 0x24000 bytes U-Boot loads" >&2; \
+		false; \
+	}
+	[ "$$$$(wc -c < $(PKG_BUILD_DIR)/u-boot.bin)" -le $$$$(( 0x180000 )) ] || { \
+		echo "u-boot.bin overlaps the EN8811H firmware" >&2; \
+		false; \
+	}
+	dd if=$(PKG_BUILD_DIR)/u-boot.bin of=$(PKG_BUILD_DIR)/u-boot-fw.bin \
+		bs=2M count=1 conv=sync 2>/dev/null
+	cat $(STAGING_DIR_IMAGE)/EthMD32.bin >> $(PKG_BUILD_DIR)/u-boot-fw.bin
+	mkimage -A arm -O u-boot -T standalone -C none -n "seconduboot" \
+		-a 0x41e00000 -e 0x41e00000 \
+		-d $(PKG_BUILD_DIR)/u-boot-fw.bin $(PKG_BUILD_DIR)/u-boot-chainload.bin
+endef
+
 define Build/fip-image
 	$(if $(FIP_COMPRESS),\
 		xz -e -9 -C crc32 -c $(FIP_BL31) > $(PKG_BUILD_DIR)/bl31.bin.xz ;\
@@ -1723,6 +1756,9 @@ define Build/Compile
 ifeq ($(UBOOT_IMAGE),u-boot.fip)
 	$(call Build/fip-image)
 endif
+ifeq ($(BUILD_VARIANT),mt7986_tplink_vx830v)
+	$(call Build/vx830v-chainload)
+endif
 endef
 
 # don't stage files to bindir, let target/linux/mediatek/image/*.mk do that
@@ -1734,6 +1770,9 @@ endif
 define Build/InstallDev
 	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(UBOOT_IMAGE) $(STAGING_DIR_IMAGE)/$(BUILD_VARIANT)-$(UBOOT_IMAGE)
+ifeq ($(BUILD_VARIANT),mt7986_tplink_vx830v)
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/u-boot-chainload.bin $(STAGING_DIR_IMAGE)/$(BUILD_VARIANT)-u-boot-chainload.bin
+endif
 endef
 
 $(eval $(call BuildPackage/U-Boot))
