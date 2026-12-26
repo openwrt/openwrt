@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Mon, 23 Nov 2026 15:43:50 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add ARM PL081 DMA block
+
+The BCM47622 includes the same ARM PL081 DMA controller as BCM63178 and
+BCM6855 at PERF1_PHYS_BASE + 0x1000 (0xff811000, offset 0x11000 on
+bus@ff800000) using GIC SPI 85, per 47622_map_part.h and 47622_intr.h.
+
+Add it to the BCM47622 DTSI file.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -244,6 +244,19 @@
+ 			status = "disabled";
+ 		};
+ 
++		pl081_dma: dma-controller@11000 {
++			compatible = "arm,pl081", "arm,primecell";
++			/* The magic B105F00D info is missing */
++			arm,primecell-periphid = <0x00041081>;
++			reg = <0x11000 0x1000>;
++			interrupts = <GIC_SPI 85 IRQ_TYPE_LEVEL_HIGH>;
++			memcpy-burst-size = <256>;
++			memcpy-bus-width = <32>;
++			clocks = <&periph_clk>;
++			clock-names = "apb_pclk";
++			#dma-cells = <2>;
++		};
++
+ 		uart0: serial@12000 {
+ 			compatible = "arm,pl011", "arm,primecell";
+ 			reg = <0x12000 0x1000>;

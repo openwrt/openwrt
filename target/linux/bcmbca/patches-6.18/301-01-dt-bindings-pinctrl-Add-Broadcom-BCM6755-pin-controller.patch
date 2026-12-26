@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:46:49 +0800
+Subject: [PATCH] dt-bindings: pinctrl: Add Broadcom BCM6755 pin controller
+
+The BCM6755 and the other SoCs of the BCM47622 family mux their 108 pins
+through the GPIO block "test port" interface like the BCM4908, with a
+different function table. The functions are named like in the vendor
+pinctrl device tree.
+
+Unlike brcm,bcm4908-pinctrl, the register range starts at the PAD_CTRL
+register, which holds the voltage mode of the RGMII pads, and the drive
+strength and the voltage of the RGMII pads can be configured.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ .../pinctrl/brcm,bcm6755-pinctrl.yaml         | 212 ++++++++++++++++++
+ 1 file changed, 212 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/pinctrl/brcm,bcm6755-pinctrl.yaml
+
+--- /dev/null
++++ b/Documentation/devicetree/bindings/pinctrl/brcm,bcm6755-pinctrl.yaml
+@@ -0,0 +1,212 @@
++# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/pinctrl/brcm,bcm6755-pinctrl.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Broadcom BCM6755 pin controller
++
++maintainers:
++  - Ho Jie Feng <hjf3108@gmail.com>
++
++description:
++  Pin controller of the BCM6755 and other SoCs of the BCM47622 family. Every
++  function can be muxed to a single group.
++
++properties:
++  compatible:
++    const: brcm,bcm6755-pinctrl
++
++  reg:
++    maxItems: 1
++
++patternProperties:
++  '-pins$':
++    type: object
++    allOf:
++      - $ref: pinmux-node.yaml#
++      - $ref: pincfg-node.yaml#
++      - if:
++          not:
++            properties:
++              groups:
++                items:
++                  - const: rgmii_grp
++        then:
++          properties:
++            drive-strength: false
++            power-source: false
++    additionalProperties: false
++
++    properties:
++      function:
++        enum: [ spim_group, usb0_pwr, usb1_pwr, rgmii, a_rgmii_mdc,
++                a_rgmii_mdio, nand_data, nand_ctrl, emmc_ctrl, a_pcm_clk,
++                a_pcm_fs, a_pcm_sdin, a_pcm_sdout, a_per_led_00, a_per_led_01,
++                a_per_led_02, a_per_led_03, a_per_led_04, a_per_led_05,
++                a_per_led_06, a_per_led_07, a_per_led_08, a_per_led_09,
++                a_per_led_10, a_per_led_11, a_per_led_12, a_per_led_13,
++                a_per_led_14, a_per_led_15, a_per_led_16, a_per_led_17,
++                a_per_led_18, a_per_led_19, a_per_led_20, a_per_led_21,
++                a_per_led_22, a_per_led_23, a_per_led_24, a_per_led_25,
++                a_per_led_26, a_per_led_27, a_per_led_28, a_per_led_29,
++                a_per_led_30, a_per_led_31, b_pcm_clk, b_pcm_fs, b_pcm_sdin,
++                b_pcm_sdout, b_per_led_00, b_per_led_01, b_per_led_02,
++                b_per_led_03, b_per_led_04, b_per_led_05, b_per_led_06,
++                b_per_led_07, b_per_led_08, b_per_led_09, b_per_led_10,
++                b_per_led_11, b_per_led_12, b_per_led_13, b_per_led_14,
++                b_per_led_15, b_per_led_16, b_per_led_17, b_per_led_18,
++                b_per_led_19, b_per_led_20, b_per_led_21, b_per_led_22,
++                b_per_led_23, b_per_led_24, b_per_led_25, b_per_led_26,
++                b_per_led_27, b_per_led_28, b_per_led_29, ddr_uart_rx,
++                ddr_uart_tx, ext_bp_0, ext_bp_1, hs_uart_cts, hs_uart_rts,
++                hs_uart_sin, hs_uart_sout, i2c_scl, i2c_sda, i2s_lrck, i2s_mclk,
++                i2s_rx_sdata, i2s_sclk, i2s_tx_sdata, nand_wp, ntr_pulse_in,
++                pcie_clkreq_b, pcie_rst_b, pll_byp_clk_00, pll_byp_clk_01,
++                pll_byp_clk_02, pll_byp_clk_03, pll_byp_clk_04, pll_byp_clk_05,
++                pll_byp_clk_06, pll_byp_clk_07, pll_byp_clk_08, pll_byp_clk_09,
++                pll_byp_clk_10, pll_byp_clk_11, reset_out_b, rgmii_rx_ok,
++                rgmii_start_stop, ser_led_clk, ser_led_data, ser_led_mask,
++                sgmii_fiber_detect, sgmii_serdes_mod_def, spim_ss0_b,
++                spim_ss1_b, spim_ss2_b, spim_ss3_b, spim_ss4_b, spim_ss5_b,
++                spis_clk, spis_miso, spis_mosi, spis_ss_b, sys_irq_out,
++                uart0_sdin, uart0_sdout, upi_clk, upi_ena, upi_enb, upi_out,
++                upi_sw_en, usbd_vbus_present, wifi0_c0_femctrl_0,
++                wifi0_c0_femctrl_1, wifi0_c0_femctrl_2, wifi0_c0_femctrl_3,
++                wifi0_c0_femctrl_4, wifi0_c0_femctrl_5, wifi0_c1_femctrl_0,
++                wifi0_c1_femctrl_1, wifi0_c1_femctrl_2, wifi0_c1_femctrl_3,
++                wifi0_c1_femctrl_4, wifi0_c1_femctrl_5, wifi0_gci_gpio_0,
++                wifi0_gci_gpio_1, wifi0_gci_gpio_2, wifi0_gci_gpio_3,
++                wifi0_gci_gpio_4, wifi0_gpio_0, wifi0_gpio_1, wifi0_gpio_10,
++                wifi0_gpio_11, wifi0_gpio_12, wifi0_gpio_13, wifi0_gpio_14,
++                wifi0_gpio_15, wifi0_gpio_2, wifi0_gpio_3, wifi0_gpio_4,
++                wifi0_gpio_5, wifi0_gpio_6, wifi0_gpio_7, wifi0_gpio_8,
++                wifi0_gpio_9, wifi0_scl, wifi0_sda, wifi0_seci_in,
++                wifi0_seci_out, wifi1_c0_femctrl_0, wifi1_c0_femctrl_1,
++                wifi1_c0_femctrl_2, wifi1_c0_femctrl_3, wifi1_c0_femctrl_4,
++                wifi1_c0_femctrl_5, wifi1_c1_femctrl_0, wifi1_c1_femctrl_1,
++                wifi1_c1_femctrl_2, wifi1_c1_femctrl_3, wifi1_c1_femctrl_4,
++                wifi1_c1_femctrl_5, wifi1_gci_gpio_0, wifi1_gci_gpio_1,
++                wifi1_gci_gpio_2, wifi1_gci_gpio_3, wifi1_gci_gpio_4,
++                wifi1_gpio_0, wifi1_gpio_1, wifi1_gpio_10, wifi1_gpio_11,
++                wifi1_gpio_12, wifi1_gpio_13, wifi1_gpio_14, wifi1_gpio_15,
++                wifi1_gpio_2, wifi1_gpio_3, wifi1_gpio_4, wifi1_gpio_5,
++                wifi1_gpio_6, wifi1_gpio_7, wifi1_gpio_8, wifi1_gpio_9,
++                wifi1_scl, wifi1_sda, wifi1_seci_in, wifi1_seci_out ]
++
++      groups:
++        maxItems: 1
++        items:
++          enum: [ spim_group_grp, usb0_pwr_grp, usb1_pwr_grp, rgmii_grp,
++                  a_rgmii_mdc_grp, a_rgmii_mdio_grp, nand_data_grp,
++                  nand_ctrl_grp, emmc_ctrl_grp, a_pcm_clk_grp, a_pcm_fs_grp,
++                  a_pcm_sdin_grp, a_pcm_sdout_grp, a_per_led_00_grp,
++                  a_per_led_01_grp, a_per_led_02_grp, a_per_led_03_grp,
++                  a_per_led_04_grp, a_per_led_05_grp, a_per_led_06_grp,
++                  a_per_led_07_grp, a_per_led_08_grp, a_per_led_09_grp,
++                  a_per_led_10_grp, a_per_led_11_grp, a_per_led_12_grp,
++                  a_per_led_13_grp, a_per_led_14_grp, a_per_led_15_grp,
++                  a_per_led_16_grp, a_per_led_17_grp, a_per_led_18_grp,
++                  a_per_led_19_grp, a_per_led_20_grp, a_per_led_21_grp,
++                  a_per_led_22_grp, a_per_led_23_grp, a_per_led_24_grp,
++                  a_per_led_25_grp, a_per_led_26_grp, a_per_led_27_grp,
++                  a_per_led_28_grp, a_per_led_29_grp, a_per_led_30_grp,
++                  a_per_led_31_grp, b_pcm_clk_grp, b_pcm_fs_grp, b_pcm_sdin_grp,
++                  b_pcm_sdout_grp, b_per_led_00_grp, b_per_led_01_grp,
++                  b_per_led_02_grp, b_per_led_03_grp, b_per_led_04_grp,
++                  b_per_led_05_grp, b_per_led_06_grp, b_per_led_07_grp,
++                  b_per_led_08_grp, b_per_led_09_grp, b_per_led_10_grp,
++                  b_per_led_11_grp, b_per_led_12_grp, b_per_led_13_grp,
++                  b_per_led_14_grp, b_per_led_15_grp, b_per_led_16_grp,
++                  b_per_led_17_grp, b_per_led_18_grp, b_per_led_19_grp,
++                  b_per_led_20_grp, b_per_led_21_grp, b_per_led_22_grp,
++                  b_per_led_23_grp, b_per_led_24_grp, b_per_led_25_grp,
++                  b_per_led_26_grp, b_per_led_27_grp, b_per_led_28_grp,
++                  b_per_led_29_grp, ddr_uart_rx_grp, ddr_uart_tx_grp,
++                  ext_bp_0_grp, ext_bp_1_grp, hs_uart_cts_grp, hs_uart_rts_grp,
++                  hs_uart_sin_grp, hs_uart_sout_grp, i2c_scl_grp, i2c_sda_grp,
++                  i2s_lrck_grp, i2s_mclk_grp, i2s_rx_sdata_grp, i2s_sclk_grp,
++                  i2s_tx_sdata_grp, nand_wp_grp, ntr_pulse_in_grp,
++                  pcie_clkreq_b_grp, pcie_rst_b_grp, pll_byp_clk_00_grp,
++                  pll_byp_clk_01_grp, pll_byp_clk_02_grp, pll_byp_clk_03_grp,
++                  pll_byp_clk_04_grp, pll_byp_clk_05_grp, pll_byp_clk_06_grp,
++                  pll_byp_clk_07_grp, pll_byp_clk_08_grp, pll_byp_clk_09_grp,
++                  pll_byp_clk_10_grp, pll_byp_clk_11_grp, reset_out_b_grp,
++                  rgmii_rx_ok_grp, rgmii_start_stop_grp, ser_led_clk_grp,
++                  ser_led_data_grp, ser_led_mask_grp, sgmii_fiber_detect_grp,
++                  sgmii_serdes_mod_def_grp, spim_ss0_b_grp, spim_ss1_b_grp,
++                  spim_ss2_b_grp, spim_ss3_b_grp, spim_ss4_b_grp,
++                  spim_ss5_b_grp, spis_clk_grp, spis_miso_grp, spis_mosi_grp,
++                  spis_ss_b_grp, sys_irq_out_grp, uart0_sdin_grp,
++                  uart0_sdout_grp, upi_clk_grp, upi_ena_grp, upi_enb_grp,
++                  upi_out_grp, upi_sw_en_grp, usbd_vbus_present_grp,
++                  wifi0_c0_femctrl_0_grp, wifi0_c0_femctrl_1_grp,
++                  wifi0_c0_femctrl_2_grp, wifi0_c0_femctrl_3_grp,
++                  wifi0_c0_femctrl_4_grp, wifi0_c0_femctrl_5_grp,
++                  wifi0_c1_femctrl_0_grp, wifi0_c1_femctrl_1_grp,
++                  wifi0_c1_femctrl_2_grp, wifi0_c1_femctrl_3_grp,
++                  wifi0_c1_femctrl_4_grp, wifi0_c1_femctrl_5_grp,
++                  wifi0_gci_gpio_0_grp, wifi0_gci_gpio_1_grp,
++                  wifi0_gci_gpio_2_grp, wifi0_gci_gpio_3_grp,
++                  wifi0_gci_gpio_4_grp, wifi0_gpio_0_grp, wifi0_gpio_1_grp,
++                  wifi0_gpio_10_grp, wifi0_gpio_11_grp, wifi0_gpio_12_grp,
++                  wifi0_gpio_13_grp, wifi0_gpio_14_grp, wifi0_gpio_15_grp,
++                  wifi0_gpio_2_grp, wifi0_gpio_3_grp, wifi0_gpio_4_grp,
++                  wifi0_gpio_5_grp, wifi0_gpio_6_grp, wifi0_gpio_7_grp,
++                  wifi0_gpio_8_grp, wifi0_gpio_9_grp, wifi0_scl_grp,
++                  wifi0_sda_grp, wifi0_seci_in_grp, wifi0_seci_out_grp,
++                  wifi1_c0_femctrl_0_grp, wifi1_c0_femctrl_1_grp,
++                  wifi1_c0_femctrl_2_grp, wifi1_c0_femctrl_3_grp,
++                  wifi1_c0_femctrl_4_grp, wifi1_c0_femctrl_5_grp,
++                  wifi1_c1_femctrl_0_grp, wifi1_c1_femctrl_1_grp,
++                  wifi1_c1_femctrl_2_grp, wifi1_c1_femctrl_3_grp,
++                  wifi1_c1_femctrl_4_grp, wifi1_c1_femctrl_5_grp,
++                  wifi1_gci_gpio_0_grp, wifi1_gci_gpio_1_grp,
++                  wifi1_gci_gpio_2_grp, wifi1_gci_gpio_3_grp,
++                  wifi1_gci_gpio_4_grp, wifi1_gpio_0_grp, wifi1_gpio_1_grp,
++                  wifi1_gpio_10_grp, wifi1_gpio_11_grp, wifi1_gpio_12_grp,
++                  wifi1_gpio_13_grp, wifi1_gpio_14_grp, wifi1_gpio_15_grp,
++                  wifi1_gpio_2_grp, wifi1_gpio_3_grp, wifi1_gpio_4_grp,
++                  wifi1_gpio_5_grp, wifi1_gpio_6_grp, wifi1_gpio_7_grp,
++                  wifi1_gpio_8_grp, wifi1_gpio_9_grp, wifi1_scl_grp,
++                  wifi1_sda_grp, wifi1_seci_in_grp, wifi1_seci_out_grp ]
++
++      drive-strength:
++        description: Only for the RGMII pads
++        enum: [ 2, 4, 6, 8, 10, 12, 14, 16 ]
++
++      power-source:
++        description: Voltage of the RGMII pads in mV
++        enum: [ 1800, 2500, 3300 ]
++
++    required:
++      - function
++      - groups
++
++allOf:
++  - $ref: pinctrl.yaml#
++
++required:
++  - compatible
++  - reg
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    pinctrl@ff800540 {
++        compatible = "brcm,bcm6755-pinctrl";
++        reg = <0xff800540 0x20>;
++
++        led-05-pins {
++            function = "a_per_led_05";
++            groups = "a_per_led_05_grp";
++        };
++
++        rgmii-pins {
++            function = "rgmii";
++            groups = "rgmii_grp";
++            drive-strength = <14>;
++            power-source = <3300>;
++        };
++    };

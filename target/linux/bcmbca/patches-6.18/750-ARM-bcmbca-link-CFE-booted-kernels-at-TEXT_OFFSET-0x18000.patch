@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Subject: [PATCH] ARM: bcmbca: link CFE booted kernels at TEXT_OFFSET 0x18000
+
+Broadcom CFE on BCM47622/BCM6755 (and siblings) decompresses an LZMA
+compressed raw kernel image to the load address from its header and
+passes its device tree at physical 0x8000, leaving about 32 KiB for it.
+With the default TEXT_OFFSET of 0x8000 the kernel would overwrite that
+device tree.
+
+Add ARCH_BCMBCA_CFE_TEXT_OFFSET to use TEXT_OFFSET 0x18000 like the
+vendor kernel does, so the initial page tables end up at 0x14000 and the
+device tree passed by CFE survives. It is an option of its own, off by
+default, and not tied to ARCH_BCMBCA_CORTEXA7: other BCMBCA kernels,
+such as the BCM6846 zImage with an appended device tree, are booted
+differently and keep the default TEXT_OFFSET.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+--- a/arch/arm/Makefile
++++ b/arch/arm/Makefile
+@@ -160,6 +160,8 @@ CHECKFLAGS	+= -D__arm__
+ # during boot, and this offset is critical to the functioning of
+ # kexec-tools.
+ textofs-y	:= 0x00008000
++# Broadcom CFE passes the DTB at 0x8000, keep the kernel clear of it
++textofs-$(CONFIG_ARCH_BCMBCA_CFE_TEXT_OFFSET) := 0x00018000
+ # RTD1195 has Boot ROM at start of address space
+ textofs-$(CONFIG_ARCH_REALTEK)  := 0x00108000
+ # SA1111 DMA bug: we don't want the kernel to live in precious DMA-able memory
+--- a/arch/arm/mach-bcm/Kconfig
++++ b/arch/arm/mach-bcm/Kconfig
+@@ -251,6 +251,22 @@ config ARCH_BCMBCA_BRAHMAB15
+ 	  This enables support for Broadcom BCA ARM B15 broadband chipset. Currently
+ 	  only DSL chip BCM63148.
+ 
++config ARCH_BCMBCA_CFE_TEXT_OFFSET
++	bool "Link the kernel at TEXT_OFFSET 0x18000 for CFE"
++	depends on ARCH_BCMBCA
++	help
++	  Say Y if Broadcom CFE boots this kernel as an LZMA compressed raw
++	  image, as on the BCM47622 / BCM6755. CFE copies the device tree to
++	  physical address 0x8000, which the kernel would overwrite with the
++	  default TEXT_OFFSET of 0x8000. This option links the kernel at
++	  TEXT_OFFSET 0x18000, like the vendor kernel, which puts the initial
++	  page tables at 0x14000 and keeps the device tree intact.
++
++	  Kernels started differently, such as a zImage with an appended
++	  device tree, don't need it.
++
++	  If unsure, say N.
++
+ endif
+ 
+ endif

@@ -1,0 +1,28 @@
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+asus,rt-ax55)
+	ucidef_set_led_netdev "wan" "WAN" "blue:wan" "wan" "link tx rx"
+	ucidef_set_led_netdev "lan" "LAN" "blue:lan" "br-lan" "link tx rx"
+	;;
+genexis,xg6846b)
+	ucidef_set_led_default "power" "POWER" "red:power" "1"
+	ucidef_set_led_netdev "ext_1000" "EXT 1000" "green:ext" "wan" "link_1000 tx rx"
+	ucidef_set_led_netdev "ext_100" "EXT 100" "amber:ext" "wan" "link_100 tx rx"
+	ucidef_set_led_netdev "wan" "WAN" "green:wan" "sfp" "link tx rx"
+	ucidef_set_led_netdev "lan1_1000" "LAN1 1000" "green:lan1" "lan1" "link_1000 tx rx"
+	ucidef_set_led_netdev "lan1_100" "LAN1 100" "amber:lan1" "lan1" "link_100 tx rx"
+	ucidef_set_led_netdev "lan2_1000" "LAN2 1000" "green:lan2" "lan2" "link_1000 tx rx"
+	ucidef_set_led_netdev "lan2_100" "LAN2 100" "amber:lan2" "lan2" "link_100 tx rx"
+	ucidef_set_led_netdev "lan3_1000" "LAN3 1000" "green:lan3" "lan3" "link_1000 tx rx"
+	ucidef_set_led_netdev "lan3_100" "LAN3 100" "amber:lan3" "lan3" "link_100 tx rx"
+	ucidef_set_led_netdev "lan4_1000" "LAN4 1000" "green:lan4" "lan4" "link_1000 tx rx"
+	ucidef_set_led_netdev "lan4_100" "LAN4 100" "amber:lan4" "lan4" "link_100 tx rx"
+	;;
+esac
+
+board_config_flush
+
+exit 0
