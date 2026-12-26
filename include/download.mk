@@ -189,12 +189,14 @@ endef
 # $(1): "check"
 # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
 # $(3): mode and arguments of scripts/gen-cargo-vendor-tarball.sh
+# $(4): shell command sequence that puts VENDOR_FILE into DL_DIR, optional;
+#       the default downloads it from VENDOR_URL
 define vendor_generate
 	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(HASH)" "$(URL_FILE)" \
 		$(foreach url,$(URL),"$(url)") || \
 	( \
-		$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
-			$(foreach url,$(VENDOR_URL),"$(url)") && \
+		( $(or $(4),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" \
+			$(foreach url,$(VENDOR_URL),"$(url)")) ) && \
 		RUST_CARGO_URL="$(RUST_CARGO_URL)" RUST_CARGO_HASH="$(RUST_CARGO_HASH)" \
 			$(SCRIPT_DIR)/gen-cargo-vendor-tarball.sh $(3) \
 			--cached-source "$(DL_DIR)/$(VENDOR_FILE)" \
@@ -237,6 +239,25 @@ define DownloadMethod/cargo-vendor-archive
 	$(call vendor_generate,$(1),$(2),archive "$(PKG_NAME)" "$(PKG_VERSION)")
 endef
 
+# DownloadMethod/cargo-vendor-git: vendor tarball of a git checkout with its
+# submodules, which the archives of GitHub and other forges leave out. The
+# checkout is packed as the git download method packs it.
+#
+# PKG_VENDOR_URL        git repository URL
+# PKG_VENDOR_TAG        commit or tag to check out
+# PKG_SOURCE_SUBMODULES submodules to check out, as for git, optional
+# PKG_VENDOR_FILE       defaults to $(PKG_NAME)-$(PKG_VERSION).tar.zst
+# PKG_VENDOR_HASH       sha256 of the packed checkout
+define vendor_fetch_git
+	$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(VENDOR_FILE)" "$(VENDOR_HASH)" "" || \
+	( $(call dl_git_archive,$(VENDOR_FILE),$(VENDOR_URL),$(VENDOR_TOPDIR),$(VENDOR_TAG)) ) && \
+	$(call dl_check_hash,$(VENDOR_FILE),$(VENDOR_HASH))
+endef
+
+define DownloadMethod/cargo-vendor-git
+	$(call vendor_generate,$(1),$(2),archive "$(PKG_NAME)" "$(PKG_VERSION)",$(vendor_fetch_git))
+endef
+
 # DownloadMethod/meson-vendor-wraps: as cargo-vendor-archive, with the files
 # of the meson [wrap-file] wraps in PKG_VENDOR_WRAPS (names in subprojects/
 # without .wrap, globs allowed) in subprojects/packagecache in place of a
@@ -247,7 +268,17 @@ define DownloadMethod/meson-vendor-wraps
 endef
 
 Validate/cargo-vendor-archive=VENDOR_FILE VENDOR_URL
+Validate/cargo-vendor-git=VENDOR_URL VENDOR_TAG VENDOR_TOPDIR
 Validate/meson-vendor-wraps=VENDOR_FILE VENDOR_URL VENDOR_WRAPS
+
+# $(1): file name, $(2): expected hash
+define dl_check_hash
+	file_hash="$$$$($(MKHASH) sha256 "$(DL_DIR)/$(1)")"; \
+	[ "$$$$file_hash" = "$(2)" ] || [ "$(2)" = "skip" ] || { \
+		echo "Hash mismatch for file $(1): expected $(2), got $$$$file_hash"; \
+		false; \
+	};
+endef
 
 # $(1): "check"
 # $(2): "PKG_" if <name> as in Download/<name> is "default", otherwise "Download/<name>:"
@@ -257,11 +288,7 @@ $(if $(if $(MIRROR), \
 	$(filter-out x,$(MIRROR_HASH))),$(SCRIPT_DIR)/download.pl "$(DL_DIR)" "$(FILE)" "$(MIRROR_HASH)" "" || \
 		( $(3) ) \
 		$(if $(filter-out x,$(MIRROR_HASH)), && ( \
-			file_hash="$$$$($(MKHASH) sha256 "$(DL_DIR)/$(FILE)")"; \
-			[ "$$$$file_hash" = "$(MIRROR_HASH)" ] || [ "$(MIRROR_HASH)" = "skip" ] || { \
-				echo "Hash mismatch for file $(FILE): expected $(MIRROR_HASH), got $$$$file_hash"; \
-				false; \
-			}; \
+			$(call dl_check_hash,$(FILE),$(MIRROR_HASH)) \
 		)), \
 	$(3)) \
 $(if $(filter check,$(1)), \
@@ -314,29 +341,36 @@ endef
 # git archive command to apply any rules of .gitattributes
 # To keep consistency with github generated tar archive, we default
 # the short hash to 8 (default is 7). (for git log related usage)
-define DownloadMethod/rawgit
+#
+# $(1): file name, $(2): repository URL, $(3): top directory of the tarball,
+# $(4): commit or tag to check out
+define dl_git_archive
 	echo "Checking out files from the git repository..."; \
 	mkdir -p $(TMP_DIR)/dl && \
 	cd $(TMP_DIR)/dl && \
-	rm -rf $(SUBDIR) && \
-	[ \! -d $(SUBDIR) ] && \
-	git clone $(OPTS) $(URL) $(SUBDIR) && \
-	(cd $(SUBDIR) && git checkout $(SOURCE_VERSION)) && \
-	export TAR_TIMESTAMP=`cd $(SUBDIR) && git log -1 --no-show-signature --format='@%ct'` && \
+	rm -rf $(3) && \
+	[ \! -d $(3) ] && \
+	git clone $(OPTS) $(2) $(3) && \
+	(cd $(3) && git checkout $(4)) && \
+	export TAR_TIMESTAMP=`cd $(3) && git log -1 --no-show-signature --format='@%ct'` && \
 	echo "Generating formal git archive (apply .gitattributes rules)" && \
-	(cd $(SUBDIR) && git config core.abbrev 8 && \
-	git archive --format=tar HEAD --output=../$(SUBDIR).tar.git) && \
+	(cd $(3) && git config core.abbrev 8 && \
+	git archive --format=tar HEAD --output=../$(3).tar.git) && \
 	$(if $(filter skip,$(SUBMODULES)),true, \
-		$(TAR) --numeric-owner --owner=0 --group=0 --ignore-failed-read -C $(SUBDIR) -f $(SUBDIR).tar.git -r .git .gitmodules 2>/dev/null \
+		$(TAR) --numeric-owner --owner=0 --group=0 --ignore-failed-read -C $(3) -f $(3).tar.git -r .git .gitmodules 2>/dev/null \
 	) && \
-	rm -rf $(SUBDIR) && mkdir $(SUBDIR) && \
-	$(TAR) -C $(SUBDIR) -xf $(SUBDIR).tar.git && \
-	(cd $(SUBDIR) && $(if $(filter skip,$(SUBMODULES)),true,git submodule update --init --recursive -- $(SUBMODULES) && \
+	rm -rf $(3) && mkdir $(3) && \
+	$(TAR) -C $(3) -xf $(3).tar.git && \
+	(cd $(3) && $(if $(filter skip,$(SUBMODULES)),true,git submodule update --init --recursive -- $(SUBMODULES) && \
 	rm -rf .git .gitmodules)) && \
 	echo "Packing checkout..." && \
-	$(call dl_tar_pack,$(TMP_DIR)/dl/$(FILE),$(SUBDIR)) && \
-	mv $(TMP_DIR)/dl/$(FILE) $(DL_DIR)/ && \
-	rm -rf $(SUBDIR);
+	$(call dl_tar_pack,$(TMP_DIR)/dl/$(1),$(3)) && \
+	mv $(TMP_DIR)/dl/$(1) $(DL_DIR)/ && \
+	rm -rf $(3);
+endef
+
+define DownloadMethod/rawgit
+	$(call dl_git_archive,$(FILE),$(URL),$(SUBDIR),$(SOURCE_VERSION))
 endef
 
 define DownloadMethod/bzr
@@ -435,7 +469,8 @@ define Download/default
   $(if $(PKG_VENDOR_HASH),VENDOR_HASH:=$(PKG_VENDOR_HASH))
   $(if $(PKG_VENDOR_FILE),VENDOR_FILE:=$(PKG_VENDOR_FILE), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).crate, \
-    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz)))
+    $(if $(filter cargo-vendor-github,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz, \
+    $(if $(filter cargo-vendor-git,$(PKG_SOURCE_PROTO)),VENDOR_FILE:=$(PKG_NAME)-$(PKG_VERSION).tar.zst))))
   $(if $(PKG_VENDOR_URL),VENDOR_URL:=$(PKG_VENDOR_URL), \
     $(if $(filter cargo-vendor-crate,$(PKG_SOURCE_PROTO)), \
       VENDOR_URL:=https://static.crates.io/crates/$(PKG_NAME), \
