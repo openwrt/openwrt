@@ -55,15 +55,20 @@ BOARD=ds100 VERSION=2025 VARIANT=default \
 ```
 
 本次交付的 FIP 由 `tuqipei/bl-mt798x-dhcpd` 的 `ds100-fip` 分支、提交
-`ba8a31a6d35a667e602b1fbb4c30fdb7c07ef56e` 构建（本仓库 Actions run
-`51889543721`，工作流 `build-ds100-fip.yml`），大小 998,572 字节，SHA-256
-`189375bd2158926f898d928f9baea4dabd7c61ce89b7c7a7f12daa825f5676b1`。
-U-Boot DTS 的 CPU 节点带有 `mediatek,hwver = <&hwver>`，hwver syscon 位于
-`0x08000000`；缺少该属性时 `print_cpuinfo()` 会在 `board_init_f` 中失败并挂起。
-U-Boot DTS 还包含 `gpt_clk` 和 `timer@10008000`（`mediatek,mt7986-timer`）；
-缺少该节点时加载环境会报 `Could not initialize timer (err -19)`。
-从 FIP 内嵌 U-Boot DTB 解出的 `/mtd-layout` 同时包含 `128m` 和 `256m`
-两个条目，mtdparts 分别为 120M(ubi) 与 248M(ubi)。
+`82001c2cdbbf172cffab1ef7e3ad31f3deaceadb` 构建（本仓库 Actions run
+`51896282331`，工作流 `build-ds100-fip.yml`），大小 984,812 字节，SHA-256
+`2076af25ba5a1febcd20ac55f85f4c91cfb2697f74cba3ec536b480b7e9d93b1`。
+其 U-Boot DTS 以原版 FIP（备份中的 `mtd4-FIP.bin`）内嵌的 U-Boot DTB 为
+基线重建，保留原版 U-Boot 的时钟、pinctrl、SPI-NAND、GPT timer 和 MT7531
+Ethernet 绑定，并补充：
+
+- CPU 节点的 `mediatek,hwver = <&hwver>` 与 `0x08000000` hwver syscon；
+- `psci`、`tick-timer`、`bootph-all`、`u-boot,bootconf` 等 U-Boot 2025.07 所需属性；
+- `/mtd-layout` 的 `128m`/`256m` 两个条目。
+
+原版 DTB 已包含 `gpt_dummy20m`、`timer@10008000` 和 `tick-timer`，因此不再
+依赖之前从内核 DTS 添加的时钟/定时器节点。`/mtd-layout` 两个条目的 mtdparts
+分别为 120M(ubi) 与 248M(ubi)。
 
 在 U-Boot failsafe Web UI 中先选择与设备 NAND 容量一致的 MTD layout
 （`128m` 或 `256m`），再升级对应的 OpenWrt sysupgrade 固件。
