@@ -1,0 +1,57 @@
+name: Build Dinstar DS100 FIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ ds100-firmware ]
+    paths:
+      - '.github/workflows/build-ds100-fip.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout build workflow
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu build-essential \
+            flex bison libssl-dev device-tree-compiler qemu-user-binfmt \
+            nodejs npm rename tar python3 bc ca-certificates curl git
+
+      - name: Checkout bl-mt798x-dhcpd ds100-fip
+        run: |
+          git clone --depth 1 --branch ds100-fip \
+            https://github.com/tuqipei/bl-mt798x-dhcpd.git bl-mt798x-dhcpd
+          test -f bl-mt798x-dhcpd/uboot-mtk-20250711/configs/mt7981_ds100_multi_layout_defconfig
+          test -f bl-mt798x-dhcpd/uboot-mtk-20250711/arch/arm/dts/mt7981-ds100.dts
+          grep -q 'mediatek,hwver' bl-mt798x-dhcpd/uboot-mtk-20250711/arch/arm/dts/mt7981-ds100.dts
+
+      - name: Build unified FIP
+        run: |
+          cd bl-mt798x-dhcpd
+          BOARD=ds100 VERSION=2025 VARIANT=default \
+            MULTI_LAYOUT=1 FIXED_MTDPARTS=1 COPY_BL2=0 SILENT=Y \
+            bash build.sh
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp -v bl-mt798x-dhcpd/output/fip-*.bin out/
+          cp -v bl-mt798x-dhcpd/output/bl2-*.bin out/ 2>/dev/null || true
+          (cd out && sha256sum * > sha256sums)
+          ls -lh out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds100-fip-fixed-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
