@@ -97,7 +97,7 @@ TARGET_CFLAGS += -DLUA_USE_LINUX $(FPIC) -std=gnu99
 
 define Build/Compile
 	$(MAKE) $(PKG_JOBS) -C $(PKG_BUILD_DIR) \
-		CC="$(TARGET_CROSS)gcc" \
+		CC="$(TARGET_CC)" \
 		AR="$(TARGET_CROSS)ar rcu" \
 		RANLIB="$(TARGET_CROSS)ranlib" \
 		INSTALL_ROOT=/usr \
