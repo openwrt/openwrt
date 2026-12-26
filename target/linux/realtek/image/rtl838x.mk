@@ -420,6 +420,19 @@ define Device/tplink_sg2008p-v3
 endef
 TARGET_DEVICES += tplink_sg2008p-v3
 
+define Device/tplink_sg2210mp-v1
+  $(Device/uimage-rt-loader)
+  SOC := rtl8380
+  KERNEL_SIZE := 6m
+  IMAGE_SIZE := 26m
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := SG2210MP
+  DEVICE_VARIANT := v1
+  DEVICE_PACKAGES := kmod-hwmon-tps23861
+  FEED_DEVICE_PACKAGES := i2c-tools
+endef
+TARGET_DEVICES += tplink_sg2210mp-v1
+
 define Device/tplink_sg2210p-v3
   SOC := rtl8380
   KERNEL_SIZE := 6m

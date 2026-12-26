@@ -17,10 +17,34 @@ mp3924_auto_mode() {
 	i2cset -y         0 ${i2c_addr?} 0x06 0xff # DETEN   = 1, CLSEN = 1
 }
 
+tps23861_auto_mode() {
+	local addr en
+
+	# The tps23861 hwmon driver is bound to both chips, hence -f.
+	for addr in 0x20 0x28; do
+		i2cset -f -y 0 $addr 0x13 0x0f # DCDE  = 1
+		i2cset -f -y 0 $addr 0x14 0xff # CLE   = 1, DETE = 1
+		i2cset -f -y 0 $addr 0x17 0x00 # INTEN = 0, M250 = 0 (255 mOhm)
+		i2cset -f -y 0 $addr 0x40 0xf0 # POEP  = 1
+		i2cset -f -y 0 $addr 0x21 0x55 # TECLEN = 01
+		i2cset -f -y 0 $addr 0x2a 0x66 # ICUT P1/P2 = 645 mA
+		i2cset -f -y 0 $addr 0x2b 0x66 # ICUT P3/P4 = 645 mA
+		i2cset -f -y 0 $addr 0x15 0x00 # FSE   = 0
+		i2cset -f -y 0 $addr 0x12 0xff # MODE  = AUTO
+	done
+
+	for en in /sys/bus/i2c/devices/0-002[08]/hwmon/hwmon*/in*_enable; do
+		[ -e "$en" ] && echo 1 > "$en"
+	done
+}
+
 boot() {
 	case $(board_name) in
 	tplink,sg2008p-v3)
 		mp3924_auto_mode
+		;;
+	tplink,sg2210mp-v1)
+		tps23861_auto_mode
 		;;
 	esac
 }
