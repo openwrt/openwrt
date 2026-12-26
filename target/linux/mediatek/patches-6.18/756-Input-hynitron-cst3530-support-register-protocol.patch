@@ -1,0 +1,225 @@
+From 6ac43850c482aa85ea1759e4ff7c249bebc26acc Mon Sep 17 00:00:00 2001
+From: Shi Jiayang <shi05275@163.com>
+Date: Tue, 17 Nov 2026 17:41:46 +0800
+Subject: [PATCH] Input: hynitron-cst3530: support byte-register controllers
+
+The touchscreen fitted to the GL.iNet GL-VB7200BE returns an
+eight-byte report from register 0 and requires 200 ms after reset
+release.
+
+Declare the byte-register protocol with a boolean property in the
+controller node. CST3530 nodes without the property use the existing
+32-bit register addresses and command-frame reports.
+
+Decode byte-register reports using their native 172x320 coordinate
+range and skip the frame acknowledgement on this path. The report
+layout comes from the stock cst353x module.
+
+Signed-off-by: Shi Jiayang <shi05275@163.com>
+---
+--- a/drivers/input/touchscreen/hynitron-cst3530.c
++++ b/drivers/input/touchscreen/hynitron-cst3530.c
+@@ -14,12 +14,15 @@
+ #include <linux/interrupt.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/property.h>
+ #include <linux/unaligned.h>
+ 
+ #define CST3530_FRAME_REG	0xd0070000
+ #define CST3530_FRAME_END_REG	0xd00002ab
+ #define CST3530_FRAME_LEN	9
+ #define CST3530_CHECKSUM_SEED	0x55
++#define CST3530_REG8_FRAME_LEN	8
++#define CST3530_REG8_MAX_X	172
+ 
+ #define CST3530_MAX_X		240
+ #define CST3530_MAX_Y		320
+@@ -29,6 +32,7 @@ struct cst3530_priv {
+ 	struct gpio_desc *reset;
+ 	struct input_dev *input;
+ 	struct touchscreen_properties prop;
++	bool reg8;
+ };
+ 
+ struct cst3530_touch {
+@@ -37,6 +41,32 @@ struct cst3530_touch {
+ 	unsigned int y;
+ };
+ 
++/* Read a consecutive range of byte registers. */
++static int cst3530_reg8_read(struct cst3530_priv *priv, u8 reg, u8 *buf,
++			   unsigned int len)
++{
++	struct i2c_client *client = priv->client;
++	struct i2c_msg xfer[] = {
++		{
++			.addr = client->addr,
++			.len = 1,
++			.buf = &reg,
++		}, {
++			.addr = client->addr,
++			.flags = I2C_M_RD,
++			.len = len,
++			.buf = buf,
++		},
++	};
++	int rc;
++
++	rc = i2c_transfer(client->adapter, xfer, ARRAY_SIZE(xfer));
++	if (rc != ARRAY_SIZE(xfer))
++		return rc < 0 ? rc : -EIO;
++
++	return 0;
++}
++
+ static int cst3530_frame_read(struct cst3530_priv *priv, u8 *frame)
+ {
+ 	struct i2c_client *client = priv->client;
+@@ -55,6 +85,9 @@ static int cst3530_frame_read(struct cst
+ 	};
+ 	int rc;
+ 
++	if (priv->reg8)
++		return cst3530_reg8_read(priv, 0, frame, CST3530_REG8_FRAME_LEN);
++
+ 	put_unaligned_be32(CST3530_FRAME_REG, reg);
+ 
+ 	rc = i2c_transfer(client->adapter, xfer, ARRAY_SIZE(xfer));
+@@ -69,6 +102,9 @@ static int cst3530_frame_end(struct cst3
+ 	u8 reg[4];
+ 	int rc;
+ 
++	if (priv->reg8)
++		return 0;
++
+ 	put_unaligned_be32(CST3530_FRAME_END_REG, reg);
+ 
+ 	rc = i2c_master_send(priv->client, reg, sizeof(reg));
+@@ -78,6 +114,22 @@ static int cst3530_frame_end(struct cst3
+ 	return 0;
+ }
+ 
++static int cst3530_reg8_touch_parse(const u8 *frame, struct cst3530_touch *touch)
++{
++	unsigned int event = frame[3] >> 6;
++
++	if (event == 3)
++		return -EPROTO;
++
++	touch->down = event != 1;
++	touch->x = (frame[3] & 0x0f) << 8 | frame[4];
++	touch->y = (frame[5] & 0x0f) << 8 | frame[6];
++	if (touch->x >= CST3530_REG8_MAX_X || touch->y >= CST3530_MAX_Y)
++		return -ERANGE;
++
++	return 0;
++}
++
+ static int cst3530_touch_parse(const u8 *frame, struct cst3530_touch *touch)
+ {
+ 	u16 checksum = CST3530_CHECKSUM_SEED + frame[4] + frame[5] + frame[6] +
+@@ -104,8 +156,12 @@ static irqreturn_t cst3530_irq(int irq,
+ 	int rc;
+ 
+ 	rc = cst3530_frame_read(priv, frame);
+-	if (!rc)
+-		rc = cst3530_touch_parse(frame, &touch);
++	if (!rc) {
++		if (priv->reg8)
++			rc = cst3530_reg8_touch_parse(frame, &touch);
++		else
++			rc = cst3530_touch_parse(frame, &touch);
++	}
+ 	if (rc) {
+ 		dev_dbg(&priv->client->dev, "dropped frame: %d\n", rc);
+ 		touch.down = false;
+@@ -138,7 +194,9 @@ static int cst3530_input_register(struct
+ 	input->phys = "input/ts";
+ 	input->id.bustype = BUS_I2C;
+ 
+-	input_set_abs_params(input, ABS_MT_POSITION_X, 0, CST3530_MAX_X - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_X, 0,
++			     (priv->reg8 ? CST3530_REG8_MAX_X : CST3530_MAX_X) - 1,
++			     0, 0);
+ 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, CST3530_MAX_Y - 1, 0, 0);
+ 	touchscreen_parse_properties(input, true, &priv->prop);
+ 
+@@ -156,13 +214,13 @@ static void cst3530_reset(struct cst3530
+ 	gpiod_set_value_cansleep(priv->reset, 1);
+ 	msleep(50);
+ 	gpiod_set_value_cansleep(priv->reset, 0);
+-	msleep(100);
++	msleep(priv->reg8 ? 200 : 100);
+ }
+ 
+ static int cst3530_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+-	u8 frame[CST3530_FRAME_LEN];
++	u8 frame[CST3530_FRAME_LEN], id;
+ 	struct cst3530_priv *priv;
+ 	int rc;
+ 
+@@ -171,6 +229,8 @@ static int cst3530_probe(struct i2c_clie
+ 		return -ENOMEM;
+ 
+ 	priv->client = client;
++	priv->reg8 = device_property_read_bool(dev,
++					     "hynitron,byte-register-protocol");
+ 
+ 	priv->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(priv->reset))
+@@ -179,10 +239,17 @@ static int cst3530_probe(struct i2c_clie
+ 
+ 	cst3530_reset(priv);
+ 
+-	rc = cst3530_frame_read(priv, frame);
++	if (priv->reg8) {
++		rc = cst3530_reg8_read(priv, 0xa7, &id, 1);
++		if (!rc)
++			rc = cst3530_reg8_read(priv, 0xa8, &id, 1);
++	} else {
++		rc = cst3530_frame_read(priv, frame);
++		if (!rc)
++			cst3530_frame_end(priv);
++	}
+ 	if (rc)
+ 		return dev_err_probe(dev, rc, "no response from controller\n");
+-	cst3530_frame_end(priv);
+ 
+ 	rc = cst3530_input_register(priv);
+ 	if (rc)
+--- a/Documentation/devicetree/bindings/input/touchscreen/hynitron,cstxxx.yaml
++++ b/Documentation/devicetree/bindings/input/touchscreen/hynitron,cstxxx.yaml
+@@ -15,6 +15,15 @@ maintainers:
+ 
+ allOf:
+   - $ref: touchscreen.yaml#
++  - if:
++      properties:
++        compatible:
++          not:
++            contains:
++              const: hynitron,cst3530
++    then:
++      properties:
++        hynitron,byte-register-protocol: false
+ 
+ properties:
+   compatible:
+@@ -31,6 +40,14 @@ properties:
+   reset-gpios:
+     maxItems: 1
+ 
++  hynitron,byte-register-protocol:
++    type: boolean
++    description: |
++      The controller uses 8-bit register addresses and supplies an
++      eight-byte touch report at register 0. When this property is
++      absent, the CST3530 uses 32-bit register addresses and nine-byte
++      command-frame reports.
++
+   touchscreen-size-x: true
+   touchscreen-size-y: true
+   touchscreen-inverted-x: true
