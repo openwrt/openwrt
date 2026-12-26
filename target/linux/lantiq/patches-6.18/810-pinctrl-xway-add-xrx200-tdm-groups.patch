@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Matthias P. Walther" <matthiaspeterw@aol.com>
+Date: Thu, 3 Dec 2026 17:00:00 +0100
+Subject: [PATCH] pinctrl: xway: add xRX200 TDM pin groups
+
+The xRX200 pin table already lists the TDM alternate function on
+several pins, but there is neither a "tdm" function nor any group
+that selects it, so the PCM/TDM interface cannot be muxed from the
+device tree.
+
+Add a "tdm" function with one group per signal for the pins used by
+the PCM/TDM block: frame sync (GPIO0, alt 3), data out (GPIO25,
+alt 1), data clock (GPIO40, alt 2) and data in (GPIO41, alt 2).
+One group per pin follows the existing "usif uart_*" groups and lets
+a board pick only the signals it needs.
+
+Signed-off-by: Matthias P. Walther <matthiaspeterw@aol.com>
+---
+--- a/drivers/pinctrl/pinctrl-xway.c
++++ b/drivers/pinctrl/pinctrl-xway.c
+@@ -760,6 +760,11 @@ static const unsigned xrx200_pins_pci_re
+ static const unsigned xrx200_pins_pci_req3[] = {GPIO3};
+ static const unsigned xrx200_pins_pci_req4[] = {GPIO37};
+ 
++static const unsigned int xrx200_pins_tdm_fsc[] = {GPIO0};
++static const unsigned int xrx200_pins_tdm_do[] = {GPIO25};
++static const unsigned int xrx200_pins_tdm_dcl[] = {GPIO40};
++static const unsigned int xrx200_pins_tdm_di[] = {GPIO41};
++
+ static const struct ltq_pin_group xrx200_grps[] = {
+ 	GRP_MUX("exin0", EXIN, xrx200_pins_exin0),
+ 	GRP_MUX("exin1", EXIN, xrx200_pins_exin1),
+@@ -827,6 +832,10 @@ static const struct ltq_pin_group xrx200
+ 	GRP_MUX("gphy1 led0", GPHY, xrx200_pins_gphy1_led0),
+ 	GRP_MUX("gphy1 led1", GPHY, xrx200_pins_gphy1_led1),
+ 	GRP_MUX("gphy1 led2", GPHY, xrx200_pins_gphy1_led2),
++	GRP_MUX("tdm fsc", TDM, xrx200_pins_tdm_fsc),
++	GRP_MUX("tdm do", TDM, xrx200_pins_tdm_do),
++	GRP_MUX("tdm dcl", TDM, xrx200_pins_tdm_dcl),
++	GRP_MUX("tdm di", TDM, xrx200_pins_tdm_di),
+ };
+ 
+ static const char * const xrx200_pci_grps[] = {"gnt1", "gnt2",
+@@ -863,6 +872,8 @@ static const char * const xrx200_dfe_grp
+ static const char * const xrx200_gphy_grps[] = {"gphy0 led0", "gphy0 led1",
+ 						"gphy0 led2", "gphy1 led0",
+ 						"gphy1 led1", "gphy1 led2"};
++static const char * const xrx200_tdm_grps[] = {"tdm fsc", "tdm do",
++						"tdm dcl", "tdm di"};
+ 
+ static const struct ltq_pmx_func xrx200_funcs[] = {
+ 	{"spi",		ARRAY_AND_SIZE(xrx200_spi_grps)},
+@@ -877,6 +888,7 @@ static const struct ltq_pmx_func xrx200_
+ 	{"mdio",	ARRAY_AND_SIZE(xrx200_mdio_grps)},
+ 	{"dfe",		ARRAY_AND_SIZE(xrx200_dfe_grps)},
+ 	{"gphy",	ARRAY_AND_SIZE(xrx200_gphy_grps)},
++	{"tdm",		ARRAY_AND_SIZE(xrx200_tdm_grps)},
+ };
+ 
+ /* ---------  xrx300 related code --------- */
