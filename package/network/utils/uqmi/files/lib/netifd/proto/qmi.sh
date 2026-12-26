@@ -131,8 +131,18 @@ proto_qmi_setup() {
 
 	# Check if UIM application is stuck in illegal state
 	local uim_state_timeout=0
+	local uim_state_json
 	while true; do
-		json_load "$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state)"
+		uim_state_json="$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state 2>/dev/null)"
+
+		case "$uim_state_json" in
+			*'"Not supported"'*|*'"Invalid QMI command"'*)
+				# Skip UIM state recovery on modems without UIM support.
+				break
+				;;
+		esac
+
+		json_load "$uim_state_json"
 		json_get_var card_application_state card_application_state
 
 		# SIM card is either completely absent or state is labeled as illegal
@@ -190,12 +200,33 @@ proto_qmi_setup() {
 				return 1
 				;;
 			not_verified)
-				[ "$pin1_verify_tries" -lt "3" ] && {
-					echo "PIN verify count value is $pin1_verify_tries this is below the limit of 3"
-					proto_notify_error "$interface" PIN_TRIES_BELOW_LIMIT
-					proto_block_restart "$interface"
-					return 1
-				}
+				local pin1_tries_rc
+				case "$pin1_verify_tries" in
+					''|*[!0-9]*)
+						pin1_tries_rc=2
+						;;
+					*)
+						[ "$pin1_verify_tries" -lt 3 ] 2>/dev/null
+						pin1_tries_rc=$?
+						;;
+				esac
+
+				case "$pin1_tries_rc" in
+					0)
+						echo "PIN verify count value is $pin1_verify_tries this is below the limit of 3"
+						proto_notify_error "$interface" PIN_TRIES_BELOW_LIMIT
+						proto_block_restart "$interface"
+						return 1
+						;;
+					1)
+						;;
+					*)
+						echo "Unable to determine PIN verification tries"
+						proto_notify_error "$interface" PIN_STATUS_FAILED
+						proto_block_restart "$interface"
+						return 1
+						;;
+				esac
 				if [ -n "$pincode" ]; then
 					uqmi -s -d "$device" -t 1000 --verify-pin1 "$pincode" > /dev/null 2>&1 || uqmi -s -d "$device" -t 1000 --uim-verify-pin1 "$pincode" > /dev/null 2>&1 || {
 						echo "Unable to verify PIN"
