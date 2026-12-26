@@ -372,6 +372,26 @@ endif
 endef
 TARGET_DEVICES += tplink_archer-ax55-v1
 
+define Device/tplink_archer-ax72-v1
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := TP-Link
+	DEVICE_MODEL := Archer AX72
+	DEVICE_VARIANT := v1
+	DEVICE_DTS_CONFIG := config@mp03.1
+	SOC := ipq5018
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 43008k
+	NAND_SIZE := 128m
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018 \
+		ath11k-firmware-qcn9074 \
+		kmod-ath11k-pci \
+		kmod-dsa-rtl8365mb \
+		kmod-usb-ledtrig-usbport
+endef
+TARGET_DEVICES += tplink_archer-ax72-v1
+
 define Device/tplink_eap650-outdoor-v1
 	$(call Device/FitImage)
 	$(call Device/UbiFit)

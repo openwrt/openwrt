@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kaito Tamura <kaito.tamura.mail@gmail.com>
+Subject: net: dsa: realtek: rtl8365mb: open conduit before switch reset
+
+On the TP-Link Archer AX72 (IPQ5018 + RTL8367S, CPU port over HSGMII)
+the wired ports are sometimes dead after boot. In that state the MIB
+counters of the switch CPU port count every frame the conduit sends,
+without FCS errors, but no user port transmits any of them. The other
+direction works.
+
+In two such failures, restarting the user port, closing and opening the
+conduit (which restarted phylink on the CPU port), and repeating the
+driver setup without a reset did not help. Repeating it with the chip
+reset did.
+
+At probe time the switch is reset and set up while the conduit is still
+closed. Open the conduit first and wait two seconds if it was down, then
+reset the switch. This only affects switches whose CPU port is the
+SerDes port. The two seconds are what was tested, not a known minimum.
+Why the reset fails to give a working switch without an open conduit is
+not known.
+
+Tested on the Archer AX72 with the image installed in NAND: 40 warm and
+10 cold boots, all good. An earlier attempt that restarted phylink on
+the CPU port when the conduit came up failed in 10 of 57 warm reboots.
+
+This change was developed with an AI coding assistant (Claude Code),
+which drafted code and analysis. The submitter reviewed all of it and
+tested it on the hardware as described above.
+
+Signed-off-by: Kaito Tamura <kaito.tamura.mail@gmail.com>
+---
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -101,7 +101,9 @@
+ #include <linux/regmap.h>
+ #include <linux/if_bridge.h>
+ #include <linux/if_vlan.h>
++#include <linux/netdevice.h>
+ #include <linux/phylink.h>
++#include <linux/rtnetlink.h>
+ 
+ #include "realtek.h"
+ #include "realtek-smi.h"
+@@ -2996,6 +2998,47 @@
+ 					20000, 1e6);
+ }
+ 
++/* Time for the conduit's SerDes to settle after it was opened. Two seconds is
++ * what was tested on the hardware; it is not a documented minimum.
++ */
++#define RTL8365MB_CONDUIT_SETTLE_MS	2000
++
++/* If the switch is reset and set up while the conduit is still closed, it
++ * sometimes ends up counting the frames of the conduit but forwarding none of
++ * them, and only another reset recovers it. The cause is not known; the closed
++ * conduit probably does not drive its SerDes yet. So open the conduit first.
++ */
++static void rtl8365mb_open_conduit(struct realtek_priv *priv)
++{
++	struct dsa_port *cpu_dp = dsa_to_port(&priv->ds,
++					      RTL8365MB_SDS_EXT_INTERFACE_PORT);
++	struct net_device *conduit;
++	bool was_up;
++	int ret;
++
++	if (!cpu_dp || !dsa_port_is_cpu(cpu_dp) || !cpu_dp->conduit)
++		return;
++
++	conduit = cpu_dp->conduit;
++
++	rtnl_lock();
++	was_up = netif_running(conduit);
++	ret = dev_open(conduit, NULL);
++	rtnl_unlock();
++
++	if (ret) {
++		dev_warn(priv->dev, "failed to open conduit %s: %pe\n",
++			 conduit->name, ERR_PTR(ret));
++		return;
++	}
++
++	if (!was_up) {
++		dev_info(priv->dev, "opened conduit %s before switch reset\n",
++			 conduit->name);
++		msleep(RTL8365MB_CONDUIT_SETTLE_MS);
++	}
++}
++
+ static int rtl8365mb_setup(struct dsa_switch *ds)
+ {
+ 	struct realtek_priv *priv = ds->priv;
+@@ -3017,6 +3060,8 @@
+ 	 */
+ 	mb->pcs.poll = true;
+ 
++	rtl8365mb_open_conduit(priv);
++
+ 	ret = rtl8365mb_reset_chip(priv);
+ 	if (ret) {
+ 		dev_err(priv->dev, "failed to reset chip: %pe\n",
