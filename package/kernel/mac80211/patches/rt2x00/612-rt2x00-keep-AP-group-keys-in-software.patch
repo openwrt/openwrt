@@ -1,0 +1,40 @@
+From: Massimo Mazzariol <mazzariol.massimo@gmail.com>
+Date: Fri, 25 Dec 2026 23:00:00 +0100
+Subject: [PATCH] rt2x00: keep AP group keys in software
+
+With a station interface up, rt2x00lib_get_bssidx() returns 0 for every
+interface. rt2800_config_shared_key() picks the hardware slot with
+4 * bssidx + keyidx, so an AP and a station interface that both use
+group key index 1 write their keys to the same slot. The last one
+written wins, and the broadcast frames of the other interface are
+encrypted or decrypted with the wrong key.
+
+Leave the group keys of AP interfaces to mac80211. An AP uses them only
+to transmit, and the station keeps the hardware slot for its receive
+key. Pairwise keys are not changed.
+
+This cannot happen in mainline, which does not allow an AP and a
+station interface together. OpenWrt does, with
+611-rt2x00-add-AP+STA-support.patch.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00mac.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00mac.c
+@@ -479,6 +479,16 @@ int rt2x00mac_set_key(struct ieee80211_h
+ 	    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+ 		return -EOPNOTSUPP;
+ 
++	/*
++	 * With a station interface present, bssidx is 0 for every interface.
++	 * The group keys of the AP and of the station then share one hardware
++	 * slot and overwrite each other. Leave the AP group keys to mac80211,
++	 * they are only used to transmit.
++	 */
++	if (vif->type == NL80211_IFTYPE_AP &&
++	    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
++		return -EOPNOTSUPP;
++
+ 	if (key->keylen > 32)
+ 		return -ENOSPC;
+ 
