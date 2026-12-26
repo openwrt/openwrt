@@ -2,7 +2,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_VERSION:=2.10
 PKG_RELEASE:=2
-PKG_HASH:=88215a62291b9ba87da8e50b077741103cdc08fb6c9e1ebd34dfaace746d3201
+PKG_MIRROR_HASH:=1acda567b2a9c3c57fcfdc2ee0b5e277bdaa1523aa019f70238a18c604bd6e38
+PKG_PARALLEL_VARIANTS:=1
 
 PKG_MAINTAINER:=Christian Marangi <ansuelsmth@gmail.com>
 
