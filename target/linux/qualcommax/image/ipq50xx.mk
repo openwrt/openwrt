@@ -391,6 +391,27 @@ define Device/tplink_eap650-outdoor-v1
 endef
 TARGET_DEVICES += tplink_eap650-outdoor-v1
 
+define Device/tplink_eap650-wall-v1
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := TP-Link
+	DEVICE_MODEL := EAP650-Wall
+	DEVICE_VARIANT := v1
+	# bootipq reads the volume `kernel` and boots it as
+	# bootm <addr>#config@$(tp_config_name), tp_config_name=config@EAP650-Wall_1_0_0
+	DEVICE_DTS_CONFIG := config@EAP650-Wall_1_0_0
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	SUBPAGESIZE := 512
+	VID_HDR_OFFSET := 2048
+	IMAGE_SIZE := 34816k
+	NAND_SIZE := 128m
+	SOC := ipq5018
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		kmod-dsa-rtl8365mb uboot-envtools
+endef
+TARGET_DEVICES += tplink_eap650-wall-v1
+
 define Device/tplink_re700x
 	$(call Device/FitImage)
 	$(call Device/UbiFit)

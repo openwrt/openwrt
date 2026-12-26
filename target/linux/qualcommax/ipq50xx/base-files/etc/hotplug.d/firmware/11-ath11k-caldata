@@ -74,7 +74,8 @@ case "$FIRMWARE" in
 		ath11k_set_macflag
 		ath11k_remove_regdomain
 		;;
-	tplink,eap650-outdoor-v1)
+	tplink,eap650-outdoor-v1|\
+	tplink,eap650-wall-v1)
 		caldata_from_file "/tmp/factory_data/radio" 0 0x20000
 		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
 		ath11k_patch_mac $label_mac 0
@@ -162,6 +163,21 @@ case "$FIRMWARE" in
 		[ -n "$label_mac" ] && ath11k_patch_mac "$(macaddr_add "$label_mac" 3)" 0
 		ath11k_set_macflag
 		ath11k_remove_regdomain
+		;;
+	tplink,eap650-wall-v1)
+		caldata_from_file "/tmp/factory_data/radio1" 0 0x20000
+		# Firmware WLAN.HK.2.7.0.1-01744 aborts in phyrf_bdf.c:6245
+		# ("Assertion axis_value == ANTENNACHAIN_AXIS_Z failed") when the
+		# per-unit calibration data carries 0x03 0x00 at offset 0x45c.
+		# Clearing those two bytes makes both radios come up; the checksum
+		# at 0x0a is recomputed by caldata_patch_data. The field is
+		# identified as an antenna-chain/axis value only by the firmware
+		# assertion and its observed effect; its exact semantics are not
+		# documented by the vendor.
+		caldata_patch_data "0000" 0x45c 0xa
+		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
+		ath11k_patch_mac $(macaddr_add $label_mac 1) 0
+		ath11k_set_macflag
 		;;
 	tplink,re700x)
 		caldata_extract "0:art" 0x26800 0x20000
