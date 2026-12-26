@@ -88,12 +88,12 @@ GitHub Actions 工作流：`.github/workflows/build-ds100.yml`。
 生成文件位于 `bin/targets/mediatek/filogic/`，名称包含
 `dinstar_ds100-128m` 或 `dinstar_ds100-256m`。
 
-本次交付的成功构建为 Actions run `51833508776`，构建提交
-`14575956b7e62a2af66ffa15604ccd90f9e67275`。生成的 sysupgrade 大小均为
-15,728,910 字节，SHA-256 分别为：
+本次交付的成功构建为 Actions run `51867968457`，构建提交
+`a300ea33e173fc1fbca3a00621da55f8170feef8`。生成的 sysupgrade 大小均为
+15,718,670 字节，SHA-256 分别为：
 
-- `dinstar_ds100-128m`：`3e99725ccd55b8c0436cc0573f89e2751e978b6212d47a1095b72493f55f3c2c`
-- `dinstar_ds100-256m`：`047d250bffee89346712967512b259ee3b5e6ddea671aafc69509de30f7da4db`
+- `dinstar_ds100-128m`：`23236143c272dc605cf0ba91f5eea85c2378de843c6f6f298bafa00b219b7952`
+- `dinstar_ds100-256m`：`32ea44ea145267b08fd6cfc82340133dd41998b59d100a83efa0faf07002d72c`
 
 manifest 共 210 个包，包含 `luci-app-5gmodem 4.2.32-r1`、`ds100 1.0-r1` 和
 `luci-i18n-5gmodem-zh-cn 4.2.32-r1`；rootfs 中包含 qmi-connector（aarch64）
