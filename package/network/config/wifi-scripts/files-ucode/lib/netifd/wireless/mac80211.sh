@@ -9,6 +9,7 @@ import * as hostapd from 'wifi.hostapd';
 import * as netifd from 'wifi.netifd';
 import * as iface from 'wifi.iface';
 import * as txq from 'wifi.txq';
+import * as antenna_gain from 'wifi.antenna_gain';
 import { find_phy } from 'wifi.utils';
 import * as nl80211 from 'nl80211';
 import * as fs from 'fs';
@@ -95,6 +96,8 @@ function setup_phy(phy, config, data) {
 		txantenna: config.txantenna,
 		rxantenna: config.rxantenna
 	});
+
+	antenna_gain.setup(phy, config);
 
 	if (config.txpower != null)
 		config.txpower = 'fixed ' + config.txpower + '00';
@@ -331,6 +334,7 @@ function teardown() {
 	log(`Tearing down ${data.data.phy}`);
 
 	reset_config(data.data.phy, data.data.radio);
+	antenna_gain.teardown(data.data.phy, data.data.radio);
 	txq.teardown(data.data.phy, data.data.radio);
 
 	return 0;
