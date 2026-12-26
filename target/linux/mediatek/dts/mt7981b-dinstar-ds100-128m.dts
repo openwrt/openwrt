@@ -1,11 +1,11 @@
 /dts-v1/;
 
 /*
- * Dinstar DS100 - 128 MiB SPI-NAND variant
+ * Dinstar DS100 V1 - 128 MiB SPI-NAND variant
  *
  * Based on the vendor firmware.dts recovered from the DS100. Four LAN
- * ports (lan1..lan4) are provided by the MT7531 switch. The cellular
- * modem is the WAN device and is managed by luci-app-5gmodem.
+ * ports (lan1..lan4) are provided by the MT7531 switch. lan1 is used as
+ * the default WAN and lan2..lan4 form the LAN bridge.
  */
 
 #include <dt-bindings/gpio/gpio.h>
@@ -19,7 +19,7 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 	compatible = "dinstar,ds100-128m", "dinstar,mt7981-spim-snand-ds100", "mediatek,mt7981";
-	model = "Dinstar DS100 128MiB SPI-NAND";
+	model = "Dinstar DS100 V1 128MiB SPI-NAND";
 	interrupt-parent = <&gic>;
 
 	aliases {
