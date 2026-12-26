@@ -4241,6 +4241,23 @@ define Device/widelantech_wap430x
 endef
 TARGET_DEVICES += widelantech_wap430x
 
+define Device/wodesys_wd-r3601u
+  DEVICE_VENDOR := Wodesys
+  DEVICE_MODEL := WD-R3601U
+  DEVICE_DTS := mt7987b-wodesys-wd-r3601u
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := mt7987-2p5g-phy-firmware kmod-mt7990-firmware
+  SUPPORTED_DEVICES += mediatek,mt7987a-spim-snand-wd536be
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 115200k
+  KERNEL_IN_UBI := 1
+  KERNEL_LOADADDR := 0x40000000
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += wodesys_wd-r3601u
+
 define Device/xiaomi_mi-router-ax3000t
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := Mi Router AX3000T
