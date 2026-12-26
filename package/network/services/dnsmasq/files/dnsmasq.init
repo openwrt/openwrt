@@ -910,11 +910,11 @@ dhcp_add() {
 		dhcp_option_append "option6:dns-server,$dnss" "$networkid"
 
 		if [ -n "$dns_sl" ]; then
-			ddssl=""
+			local ddssl=""
+			local dd
 			for dd in $dns_sl; do append ddssl "$dd" ","; done
+			dhcp_option_append "option6:domain-search,$ddssl" "$networkid"
 		fi
-
-		dhcp_option_append "option6:domain-search,$ddssl" "$networkid"
 	fi
 
 	dhcp_option_add "$cfg" "$networkid" 0
