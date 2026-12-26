@@ -34,55 +34,70 @@ config-$(CONFIG_PACKAGE_BRCM80211_DEBUG) += BRCMDBG
 config-$(CONFIG_LEDS_TRIGGERS) += B43_LEDS B43LEGACY_LEDS
 
 #Broadcom firmware
-ifneq ($(CONFIG_B43_FW_5_10),)
-  PKG_B43_FWV4_NAME:=broadcom-wl
-  PKG_B43_FWV4_VERSION:=5.10.56.27.3
-  PKG_B43_FWV4_OBJECT:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)/driver/wl_apsta/wl_prebuilt.o
-  PKG_B43_FWV4_SOURCE:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)_mipsel.tar.bz2
-  PKG_B43_FWV4_SOURCE_URL:=@OPENWRT
-  PKG_B43_FWV4_HASH:=26a8c370f48fc129d0731cfd751c36cae1419b0bc8ca35781126744e60eae009
-else
-ifneq ($(CONFIG_B43_FW_4_178),)
-  PKG_B43_FWV4_NAME:=broadcom-wl
-  PKG_B43_FWV4_VERSION:=4.178.10.4
-  PKG_B43_FWV4_OBJECT:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)/linux/wl_apsta.o
-  PKG_B43_FWV4_SOURCE:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION).tar.bz2
-  PKG_B43_FWV4_SOURCE_URL:=@OPENWRT
-  PKG_B43_FWV4_HASH:=32f6ad98facbb9045646fdc8b54bb03086d204153253f9c65d0234a5d90ae53f
-else
-ifneq ($(CONFIG_B43_FW_5_100_138),)
-  PKG_B43_FWV4_NAME:=broadcom-wl
-  PKG_B43_FWV4_VERSION:=5.100.138
-  PKG_B43_FWV4_OBJECT:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)/linux/wl_apsta.o
-  PKG_B43_FWV4_SOURCE:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION).tar.bz2
-  PKG_B43_FWV4_SOURCE_URL:=@OPENWRT
-  PKG_B43_FWV4_HASH:=f1e7067aac5b62b67b8b6e4c517990277804339ac16065eb13c731ff909ae46f
-else
-  PKG_B43_FWV4_NAME:=broadcom-wl
-  PKG_B43_FWV4_VERSION:=4.150.10.5
-  PKG_B43_FWV4_OBJECT:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)/driver/wl_apsta_mimo.o
-  PKG_B43_FWV4_SOURCE:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION).tar.bz2
-  PKG_B43_FWV4_SOURCE_URL:=@OPENWRT
-  PKG_B43_FWV4_HASH:=a9f4e276a4d8d3a1cd0f2eb87080ae89b77f0a7140f06d4e9e2135fc44fdd533
-endif
-endif
-endif
-ifneq ($(CONFIG_B43_OPENFIRMWARE),)
-  PKG_B43_FWV4_NAME:=broadcom-wl
-  PKG_B43_FWV4_VERSION:=5.2
-  PKG_B43_FWV4_OBJECT:=openfwwf-$(PKG_B43_FWV4_VERSION)
-  PKG_B43_FWV4_SOURCE:=openfwwf-$(PKG_B43_FWV4_VERSION).tar.gz
-  PKG_B43_FWV4_SOURCE_URL:=http://netweb.ing.unibs.it/~openfwwf/firmware
-  PKG_B43_FWV4_HASH:=9de03320083201080b2e94b81637ac07a159cf4e6f3481383e1a217e627bc0dc
-endif
+PKG_B43_FWV4_NAME:=broadcom-wl
+PKG_B43_FWV4_VERSION:=5.100.138
+PKG_B43_FWV4_OBJECT:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION)/linux/wl_apsta.o
+PKG_B43_FWV4_SOURCE:=$(PKG_B43_FWV4_NAME)-$(PKG_B43_FWV4_VERSION).tar.bz2
 
+# The firmware split by PHY type: each package has the files b43-fwsquash.py
+# keeps for its types; ucode13.fw (revision 13 G-PHY and LP-PHY cores) is in
+# the LP-PHY package only, which the G-PHY package depends on
+B43_FW_TYPES_ac:=AC
+B43_FW_TYPES_ht:=HT
+B43_FW_TYPES_n:=N
+B43_FW_TYPES_lp:=LP
+B43_FW_TYPES_g:=G,A,AG
+B43_FW_TYPES_lcn:=LCN,LCN40
+B43_FW_TITLE_ac:=AC-PHY
+B43_FW_TITLE_ht:=HT-PHY
+B43_FW_TITLE_n:=N-PHY
+B43_FW_TITLE_lp:=LP-PHY
+B43_FW_TITLE_g:=A-PHY and G-PHY
+B43_FW_TITLE_lcn:=LCN-PHY and LCN40-PHY
+B43_FW_DROP_g:=ucode13.fw
+B43_FW_COREREVS:=2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42
 
+# 666.2 has no AC-PHY files
+B43_FW_PHYS:=ht n lp g lcn
+
+ifneq ($(strip $(foreach phy,$(B43_FW_PHYS),$(CONFIG_PACKAGE_b43-firmware-$(phy)))),)
 define Download/b43
   FILE:=$(PKG_B43_FWV4_SOURCE)
-  URL:=$(PKG_B43_FWV4_SOURCE_URL)
-  HASH:=$(PKG_B43_FWV4_HASH)
+  URL:=@OPENWRT
+  HASH:=f1e7067aac5b62b67b8b6e4c517990277804339ac16065eb13c731ff909ae46f
 endef
 $(eval $(call Download,b43))
+endif
+
+PKG_B43_OPENFW_VERSION:=5.2
+PKG_B43_OPENFW_OBJECT:=openfwwf-$(PKG_B43_OPENFW_VERSION)
+PKG_B43_OPENFW_SOURCE:=openfwwf-$(PKG_B43_OPENFW_VERSION).tar.gz
+
+ifneq ($(CONFIG_PACKAGE_b43-firmware-open),)
+define Download/b43-open
+  FILE:=$(PKG_B43_OPENFW_SOURCE)
+  URL:=http://netweb.ing.unibs.it/openfwwf/firmware \
+	https://src.fedoraproject.org/lookaside/pkgs/b43-openfwwf/openfwwf-5.2.tar.gz/e045a135453274e439ae183f8498b0fa
+  HASH:=9de03320083201080b2e94b81637ac07a159cf4e6f3481383e1a217e627bc0dc
+endef
+$(eval $(call Download,b43-open))
+endif
+
+PKG_B43_FW784_NAME:=broadcom-wl
+PKG_B43_FW784_VERSION:=6.30.163.46
+PKG_B43_FW784_OBJECT:=$(PKG_B43_FW784_NAME)-$(PKG_B43_FW784_VERSION).wl_apsta.o
+PKG_B43_FW784_SOURCE:=$(PKG_B43_FW784_NAME)-$(PKG_B43_FW784_VERSION).tar.bz2
+
+B43_FW784_PHYS:=ac ht n lp g lcn
+
+ifneq ($(strip $(foreach phy,$(B43_FW784_PHYS),$(CONFIG_PACKAGE_b43-firmware-784-$(phy)))),)
+define Download/b43-784
+  FILE:=$(PKG_B43_FW784_SOURCE)
+  URL:=@SF/b43-firmware
+  HASH:=a07c3b6b277833c7dbe61daa511f908cd66c5e2763eb7a0859abc36cd9335c2d
+endef
+$(eval $(call Download,b43-784))
+endif
 
 define KernelPackage/b43
   $(call KernelPackage/mac80211/Default)
@@ -99,6 +114,51 @@ define KernelPackage/b43
   AUTOLOAD:=$(call AutoProbe,b43)
   MENU:=1
 endef
+
+define Package/b43-firmware-open
+  SECTION:=firmware
+  CATEGORY:=Firmware
+  TITLE:=Open FirmWare for WiFi networks (b43)
+  URL:=http://netweb.ing.unibs.it/openfwwf/
+endef
+
+define Package/b43-firmware-open/description
+ OpenFWWF 5.2, open source firmware for the G-PHY cores of revision 5 to 10,
+ installed in /lib/firmware/b43-open, where b43 loads it when the
+ proprietary firmware is missing. No QoS and no hardware crypto.
+endef
+
+# $(1): package name prefix, $(2): PHY, $(3): firmware version,
+# $(4): Broadcom driver version, $(5): source tarball, $(6): object in it,
+# $(7): directory under /lib/firmware, $(8): the driver
+define B43Firmware
+  define Package/$(1)-$(2)
+    SECTION:=firmware
+    CATEGORY:=Firmware
+    TITLE:=Broadcom 43xx firmware $(3), $(B43_FW_TITLE_$(2)) ($(8))
+    DEPENDS:=$(if $(filter g,$(2)),+$(1)-lp)
+    URL:=https://wireless.wiki.kernel.org/en/users/drivers/b43/firmware
+  endef
+
+  define Package/$(1)-$(2)/description
+   Firmware $(3) from Broadcom driver $(4), cut with b43-fwcutter: the
+   files for the $(B43_FW_TITLE_$(2)) cores, installed in /lib/firmware/$(7)
+   for kmod-$(8).
+  endef
+
+  define Package/$(1)-$(2)/install
+	rm -rf $(PKG_BUILD_DIR)/$(1)-$(2)
+	mkdir -p $(PKG_BUILD_DIR)/$(1)-$(2)
+	tar xjf "$(DL_DIR)/$(5)" -C "$(PKG_BUILD_DIR)/$(1)-$(2)"
+	b43-fwcutter -w $(PKG_BUILD_DIR)/$(1)-$(2) $(PKG_BUILD_DIR)/$(1)-$(2)/$(6)
+	b43-fwsquash.py "$(B43_FW_TYPES_$(2))" "$(B43_FW_COREREVS)" "$(PKG_BUILD_DIR)/$(1)-$(2)/b43"
+	rm -f $(addprefix $(PKG_BUILD_DIR)/$(1)-$(2)/b43/,$(B43_FW_DROP_$(2)))
+	$$(INSTALL_DIR) $$(1)/lib/firmware/$(7)
+	$$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(1)-$(2)/b43/*.fw $$(1)/lib/firmware/$(7)/
+  endef
+endef
+$(foreach phy,$(B43_FW_PHYS),$(eval $(call B43Firmware,b43-firmware,$(phy),666.2,$(PKG_B43_FWV4_VERSION),$(PKG_B43_FWV4_SOURCE),$(PKG_B43_FWV4_OBJECT),b43,b43)))
+$(foreach phy,$(B43_FW784_PHYS),$(eval $(call B43Firmware,b43-firmware-784,$(phy),784.2,$(PKG_B43_FW784_VERSION),$(PKG_B43_FW784_SOURCE),$(PKG_B43_FW784_OBJECT),b43-784,b43-next)))
 
 define KernelPackage/b43/config
 
@@ -117,107 +177,6 @@ config PACKAGE_B43_USE_BCMA
 	default PACKAGE_kmod-b43 if PACKAGE_B43_BUSES_BCMA
 
   if PACKAGE_kmod-b43
-
-	choice
-		prompt "b43 firmware version"
-		default B43_FW_5_100_138
-		help
-		  This option allows you to select the version of the b43 firmware.
-
-	config B43_FW_4_150
-		bool "Firmware 410.2160 from driver 4.150.10.5 (old stable)"
-		help
-		  Old stable firmware for BCM43xx devices.
-
-		  If unsure, select this.
-
-	config B43_FW_4_178
-		bool "Firmware 478.104 from driver 4.178.10.4"
-		help
-		  Older firmware for BCM43xx devices.
-
-		  If unsure, select the "stable" firmware.
-
-	config B43_FW_5_10
-		bool "Firmware 508.1084 from driver 5.10.56.27"
-		help
-		  Older firmware for BCM43xx devices.
-
-		  If unsure, select the "stable" firmware.
-
-	config B43_FW_5_100_138
-		bool "Firmware 666.2 from driver 5.100.138 (stable)"
-		help
-		  The currently default firmware for BCM43xx devices.
-
-		  This firmware currently gets most of the testing and is needed for some N-PHY devices.
-
-		  If unsure, select the this firmware.
-
-	config B43_OPENFIRMWARE
-		bool "Open FirmWare for WiFi networks"
-		help
-		  Opensource firmware for BCM43xx devices.
-
-		  Do _not_ select this, unless you know what you are doing.
-		  The Opensource firmware is not suitable for embedded devices, yet.
-		  It does not support QoS, which is bad for AccessPoints.
-		  It does not support hardware crypto acceleration, which is a showstopper
-		  for embedded devices with low CPU resources.
-
-		  If unsure, select the "stable" firmware.
-
-	endchoice
-
-	config B43_FW_SQUASH
-		bool "Remove unnecessary firmware files"
-		depends on !B43_OPENFIRMWARE
-		default y
-		help
-		  This options allows you to remove unnecessary b43 firmware files
-		  from the final rootfs image. This can reduce the rootfs size by
-		  up to 200k.
-
-		  If unsure, say Y.
-
-	config B43_FW_SQUASH_COREREVS
-		string "Core revisions to include"
-		depends on B43_FW_SQUASH
-		default "5,6,7,8,9,10,11,13,15" if TARGET_bcm47xx_legacy
-		default "16,28,29,30" if TARGET_bcm47xx_mips74k
-		default "5,6,7,8,9,10,11,13,15,16,28,29,30"
-		help
-		  This is a comma separated list of core revision numbers.
-
-		  Example (keep files for rev5 only):
-		    5
-
-		  Example (keep files for rev5 and rev11):
-		    5,11
-
-	config B43_FW_SQUASH_PHYTYPES
-		string "PHY types to include"
-		depends on B43_FW_SQUASH
-		default "G,N,LP" if TARGET_bcm47xx_legacy
-		default "N,HT" if TARGET_bcm47xx_mips74k
-		default "G,N,LP,HT"
-		help
-		  This is a comma separated list of PHY types:
-		    A  => A-PHY
-		    AG => Dual A-PHY G-PHY
-		    G  => G-PHY
-		    LP => LP-PHY
-		    N  => N-PHY
-		    HT  => HT-PHY
-		    LCN  => LCN-PHY
-		    LCN40  => LCN40-PHY
-		    AC  => AC-PHY
-
-		  Example (keep files for G-PHY only):
-		    G
-
-		  Example (keep files for G-PHY and N-PHY):
-		    G,N
 
 	choice
 		prompt "Supported buses"
@@ -402,24 +361,11 @@ define KernelPackage/brcmfmac/config
 endef
 
 
-define KernelPackage/b43/install
-	rm -rf $(1)/lib/firmware/
-ifeq ($(CONFIG_B43_OPENFIRMWARE),y)
-	tar xzf "$(DL_DIR)/$(PKG_B43_FWV4_SOURCE)" -C "$(PKG_BUILD_DIR)"
-else
-	tar xjf "$(DL_DIR)/$(PKG_B43_FWV4_SOURCE)" -C "$(PKG_BUILD_DIR)"
-endif
-	$(INSTALL_DIR) $(1)/lib/firmware/
-ifeq ($(CONFIG_B43_OPENFIRMWARE),y)
-	$(MAKE) -C "$(PKG_BUILD_DIR)/$(PKG_B43_FWV4_OBJECT)/"
+define Package/b43-firmware-open/install
+	tar xzf "$(DL_DIR)/$(PKG_B43_OPENFW_SOURCE)" -C "$(PKG_BUILD_DIR)"
+	$(MAKE) -C "$(PKG_BUILD_DIR)/$(PKG_B43_OPENFW_OBJECT)/"
 	$(INSTALL_DIR) $(1)/lib/firmware/b43-open/
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_FWV4_OBJECT)/ucode5.fw $(1)/lib/firmware/b43-open/ucode5.fw
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_FWV4_OBJECT)/b0g0bsinitvals5.fw $(1)/lib/firmware/b43-open/b0g0bsinitvals5.fw
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_FWV4_OBJECT)/b0g0initvals5.fw $(1)/lib/firmware/b43-open/b0g0initvals5.fw
-else
-	b43-fwcutter -w $(1)/lib/firmware/ $(PKG_BUILD_DIR)/$(PKG_B43_FWV4_OBJECT)
-endif
-ifneq ($(CONFIG_B43_FW_SQUASH),)
-	b43-fwsquash.py "$(CONFIG_B43_FW_SQUASH_PHYTYPES)" "$(CONFIG_B43_FW_SQUASH_COREREVS)" "$(1)/lib/firmware/b43"
-endif
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_OPENFW_OBJECT)/ucode5.fw $(1)/lib/firmware/b43-open/ucode5.fw
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_OPENFW_OBJECT)/b0g0bsinitvals5.fw $(1)/lib/firmware/b43-open/b0g0bsinitvals5.fw
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/$(PKG_B43_OPENFW_OBJECT)/b0g0initvals5.fw $(1)/lib/firmware/b43-open/b0g0initvals5.fw
 endef

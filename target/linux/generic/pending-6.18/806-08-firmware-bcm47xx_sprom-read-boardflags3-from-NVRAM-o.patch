@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alessio Ferri <alessio.ferri@mythread.it>
+Date: Mon, 9 Nov 2026 02:17:58 +0100
+Subject: [PATCH] firmware: bcm47xx_sprom: read boardflags3 from NVRAM over the
+ SPROM
+
+Read boardflags3 along with ledbh4..ledbh15, so that a value in NVRAM
+replaces the word of a SPROM read from the device.
+
+Link: https://lore.kernel.org/r/20261109-bcma-ac-rev1-v4-8-de1262c18b54@mythread.it
+Signed-off-by: Alessio Ferri <alessio.ferri@mythread.it>
+---
+ drivers/firmware/broadcom/bcm47xx_sprom.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/firmware/broadcom/bcm47xx_sprom.c
++++ b/drivers/firmware/broadcom/bcm47xx_sprom.c
+@@ -216,6 +216,9 @@ static void bcm47xx_sprom_fill_nvram_onl
+ 		nvram_read_u8(prefix, NULL, name, &sprom->gpio_ext[i], 0xff,
+ 			      fallback);
+ 	}
++
++	nvram_read_u32(prefix, NULL, "boardflags3", &sprom->boardflags3, 0,
++		       fallback);
+ }
+ 
+ /* This is one-function-only macro, it uses local "sprom" variable! */

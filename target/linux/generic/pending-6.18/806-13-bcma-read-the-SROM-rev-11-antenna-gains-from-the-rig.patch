@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Date: Tue, 22 Dec 2026 00:16:38 +0100
+Subject: [PATCH] bcma: read the SROM rev 11 antenna gains from the right bytes
+
+agbg0 is the high byte of word 81 and aga0 the low byte of word 82. The
+extractor took their neighbours, agbg1 and agbg2, so on 5 GHz b43
+subtracted the 2.4 GHz gain from the regulatory limit:
+
+  board              word 82   aga0 before   now
+  TG789vac v2        0x0044    0 dB          4.25 dB
+  D6220, DSL-3580L   0x4785    7.25 dB       5.50 dB
+  MacBookAir6,1      0x0686    6.00 dB       6.50 dB
+
+4.25 and 5.50 dB are what the TG789vac's and the D6220's NVRAM have, and
+5.50 dB what wl curpower gives on the DSL-3580L. The NVRAM path was right.
+2.4 GHz does not change on these boards: agbg0 equals agbg1.
+
+Link: https://github.com/aleferri/b43-next/commit/a83fc8d7
+Signed-off-by: Alessio Ferri <alessio.ferri.3012@gmail.com>
+Signed-off-by: Ville Takio <ville+git@takio.fi>
+---
+ drivers/bcma/sprom.c         | 4 ++--
+ include/linux/ssb/ssb_regs.h | 6 +++---
+ 2 files changed, 5 insertions(+), 5 deletions(-)
+
+--- a/drivers/bcma/sprom.c
++++ b/drivers/bcma/sprom.c
+@@ -696,9 +696,9 @@ static void bcma_sprom_extract_r11(struc
+ 	     SSB_SPROM8_TEMPDELTA_HYSTERESIS_SHIFT);
+ 
+ 	bus->sprom.antenna_gain_qdb[0] =
+-		ssb_sprom_antgain_qdb(sprom[SPOFF(SSB_SPROM11_AGBG10)] & 0xff);
++		ssb_sprom_antgain_qdb(sprom[SPOFF(SSB_SPROM11_AGBG10)] >> 8);
+ 	bus->sprom.antenna_gain_qdb[1] =
+-		ssb_sprom_antgain_qdb(sprom[SPOFF(SSB_SPROM11_AGBG2A0)] >> 8);
++		ssb_sprom_antgain_qdb(sprom[SPOFF(SSB_SPROM11_AGBG2A0)] & 0xff);
+ }
+ 
+ /*
+--- a/include/linux/ssb/ssb_regs.h
++++ b/include/linux/ssb/ssb_regs.h
+@@ -624,9 +624,9 @@
+ #define SSB_SPROM11_GPIOA		0x009A	/* ledbh0 low byte, ledbh1 high */
+ #define SSB_SPROM11_GPIOB		0x009C	/* ledbh2 low byte, ledbh3 high */
+ #define SSB_SPROM11_ANTAVAIL		0x00A0
+-#define SSB_SPROM11_AGBG10		0x00A2	/* agbg0 low byte, agbg1 high */
+-#define SSB_SPROM11_AGBG2A0		0x00A4	/* agbg2 low byte, aga0 high */
+-#define SSB_SPROM11_AGA21		0x00A6	/* aga1 low byte, aga2 high */
++#define SSB_SPROM11_AGBG10		0x00A2	/* agbg0 high byte, agbg1 low */
++#define SSB_SPROM11_AGBG2A0		0x00A4	/* agbg2 high byte, aga0 low */
++#define SSB_SPROM11_AGA21		0x00A6	/* aga1 high byte, aga2 low */
+ #define SSB_SPROM11_TXRXC		0x00A8
+ /* FEM configuration, CFG1 for 2.4 GHz and CFG2 for 5 GHz. */
+ #define SSB_SPROM11_FEM_CFG1		0x00AA

@@ -17,7 +17,7 @@ ifeq ($(CONFIG_EXTERNAL_TOOLCHAIN),)
     BUILD_ISL = y
   endif
 endif
-ifneq ($(CONFIG_SDK)$(CONFIG_PACKAGE_kmod-b43),)
+ifneq ($(CONFIG_SDK)$(CONFIG_PACKAGE_kmod-b43)$(CONFIG_PACKAGE_b43-firmware-open)$(foreach phy,ht n lp g lcn,$(CONFIG_PACKAGE_b43-firmware-$(phy)))$(foreach phy,ac ht n lp g lcn,$(CONFIG_PACKAGE_b43-firmware-784-$(phy))),)
   BUILD_B43_TOOLS = y
 endif
 ifneq ($(CONFIG_SDK)$(CONFIG_TARGET_INITRAMFS_COMPRESSION_BZIP2),)
