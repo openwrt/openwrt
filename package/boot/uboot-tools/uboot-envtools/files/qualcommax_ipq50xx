@@ -8,6 +8,10 @@ touch /etc/config/ubootenv
 board=$(board_name)
 
 case "$board" in
+alta,ap6|\
+alta,ap6-pro)
+	ubootenv_add_mmc "0:APPSBLENV" "" "0x0" "0x40000" "0x40000" "1"
+	;;
 cmcc,mr3000d-ci|\
 cmcc,pz-l8|\
 cmcc,rax3000q|\
