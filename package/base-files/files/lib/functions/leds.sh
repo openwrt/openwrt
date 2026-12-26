@@ -45,8 +45,9 @@ get_dt_led() {
 	local label
 	local ledpath=$(get_dt_led_path $1)
 
-	[ -n "$ledpath" ] && \
-		label=$(cat "$ledpath/label" 2>/dev/null) || \
+	[ -n "$ledpath" ] || return 0
+
+	label=$(cat "$ledpath/label" 2>/dev/null) || \
 		label=$(cat "$ledpath/chan-name" 2>/dev/null) || \
 		label=$(get_dt_led_color_func "$ledpath") || \
 		label=$(basename "$ledpath")
