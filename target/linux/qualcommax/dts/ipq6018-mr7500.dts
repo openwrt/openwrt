@@ -329,7 +329,7 @@
 		compatible = "ethernet-phy-ieee802.3-c45";
 		firmware-name = "marvell/AQR114C.cld";
 		nvmem-cells = <&aqr_fw>;
-		nvmem-cell-names = "firmware";
+		nvmem-cell-names = "firmware-mbn";
 
 		leds {
 			#address-cells = <1>;
@@ -495,8 +495,8 @@
 					#size-cells = <1>;
 
 					aqr_fw: firmware@0 {
-						/* Skip the QCOM MBN Header of 40 bytes */
-						reg = <0x28 0x60002>;
+						/* Read the whole firmware partition. */
+						reg = <0x0 0x80000>;
 					};
 				};
 			};

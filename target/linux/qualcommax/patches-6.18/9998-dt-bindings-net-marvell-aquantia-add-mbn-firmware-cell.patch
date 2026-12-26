@@ -1,0 +1,30 @@
+From 3c9c1dc0abbbfd8be3db232a183c5032109ad1e4 Mon Sep 17 00:00:00 2001
+From: simon green <eggmister@gmail.com>
+Date: Mon, 28 Dec 2026 06:59:35 +0000
+Subject: [PATCH] dt-bindings: net: marvell,aquantia: document MBN firmware
+
+Allow an NVMEM firmware cell containing Aquantia firmware
+preceded by an unsigned Qualcomm version-3 MBN header.
+
+Signed-off-by: simon green <eggmister@gmail.com>
+---
+ .../devicetree/bindings/net/marvell,aquantia.yaml         | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/net/marvell,aquantia.yaml
++++ b/Documentation/devicetree/bindings/net/marvell,aquantia.yaml
+@@ -59,7 +59,13 @@
+     maxItems: 1
+ 
+   nvmem-cell-names:
+-    const: firmware
++    description: |
++      The firmware cell contains either raw Aquantia firmware
++      (firmware) or firmware preceded by an unsigned Qualcomm
++      version-3 MBN header (firmware-mbn).
++    enum:
++      - firmware
++      - firmware-mbn
+ 
+ required:
+   - compatible
