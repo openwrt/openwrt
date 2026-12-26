@@ -288,6 +288,19 @@ define Device/glinet_gl-x1200-nor
 endef
 TARGET_DEVICES += glinet_gl-x1200-nor
 
+define Device/hak5_wifi-pineapple-tetra
+  SOC := ar9344
+  DEVICE_VENDOR := Hak5
+  DEVICE_MODEL := WiFi Pineapple TETRA
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-storage
+  BLOCKSIZE := 512k
+  PAGESIZE := 4096
+  KERNEL_SIZE := 4096k
+  UIMAGE_MAGIC := 0x33373033
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += hak5_wifi-pineapple-tetra
+
 define Device/linksys_ea4500-v3
   SOC := qca9558
   DEVICE_COMPAT_VERSION := 1.1
