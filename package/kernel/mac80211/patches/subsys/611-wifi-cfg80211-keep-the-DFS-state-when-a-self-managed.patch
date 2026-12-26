@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stanislaw Pal <kuncy7@gmail.com>
+Date: Tue, 01 Dec 2026 17:07:29 +0100
+Subject: [PATCH wireless-next] wifi: cfg80211: keep the DFS state when a self-managed wiphy applies its domain again
+
+Reapplying the same DFS region on a self-managed radio can discard
+the radar non-occupancy timer and invalidate a completed CAC. Preserve
+the DFS state and its original timestamp for enabled channels that
+still require radar detection in the same DFS region.
+
+Backported to OpenWrt backports 7.2 with context adjustments only.
+Link: https://lore.kernel.org/r/20261201160729.44058-1-kuncy7@gmail.com
+Tested-by: Louis Komiwes <louis.komiwes@viarezo.fr>
+Signed-off-by: Stanislaw Pal <kuncy7@gmail.com>
+---
+
+--- a/net/wireless/reg.c
++++ b/net/wireless/reg.c
+@@ -3151,11 +3151,100 @@ static void reg_process_pending_beacon_h
+ 	spin_unlock_bh(&reg_pending_beacons_lock);
+ }
+ 
++/*
++ * The DFS state of a channel before a regulatory domain is applied to the
++ * wiphy, see reg_dfs_state_save().
++ */
++struct reg_dfs_chan_state {
++	u32 flags;
++	enum nl80211_dfs_state dfs_state;
++	unsigned long dfs_state_entered;
++};
++
++/*
++ * handle_channel_custom() starts every channel at NL80211_DFS_USABLE, so a
++ * self-managed wiphy that applies a regulatory domain again loses the CAC
++ * results and the non-occupancy periods it had. Nothing acts on that right
++ * away, but reg_check_chans_work() does REG_ENFORCE_GRACE_MS later: an AP or
++ * a mesh on a channel that needs DFS is then stopped.
++ *
++ * Save the states before the domain is applied and put them back on the
++ * channels whose place in the DFS scheme did not change: radar before and
++ * after, not disabled, and the DFS region of the domain the same. These are
++ * the conditions under which reg_copy_dfs_chan_state() carries a state from
++ * one wiphy to another.
++ */
++static struct reg_dfs_chan_state *reg_dfs_state_save(struct wiphy *wiphy)
++{
++	struct reg_dfs_chan_state *saved, *s;
++	struct ieee80211_supported_band *sband;
++	enum nl80211_band band;
++	unsigned int n = 0, i;
++
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
++		if (sband)
++			n += sband->n_channels;
++	}
++
++	saved = kzalloc_objs(*saved, n);
++	if (!saved)
++		return NULL;
++
++	s = saved;
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
++		if (!sband)
++			continue;
++		for (i = 0; i < sband->n_channels; i++, s++) {
++			const struct ieee80211_channel *chan = &sband->channels[i];
++
++			s->flags = chan->flags;
++			s->dfs_state = chan->dfs_state;
++			s->dfs_state_entered = chan->dfs_state_entered;
++		}
++	}
++
++	return saved;
++}
++
++static void reg_dfs_state_restore(struct wiphy *wiphy,
++				  const struct reg_dfs_chan_state *saved)
++{
++	struct ieee80211_supported_band *sband;
++	const struct reg_dfs_chan_state *s = saved;
++	enum nl80211_band band;
++	unsigned int i;
++
++	for (band = 0; band < NUM_NL80211_BANDS; band++) {
++		sband = wiphy->bands[band];
++		if (!sband)
++			continue;
++		for (i = 0; i < sband->n_channels; i++, s++) {
++			struct ieee80211_channel *chan = &sband->channels[i];
++
++			if (!(s->flags & IEEE80211_CHAN_RADAR) ||
++			    s->flags & IEEE80211_CHAN_DISABLED)
++				continue;
++			if (!(chan->flags & IEEE80211_CHAN_RADAR) ||
++			    chan->flags & IEEE80211_CHAN_DISABLED)
++				continue;
++			if (chan->dfs_state != NL80211_DFS_USABLE ||
++			    s->dfs_state == NL80211_DFS_USABLE)
++				continue;
++
++			chan->dfs_state = s->dfs_state;
++			chan->dfs_state_entered = s->dfs_state_entered;
++		}
++	}
++}
++
+ static void reg_process_self_managed_hint(struct wiphy *wiphy)
+ {
+ 	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
+ 	const struct ieee80211_regdomain *tmp;
+ 	const struct ieee80211_regdomain *regd;
++	struct reg_dfs_chan_state *dfs_saved = NULL;
+ 	enum nl80211_band band;
+ 	struct regulatory_request request = {};
+ 
+@@ -3171,12 +3260,19 @@ static void reg_process_self_managed_hin
+ 		return;
+ 
+ 	tmp = get_wiphy_regdom(wiphy);
++	if (tmp && tmp->dfs_region == regd->dfs_region)
++		dfs_saved = reg_dfs_state_save(wiphy);
+ 	rcu_assign_pointer(wiphy->regd, regd);
+ 	rcu_free_regdom(tmp);
+ 
+ 	for (band = 0; band < NUM_NL80211_BANDS; band++)
+ 		handle_band_custom(wiphy, wiphy->bands[band], regd);
+ 
++	if (dfs_saved) {
++		reg_dfs_state_restore(wiphy, dfs_saved);
++		kfree(dfs_saved);
++	}
++
+ 	reg_process_ht_flags(wiphy);
+ 
+ 	request.wiphy_idx = get_wiphy_idx(wiphy);
