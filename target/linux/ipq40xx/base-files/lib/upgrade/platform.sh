@@ -114,7 +114,8 @@ platform_do_upgrade() {
 	p2w,r619ac-64m|\
 	p2w,r619ac-128m|\
 	qxwlan,e2600ac-c2|\
-	wallys,dr40x9)
+	wallys,dr40x9|\
+	xiaomi,miwifi-mesh-d01)
 		nand_do_upgrade "$1"
 		;;
 	alfa-network,ap120c-ac)
