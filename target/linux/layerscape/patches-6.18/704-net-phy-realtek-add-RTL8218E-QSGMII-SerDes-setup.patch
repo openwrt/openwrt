@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Koen van Mierlo <k.j.vanmierlo@gmail.com>
+Subject: [PATCH] net: phy: realtek: add RTL8218E SerDes setup
+
+The RTL8218E PHYs on the WatchGuard Firebox T45 (MDIO addresses 4 to
+7) are connected to the SoC over QSGMII. The vendor firmware resets
+the SerDes once at start-up, and this does the same.
+
+Add a probe for PHY ID 0x001cc984. It joins the four PHYs into a PHY
+package and the first PHY to probe does a single SerDes reset write
+through the base PHY. The sequence was observed from the behaviour of
+the vendor firmware.
+
+The package base address is read from the ethernet-phy-package node in
+the devicetree, so a board with a different MDIO layout only needs to
+change its devicetree.
+
+The vendor firmware also lowers an analog drive setting on this PHY.
+That is not reproduced here, as links work at 100 and 1000 Mbps
+without it.
+
+Signed-off-by: Koen van Mierlo <k.j.vanmierlo@gmail.com>
+
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -24,6 +24,7 @@
+ #include <net/phy/realtek_phy.h>
+ 
+ #include "realtek.h"
++#include "../phylib.h"
+ 
+ #define RTL8201F_IER				0x13
+ 
+@@ -3811,6 +3812,32 @@ static int rtl826x_set_tunable(struct ph
+ 	return 0;
+ }
+ 
++static int rtl8218e_probe(struct phy_device *phydev)
++{
++	int ret;
++
++	/* The four LAN PHYs form one package, described in the devicetree */
++	ret = devm_of_phy_package_join(&phydev->mdio.dev, phydev, 0);
++	if (ret)
++		return ret;
++
++	if (!phy_package_probe_once(phydev))
++		return 0;
++
++	/* One SerDes reset through the base PHY brings up all ports */
++	phy_lock_mdio_bus(phydev);
++	ret = __phy_package_write(phydev, 0, 0x1e, 0x8);
++	if (!ret)
++		ret = __phy_package_write(phydev, 0, 0x1f, 0x400);
++	if (!ret)
++		ret = __phy_package_write(phydev, 0, 0x10, 0x1703);
++	__phy_package_write(phydev, 0, 0x1f, 0);
++	__phy_package_write(phydev, 0, 0x1e, 0);
++	phy_unlock_mdio_bus(phydev);
++
++	return ret;
++}
++
+ static struct phy_driver realtek_drvs[] = {
+ 	{
+ 		PHY_ID_MATCH_EXACT(0x00008201),
+@@ -4126,6 +4153,12 @@ static struct phy_driver realtek_drvs[]
+ 		.read_mmd	= genphy_read_mmd_unsupported,
+ 		.write_mmd	= genphy_write_mmd_unsupported,
+ 	}, {
++		PHY_ID_MATCH_EXACT(0x001cc984),
++		.name		= "RTL8218E Gigabit Ethernet",
++		.probe		= rtl8218e_probe,
++		.suspend	= genphy_suspend,
++		.resume		= genphy_resume,
++	}, {
+ 		PHY_ID_MATCH_EXACT(RTL_8261C_CG),
+ 		.name			= "Realtek RTL8261C/D 10Gbps PHY",
+ 		.probe			= rtl8261x_probe,

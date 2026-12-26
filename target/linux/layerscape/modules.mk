@@ -33,3 +33,19 @@ define KernelPackage/ppfe/description
 endef
 
 $(eval $(call KernelPackage,ppfe))
+
+define KernelPackage/pwm-fsl-ftm
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=Freescale FlexTimer Module (FTM) PWM support
+  DEPENDS:=@TARGET_layerscape @PWM_SUPPORT
+  KCONFIG:=CONFIG_PWM_FSL_FTM
+  FILES:=$(LINUX_DIR)/drivers/pwm/pwm-fsl-ftm.ko
+  AUTOLOAD:=$(call AutoProbe,pwm-fsl-ftm)
+endef
+
+define KernelPackage/pwm-fsl-ftm/description
+ Kernel module for the Freescale FlexTimer Module (FTM) PWM
+ controller found on Layerscape SoCs such as the LS1043A.
+endef
+
+$(eval $(call KernelPackage,pwm-fsl-ftm))
