@@ -197,6 +197,7 @@ enum pie_phase {
  */
 struct pie_rule {
 	int id;
+	u8 n_rules;		/* 2 for a pair of rows, else the rule is a single row */
 	enum pie_phase phase;	/* Phase in which this template is applied */
 	int packet_cntr;	/* ID of a packet counter assigned to this rule */
 	int octet_cntr;		/* ID of a byte counter assigned to this rule */
@@ -452,6 +453,7 @@ struct otto_dsa_priv {
 	u64 mc_lag_del[MAX_MC_GROUPS];
 	struct rhashtable tc_ht;
 	bool tc_initialized;
+	struct dentry *tc_debugfs;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);

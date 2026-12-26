@@ -8,6 +8,7 @@
 #include <linux/iopoll.h>
 #include <linux/lockdep.h>
 #include <linux/regmap.h>
+#include <net/ipv6.h>
 
 #include "otto_pie.h"
 #include "otto_dsa.h"
@@ -40,6 +41,7 @@
 /* User templates 5-7: 12 fields of 6 bits, five to a register */
 #define RTL838X_ACL_TMPLTE_CTRL(t)		(0x6138 + ((t) - 5) * 12)
 #define RTL839X_ACL_TMPLTE_CTRL(t)		(0x4200 + ((t) - 5) * 12)
+#define RTL930X_PIE_TMPLTE_CTRL(t)		(0xa5a8 + ((t) - 5) * 12)
 #define PIE_USER_TEMPLATE			5
 
 #define RTL838X_ACL_BLK_GROUP_CTRL		(0x615C)
@@ -57,6 +59,9 @@
 
 #define RTL930X_PIE_BLK_PHASE_CTRL		(0xA5A4)
 #define RTL931X_PIE_BLK_PHASE_CTRL		(0x4184)
+
+#define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
+#define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
 
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
@@ -80,19 +85,144 @@ static int otto_pie_find_free_slot(struct otto_dsa_priv *priv, int block)
 	return idx;
 }
 
-/* Set up a user template on RTL838x or RTL839x from the IDs of its 12 fields */
-static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+/* An even row whose following odd row is free as well, for a joined pair */
+static int otto_pie_find_free_pair(struct otto_dsa_priv *priv, int block)
 {
-	u32 w[3] = {};
-	int err = 0;
+	int first = block * PIE_BLOCK_SIZE;
 
+	lockdep_assert_held(&priv->pie_mutex);
+
+	if (block < 0 || block >= priv->pie->n_blocks)
+		return -EINVAL;
+
+	for (int idx = first; idx < first + PIE_BLOCK_SIZE; idx += 2)
+		if (!test_bit(idx, priv->pie_use_bm) && !test_bit(idx + 1, priv->pie_use_bm))
+			return idx;
+
+	return -ENOSPC;
+}
+
+/* How each PIE block is set up and used, for debugfs */
+void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status)
+{
+	guard(mutex)(&priv->pie_mutex);
+	status->flow_reserved = priv->flow_pie_reserved;
+	status->n_blocks = priv->pie->n_blocks;
+	for (int block = 0; block < status->n_blocks; block++) {
+		struct otto_pie_tc_block *b = &status->blocks[block];
+
+		b->used = bitmap_weight(priv->pie_use_bm + BIT_WORD(block * PIE_BLOCK_SIZE),
+					PIE_BLOCK_SIZE);
+		b->failed = !!(priv->pie_failed_blocks & BIT(block));
+		priv->pie->tc_block_status(priv, block, b);
+	}
+}
+
+static int otto_pie_rule_rows(const struct pie_rule *pr)
+{
+	return pr->n_rules == 2 ? 2 : 1;
+}
+
+static bool otto_pie_rule_needs_pair(const struct pie_rule *pr)
+{
+	return pr->is_ipv6 && !ipv6_addr_any(&pr->sip6_m) && !ipv6_addr_any(&pr->dip6_m);
+}
+
+/* No template holds both IPv6 addresses. Split a rule that matches them over the
+ * two rows of a pair, which every family can join with AND1: an even head row and
+ * the following odd row of the same block. The head keeps the source address, all
+ * other matches, the actions and the counter. The companion takes the destination
+ * address, the protocol and the ports, and has no action. @pr stays as it is, for
+ * the statistics and debugfs.
+ */
+static void otto_pie_rule_split(const struct pie_rule *pr, struct pie_rule *head,
+				struct pie_rule *tail)
+{
+	*head = *pr;
+	memset(&head->dip6, 0, sizeof(head->dip6));
+	memset(&head->dip6_m, 0, sizeof(head->dip6_m));
+	head->sport = 0;
+	head->sport_m = 0;
+	head->dport = 0;
+	head->dport_m = 0;
+	head->tos_proto = 0;
+	head->tos_proto_m = 0;
+	head->tcp_info = 0;
+	head->tcp_info_m = 0;
+	head->cond_and1 = true;
+	head->cond_and2 = false;
+
+	*tail = (struct pie_rule){
+		.is_ipv6 = true,
+		.phase = pr->phase,
+		.spn = pr->spn,
+		.spn_m = pr->spn_m,
+		.frame_type = pr->frame_type,
+		.frame_type_m = pr->frame_type_m,
+		.frame_type_l4 = pr->frame_type_l4,
+		.frame_type_l4_m = pr->frame_type_l4_m,
+		.dip6 = pr->dip6,
+		.dip6_m = pr->dip6_m,
+		.sport = pr->sport,
+		.sport_m = pr->sport_m,
+		.dport = pr->dport,
+		.dport_m = pr->dport_m,
+		.tos_proto = pr->tos_proto,
+		.tos_proto_m = pr->tos_proto_m,
+		.tcp_info = pr->tcp_info,
+		.tcp_info_m = pr->tcp_info_m,
+	};
+}
+
+/* The registers of a user template hold the IDs of its 12 fields */
+#define PIE_USER_TEMPLATE_WORDS		DIV_ROUND_UP(N_FIXED_FIELDS, 5)
+
+static void otto_pie_user_template_pack(const u8 *fields, u32 *w)
+{
+	memset(w, 0, PIE_USER_TEMPLATE_WORDS * sizeof(*w));
 	for (int i = 0; i < N_FIXED_FIELDS; i++)
 		w[i / 5] |= (u32)(fields[i] & 0x3f) << (i % 5 * 6);
+}
+
+/* Set up a user template on RTL838x, RTL839x or RTL930x from the IDs of its fields */
+static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+{
+	u32 w[PIE_USER_TEMPLATE_WORDS];
+	int err = 0;
+
+	otto_pie_user_template_pack(fields, w);
 
 	for (int i = 0; i < ARRAY_SIZE(w) && !err; i++)
 		err = regmap_write(priv->map, reg + i * 4, w[i]);
 
 	return err;
+}
+
+/* The bits a register of a user template uses */
+static u32 otto_pie_user_template_mask(int word)
+{
+	return GENMASK(min(N_FIXED_FIELDS - word * 5, 5) * 6 - 1, 0);
+}
+
+/* Verify that a user template holds these fields */
+static int otto_pie_user_template_check(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
+{
+	u32 w[PIE_USER_TEMPLATE_WORDS];
+	int err;
+
+	otto_pie_user_template_pack(fields, w);
+
+	for (int i = 0; i < ARRAY_SIZE(w); i++) {
+		u32 v;
+
+		err = regmap_read(priv->map, reg + i * 4, &v);
+		if (err)
+			return err;
+		if ((v & otto_pie_user_template_mask(i)) != w[i])
+			return -EIO;
+	}
+
+	return 0;
 }
 
 int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
@@ -2311,10 +2441,9 @@ enum rtl930x_template_field_id {
  */
 #define RTL930X_TEMPLATE_FIELD_VLAN RTL930X_TEMPLATE_FIELD_ITAG
 
-/* Number of fixed templates predefined in the RTL9300 SoC */
-#define RTL930X_N_FIXED_TEMPLATES 5
-/* RTL9300 specific predefined templates */
-static enum rtl930x_template_field_id rtl930x_fixed_templates[RTL930X_N_FIXED_TEMPLATES][N_FIXED_FIELDS] = {
+/* Templates 0-4 are predefined in the SoC; otto_pie_930x_init() sets up user template 5 */
+#define RTL930X_N_TEMPLATES 6
+static enum rtl930x_template_field_id rtl930x_templates[RTL930X_N_TEMPLATES][N_FIXED_FIELDS] = {
 	{
 	  RTL930X_TEMPLATE_FIELD_DMAC0, RTL930X_TEMPLATE_FIELD_DMAC1, RTL930X_TEMPLATE_FIELD_DMAC2,
 	  RTL930X_TEMPLATE_FIELD_SMAC0, RTL930X_TEMPLATE_FIELD_SMAC1, RTL930X_TEMPLATE_FIELD_SMAC2,
@@ -2341,7 +2470,42 @@ static enum rtl930x_template_field_id rtl930x_fixed_templates[RTL930X_N_FIXED_TE
 	  RTL930X_TEMPLATE_FIELD_SIP6, RTL930X_TEMPLATE_FIELD_SIP7, RTL930X_TEMPLATE_FIELD_VLAN,
 	  RTL930X_TEMPLATE_FIELD_RANGE_CHK, RTL930X_TEMPLATE_FIELD_SPM0, RTL930X_TEMPLATE_FIELD_SPM1
 	},
+	{
+	  /* User template 5: an IPv6 source, the protocol and the ports */
+	  RTL930X_TEMPLATE_FIELD_SIP0, RTL930X_TEMPLATE_FIELD_SIP1, RTL930X_TEMPLATE_FIELD_SIP2,
+	  RTL930X_TEMPLATE_FIELD_SIP3, RTL930X_TEMPLATE_FIELD_SIP4, RTL930X_TEMPLATE_FIELD_SIP5,
+	  RTL930X_TEMPLATE_FIELD_SIP6, RTL930X_TEMPLATE_FIELD_SIP7,
+	  RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO, RTL930X_TEMPLATE_FIELD_TCP_INFO,
+	  RTL930X_TEMPLATE_FIELD_L4_SPORT, RTL930X_TEMPLATE_FIELD_L4_DPORT
+	},
 };
+
+/* Template fields SIP2 to SIP7 share their IDs with the parser's field selectors
+ * 6 to 11, so these have to extract the words of the IPv6 source address.
+ */
+static int otto_pie_930x_sip_selectors(struct otto_dsa_priv *priv, bool program)
+{
+	for (int i = 6; i < 12; i++) {
+		u32 reg = RTL930X_PARSER_FIELD_SELECTOR(i);
+		u32 value = 4 | ((15 - i) << 3);
+		u32 v;
+		int err;
+
+		if (program) {
+			err = regmap_write_bits(priv->map, reg,
+						RTL930X_PARSER_FIELD_SELECTOR_MASK, value);
+			if (err)
+				return err;
+		}
+		err = regmap_read(priv->map, reg, &v);
+		if (err)
+			return err;
+		if ((v & RTL930X_PARSER_FIELD_SELECTOR_MASK) != value)
+			return -EIO;
+	}
+
+	return 0;
+}
 
 static int otto_pie_930x_lookup_enable(struct otto_dsa_priv *priv, int index)
 {
@@ -2575,7 +2739,12 @@ static void otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	} else {
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
-		r[14] |= BIT(14); /* We overwrite any drop */
+		/* The SDK calls this bit FWD_SEL, and our fwd_sel ACT_MSK_FWD.
+		 * It lets the forward action overwrite any drop. Without
+		 * ACT_MSK_FWD there is no forward action and it does nothing,
+		 * so the companion row of a pair can have it set.
+		 */
+		r[14] |= BIT(14);
 	}
 	if (pr->phase == PHASE_VACL)
 		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
@@ -2638,12 +2807,12 @@ static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 		if (err)
 			return err;
 		template = (t_select >> (pr->tid * 4)) & 0xf;
-		if (template >= ARRAY_SIZE(rtl930x_fixed_templates))
+		if (template >= ARRAY_SIZE(rtl930x_templates))
 			return -EOPNOTSUPP;
 
 		pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 		otto_pie_930x_write_fixed_fields(r, pr);
-		otto_pie_930x_write_templated(r, pr, rtl930x_fixed_templates[template]);
+		otto_pie_930x_write_templated(r, pr, rtl930x_templates[template]);
 		otto_pie_930x_write_action(r, pr);
 	}
 
@@ -2665,14 +2834,16 @@ static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 static void otto_pie_930x_rule_rollback(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
 	int block = pr->id / PIE_BLOCK_SIZE;
-	int err;
+	int rows = otto_pie_rule_rows(pr);
+	int err = 0;
 	u32 lookup;
 
 	lockdep_assert_held(&priv->pie_mutex);
 	pr->valid = false;
-	err = otto_pie_930x_rule_write(priv, pr->id, pr);
+	for (int i = 0; i < rows && !err; i++)
+		err = otto_pie_930x_rule_write(priv, pr->id + i, pr);
 	if (!err) {
-		clear_bit(pr->id, priv->pie_use_bm);
+		bitmap_clear(priv->pie_use_bm, pr->id, rows);
 		return;
 	}
 
@@ -2691,11 +2862,11 @@ static void otto_pie_930x_rule_rollback(struct otto_dsa_priv *priv, struct pie_r
 
 static bool otto_pie_930x_templ_has(int t, enum rtl930x_template_field_id field_type)
 {
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_fixed_templates))
+	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
 		return false;
 
 	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		enum rtl930x_template_field_id ft = rtl930x_fixed_templates[t][i];
+		enum rtl930x_template_field_id ft = rtl930x_templates[t][i];
 
 		if (field_type == ft)
 			return true;
@@ -2704,21 +2875,20 @@ static bool otto_pie_930x_templ_has(int t, enum rtl930x_template_field_id field_
 	return false;
 }
 
-/* Verify that the rule pr is compatible with a given template t in block
+/* Verify that a template t holds every field that the rule pr matches
  * Note that this function is SoC specific since the values of e.g. RTL930X_TEMPLATE_FIELD_SIP0
  * depend on the SoC
  */
-static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
-					 struct pie_rule *pr, int t, int block)
+static bool otto_pie_930x_verify_template(const struct pie_rule *pr, int t)
 {
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_fixed_templates))
-		return -1;
+	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
+		return false;
 
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SIP0))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DIP0))
-		return -1;
+		return false;
 
 	if (pr->is_ipv6) {
 		if ((pr->sip6_m.s6_addr32[0] ||
@@ -2726,39 +2896,138 @@ static int otto_pie_930x_verify_template(struct otto_dsa_priv *priv,
 		     pr->sip6_m.s6_addr32[2] ||
 		     pr->sip6_m.s6_addr32[3]) &&
 		    !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SIP2))
-			return -1;
+			return false;
 		if ((pr->dip6_m.s6_addr32[0] ||
 		     pr->dip6_m.s6_addr32[1] ||
 		     pr->dip6_m.s6_addr32[2] ||
 		     pr->dip6_m.s6_addr32[3]) &&
 		    !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DIP2))
-			return -1;
+			return false;
 	}
 
 	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_SMAC0))
-		return -1;
+		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_DMAC0))
-		return -1;
+		return false;
 
 	if (pr->ethertype_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_ETHERTYPE))
-		return -1;
+		return false;
 
 	if (pr->itag_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_VLAN))
-		return -1;
+		return false;
 
 	if (pr->sport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	if (pr->dport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_DPORT))
-		return -1;
+		return false;
+
+	if (pr->tos_proto_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO))
+		return false;
+
+	if (pr->tcp_info_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_TCP_INFO))
+		return false;
 
 	if (pr->icmp_igmp_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
 		return -1;
 
 	/* TODO: Check more */
 
-	return otto_pie_find_free_slot(priv, block);
+	return true;
+}
+
+static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
+{
+	return READ_ONCE(priv->flow_pie_reserved) &&
+	       block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
+	       block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
+}
+
+/* A register that cannot be read shows as zero */
+static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
+					  struct otto_pie_tc_block *b)
+{
+	u32 phase = 0, lookup = 0, templates = 0;
+
+	regmap_read(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, &phase);
+	regmap_read(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, &lookup);
+	regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &templates);
+
+	b->ingress = block < priv->pie->n_blocks / 2;
+	b->flow = block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
+		  block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
+	b->iacl = !!(phase & BIT(block));
+	b->lookup = !!(lookup & BIT(block));
+	b->templates[0] = templates & 0xf;
+	b->templates[1] = (templates >> 4) & 0xf;
+}
+
+/* Install a rule as a pair, in a block whose two templates hold one row each */
+static int otto_pie_930x_rule_add_pair(struct otto_dsa_priv *priv, struct pie_rule *pr,
+				       int min_block, int max_block)
+{
+	struct pie_rule head, tail;
+	int block, idx, tid, err;
+	bool fits = false;
+	u32 t_select;
+
+	otto_pie_rule_split(pr, &head, &tail);
+
+	for (block = min_block; block < max_block; block++) {
+		if (otto_pie_930x_block_reserved(priv, block))
+			continue;
+		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
+		if (err)
+			return err;
+		for (tid = 0; tid < 2; tid++)
+			if (otto_pie_930x_verify_template(&head, (t_select >> (tid * 4)) & 0xf) &&
+			    otto_pie_930x_verify_template(&tail,
+							  (t_select >> ((tid ^ 1) * 4)) & 0xf))
+				break;
+		if (tid == 2)
+			continue;
+		/* The rule can be offloaded, unless no such block has a pair left */
+		fits = true;
+		if (priv->pie_failed_blocks & BIT(block))
+			continue;
+		idx = otto_pie_find_free_pair(priv, block);
+		if (idx >= 0)
+			goto found;
+	}
+
+	return fits ? -ENOSPC : -EOPNOTSUPP;
+
+found:
+	bitmap_set(priv->pie_use_bm, idx, 2);
+	pr->id = idx;
+	pr->n_rules = 2;
+	pr->tid = tid;
+	head.id = idx;
+	head.tid = tid;
+	tail.id = idx + 1;
+	tail.tid = tid ^ 1;
+	pr->tid_m = 1;
+	head.tid_m = 1;
+	tail.tid_m = 1;
+	pr->valid = true;
+	head.valid = true;
+	tail.valid = true;
+
+	/* The companion has no action, so write it first: no partial match can
+	 * act alone.
+	 */
+	err = otto_pie_930x_rule_write(priv, idx + 1, &tail);
+	if (!err)
+		err = otto_pie_930x_rule_write(priv, idx, &head);
+	if (!err)
+		err = otto_pie_930x_lookup_enable(priv, idx);
+	if (err) {
+		otto_pie_930x_rule_rollback(priv, pr);
+		dev_err(priv->dev, "TC rule programming failed: %d\n", err);
+	}
+
+	return err;
 }
 
 static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
@@ -2767,6 +3036,7 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	int idx, block, j, t, err;
 	int min_block = 0;
 	int max_block = priv->pie->n_blocks / 2;
+	bool fits = false;
 
 	if (pr->is_egress) {
 		min_block = max_block;
@@ -2776,12 +3046,13 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 
 	mutex_lock(&priv->pie_mutex);
 
+	if (otto_pie_rule_needs_pair(pr)) {
+		err = otto_pie_930x_rule_add_pair(priv, pr, min_block, max_block);
+		goto out_unlock;
+	}
+
 	for (block = min_block; block < max_block; block++) {
-		if (READ_ONCE(priv->flow_pie_reserved) &&
-		    block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
-		    block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE)
-			continue;
-		if (priv->pie_failed_blocks & BIT(block))
+		if (otto_pie_930x_block_reserved(priv, block))
 			continue;
 		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
 		if (err)
@@ -2791,22 +3062,29 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 			pr_debug("Testing block %d, template %d, template id %d\n", block, j, t);
 			pr_debug("%s: %08x\n",
 				 __func__, t_select);
-			idx = otto_pie_930x_verify_template(priv, pr, t, block);
-			if (idx >= 0)
+			if (otto_pie_930x_verify_template(pr, t))
 				break;
 		}
-		if (j < 2)
+		if (j == 2)
+			continue;
+		/* The rule can be offloaded, unless no such block has a row left */
+		fits = true;
+		if (priv->pie_failed_blocks & BIT(block))
+			continue;
+		idx = otto_pie_find_free_slot(priv, block);
+		if (idx >= 0)
 			break;
 	}
 
 	if (block >= max_block) {
-		err = -EOPNOTSUPP;
+		err = fits ? -ENOSPC : -EOPNOTSUPP;
 		goto out_unlock;
 	}
 
 	pr_debug("Using block: %d, index %d, template-id %d\n", block, idx, j);
 	set_bit(idx, priv->pie_use_bm);
 
+	pr->n_rules = 1;
 	pr->valid = true;
 	pr->tid = j;  /* Mapped to template number */
 	pr->tid_m = 0x1;
@@ -2892,19 +3170,34 @@ out:
 
 static void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 {
+	int rows = otto_pie_rule_rows(pr);
 	int idx = pr->id;
+	int err = 0;
 
-	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE)
+	if (idx < 0 || idx + rows > priv->pie->n_blocks * PIE_BLOCK_SIZE)
 		return;
 
 	guard(mutex)(&priv->pie_mutex);
 
-	if (!otto_pie_930x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
+	/* The row with the action goes first */
+	for (int i = 0; i < rows && !err; i++)
+		err = otto_pie_930x_rule_del(priv, idx + i, idx + i);
+	if (!err) {
+		bitmap_clear(priv->pie_use_bm, idx, rows);
+		return;
+	}
+
+	/* The caller forgets the rule either way, so it must not stay active:
+	 * invalidate its rows in the table, or disable the block if that fails
+	 * too. The clear command may still be pending, so keep the rows taken.
+	 */
+	otto_pie_930x_rule_rollback(priv, pr);
+	bitmap_set(priv->pie_use_bm, idx, rows);
 }
 
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
+	u8 fields[N_FIXED_FIELDS];
 	u32 template_selectors;
 	int err;
 
@@ -2948,6 +3241,34 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	for (int i = priv->pie->n_blocks * 3 / 4; i < priv->pie->n_blocks; i++)
 		regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(i), template_selectors);
 
+	for (int i = 0; i < N_FIXED_FIELDS; i++)
+		fields[i] = rtl930x_templates[PIE_USER_TEMPLATE][i];
+	err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+					   fields);
+	if (!err)
+		err = otto_pie_user_template_check(priv,
+						   RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+						   fields);
+	if (!err)
+		err = otto_pie_930x_sip_selectors(priv, true);
+	if (err) {
+		/* Blocks 1 and 2 keep the predefined templates chosen above */
+		dev_err(priv->dev, "PIE user template %d not set up (%d)\n",
+			PIE_USER_TEMPLATE, err);
+		return 0;
+	}
+
+	/* TC keeps blocks 0 to 2 when flow offload reserves the others: they
+	 * hold templates 0/1, 2/4 and 3/5. Templates 3 and 5 share a block, so
+	 * that rows for an IPv6 destination and an IPv6 source can be joined.
+	 */
+	err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(1), 2 | (4 << 4));
+	if (!err)
+		err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(2),
+				   3 | (PIE_USER_TEMPLATE << 4));
+	if (err)
+		dev_err(priv->dev, "PIE templates for blocks 1 and 2 not selected (%d)\n", err);
+
 	return 0;
 }
 
@@ -2959,6 +3280,7 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.init = otto_pie_930x_init,
 	.rule_add = otto_pie_930x_rule_add,
 	.rule_rm = otto_pie_930x_rule_rm,
+	.tc_block_status = otto_pie_930x_tc_block_status,
 };
 
 /* RTL931X */
