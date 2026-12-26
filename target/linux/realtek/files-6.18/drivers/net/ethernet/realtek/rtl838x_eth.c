@@ -240,10 +240,10 @@ static bool rteth_93xx_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->crc_error = frag->cpu_tag[1] & BIT(6);
 	/* A frame trapped for its unknown source address, as on a locked port,
 	 * sets NEW_SA and has no reason. One trapped because its source address
-	 * moved from another port sets L2_DYN_PMV.
+	 * moved from another port sets L2_STC_PMV or L2_DYN_PMV.
 	 */
 	t->l2_offloaded = !((t->reason >= 19 && t->reason <= 28) || t->reason == 55 ||
-			    (!t->reason && frag->cpu_tag[6] & (BIT(7) | BIT(4))));
+			    (!t->reason && frag->cpu_tag[6] & (BIT(7) | BIT(5) | BIT(4))));
 
 	if (t->reason != 63)
 		pr_debug("%s: Reason %d, port %d, queue %d\n", __func__, t->reason, t->port, t->queue);
