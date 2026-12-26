@@ -88,7 +88,6 @@ ramips_setup_interfaces()
 	domywifi,dm203|\
 	domywifi,dw22d|\
 	edimax,ew-7478apc|\
-	glinet,gl-mt300a|\
 	glinet,gl-mt300n|\
 	glinet,gl-mt750|\
 	hiwifi,hc5661|\
@@ -178,6 +177,9 @@ ramips_setup_interfaces()
 	vonets,var11n-300)
 		ucidef_add_switch "switch0" \
 			"0:lan" "4:wan" "6@eth0"
+		;;
+	glinet,gl-mt300a)
+		ucidef_set_interfaces_lan_wan "lan" "wan"
 		;;
 	head-weblink,hdrm200)
 		ucidef_add_switch "switch0" \
