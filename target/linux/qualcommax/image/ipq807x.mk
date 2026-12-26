@@ -72,8 +72,7 @@ define Device/arcadyan_aw1000
 	PAGESIZE := 4096
 	DEVICE_DTS_CONFIG := config@hk09
 	SOC := ipq8072
-	DEVICE_PACKAGES := ipq-wifi-arcadyan_aw1000 kmod-spi-gpio \
-		kmod-gpio-nxp-74hc164 kmod-usb-serial-option uqmi
+	DEVICE_PACKAGES := ipq-wifi-arcadyan_aw1000 kmod-usb-serial-option uqmi
 endef
 TARGET_DEVICES += arcadyan_aw1000
 
@@ -403,8 +402,7 @@ ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 		ubinize-kernel | qsdk-ipq-factory-nand
 endif
 endif
-	DEVICE_PACKAGES := kmod-spi-gpio kmod-spi-bitbang kmod-gpio-nxp-74hc164 \
-		ipq-wifi-netgear_wax218
+	DEVICE_PACKAGES := ipq-wifi-netgear_wax218
 endef
 TARGET_DEVICES += netgear_wax218
 
@@ -419,8 +417,7 @@ define Device/netgear_wax620
 	SOC := ipq8072
 	IMAGES += ui-factory.tar
 	IMAGE/ui-factory.tar := append-ubi | qsdk-ipq-factory-nand | pad-to 4096 | wax6xx-netgear-tar
-	DEVICE_PACKAGES := kmod-spi-gpio kmod-gpio-nxp-74hc164 \
-		ipq-wifi-netgear_wax620
+	DEVICE_PACKAGES := ipq-wifi-netgear_wax620
 endef
 TARGET_DEVICES += netgear_wax620
 

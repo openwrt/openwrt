@@ -48,11 +48,6 @@
 			panic-indicator;
 		};
 
-		led_linksys: pwr {
-			label = "white:linksys";
-			gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
-		};
-
 		// On back panel, above USB socket
 
 		led_usb: usb {
@@ -62,6 +57,16 @@
 			trigger-sources = <&usb3_port1>, <&usb3_port2>,
 					  <&usb2_port1>;
 			linux,default-trigger = "usbport";
+		};
+	};
+
+	pwm-leds {
+		compatible = "pwm-leds";
+
+		led_linksys: led {
+			label = "white:linksys";
+			pwms = <&ledc 0 40000 0>;
+			max-brightness = <255>;
 		};
 	};
 
@@ -79,6 +84,27 @@
 			linux,code = <KEY_WPS_BUTTON>;
 			gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
 		};
+	};
+};
+
+&{/soc/tcsr@1957000} {
+	reg = <0x01957000 0x40>;
+};
+
+&ledc {
+	status = "okay";
+
+	#pwm-cells = <3>;
+	qcom,serial-clock-pin = <6>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&ledc_pwm_pin>;
+};
+
+&tlmm {
+	ledc_pwm_pin: ledc-pwm-state {
+		pins = "gpio45";
+		function = "led6";
+		output-enable;
 	};
 };
 
