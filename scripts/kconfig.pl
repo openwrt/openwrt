@@ -55,7 +55,7 @@ sub config_and($$) {
 	foreach my $config (keys %$cfg1) {
 		my $val1 = $cfg1->{$config};
 		my $val2 = $cfg2->{$config};
-		$val2 and ($val1 eq $val2) and do {
+		defined($val2) and ($val1 eq $val2) and do {
 			$config{$config} = $val1;
 		};
 	}
