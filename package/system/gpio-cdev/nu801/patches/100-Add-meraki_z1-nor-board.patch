@@ -1,0 +1,26 @@
+--- a/nu801.c
++++ b/nu801.c
+@@ -96,6 +96,23 @@
+ 
+ 
+ 	{
++		.id = "meraki,z1-nor",
++		.gpio = {
++			.type = NUMBER,
++			.gpiochip = "gpiochip0",
++			.num = {
++				.cki = 14,
++				.sdi = 15,
++				.lei = ~0,
++			},
++		},
++		.ndelay = 500,
++		.colors = { "blue", "green", "red" },
++		.functions = { "tricolor", "tricolor", "tricolor" },
++	},
++
++
++	{
+ 		.id = "meraki,mr18",
+ 		.gpio = {
+ 			.type = NUMBER,
