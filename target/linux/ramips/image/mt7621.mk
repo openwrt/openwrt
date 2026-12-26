@@ -1576,6 +1576,17 @@ define Device/gehua_ghl-r-001
 endef
 TARGET_DEVICES += gehua_ghl-r-001
 
+define Device/gemtek_wltfsm-136acn
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 89600k
+  DEVICE_VENDOR := Gemtek
+  DEVICE_MODEL := WLTFSM-136ACN
+  DEVICE_PACKAGES := kmod-mt7603 kmod-mt76x2 kmod-usb3 \
+	kmod-usb-net-cdc-ether kmod-usb-acm
+endef
+TARGET_DEVICES += gemtek_wltfsm-136acn
+
 define Device/gemtek_wvrtm-1xxacn
   $(Device/nand)
   $(Device/uimage-lzma-loader)
