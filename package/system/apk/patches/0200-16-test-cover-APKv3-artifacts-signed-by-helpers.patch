@@ -1,0 +1,371 @@
+From 92863363c2aae26e5965bdfccac5b1a28658a9e1 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:27 +0100
+Subject: [PATCH 16/25] test: cover APKv3 artifacts signed by helpers
+
+A helper can produce a valid signature while a generation command
+omits it from its output. Check mixed RSA and ECDSA signers across
+packages, indexes and installed databases. Use a plain input index
+when APK is built without v2 index support.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/meson.build        |  13 ++-
+ test/sign-cmd-common.sh | 116 ++++++++++++++++++++++++
+ test/unit/meson.build   |   2 +-
+ test/user/sign-cmd.sh   | 195 ++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 324 insertions(+), 2 deletions(-)
+ create mode 100644 test/sign-cmd-common.sh
+ create mode 100755 test/user/sign-cmd.sh
+
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -50,8 +50,19 @@ test('header-selfcontained', header_sh,
+ 	args: hdr_args)
+ 
+ if enum_sh.found() and solver_sh.found()
++	sign_cmd_tests = [
++		'user/adbsign.sh',
++		'user/command-parsing.sh',
++		'user/sign-cmd.sh',
++		'user/signer-options.sh',
++	]
++
+ 	foreach t : run_command(enum_sh, 'shell', check: true).stdout().strip().split(' ')
+-		test(t, files(cur_dir / t), suite: 'shell', depends: apk_exe, env: env, priority: 100)
++		suites = [ 'shell' ]
++		if t in sign_cmd_tests
++			suites += [ 'sign-cmd' ]
++		endif
++		test(t, files(cur_dir / t), suite: suites, depends: apk_exe, env: env, priority: 100)
+ 	endforeach
+ 
+ 	foreach t : run_command(enum_sh, 'solver', check: true).stdout().strip().split(' ')
+--- /dev/null
++++ b/test/sign-cmd-common.sh
+@@ -0,0 +1,116 @@
++#!/bin/sh
++
++# Verify without the signing environment
++verify_apk() {
++	# shellcheck disable=SC2086 # APK includes --root and its argument
++	env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" LC_ALL=C \
++		APK_CONFIG=/dev/null OPENSSL_CONF=/dev/null OPENSSL_MODULES="$PWD/modules" $APK "$@"
++}
++
++verify_ok() {
++	verify_apk verify --keys-dir "$1" "$2"
++}
++
++verify_rejected() {
++	local keys="$1" artifact="$2" reason="${3:-UNTRUSTED signature}" status=0
++
++	[ -s "$artifact" ] || assert "missing $artifact"
++	verify_apk verify --keys-dir "$keys" "$artifact" > output || status=$?
++	[ "$status" = 1 ] || assert "expected rejection of $artifact with $keys, got exit $status"
++	grep -Fxq "$artifact: $reason" output || assert "wrong error for $artifact with $keys"
++}
++
++key_id() {
++	$APK adbsign --list-keys "$1" | cut -f2
++}
++
++# Compare key IDs in any order, including duplicates
++check_signatures() {
++	local keys="$1" artifact="$2"
++	shift 2
++
++	verify_apk adbdump --keys-dir "$keys" "$artifact" > dump
++	sed -n '/^# sig /{s/^# sig v00 h04 \([0-9a-f]\{32\}\).*: OK$/\1/;p;}' dump | sort > actual
++	printf '%s\n' "$@" | sort > expected
++	diff -u expected actual || assert "unexpected signatures on $artifact"
++}
++
++# The test packages use four-byte little-endian block headers
++block_size() {
++	local file="$1" offset="$2" kind="$3"
++
++	# shellcheck disable=SC2046 # one positional parameter per byte
++	set -- $(od -An -tu1 -j "$offset" -N 4 "$file")
++	[ "$#" = 4 ] && [ "$(($4 >> 6))" = "$kind" ] || assert "unexpected block at $offset in $file"
++	echo "$(($1 | $2 << 8 | $3 << 16 | ($4 & 63) << 24))"
++}
++
++flip_byte() {
++	local file="$1" offset="$2" byte
++
++	byte=$(od -An -tu1 -j "$offset" -N 1 "$file")
++	[ -n "$byte" ] || assert "missing byte at offset $offset in $file"
++	printf '%b' "\\0$(printf '%03o' "$((byte ^ 1))")" |
++		dd of="$file" bs=1 seek="$offset" conv=notrunc 2> /dev/null
++}
++
++check_tampering() {
++	local keys="$1" file="$2" metadata sig size data
++
++	verify_ok "$keys" "$file"
++	[ "$(head -c 4 "$file")" = ADB. ] || assert "expected uncompressed $file"
++	metadata=$(block_size "$file" 8 0)
++	sig=$((8 + ((metadata + 7) & ~7)))
++	size=$(block_size "$file" "$sig" 1)
++	# Flip the last signature byte before the alignment padding
++	[ "$size" -gt 22 ] || assert "missing v0 signature"
++	cp "$file" bad-signature.apk
++	flip_byte bad-signature.apk "$((sig + size - 1))"
++	verify_rejected "$keys" bad-signature.apk
++
++	data=$((sig + ((size + 7) & ~7)))
++	size=$(block_size "$file" "$data" 2)
++	[ "$size" -gt 12 ] || assert "missing payload after the two data indexes"
++	cp "$file" bad-payload.apk
++	flip_byte bad-payload.apk "$((data + size - 1))"
++	verify_rejected "$keys" bad-payload.apk "file integrity error"
++}
++
++conversion_index() {
++	if [ "${APK_V2:-enabled}" = enabled ]; then
++		tar -czf APKINDEX.tar.gz APKINDEX || return
++		echo APKINDEX.tar.gz
++	else
++		echo APKINDEX
++	fi
++}
++
++# Each test supplies its own sign function
++check_indexes() {
++	local signer="$1" keys="$2" unrelated="$3" id index input
++
++	id=$(key_id "${signer%%:*}")
++	$APK mkpkg -I name:local -I version:1 -o local-1.apk
++	sign mkndx --allow-untrusted --sign-cmd "$signer" -o index.adb local-1.apk
++	$APK mkndx --allow-untrusted -o adbsign.adb local-1.apk
++	verify_rejected "$keys" adbsign.adb
++	sign adbsign --allow-untrusted --sign-cmd "$signer" adbsign.adb
++
++	# Use the first installed package as an APKv2 index
++	sed '/^$/q' "$TESTDIR"/user/query-installed.data > APKINDEX
++	input=$(conversion_index)
++	sign convndx --allow-untrusted --sign-cmd "$signer" "$input" > converted.adb
++	for index in index.adb adbsign.adb converted.adb; do
++		verify_ok "$keys" "$index"
++		verify_rejected "$unrelated" "$index"
++		check_signatures "$keys" "$index" "$id"
++	done
++
++	cp APKINDEX "$TEST_ROOT"/lib/apk/db/installed
++	sign convdb --sign-cmd "$signer"
++	# The adbdump command also succeeds for untrusted signatures
++	check_signatures "$keys" installed.adb "$id"
++	verify_apk adbdump --keys-dir "$unrelated" installed.adb > dump
++	[ "$(sed -n 's/^# sig .*: //p' dump)" = "UNTRUSTED signature" ] ||
++		assert "expected an untrusted installed database with $unrelated"
++}
+--- a/test/unit/meson.build
++++ b/test/unit/meson.build
+@@ -31,7 +31,7 @@ test('unit_tests', unit_test_exe,
+ 		'CMOCKA_MESSAGE_OUTPUT=XML',
+ 		'CMOCKA_XML_FILE=' + meson.current_build_dir() + '/%g.junit.xml'
+ 	],
+-	suite: 'unit',
++	suite: [ 'unit', 'sign-cmd' ],
+ 	workdir: meson.current_source_dir(),
+ 	priority: 200)
+ 
+--- /dev/null
++++ b/test/user/sign-cmd.sh
+@@ -0,0 +1,195 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++. "$TESTDIR"/sign-cmd-common.sh
++
++require_programs openssl tar gzip
++
++umask 077
++setup_apkroot
++export LC_ALL=C APK_CONFIG=/dev/null OPENSSL_CONF=/dev/null
++mkdir rsa ec local-keys empty all files modules
++rsa_pub='./rsa/public key.pem'
++rsa_private="$PWD/rsa helper.pem"
++ec_pub="$PWD/ec/public key.pem"
++rsa_helper='./rsa helper'
++ec_helper="$PWD/ec helper"
++rsa="$rsa_pub:$rsa_helper"
++ec="$ec_pub:$ec_helper"
++
++# Select the private key by helper name
++cat <<'HELPER' > "$rsa_helper"
++#!/bin/sh
++{
++	printf '%s\t%s' "$0" "$#"
++	printf '\t%s' "$@"
++	printf '\n'
++} >> calls
++exec openssl dgst -sha512 -sign "$0.pem"
++HELPER
++cp "$rsa_helper" "$ec_helper"
++chmod +x "$rsa_helper" "$ec_helper"
++openssl genrsa -out "$rsa_private" 2048
++openssl ecparam -name prime256v1 -genkey -noout -out "$ec_helper.pem"
++openssl genrsa -out local.pem 2048
++openssl pkey -in "$rsa_private" -pubout -out "$rsa_pub"
++openssl pkey -in "$ec_helper.pem" -pubout -out "$ec_pub"
++openssl pkey -in local.pem -pubout -out local-keys/local.pem
++cp "$rsa_pub" "all/rsa key.pem"
++cp "$rsa_pub" all/duplicate.pem
++cp "$ec_pub" "all/ec key.pem"
++cp local-keys/local.pem all/local.pem
++: > calls
++
++# Helper order is unspecified
++check_calls() {
++	local request
++
++	for request in "$@"; do
++		printf '%s\t3\t0\tSHA512\t%s\n' "${request#*:}" "${request%%:*}"
++	done | sort > expected
++	sort calls > actual
++	diff -u expected actual >&2 || assert "unexpected helper arguments or call count"
++	: > calls
++}
++
++sign() {
++	$APK "$@"
++	check_calls "$signer"
++}
++
++rsa_id=$(key_id "$rsa_pub")
++ec_id=$(key_id "$ec_pub")
++local_id=$(key_id local.pem)
++[ "$rsa_id" != "$ec_id" ] && [ "$rsa_id" != "$local_id" ] && [ "$ec_id" != "$local_id" ] ||
++	assert "expected three distinct key IDs"
++
++# Run the helper even with a private key or an empty trust directory
++$APK mkpkg -I name:unsigned -I version:1 -o unsigned.apk
++for keys in all empty; do
++	for signer in "$rsa" "$rsa_private:$rsa_helper"; do
++		cp unsigned.apk requested.apk
++		sign adbsign --allow-untrusted --keys-dir "$PWD/$keys" --sign-cmd "$signer" requested.apk
++		check_signatures "$PWD/rsa" requested.apk "$rsa_id"
++		verify_ok "$PWD/rsa" requested.apk
++	done
++done
++
++# List explicit paths or trusted keys
++cp "$rsa_private" saved-private
++cp requested.apk saved.apk
++printf '%s\t%s\n' "$rsa_pub" "$rsa_id" "$rsa_private" "$rsa_id" "$ec_pub" "$ec_id" > expected
++$APK adbsign --list-keys --keys-dir "$PWD/all" --sign-cmd "$rsa" \
++	"$rsa_pub" "$rsa_private" "$ec_pub" > actual
++cmp expected actual
++printf '%s\t%s\n' "rsa key.pem" "$rsa_id" duplicate.pem "$rsa_id" \
++	"ec key.pem" "$ec_id" local.pem "$local_id" | sort > expected
++$APK adbsign --list-keys --keys-dir "$PWD/all" --sign-cmd="$ec" | sort > actual
++cmp expected actual
++$APK adbsign --list-keys --keys-dir "$PWD/empty" --sign-cmd="$rsa" > actual
++[ ! -s actual ] || assert "unexpected trusted keys"
++for file in missing requested.apk; do
++	status=0
++	$APK adbsign --list-keys --sign-cmd "$rsa" "$file" > actual 2> errors || status=$?
++	[ "$status" = 1 ] && [ ! -s actual ] || assert "expected invalid key error for $file"
++	case "$file" in
++	missing) reason="No such file or directory" ;;
++	requested.apk) reason="cryptographic key format not recognized" ;;
++	esac
++	grep -Fxq "ERROR: $file: $reason" errors || assert "wrong key error for $file"
++done
++check_calls
++cmp saved-private "$rsa_private"
++cmp saved.apk requested.apk
++cmp "$rsa_pub" "all/rsa key.pem"
++cmp "$ec_pub" "all/ec key.pem"
++
++compressions="none deflate"
++status=0
++$APK mkpkg --compression zstd -I name:probe -I version:1 -o probe.apk 2> errors || status=$?
++case "$status" in
++0) compressions="$compressions zstd" ;;
++1) grep -Fq "invalid argument for option 'compression': 'zstd'" errors || assert "zstd probe failed" ;;
++*) assert "unexpected zstd probe exit $status" ;;
++esac
++
++for kind in rsa ec; do
++	case "$kind" in
++	rsa) signer=$rsa ;;
++	ec) signer=$ec ;;
++	esac
++	keys="$PWD/$kind"
++	id=$(key_id "${signer%%:*}")
++	for name in first second; do
++		echo "$name" > files/message
++		$APK mkpkg -I "name:$name" -I version:1 -F files -o "$name.apk"
++		verify_rejected "$keys" "$name.apk"
++	done
++	$APK adbsign --allow-untrusted --sign-cmd "$signer" first.apk second.apk
++	check_calls "$signer" "$signer"
++	for file in first.apk second.apk; do
++		check_signatures "$keys" "$file" "$id"
++		verify_ok "$keys" "$file"
++		verify_rejected "$PWD/local-keys" "$file"
++		verify_rejected "$PWD/empty" "$file"
++	done
++
++	for compression in $compressions; do
++		case "$compression" in
++		none) magic=ADB. ;;
++		deflate) magic=ADBd ;;
++		zstd) magic=$(printf 'ADBc\002') ;;
++		esac
++		for name in meta payload; do
++			set --
++			if [ "$name" = payload ]; then
++				set -- -F files
++			fi
++			file="$kind-$name-$compression.apk"
++			sign mkpkg -I "name:$name" -I version:1 "$@" --compression "$compression" \
++				--sign-cmd="$signer" -o "$file"
++			[ "$(head -c "${#magic}" "$file")" = "$magic" ] || assert "wrong compression on $file"
++			check_signatures "$keys" "$file" "$id"
++			verify_ok "$keys" "$file"
++		done
++	done
++	check_tampering "$keys" "$kind-payload-none.apk"
++	check_indexes "$signer" "$keys" "$PWD/local-keys"
++done
++
++# The helper key does not grant trust
++cp ec-payload-deflate.apk original.apk
++status=0
++$APK adbsign --keys-dir "$PWD/empty" --sign-cmd "$ec" original.apk 2> errors || status=$?
++[ "$status" = 1 ] || assert "expected rejection of untrusted input, got exit $status"
++grep -Fxq "ERROR: original.apk: UNTRUSTED signature" errors || assert "wrong rejection reason"
++check_calls
++cmp ec-payload-deflate.apk original.apk
++
++# Append or replace signatures while recompressing
++signer=$rsa
++for mode in append reset; do
++	set --
++	if [ "$mode" = reset ]; then
++		set -- --reset-signatures
++	fi
++	cp original.apk "$mode.apk"
++	sign adbsign --keys-dir "$PWD/ec" --sign-cmd "$rsa" --compression none "$@" "$mode.apk"
++	[ "$(head -c 4 "$mode.apk")" = ADB. ] || assert "failed to recompress $mode.apk"
++	verify_ok "$PWD/rsa" "$mode.apk"
++done
++check_signatures "$PWD/all" append.apk "$ec_id" "$rsa_id"
++check_signatures "$PWD/all" reset.apk "$rsa_id"
++verify_ok "$PWD/ec" append.apk
++verify_rejected "$PWD/ec" reset.apk
++
++$APK mkpkg -I name:mixed -I version:1 -F files -o mixed.apk --sign-cmd "$rsa" \
++	--sign-key local.pem --sign-cmd="$ec" --sign-cmd "$rsa" --sign-key=local.pem
++check_calls "$rsa" "$ec" "$rsa"
++check_signatures "$PWD/all" mixed.apk "$rsa_id" "$local_id" "$ec_id" "$rsa_id" "$local_id"
++for keys in rsa ec local-keys; do
++	verify_ok "$PWD/$keys" mixed.apk
++done
++verify_rejected "$PWD/empty" mixed.apk
++check_calls

@@ -1,0 +1,43 @@
+From 807bc69719e2004ce836cb64c73870d4da23f2fc Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 12:39:10 +0100
+Subject: [PATCH 06/25] test: cover mkpkg signing option errors
+
+Exercise missing arguments and missing signing keys with --sign-key
+and its abbreviated forms. Also reject empty key files, FIFOs, and
+directories. Verify mkpkg reports each error and publishes no package.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/user/command-parsing.sh | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+--- a/test/user/command-parsing.sh
++++ b/test/user/command-parsing.sh
+@@ -43,3 +43,26 @@ case "$($APK -v  -- -proot non-existent
+ *"'-proot' is not an apk command"*) ;;
+ *) assert "expected argument error" ;;
+ esac
++
++setup_tmp
++
++check_sign_error() {
++	local expected="$1" status=0
++	shift
++	$APK "$@" > output 2> errors || status=$?
++	[ "$status" -gt 0 ] && [ "$status" -le 99 ] || assert "unexpected signing option exit $status"
++	[ ! -s output ] && [ ! -e test.apk ] || assert "unexpected signing output"
++	grep -Fq "$expected" errors || assert "expected $expected"
++}
++
++for opt in --sign-key --sign-ke --sign-k; do
++	check_sign_error "expects an argument" mkpkg "$opt"
++	check_sign_error "Failed to load signing key" mkpkg "$opt" "sentinel key.pem"
++	check_sign_error "Failed to load signing key" mkpkg "$opt=sentinel key.pem"
++done
++
++touch empty.pem
++mkfifo key.fifo
++for key in empty.pem key.fifo .; do
++	check_sign_error "Failed to load signing key" mkpkg --sign-key "$key"
++done

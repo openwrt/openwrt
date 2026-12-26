@@ -1,0 +1,156 @@
+From af5aa295f8060e1c2c49c163acc17bffb6988917 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 12:36:11 +0100
+Subject: [PATCH 15/25] test: cover signing options and input trust with
+ helpers
+
+Check parsing and redaction for --sign-cmd, along with key listing and
+helper validation. Verify that selecting signers grants no trust to a
+package being resigned.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/user/adbsign.sh         |  8 +++++++
+ test/user/command-parsing.sh | 34 +++++++++++++++++++++++++---
+ test/user/signer-options.sh  | 44 ++++++++++++++++++++++++++++++++++--
+ 3 files changed, 81 insertions(+), 5 deletions(-)
+
+--- a/test/user/adbsign.sh
++++ b/test/user/adbsign.sh
+@@ -30,6 +30,14 @@ if command -v openssl > /dev/null; then
+ 	[ "$status" = 1 ] || assert "expected rejection without a trusted key"
+ 	cmp saved.apk signed.apk || assert "replaced untrusted input"
+ 
++	# Signing keys do not grant trust
++	status=0
++	$APK adbsign --keys-dir "$PWD"/empty --sign-key private.pem \
++		--sign-cmd keys/public.pem:/bin/true signed.apk 2> errors || status=$?
++	[ "$status" = 1 ] || assert "expected rejection with signers"
++	grep -q 'UNTRUSTED signature' errors || assert "signers granted trust"
++	cmp saved.apk signed.apk || assert "replaced untrusted input with signers"
++
+ 	$APK adbsign --keys-dir "$PWD"/keys --compression none signed.apk
+ 	[ "$(head -c 4 signed.apk)" = ADB. ] || assert "did not recompress trusted input"
+ 	$APK verify --keys-dir "$PWD"/keys signed.apk
+--- a/test/user/command-parsing.sh
++++ b/test/user/command-parsing.sh
+@@ -53,16 +53,44 @@ check_sign_error() {
+ 	[ "$status" -gt 0 ] && [ "$status" -le 99 ] || assert "unexpected signing option exit $status"
+ 	[ ! -s output ] && [ ! -e test.apk ] || assert "unexpected signing output"
+ 	grep -Fq "$expected" errors || assert "expected $expected"
++	if grep -q sentinel errors; then
++		assert "leaked signing option"
++	fi
+ }
+ 
++for cmd in adbsign mkpkg mkndx convndx convdb; do
++	check_sign_error "option 'sign-cmd' expects an argument" "$cmd" --sign-cmd
++done
++check_sign_error "unrecognized option 'sign-cmd'" verify --sign-cmd=sentinel
++check_sign_error "unrecognized option 'sign-cmd'" add --sign-cmd sentinel
++check_sign_error "ambiguous option 'sign-'" mkpkg --sign- sentinel
++check_sign_error "ambiguous option 'sign-'" mkpkg --sign-=sentinel
+ for opt in --sign-key --sign-ke --sign-k; do
+ 	check_sign_error "expects an argument" mkpkg "$opt"
+ 	check_sign_error "Failed to load signing key" mkpkg "$opt" "sentinel key.pem"
+ 	check_sign_error "Failed to load signing key" mkpkg "$opt=sentinel key.pem"
+ done
++for opt in --sign-cmd --sign-cm --sign-c; do
++	check_sign_error "expects an argument" mkpkg "$opt"
++	for value in "" "sentinel file" ":sentinel helper" "sentinel key:"; do
++		check_sign_error "invalid argument" mkpkg "$opt" "$value"
++		check_sign_error "invalid argument" mkpkg "$opt=$value"
++	done
++done
+ 
+-touch empty.pem
+-mkfifo key.fifo
+-for key in empty.pem key.fifo .; do
++touch 'sentinel helper'
++for helper in 'sentinel helper' 'sentinel missing' .; do
++	check_sign_error "Signing helper" mkpkg --sign-cmd "sentinel key:$helper"
++done
++mkfifo 'sentinel fifo'
++for key in 'sentinel missing' 'sentinel fifo' . 'sentinel helper'; do
+ 	check_sign_error "Failed to load signing key" mkpkg --sign-key "$key"
++	check_sign_error "Failed to load signing key" mkpkg --sign-cmd "$key:/bin/true"
++done
++
++# Reject sign-cmd in the config even with invalid syntax
++for entry in sign-cmd 'sign-cmd sentinel value' 'sign-c sentinel value' 'sign- sentinel' \
++	'sign-cmd=sentinel' '--sign-cmd=sentinel' '  sign-cmd sentinel'; do
++	printf '%s\n' "$entry" > config
++	APK_CONFIG="$PWD/config" check_sign_error "config: sign-cmd" mkpkg -I name:test -I version:1 -o test.apk
+ done
+--- a/test/user/signer-options.sh
++++ b/test/user/signer-options.sh
+@@ -9,6 +9,9 @@ setup_tmp
+ mkdir keys empty
+ key='sentinel private.pem'
+ pub='keys/sentinel public.pem'
++helper="sentinel helper:\$(touch unexpected)"
++printf '#!/bin/sh\ntouch invoked\nexit 1\n' > "$helper"
++chmod +x "$helper"
+ openssl genrsa -out "$key" 2048
+ openssl pkey -in "$key" -pubout -out "$pub"
+ cp "$key" private.saved
+@@ -18,14 +21,15 @@ id=$(openssl dgst -sha512 -r public.der
+ 
+ # List only the specified keys and preserve their paths
+ printf './%s\t%s\n%s\t%s\n' "$key" "$id" "$pub" "$id" > expected
+-$APK adbsign --list-keys --keys-dir "$PWD/keys" \
++$APK adbsign --list-keys --keys-dir "$PWD/keys" --reset-signatures \
++	--sign-cmd "$pub:$helper" --sign-key "$key" --sign-c="./$key:$helper" \
+ 	"./$key" "$pub" > actual
+ cmp expected actual
+ 
+ printf '%s\t%s\n' "${pub#keys/}" "$id" > expected
+ $APK adbsign --keys-dir "$PWD/keys" --list-keys > actual
+ cmp expected actual
+-$APK adbsign --list-keys --keys-dir "$PWD/empty" --sign-k "$key" > actual
++$APK adbsign --list-keys --keys-dir "$PWD/empty" --sign-cmd="$pub:$helper" --sign-k "$key" > actual
+ [ ! -s actual ] || assert "signers became trusted keys"
+ 
+ echo invalid > private.invalid
+@@ -35,5 +39,41 @@ for file in missing private.invalid keys
+ 	[ "$status" = 1 ] && [ ! -s actual ] && [ -s errors ] || assert "expected invalid key error"
+ done
+ 
++# Both signing options require PEM input
++openssl pkey -in "$key" -outform DER -out private.der
++for option in --sign-key=private.der "--sign-cmd=private.der:$helper"; do
++	status=0
++	$APK mkpkg "$option" -I name:test -I version:1 -o test.apk > actual 2> errors || status=$?
++	[ "$status" = 99 ] && [ ! -e test.apk ] || assert "accepted a DER signing key"
++	grep -q 'Failed to load signing key' errors || assert "expected a key load error"
++done
++
++# Options before the applet are parsed twice
++status=0
++$APK --sign-cmd "$pub:$helper" mkpkg --help > actual 2> errors || status=$?
++[ "$status" = 1 ] && [ -s actual ] && [ ! -s errors ] || assert "expected help"
++
++printf 'sign-cmd %s:%s\n' "$pub" "$helper" > config
++status=0
++APK_CONFIG="$PWD/config" $APK mkpkg -I name:test -I version:1 -o test.apk > actual 2> errors || status=$?
++[ "$status" = 1 ] && [ ! -s actual ] && [ ! -e test.apk ] || assert "configured helper accepted"
++grep -q 'config: sign-cmd' errors || assert "missing config error"
++if grep -q sentinel errors; then
++	assert "leaked config value"
++fi
++
++[ ! -e invoked ] || assert "ran helper while listing or parsing"
++
++# Do not fall back to local signing if the helper fails
++status=0
++$APK mkpkg --sign-cmd "$key:$helper" --sign-key "$key" \
++	-I name:test -I version:1 -o test.apk > actual 2> errors || status=$?
++[ "$status" -gt 0 ] && [ "$status" -le 99 ] && [ ! -e test.apk ] && [ ! -s actual ] ||
++	assert "published a partial or native signature"
++if grep -q sentinel errors; then
++	assert "leaked signer value"
++fi
++
+ cmp private.saved "$key"
+ cmp public.saved "$pub"
++[ ! -e unexpected ] || assert "interpreted helper name"

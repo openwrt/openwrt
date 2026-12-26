@@ -1,0 +1,39 @@
+From 230f792915fb571e272f1c44acfda7c3d211a887 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:06 +0100
+Subject: [PATCH 01/25] io: cancel output when compressor setup fails
+
+The error paths in apk_ostream_zlib() and apk_ostream_zstd() close
+the underlying output as if compression succeeded. For file streams,
+this can commit a truncated file in place of the original.
+
+Close the underlying stream with the setup error so it discards the
+temporary file.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/io_gunzip.c | 2 +-
+ libapk/io_zstd.c   | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+--- a/libapk/io_gunzip.c
++++ b/libapk/io_gunzip.c
+@@ -266,7 +266,7 @@ struct apk_ostream *apk_ostream_zlib(str
+ 
+ 	return &gos->os;
+ err:
+-	apk_ostream_close(output);
++	apk_ostream_close_error(output, -ENOMEM);
+ 	return ERR_PTR(-ENOMEM);
+ }
+ 
+--- a/libapk/io_zstd.c
++++ b/libapk/io_zstd.c
+@@ -255,6 +255,6 @@ struct apk_ostream *apk_ostream_zstd(str
+ 
+ 	return &os->os;
+ err:
+-	apk_ostream_close(output);
++	apk_ostream_close_error(output, -ENOMEM);
+ 	return ERR_PTR(-ENOMEM);
+ }

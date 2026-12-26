@@ -1,0 +1,34 @@
+From 42ba2e47be175e7f9804f424419f2498375af117 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:12:35 +0100
+Subject: [PATCH 08/25] test: report missing test prerequisites
+
+Use command -v to find required tools and include the missing tool
+name in the skip message.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/testlib.sh | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+--- a/test/testlib.sh
++++ b/test/testlib.sh
+@@ -10,12 +10,16 @@ assert() {
+ }
+ 
+ skip_test() {
++	if [ "$#" -gt 0 ]; then
++		echo "SKIP: $*"
++	fi
+ 	exit 77
+ }
+ 
+ require_programs() {
+-	for PROG in "$@"; do
+-		which "$PROG" > /dev/null || skip_test
++	local prog
++	for prog in "$@"; do
++		command -v "$prog" >/dev/null || skip_test "missing $prog"
+ 	done
+ }
+ 

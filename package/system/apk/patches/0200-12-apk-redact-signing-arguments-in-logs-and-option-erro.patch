@@ -1,0 +1,142 @@
+From e0747f38aec9736c11df5404d08415a9d35a00cb Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:27 +0100
+Subject: [PATCH 12/25] apk: redact signing arguments in logs and option errors
+
+Command logs and option errors can expose paths used to select signing
+keys and helpers. Redact option values in both argument forms,
+including abbreviated signing options, without changing argv.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/apk_print.h  | 12 ++++++++++++
+ libapk/print.c      | 15 ++++++++++++++-
+ src/apk.c           |  9 +++++----
+ test/unit/io_test.c | 35 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 66 insertions(+), 5 deletions(-)
+
+--- a/libapk/apk_print.h
++++ b/libapk/apk_print.h
+@@ -52,6 +52,18 @@ void apk_out_fmt(struct apk_out *, const
+ 	__attribute__ ((format (printf, 3, 4)));
+ void apk_out_log_argv(struct apk_out *, char **argv);
+ 
++static inline bool apk_option_is_sign_cmd(apk_blob_t name)
++{
++	return name.len >= 4 && apk_blob_starts_with(APK_BLOB_STRLIT("sign-cmd"), name);
++}
++
++static inline bool apk_option_is_signing(apk_blob_t name)
++{
++	/* Also redact the ambiguous prefixes --sign and --sign- */
++	return apk_option_is_sign_cmd(name) ||
++	       (name.len >= 4 && apk_blob_starts_with(APK_BLOB_STRLIT("sign-key"), name));
++}
++
+ struct apk_progress {
+ 	struct apk_out *out;
+ 	const char *stage;
+--- a/libapk/print.c
++++ b/libapk/print.c
+@@ -322,7 +322,20 @@ void apk_out_log_argv(struct apk_out *ou
+ 
+ 	if (!out->log) return;
+ 	fprintf(out->log, "\nRunning `");
+-	for (int i = 0; argv[i]; ++i) fprintf(out->log, "%s%s", argv[i], argv[i+1] ? " " : "");
++	for (int i = 0; argv[i]; ++i) {
++		const char *arg = argv[i];
++		size_t len = strcspn(arg, "=");
++
++		if (i) fputc(' ', out->log);
++		if (len > 2 && !strncmp(arg, "--", 2) &&
++		    apk_option_is_signing(APK_BLOB_PTR_LEN(argv[i]+2, len-2)) &&
++		    (arg[len] || argv[i+1])) {
++			fprintf(out->log, "%.*s%c[redacted]", (int)len, arg, arg[len] ?: ' ');
++			if (!arg[len]) i++;
++			continue;
++		}
++		fputs(arg, out->log);
++	}
+ 
+ 	gmtime_r(&now, &tm);
+ 	strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &tm);
+--- a/src/apk.c
++++ b/src/apk.c
+@@ -305,8 +305,7 @@ int optgroup_generation_parse(struct apk
+ 	case OPT_GENERATION_sign_key:
+ 		key = apk_trust_load_key(AT_FDCWD, optarg, APK_PKEY_PRIVATE);
+ 		if (IS_ERR(key)) {
+-			apk_err(out, "Failed to load signing key: %s: %s",
+-				optarg, apk_error_str(PTR_ERR(key)));
++			apk_err(out, "Failed to load signing key: %s", apk_error_str(PTR_ERR(key)));
+ 			return PTR_ERR(key);
+ 		}
+ 		list_add_tail(&key->key_node, &trust->private_key_list);
+@@ -551,6 +550,8 @@ done:
+ 
+ static void opt_print_error(int r, const char *fmtprefix, const char *prefix, struct apk_opt_match *m, struct apk_out *out)
+ {
++	const char *value = apk_option_is_signing(m->key) ? "[redacted]" : m->value;
++
+ 	switch (r) {
+ 	case OPT_MATCH_PARTIAL:
+ 	case OPT_MATCH_INVALID:
+@@ -563,7 +564,7 @@ static void opt_print_error(int r, const
+ 		break;
+ 	case OPT_MATCH_ARGUMENT_UNEXPECTED:
+ 		apk_out_fmt(out, fmtprefix, "%s: option '" BLOB_FMT "' does not expect argument (got '%s')",
+-			prefix, BLOB_PRINTF(m->key), m->value);
++			prefix, BLOB_PRINTF(m->key), value);
+ 		break;
+ 	case OPT_MATCH_ARGUMENT_EXPECTED:
+ 		apk_out_fmt(out, fmtprefix, "%s: option '" BLOB_FMT "' expects an argument",
+@@ -571,7 +572,7 @@ static void opt_print_error(int r, const
+ 		break;
+ 	case -EINVAL:
+ 		apk_out_fmt(out, fmtprefix, "%s: invalid argument for option '" BLOB_FMT "': '%s'",
+-			prefix, BLOB_PRINTF(m->key), m->value);
++			prefix, BLOB_PRINTF(m->key), value);
+ 		break;
+ 	default:
+ 		apk_out_fmt(out, fmtprefix, "%s: setting option '" BLOB_FMT "' failed",
+--- a/test/unit/io_test.c
++++ b/test/unit/io_test.c
+@@ -189,3 +189,38 @@ APK_TEST(io_istream_align) {
+ 	apk_istream_close(is);
+ 	free(buf);
+ }
++
++APK_TEST(log_signing_keys) {
++	char buf[512] = {};
++	struct apk_out out = { .log = fmemopen(buf, sizeof buf, "w") };
++	const char *args[] = {
++		"apk", "mkpkg", "--sign-key", "pem-sentinel key.pem",
++		"--sign-cmd=pem-sentinel.pem:helper-sentinel $(touch unexpected)",
++		"--sign-key=pem-sentinel.pem", "--sign-cmd", "pem-sentinel file:helper-sentinel:arg",
++		"--sign-k", "pem-sentinel.pem", "--sign-c=pem-sentinel:helper-sentinel",
++		"--sign-ke=pem-sentinel", "--sign-cm", "pem-sentinel:helper-sentinel",
++		"--sign-=pem-sentinel", "--sign-", "helper-sentinel", "--sign-key-other=visible",
++		"-o", "test file.apk", "--sign-cmd", NULL,
++	};
++	char *argv[ARRAY_SIZE(args)] = {};
++
++	assert_non_null(out.log);
++	for (int i = 0; args[i]; i++) {
++		argv[i] = strdup(args[i]);
++		assert_non_null(argv[i]);
++	}
++	apk_out_log_argv(&out, argv);
++	assert_int_equal(0, fclose(out.log));
++	assert_non_null(strstr(buf, "Running `apk mkpkg --sign-key [redacted] --sign-cmd=[redacted] "
++				    "--sign-key=[redacted] --sign-cmd [redacted] --sign-k [redacted] "
++				    "--sign-c=[redacted] --sign-ke=[redacted] --sign-cm [redacted] "
++				    "--sign-=[redacted] --sign- [redacted] --sign-key-other=visible "
++				    "-o test file.apk --sign-cmd` at "));
++	assert_null(strstr(buf, "pem-sentinel"));
++	assert_null(strstr(buf, "helper-sentinel"));
++	for (int i = 0; args[i]; i++) {
++		assert_string_equal(args[i], argv[i]);
++		free(argv[i]);
++	}
++	assert_null(argv[ARRAY_SIZE(args)-1]);
++}

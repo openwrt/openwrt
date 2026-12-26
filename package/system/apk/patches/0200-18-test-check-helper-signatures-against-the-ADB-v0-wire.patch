@@ -1,0 +1,460 @@
+From 98cecd1186d06d69174f0758c2a4ccae961c853a Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:27 +0100
+Subject: [PATCH 18/25] test: check helper signatures against the ADB v0 wire
+ format
+
+Signing and verification could agree on incorrect bytes and still
+pass a round trip. Reconstruct the v0 message independently from
+the schema, signature fields and metadata hash. Verify RSA and
+ECDSA signatures and reject malformed or mismatched replies.
+
+Check the exact signature lengths for all ML-DSA parameter sets
+and for short and long SHA-2 SLH-DSA signatures. Verify the signed
+packages both uncompressed and compressed.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/adb.py               |  26 +++
+ test/meson.build          |   1 +
+ test/signature-v0.py      | 381 ++++++++++++++++++++++++++++++++++++++
+ test/user/signature-v0.sh |   8 +
+ 4 files changed, 416 insertions(+)
+ create mode 100644 test/adb.py
+ create mode 100644 test/signature-v0.py
+ create mode 100755 test/user/signature-v0.sh
+
+--- /dev/null
++++ b/test/adb.py
+@@ -0,0 +1,26 @@
++"""Read uncompressed ADB fixtures independently of APK."""
++
++import struct
++
++
++def blocks(path):
++    raw = path.read_bytes()
++    assert raw[:4] == b"ADB."
++    schema = struct.pack("<I", struct.unpack_from("<I", raw, 4)[0])
++    off = 8
++    result = []
++    while off < len(raw):
++        size_type = struct.unpack_from("<I", raw, off)[0]
++        kind = size_type >> 30
++        if kind == 3:
++            kind = size_type & 0x3FFFFFFF
++            size = struct.unpack_from("<Q", raw, off + 8)[0]
++            head = 16
++        else:
++            size = size_type & 0x3FFFFFFF
++            head = 4
++        assert size >= head and off + size <= len(raw)
++        result.append((kind, raw[off + head : off + size]))
++        off += (size + 7) & ~7
++    assert off == len(raw) and result[0][0] == 0
++    return schema, result
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -55,6 +55,7 @@ if enum_sh.found() and solver_sh.found()
+ 		'user/command-parsing.sh',
+ 		'user/sign-cmd.sh',
+ 		'user/sign-cmd-failures.sh',
++		'user/signature-v0.sh',
+ 		'user/signer-options.sh',
+ 	]
+ 
+--- /dev/null
++++ b/test/signature-v0.py
+@@ -0,0 +1,381 @@
++#!/usr/bin/env python3
++"""Reconstruct the v0 signing message independently from an uncompressed ADB."""
++
++import hashlib
++import os
++import signal
++import struct
++import subprocess
++import tempfile
++from pathlib import Path
++
++from adb import blocks
++
++APK = os.environ["APK"]
++
++
++def command(*args, env=None, ok=True, input=None):
++    p = subprocess.run(args, input=input, capture_output=True, env=env, timeout=10)
++    if ok and p.returncode:
++        raise AssertionError(
++            f"{args[1:3]} failed with {p.returncode}: {p.stdout.decode(errors='replace')} {p.stderr.decode(errors='replace')}"
++        )
++    return p
++
++
++def key_id(kind):
++    if kind == "rsa":
++        der = command(
++            "openssl", "rsa", "-in", "rsa.pem", "-RSAPublicKey_out", "-outform", "DER"
++        ).stdout
++    else:
++        der = command("openssl", "pkey", "-in", "ec.pem", "-pubout", "-outform", "DER").stdout
++        # Match the uncompressed EC point encoding used by i2d_PublicKey
++        der = der[-65:]
++        assert der[0] == 4
++    return hashlib.sha512(der).digest()[:16]
++
++
++def verify_sig(kind, message, sig):
++    Path("verify-message").write_bytes(message)
++    Path("verify-signature").write_bytes(sig)
++    p = command(
++        "openssl",
++        "dgst",
++        "-sha512",
++        "-verify",
++        f"{kind}/public.pem",
++        "-signature",
++        "verify-signature",
++        "verify-message",
++        ok=False,
++    )
++    assert p.returncode == 0, p.stderr
++
++
++def verify_package(kind, path):
++    args = ("verify", "--keys-dir", str(Path(kind).resolve()), str(path))
++    command(APK, *args)
++    if os.environ.get("APK_BASELINE"):
++        # Meson puts the library under test ahead of the baseline's RUNPATH
++        env = os.environ.copy()
++        env.pop("LD_LIBRARY_PATH", None)
++        command(env["APK_BASELINE"], *args, env=env)
++
++
++def block(kind, data):
++    size = 4 + len(data)
++    return struct.pack("<I", (kind << 30) | size) + data + bytes(-size % 8)
++
++
++def check_old_digests(kind, schema, body):
++    # The outer signature still uses SHA-512 with a shorter metadata digest
++    digest = hashlib.sha256(body[0][1]).digest()
++    for alg, md in ((3, digest), (5, digest[:20])):
++        header = bytes([0, alg]) + key_id(kind)
++        sig = command(
++            "openssl", "dgst", "-sha512", "-sign", f"{kind}.pem", input=schema + header + md
++        ).stdout
++        path = Path(f"{kind}-digest-{alg}.apk")
++        path.write_bytes(
++            b"ADB." + schema + block(*body[0]) + block(1, header + sig) + block(*body[-1])
++        )
++        verify_package(kind, path)
++
++
++def assert_rejected(kind, mode, args, env):
++    target = Path(f"failed-{kind}-{mode}.apk")
++    p = command(APK, *args, "-o", str(target), env=dict(env, MODE=mode), ok=False)
++    assert 0 < p.returncode <= 99 and not target.exists(), (mode, p.stderr)
++    stage = {"empty": b"empty helper signature", "oversized": b"helper signature too large"}.get(
++        mode, b"helper signature verification failed"
++    )
++    assert b"ERROR: Signer 1: " + stage in p.stderr.splitlines(), (mode, p.stderr)
++
++
++def check_interruption(base):
++    signer = ("--sign-cmd", "rsa/public.pem:./helper")
++    for sig in (signal.SIGINT, signal.SIGTERM):
++        capture = Path(f"interrupt-{sig.name}")
++        env = dict(os.environ, CAPTURE=str(capture), MODE=sig.name)
++        first, last = Path("first.apk"), Path("last.apk")
++        command(APK, *base, "-o", str(first))
++        original = first.read_bytes()
++        last.write_bytes(original)
++        for args in (
++            (*base, *signer, "-o", str(first)),
++            (*base, *signer, "--stdout"),
++            ("adbsign", "--allow-untrusted", *signer, str(first), str(last)),
++        ):
++            p = command(APK, *args, env=env, ok=False)
++            assert p.returncode == 128 + sig and not p.stdout, (args, p.returncode, p.stderr)
++            assert b"ERROR: Signer 1: helper cancelled" in p.stderr.splitlines(), p.stderr
++            assert first.read_bytes() == last.read_bytes() == original
++            assert not list(Path(".").glob("*.apk.tmp*"))
++            assert len(capture.read_bytes()) == 86  # The batch stopped after one invocation
++            capture.unlink()
++
++
++def check_pqc_helpers(package, compressions):
++    algorithms = (
++        ("ML-DSA-44", 2420),
++        ("ML-DSA-65", 3309),
++        ("ML-DSA-87", 4627),
++        ("SLH-DSA-SHA2-128s", 7856),
++        ("SLH-DSA-SHA2-256f", 49856),
++    )
++    for algorithm, siglen in algorithms:
++        kind = f"pqc-{algorithm.lower()}"
++        key = Path(f"{kind}.pem")
++        generated = command("openssl", "genpkey", "-algorithm", algorithm, "-out", key, ok=False)
++        if generated.returncode:
++            print(f"Skipping {algorithm}: unavailable in the OpenSSL CLI")
++            continue
++        keys = Path(kind)
++        keys.mkdir()
++        public = keys / "public.pem"
++        command("openssl", "pkey", "-in", key, "-pubout", "-out", public)
++        if command(APK, "adbsign", "--list-keys", public, ok=False).returncode:
++            print(f"Skipping {algorithm}: unavailable in the APK crypto backend")
++            continue
++
++        for compression, magic in compressions.items():
++            path = Path(f"{kind}-{compression}.apk")
++            env = dict(os.environ, CAPTURE=f"{path}.message", RAW_SIGNATURE=f"{path}.signature")
++            command(
++                APK,
++                *package,
++                "--compression",
++                compression,
++                "--sign-cmd",
++                f"{public}:./helper",
++                "-o",
++                path,
++                env=env,
++            )
++            signature = Path(env["RAW_SIGNATURE"]).read_bytes()
++            assert len(signature) == siglen, (algorithm, len(signature))
++            assert path.read_bytes().startswith(magic)
++            if compression == "none":
++                _, body = blocks(path)
++                assert [entry[0] for entry in body] == [0, 1, 2]
++                assert body[1][1][18:] == signature
++            command(APK, "verify", "--keys-dir", keys.resolve(), path)
++
++
++with tempfile.TemporaryDirectory(prefix="apk-signature-v0-") as temp:
++    os.chdir(temp)
++    os.environ["APK_CONFIG"] = "/dev/null"
++    os.environ.pop("MODE", None)
++    os.environ.pop("RAW_SIGNATURE", None)
++    command("openssl", "genrsa", "-out", "rsa.pem", "2048")
++    command("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "ec.pem")
++    command("openssl", "genrsa", "-out", "rsa-other.pem", "2048")
++    command(
++        "openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "ec-other.pem"
++    )
++    for kind in ("rsa", "ec"):
++        Path(kind).mkdir()
++        command("openssl", "pkey", "-in", f"{kind}.pem", "-pubout", "-out", f"{kind}/public.pem")
++        command(
++            "openssl", "pkey", "-in", f"{kind}-other.pem", "-pubout", "-out", f"{kind}/other.pem"
++        )
++    Path("empty").mkdir()
++    Path("files").mkdir()
++    Path("files/body").write_bytes(b"small uncompressed package\n")
++    Path("helper").write_text("""#!/usr/bin/env python3
++import os
++import signal
++import subprocess
++import sys
++from pathlib import Path
++
++assert len(sys.argv) == 4 and sys.argv[1:3] == ["0", "SHA512"]
++message = sys.stdin.buffer.read()
++with Path(os.environ["CAPTURE"]).open("ab") as capture:
++    capture.write(message)
++if os.environ.get("MODE") in ("SIGINT", "SIGTERM"):
++    os.kill(os.getppid(), getattr(signal, os.environ["MODE"]))
++    signal.alarm(5)
++    signal.pause()
++key = Path(sys.argv[3]).parts[0] + ".pem"
++if os.environ.get("MODE") == "wrong-key":
++    key = key.removesuffix(".pem") + "-other.pem"
++if os.environ.get("MODE") == "wrong-message":
++    message = message[:-1] + bytes([message[-1] ^ 1])
++if os.environ.get("MODE", "").startswith("mutate-"):
++    offset = int(os.environ["MODE"].split("-")[1])
++    message = message[:offset] + bytes([message[offset] ^ 1]) + message[offset + 1:]
++if key.startswith("pqc-"):
++    # OpenSSL pkeyutl needs a named input file for one-shot signing.
++    Path("pqc-message").write_bytes(message)
++    sig = subprocess.check_output(
++        ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", "pqc-message"]
++    )
++else:
++    sig = subprocess.run(
++        ["openssl", "dgst", "-sha512", "-sign", key], input=message, capture_output=True, check=True
++    ).stdout
++mode = os.environ.get("MODE")
++if mode == "empty":
++    sig = b""
++elif mode == "suffix":
++    sig += b"\\n"
++elif mode == "oversized":
++    sig = b"x" * (65536 - 18 + 1)
++elif mode == "overlong" and key == "ec.pem":
++    sig = sig[:1] + b"\\x81" + sig[1:]
++elif mode == "pad" and key == "ec.pem":
++    sig = bytearray(sig)
++    sig[1] += 1
++    sig[3] += 1
++    sig = bytes(sig[:4]) + b"\\x00" + bytes(sig[4:])
++if os.environ.get("RAW_SIGNATURE"):
++    Path(os.environ["RAW_SIGNATURE"]).write_bytes(sig)
++sys.stdout.buffer.write(sig)
++""")
++    Path("helper").chmod(0o755)
++    package = ("mkpkg", "-I", "name:test", "-I", "version:1", "-F", "files")
++    base = (*package, "--compression", "none")
++    check_interruption(package)
++    compressions = {"none": b"ADB.", "deflate": b"ADBd"}
++    probe = command(APK, *package, "--compression", "zstd", "--stdout", ok=False)
++    if probe.returncode == 0:
++        compressions["zstd"] = b"ADBc\x02"
++    else:
++        assert b"invalid argument for option 'compression': 'zstd'" in probe.stderr
++
++    for kind in ("rsa", "ec"):
++        env = dict(os.environ, CAPTURE=f"{kind}-message")
++        # Compare native and helper signatures over the same ADB
++        command(
++            APK,
++            *base,
++            "--sign-key",
++            f"{kind}.pem",
++            "--sign-cmd",
++            f"{kind}/public.pem:./helper",
++            "-o",
++            f"{kind}-fresh.apk",
++            env=env,
++        )
++        schema, body = blocks(Path(f"{kind}-fresh.apk"))
++        assert [b[0] for b in body] == [0, 1, 1, 2]
++        message = schema + b"\x00\x04" + key_id(kind) + hashlib.sha512(body[0][1]).digest()
++        assert len(message) == 86
++        assert Path(f"{kind}-message").read_bytes() == message
++        assert body[1][1][:18] == body[2][1][:18] == message[4:22]
++        native, helper = body[1][1][18:], body[2][1][18:]
++        verify_sig(kind, message, native)
++        verify_sig(kind, message, helper)
++        if kind == "rsa":
++            assert native == helper
++        check_old_digests(kind, schema, body)
++        for offset in (0, 4, 5, 6, 22):
++            altered = message[:offset] + bytes([message[offset] ^ 1]) + message[offset + 1 :]
++            Path("verify-message").write_bytes(altered)
++            p = command(
++                "openssl",
++                "dgst",
++                "-sha512",
++                "-verify",
++                f"{kind}/public.pem",
++                "-signature",
++                "verify-signature",
++                "verify-message",
++                ok=False,
++            )
++            assert p.returncode
++        for mode in ("empty", "suffix", "oversized", "wrong-key", "wrong-message"):
++            if mode == "wrong-key":
++                env["RAW_SIGNATURE"] = f"{kind}-other-signature"
++                env["CAPTURE"] = f"{kind}-other-message"
++            assert_rejected(
++                kind,
++                mode,
++                (
++                    *base,
++                    "--sign-cmd",
++                    f"{kind}/public.pem:./helper",
++                    "--keys-dir",
++                    str(Path(kind).resolve()),
++                ),
++                env,
++            )
++            if mode == "wrong-key":
++                Path("verify-message").write_bytes(Path(f"{kind}-other-message").read_bytes())
++                command(
++                    "openssl",
++                    "dgst",
++                    "-sha512",
++                    "-verify",
++                    f"{kind}/other.pem",
++                    "-signature",
++                    f"{kind}-other-signature",
++                    "verify-message",
++                )
++                env.pop("RAW_SIGNATURE")
++                env["CAPTURE"] = f"{kind}-message"
++        for offset in (0, 4, 5, 6, 22):
++            assert_rejected(
++                kind, f"mutate-{offset}", (*base, "--sign-cmd", f"{kind}/public.pem:./helper"), env
++            )
++        if kind == "ec":
++            for mode in ("overlong", "pad"):
++                assert_rejected(kind, mode, (*base, "--sign-cmd", "ec/public.pem:./helper"), env)
++
++        # Exercise both mmap and streaming reads with only the helper signature
++        for compression, magic in compressions.items():
++            paths = [Path(f"{kind}-{compression}-{suffix}.apk") for suffix in ("a", "b")]
++            for path, payload in zip(paths, (b"first", b"second")):
++                Path("files/body").write_bytes(payload)
++                command(APK, *package, "--compression", compression, "-o", str(path))
++                assert path.read_bytes().startswith(magic)
++            capture = Path(f"{kind}-{compression}-messages")
++            command(
++                APK,
++                "adbsign",
++                "--allow-untrusted",
++                "--compression",
++                "none",
++                "--sign-cmd",
++                f"{kind}/public.pem:./helper",
++                *paths,
++                env=dict(env, CAPTURE=str(capture)),
++            )
++            messages = []
++            for path in paths:
++                schema, streamed = blocks(path)
++                assert [b[0] for b in streamed] == [0, 1, 2]
++                expected = (
++                    schema + b"\x00\x04" + key_id(kind) + hashlib.sha512(streamed[0][1]).digest()
++                )
++                assert streamed[1][1][:18] == expected[4:22]
++                verify_sig(kind, expected, streamed[1][1][18:])
++                verify_package(kind, path)
++                messages.append(expected)
++            assert messages[0] != messages[1]
++            assert capture.read_bytes() == b"".join(messages)
++
++        # The requested public key cannot authorize an untrusted input
++        original = Path(f"{kind}-fresh.apk").read_bytes()
++        unused = Path(f"{kind}-unexpected-invocation")
++        p = command(
++            APK,
++            "adbsign",
++            "--keys-dir",
++            str(Path("empty").resolve()),
++            "--sign-cmd",
++            f"{kind}/public.pem:./helper",
++            f"{kind}-fresh.apk",
++            env=dict(env, CAPTURE=str(unused)),
++            ok=False,
++        )
++        assert p.returncode == 1 and Path(f"{kind}-fresh.apk").read_bytes() == original
++        assert b"UNTRUSTED signature" in p.stderr
++        assert not unused.exists()
++        verify_package(kind, f"{kind}-fresh.apk")
++
++    check_pqc_helpers(package, compressions)
++
++print("ADB v0 signing bytes, native equivalence and helper verification passed")
+--- /dev/null
++++ b/test/user/signature-v0.sh
+@@ -0,0 +1,8 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++
++require_programs python3 openssl
++unset PYTHONOPTIMIZE
++python3 -B "$TESTDIR/signature-v0.py" || assert "ADB signature test failed"

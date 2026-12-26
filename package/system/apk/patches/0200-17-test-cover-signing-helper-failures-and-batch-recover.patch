@@ -1,0 +1,362 @@
+From c2e6fd741dc6a7b135fd6269996674472093e53c Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:13:27 +0100
+Subject: [PATCH 17/25] test: cover signing helper failures and batch recovery
+
+A failing helper must leave existing files intact and must not
+publish partial output to stdout. Check launch and response errors,
+argument redaction and recovery after a failed signer.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/meson.build               |   1 +
+ test/sign-cmd-helper.py        | 122 +++++++++++++++++++
+ test/user/sign-cmd-failures.sh | 206 +++++++++++++++++++++++++++++++++
+ 3 files changed, 329 insertions(+)
+ create mode 100644 test/sign-cmd-helper.py
+ create mode 100755 test/user/sign-cmd-failures.sh
+
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -54,6 +54,7 @@ if enum_sh.found() and solver_sh.found()
+ 		'user/adbsign.sh',
+ 		'user/command-parsing.sh',
+ 		'user/sign-cmd.sh',
++		'user/sign-cmd-failures.sh',
+ 		'user/signer-options.sh',
+ 	]
+ 
+--- /dev/null
++++ b/test/sign-cmd-helper.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""Disposable software signer with one scripted response per invocation."""
++
++import hashlib
++import os
++import signal
++import subprocess
++import sys
++import time
++from pathlib import Path
++
++
++def sign(key, message, digest="-sha512"):
++    return subprocess.run(
++        ["openssl", "dgst", digest, "-sign", key], input=message, check=True, stdout=subprocess.PIPE
++    ).stdout
++
++
++def raw_pair(der):
++    # Strip sign padding from the two P-256 integers with short-form DER lengths
++    assert der[:1] == b"\x30" and der[1] == len(der) - 2
++    pos = 2
++    pair = b""
++    for _ in range(2):
++        assert der[pos] == 2
++        size = der[pos + 1]
++        pos += 2
++        pair += int.from_bytes(der[pos : pos + size], "big").to_bytes(32, "big")
++        pos += size
++    assert pos == len(der)
++    return pair
++
++
++def detached_packet(message):
++    # OpenPGP v4 binary document, RSA/SHA-512, hashed creation time
++    header = bytes.fromhex("04 00 01 0a 0006 05 02 65000000")
++    data = message + header + b"\x04\xff" + len(header).to_bytes(4, "big")
++    sig = sign("rsa.pem", data)
++    bits = int.from_bytes(sig, "big").bit_length()
++    body = header + b"\0\0" + hashlib.sha512(data).digest()[:2]
++    body += bits.to_bytes(2, "big") + sig.lstrip(b"\0")
++    return b"\x89" + len(body).to_bytes(2, "big") + body
++
++
++def record(mode):
++    with calls.open("a") as log:
++        print(os.getpid(), mode, file=log)
++
++
++calls = Path("calls")
++request = len(calls.read_text().splitlines())
++responses = os.environ["APK_TEST_RESPONSES"].split()
++if request >= len(responses):
++    record("unexpected")
++    sys.exit(1)
++mode = responses[request]
++assert sys.argv[0] == os.environ["APK_TEST_HELPER"]
++assert sys.argv[1:3] == ["0", "SHA512"] and len(sys.argv) == 4
++kind = Path(sys.argv[3]).parent.name
++assert kind in ("rsa", "ec") and sys.argv[3] == f"./{kind}/" + os.environ["APK_TEST_PEM"]
++print("stderr-sentinel", file=sys.stderr, flush=True)
++
++if mode == "close":
++    os.close(0)
++    record(mode)
++    sys.exit(0)
++
++message = sys.stdin.buffer.read()
++assert len(message) == 86
++if mode == "signal":
++    record(mode)
++    os.kill(os.getpid(), signal.SIGKILL)
++if mode == "stall":
++    record(mode)
++    signal.alarm(160)
++    signal.pause()
++
++key = f"{kind}.pem"
++if mode == "empty":
++    sig = b""
++elif mode == "garbage":
++    sig = b"stdout-sentinel\0\xff"
++elif mode == "oversized":
++    sig = bytes(65536 - 18 + 1)
++elif mode == "wrong-key":
++    sig = sign("other.pem", message)
++elif mode == "wrong-message":
++    sig = sign(key, message + b"!")
++elif mode == "wrong-digest":
++    sig = sign(key, message, "-sha256")
++elif mode == "packet":
++    sig = detached_packet(message)
++else:
++    sig = sign(key, message)
++    if mode == "truncated":
++        sig = sig[:-1]
++    elif mode == "newline":
++        sig += b"\n"
++    elif mode == "raw":
++        sig = raw_pair(sig)
++    elif mode == "fail":
++        # Return a valid signature with a nonzero exit status
++        Path("response").write_bytes(sig)
++        subprocess.run(
++            ["openssl", "dgst", "-sha512", "-verify", sys.argv[3], "-signature", "response"],
++            input=message,
++            stdout=subprocess.DEVNULL,
++            check=True,
++        )
++    elif mode == "split":
++        sys.stderr.buffer.write(b"stderr-sentinel\n" * 65536)
++        sys.stderr.buffer.flush()
++        os.write(1, sig[:1])
++        time.sleep(0.02)
++        sig = sig[1:]
++    else:
++        assert mode == "valid"
++
++record(mode)
++sys.stdout.buffer.write(sig)
++sys.stdout.buffer.flush()
++sys.exit(42 if mode == "fail" else 0)
+--- /dev/null
++++ b/test/user/sign-cmd-failures.sh
+@@ -0,0 +1,206 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++. "$TESTDIR"/sign-cmd-common.sh
++
++require_programs openssl python3 timeout tar gzip
++
++umask 077
++setup_apkroot
++unset PYTHONOPTIMIZE
++export LC_ALL=C APK_CONFIG=/dev/null OPENSSL_CONF=/dev/null
++export APK_TEST_PEM="pem-sentinel \$(touch substituted).pem"
++export APK_TEST_HELPER="./helper-sentinel:\$(touch substituted) ; touch extra"
++helper=$APK_TEST_HELPER
++rsa="./rsa/$APK_TEST_PEM:$helper"
++ec="./ec/$APK_TEST_PEM:$helper"
++mkdir rsa ec files
++cp "$TESTDIR/sign-cmd-helper.py" "$helper"
++chmod +x "$helper"
++openssl genrsa -out rsa.pem 2048
++openssl genrsa -out other.pem 2048
++openssl ecparam -name prime256v1 -genkey -noout -out ec.pem
++for kind in rsa ec; do
++	openssl pkey -in "$kind.pem" -pubout -out "$kind/$APK_TEST_PEM"
++done
++rsa_id=$(key_id "rsa/$APK_TEST_PEM")
++ec_id=$(key_id "ec/$APK_TEST_PEM")
++[ -n "$rsa_id" ] && [ -n "$ec_id" ] && [ "$rsa_id" != "$ec_id" ] || assert "missing or duplicate keys"
++
++# Check helper calls even when signing fails
++invoke() {
++	local expected="$1" responses="$2" status=0 pid mode actual=""
++	shift 2
++	: > calls
++	# shellcheck disable=SC2086 # APK includes --root and its argument
++	APK_TEST_RESPONSES="$responses" timeout -k 5 "$deadline" $APK "$@" > stdout 2> stderr || status=$?
++	if grep -aFq -e pem-sentinel -e helper-sentinel -e stderr-sentinel -e stdout-sentinel stdout stderr; then
++		assert "$1 leaked signing data"
++	fi
++	[ ! -e substituted ] && [ ! -e extra ] || assert "$1 evaluated a signing argument"
++	while read -r pid mode; do
++		if kill -0 "$pid" 2>/dev/null; then
++			assert "$mode helper still running"
++		fi
++		actual="$actual $mode"
++	done < calls
++	[ "$status" = "$expected" ] || { cat stderr; assert "$1 ($responses): exit $status, expected $expected"; }
++	[ "${actual# }" = "$responses" ] || assert "$1: expected '$responses', got $(cat calls)"
++	[ -z "$(find . -name '*.tmp*' -print)" ] || assert "$1 left temporary output"
++}
++
++# Use - for stdout and new.apk for a new file
++reject() {
++	local file="$1" reason="$2"
++	shift 2
++	case "$file" in
++	-) ;;
++	new.apk) [ ! -e "$file" ] || assert "unexpected $file" ;;
++	*) [ -s "$file" ] || assert "missing $file"; cp "$file" saved ;;
++	esac
++	invoke "$@"
++	[ ! -s stdout ] || assert "published stdout on failure"
++	grep -Exq "ERROR: $reason" stderr || { cat stderr; assert "expected $reason"; }
++	case "$file" in
++	-) ;;
++	new.apk) [ ! -e "$file" ] || assert "created $file" ;;
++	*) cmp saved "$file" || assert "replaced $file" ;;
++	esac
++}
++
++deadline=10
++echo payload > files/body
++$APK mkpkg -I name:base -I version:1 -F files --compression none -o base-1.apk
++cp base-1.apk input.apk
++
++resign() {
++	local reason="$1" responses="$2"
++	shift 2
++	reject input.apk "$reason" 1 "$responses" adbsign --allow-untrusted --compression deflate "$@" input.apk
++}
++
++# Use --stall to test the full two-minute timeout
++if [ "${1:-}" = --stall ]; then
++	deadline=145
++	resign "Signer 1: helper timed out" stall --sign-cmd "$rsa"
++	invoke 0 valid adbsign --allow-untrusted --sign-cmd "$rsa" input.apk
++	verify_ok "$PWD/rsa" input.apk
++	exit 0
++fi
++[ "$#" = 0 ] || assert "unexpected arguments"
++
++# Reject invalid options before running the helper
++reject input.apk "command line: invalid argument for option 'sign-cmd': '\[redacted\]'" 1 "" \
++	adbsign --allow-untrusted --sign-cmd="./rsa/$APK_TEST_PEM" input.apk
++printf 'sign-cmd %s\n' "$rsa" > config
++APK_CONFIG="$PWD/config" reject input.apk "config: sign-cmd is only allowed on the command line" \
++	1 "" adbsign --allow-untrusted input.apk
++cp "$helper" helper-sentinel.disabled
++chmod 600 helper-sentinel.disabled
++for path in helper-sentinel.missing helper-sentinel.disabled "$helper extra"; do
++	reject input.apk "Signing helper is not an executable file" 99 "" \
++		adbsign --allow-untrusted --sign-cmd "./rsa/$APK_TEST_PEM:$path" input.apk
++done
++printf '#!/missing-interpreter\n' > helper-sentinel.broken
++chmod +x helper-sentinel.broken
++resign "Signer 1: helper launch failed" "" --sign-cmd "./rsa/$APK_TEST_PEM:./helper-sentinel.broken"
++
++bad_key() {
++	reject input.apk "Failed to load signing key: $2" 99 "" \
++		adbsign --allow-untrusted --sign-cmd="$1:$helper" input.apk
++}
++
++mkfifo pem-sentinel.fifo
++printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'broken' '-----END PUBLIC KEY-----' > pem-sentinel.bad
++bad_key pem-sentinel.missing "No such file or directory"
++bad_key pem-sentinel.fifo "file format is invalid or inconsistent"
++bad_key pem-sentinel.bad "(crypto error|cryptographic key format not recognized)"
++cp "rsa/$APK_TEST_PEM" pem-sentinel.unreadable
++chmod 000 pem-sentinel.unreadable
++if [ -r pem-sentinel.unreadable ]; then
++	echo "Mode 000 is readable by this user, omitting permission check"
++else
++	bad_key pem-sentinel.unreadable "Permission denied"
++fi
++
++# The entire request may fit in the pipe before the helper closes stdin
++resign "Signer 1: (empty helper signature|helper I/O failed)" close --sign-cmd "$rsa"
++for mode in signal fail; do
++	resign "Signer 1: helper exited unsuccessfully" "$mode" --sign-cmd "$rsa"
++done
++resign "Signer 1: helper signature too large" oversized --sign-cmd "$rsa"
++resign "Signer 1: empty helper signature" empty --sign-cmd "$rsa"
++for mode in truncated garbage newline wrong-key wrong-message wrong-digest packet; do
++	resign "Signer 1: helper signature verification failed" "$mode" --sign-cmd="$rsa"
++done
++resign "Signer 1: helper signature verification failed" raw --sign-cmd "$ec"
++invoke 0 split adbsign --allow-untrusted --compression deflate --sign-cmd="$rsa" input.apk
++verify_ok "$PWD/rsa" input.apk
++
++# Reject an empty response even with a valid local signature
++reject input.apk "Signer [12]: empty helper signature" 1 empty adbsign --keys-dir "$PWD/rsa" \
++	--reset-signatures --sign-key rsa.pem --sign-cmd "$ec" input.apk
++
++# Fail the second helper regardless of signing order, then retry both
++late_failure() {
++	local file="$1" status="$2" output="$1" kind
++	shift 2
++	reject "$file" "Signer 2: empty helper signature" "$status" "valid empty" \
++		"$@" --compression deflate --sign-cmd "$rsa" --sign-cmd="$ec"
++	invoke 0 "valid valid" "$@" --compression deflate --sign-cmd "$rsa" --sign-cmd="$ec"
++	if [ "$file" = - ]; then
++		output=stdout
++	fi
++	[ "$(head -c 4 "$output")" = ADBd ] || assert "expected compressed $output"
++	for kind in rsa ec; do
++		if [ "$output" = installed.adb ]; then
++			verify_apk adbdump --keys-dir "$PWD/$kind" "$output" > dump
++			grep -q "^# sig v00 h04 $(key_id "$kind/$APK_TEST_PEM").*: OK$" dump ||
++				assert "missing $kind signature on $output"
++		else
++			verify_ok "$PWD/$kind" "$output"
++		fi
++	done
++}
++
++late_failure input.apk 1 adbsign --keys-dir "$PWD/rsa" --reset-signatures input.apk
++cp base-1.apk existing.apk
++for file in new.apk existing.apk; do
++	late_failure "$file" 99 mkpkg -I name:test -I version:1 -F files -o "$file"
++done
++late_failure - 99 mkpkg -I name:test -I version:1 -F files --stdout
++$APK mkndx --allow-untrusted -o index.adb base-1.apk
++late_failure index.adb 99 mkndx --allow-untrusted -o index.adb base-1.apk
++sed '/^$/q' "$TESTDIR"/user/query-installed.data > APKINDEX
++index_input=$(conversion_index)
++late_failure - 99 convndx --allow-untrusted "$index_input"
++cp APKINDEX "$TEST_ROOT"/lib/apk/db/installed
++$APK convdb
++late_failure installed.adb 99 convdb
++
++# Continue after a corrupt input or a failed helper
++for mode in corrupt second; do
++	for name in first middle last; do
++		$APK mkpkg -I "name:$name" -I version:1 --compression none -o "$name.apk"
++		verify_rejected "$PWD/rsa" "$name.apk"
++	done
++	if [ "$mode" = corrupt ]; then
++		printf x >> middle.apk
++		reason="middle[.]apk: ADB block error"
++		responses="valid valid"
++	else
++		reason="Signer 1: helper exited unsuccessfully"
++		responses="valid fail valid"
++	fi
++	reject middle.apk "$reason" 1 "$responses" adbsign --allow-untrusted --compression deflate \
++		--sign-cmd "$rsa" first.apk middle.apk last.apk
++	for file in first.apk last.apk; do
++		verify_ok "$PWD/rsa" "$file"
++	done
++	if [ "$mode" = second ]; then
++		grep -Fxq 'ERROR: middle.apk: signing failure' stderr || assert "wrong failed input"
++		invoke 0 valid adbsign --allow-untrusted --sign-cmd "$rsa" middle.apk
++		verify_ok "$PWD/rsa" middle.apk
++	fi
++done
