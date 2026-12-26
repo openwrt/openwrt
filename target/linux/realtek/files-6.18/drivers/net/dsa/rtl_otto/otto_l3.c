@@ -3933,6 +3933,8 @@ static int otto_l3_switchdev_blocking_notifier(struct notifier_block *nb, unsign
 	return NOTIFY_DONE;
 }
 
+static void otto_l3_vrf_check(struct otto_l3_ctrl *ctrl);
+
 static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct otto_l3_ctrl *ctrl = container_of(nb, struct otto_l3_ctrl, nd_nb);
@@ -3941,9 +3943,10 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
 
-	/* Which devices count for the forwarding sysctls depends on bridge and
-	 * LAG membership, which changes without a netconf message. The worker
-	 * looks once the change is complete and the port flags are final.
+	/* Which devices count for the forwarding sysctls and the l3mdev rule
+	 * depends on bridge, LAG and VRF membership, which changes without a
+	 * netconf message. The worker looks once the change is complete and the
+	 * port flags are final.
 	 * IPv4 settings written through RTNETLINK (IFLA_INET_CONF) send no
 	 * netconf message either, only NETDEV_CHANGE, and only while the device
 	 * is up: NETDEV_UP covers what changed while it was down. A device, or
@@ -3951,7 +3954,10 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	 * netconf as well; those events are only a safety net.
 	 */
 	switch (event) {
+	case NETDEV_PRECHANGEUPPER:	/* the change may still fail */
 	case NETDEV_CHANGEUPPER:
+		otto_l3_vrf_check(ctrl);
+		fallthrough;
 	case NETDEV_CHANGE:
 	case NETDEV_UP:
 	case NETDEV_REGISTER:
@@ -5233,15 +5239,44 @@ static bool otto_l3_rule_default(struct fib_rules_ops *ops, struct fib_rule *rul
 	return def && !otto_l3_rule_dscp(ops, rule);
 }
 
+/* A device the switch may route packets from, as the kernel sees them come
+ * in: a switch port, or a device on top of one, whose packets no bridge or
+ * LAG takes over. Called with rtnl held.
+ */
+static bool otto_l3_fwd_ingress(struct otto_l3_ctrl *ctrl, struct net_device *dev)
+{
+	if (netif_is_bridge_port(dev) || netif_is_lag_port(dev))
+		return false;
+
+	return otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0 ||
+	       otto_l3_port_dev_lower_find(dev, ctrl) >= 0;
+}
+
+/* Whether the switch may route packets that come in through a VRF, which the
+ * kernel looks up in the table of the VRF. Called with rtnl held.
+ */
+static bool otto_l3_vrf_ingress(struct otto_l3_ctrl *ctrl)
+{
+	struct net_device *dev;
+
+	for_each_netdev(&init_net, dev)
+		if (netif_is_l3_slave(dev) && otto_l3_fwd_ingress(ctrl, dev))
+			return true;
+
+	return false;
+}
+
 /* The switch looks a destination up in one table, so it forwards the way the
  * kernel does only while the kernel's lookup for a forwarded packet is the
  * local table, then main. A rule ahead of main may send the packet elsewhere,
  * and so does a main rule that is missing or takes only some packets. A rule
  * after main only sees what main has no route for, and no row forwards that
  * either. A rule that only matches what the switch sends itself never sees a
- * forwarded packet.
+ * forwarded packet. The l3mdev rule, which the kernel adds with the first VRF
+ * and leaves behind, only matches packets of a VRF, so of the forwarded ones
+ * those that come in through one.
  */
-static bool otto_l3_rules_allow(int family)
+static bool otto_l3_rules_allow(int family, bool vrf_ingress)
 {
 	struct fib_rules_ops *ops = NULL;
 	struct fib_rule *rule;
@@ -5279,6 +5314,9 @@ static bool otto_l3_rules_allow(int family)
 		}
 
 		if (rule->iifindex == LOOPBACK_IFINDEX && !(rule->flags & FIB_RULE_INVERT))
+			continue;
+
+		if (rule->l3mdev && !(rule->flags & FIB_RULE_INVERT) && !vrf_ingress)
 			continue;
 
 		return false;
@@ -5362,17 +5400,33 @@ static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 	}
 }
 
-static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family)
+static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family, bool vrf_ingress)
 {
 	bool *rules_off = family == AF_INET6 ? &ctrl->v6_rules_off : &ctrl->v4_rules_off;
 
-	if (otto_l3_rules_allow(family) != *rules_off)
+	if (otto_l3_rules_allow(family, vrf_ingress) != *rules_off)
 		return;
 
 	*rules_off = !*rules_off;
 	dev_dbg(ctrl->dev, "%s policy rules %s routing offload\n",
 		family == AF_INET6 ? "IPv6" : "IPv4", *rules_off ? "block" : "allow");
 	otto_l3_fwd_apply(ctrl, family);
+}
+
+/* The kernel looks up what comes in through a device in the table of its VRF
+ * as soon as the device is linked to it. It is marked before that, so stop the
+ * offload then. To start it again can wait for fwd_work. Called with rtnl held.
+ */
+static void otto_l3_vrf_check(struct otto_l3_ctrl *ctrl)
+{
+	if (!otto_l3_vrf_ingress(ctrl))
+		return;
+
+	mutex_lock(&ctrl->resource_lock);
+	otto_l3_rules_check(ctrl, AF_INET, true);
+	if (IS_REACHABLE(CONFIG_IPV6))
+		otto_l3_rules_check(ctrl, AF_INET6, true);
+	mutex_unlock(&ctrl->resource_lock);
 }
 
 /* Runs after the FIB notifier's replay on the ordered workqueue, so the
@@ -5388,19 +5442,6 @@ static void otto_l3_fwd_report_work_do(struct work_struct *work)
 		otto_l3_fwd_report(ctrl, AF_INET6);
 	ctrl->fwd_reported = true;
 	mutex_unlock(&ctrl->resource_lock);
-}
-
-/* A device the switch may route packets from, as the kernel sees them come
- * in: a switch port, or a device on top of one, whose packets no bridge or
- * LAG takes over. Called with rtnl held.
- */
-static bool otto_l3_fwd_ingress(struct otto_l3_ctrl *ctrl, struct net_device *dev)
-{
-	if (netif_is_bridge_port(dev) || netif_is_lag_port(dev))
-		return false;
-
-	return otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0 ||
-	       otto_l3_port_dev_lower_find(dev, ctrl) >= 0;
 }
 
 static void otto_l3_sysctl_set(struct otto_l3_ctrl *ctrl, int family, struct net_device *dev,
@@ -5484,6 +5525,7 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 	struct kvec vec;
 	struct msghdr msg;
 	char buf[NLMSG_HDRLEN];
+	bool vrf_ingress;
 	int err, i;
 
 	/* Only that something changed matters, not what. Empty the queue before
@@ -5506,6 +5548,11 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
 	otto_l3_sysctl_check(ctrl);
+	/* A device may have left a VRF */
+	vrf_ingress = otto_l3_vrf_ingress(ctrl);
+	otto_l3_rules_check(ctrl, AF_INET, vrf_ingress);
+	if (IS_REACHABLE(CONFIG_IPV6))
+		otto_l3_rules_check(ctrl, AF_INET6, vrf_ingress);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -5696,7 +5743,8 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 	case FIB_EVENT_RULE_ADD:
 	case FIB_EVENT_RULE_DEL:
 		rule = fib_work->fr_info.rule;
-		otto_l3_rules_check(ctrl, fib_work->fr_info.info.family);
+		otto_l3_rules_check(ctrl, fib_work->fr_info.info.family,
+				    otto_l3_vrf_ingress(ctrl));
 		fib_rule_put(rule);
 		break;
 	}
