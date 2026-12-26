@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# SFP insertion/removal uevent from msm720-cpld
+[ "$ACTION" = change ] && [ -n "$SFP_SLOT" ] && [ -n "$SFP_PRESENT" ] || exit 0
+/usr/libexec/msm720-sfp "$SFP_SLOT" "$SFP_PRESENT" &
