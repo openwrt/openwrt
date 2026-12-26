@@ -747,10 +747,10 @@ sub cyclonedx_version($$)
 
 	# Separately versioned kmods append their source version to the kernel
 	# version, using a dot or a plus sign depending on the OpenWrt release.
-	return $version if $name =~ /^kmod-/ and
-		$version =~ /^\d+\.\d+(?:\.\d+(?:[-_]rc\d+)?|[-_]rc\d+)[.+]/;
-
 	$version =~ s/-r\d+$//;
+	return $1 if $name =~ /^kmod-/ and
+		$version =~ /^\d+\.\d+(?:\.\d+(?:[-_]rc\d+)?|[-_]rc\d+)[.+](.+)$/;
+
 	return $1 if $name =~ /^(kernel|kmod-)/ and $version =~ /^(\d+\.\d+\.\d+)/;
 	return $version;
 }
