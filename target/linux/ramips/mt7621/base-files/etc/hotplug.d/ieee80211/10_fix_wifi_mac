@@ -117,6 +117,16 @@ case "$board" in
 		[ "$PHYNBR" = "0" ] && echo $hw_mac_addr > /sys${DEVPATH}/macaddress
 		[ "$PHYNBR" = "1" ] && macaddr_add $hw_mac_addr 0x800000 > /sys${DEVPATH}/macaddress
 		;;
+	keenetic,kn-1011)
+		# The EEPROM holds only the base and the WAN MAC, so both radios
+		# get locally administered addresses derived from the base.
+		addr=$(mtd_get_mac_binary RF-EEPROM 0x4)
+		[ -n "$addr" ] || exit 0
+		[ "$PHYNBR" = "0" ] && \
+			macaddr_setbit_la $addr > /sys${DEVPATH}/macaddress
+		[ "$PHYNBR" = "1" ] && \
+			printf "%02x:%s" $(( (0x${addr%%:*} | 0x2) ^ 0x80 )) "${addr#*:}" > /sys${DEVPATH}/macaddress
+		;;
 	keenetic,kn-3510)
 		[ "$PHYNBR" = "1" ] && \
 			macaddr_setbit_la "$(mtd_get_mac_binary rf-eeprom 0x4)" > /sys${DEVPATH}/macaddress
