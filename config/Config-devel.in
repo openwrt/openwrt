@@ -163,6 +163,8 @@ menuconfig DEVEL
 	config KERNEL_CFLAGS
 		string "Kernel extra CFLAGS" if DEVEL
 		default "-falign-functions=32" if TARGET_bcm53xx
+		default "-march=rv64imac_zicsr_zifencei_zacas_zabha_zba_zbb_zbs_xtheadcondmov_xtheadmac_xtheadmempair -mtune=xt-c9081" if TARGET_siflower_sf21 && !EXTERNAL_TOOLCHAIN && !GCC_VERSION_13 && !GCC_VERSION_14
+		default "-march=rv64imac_zicsr_zifencei_zba_zbb_zbs_xtheadcondmov_xtheadmac_xtheadmempair -mtune=thead-c906" if TARGET_siflower_sf21 && !EXTERNAL_TOOLCHAIN
 		default ""
 
 	config EXTERNAL_KERNEL_TREE
