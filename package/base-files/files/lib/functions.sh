@@ -531,8 +531,215 @@ user_add() {
 	[ -n "$IPKG_INSTROOT" ] || lock -u /var/lock/passwd
 }
 
+users_line_get() {
+	local file="$1"
+	local name="$2"
+	local line
+	[ -r "$file" ] || return 1
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		"$name:"*) echo "$line"; return 0;;
+		esac
+	done < "$file"
+	return 1
+}
+
 user_exists() {
-	grep -qs "^${1}:" ${IPKG_INSTROOT}/etc/passwd
+	users_line_get ${IPKG_INSTROOT}/etc/passwd "$1" >/dev/null
+}
+
+missing_lines() {
+	local file1 file2 line
+	file1="$1"
+	file2="$2"
+	oIFS="$IFS"
+	IFS=":"
+	while read line; do
+		set -- $line
+		users_line_get "$file2" "$1" >/dev/null || echo "$line"
+	done < "$file1"
+	IFS="$oIFS"
+}
+
+users_member_in() {
+	case ",$1," in
+	*",$2,"*) return 0;;
+	*) return 1;;
+	esac
+}
+
+users_names() {
+	local names="" f line name
+	for f in "$@"; do
+		while IFS= read -r line || [ -n "$line" ]; do
+			name="${line%%:*}"
+			[ -n "$name" ] || continue
+			users_member_in "$names" "$name" && continue
+			append names "$name" ","
+		done < "$f"
+	done
+	echo "$names"
+}
+
+users_line_field() {
+	local line="$1"
+	local n="$2"
+	while [ "$n" -gt 1 ]; do
+		case "$line" in
+		*":"*) line="${line#*:}"; n=$((n - 1));;
+		*) line=""; break;;
+		esac
+	done
+	echo "${line%%:*}"
+}
+
+users_line_fields_count() {
+	local line="$1"
+	local count=0
+	while :; do
+		case "$line" in
+		*":"*) count=$((count + 1)); line="${line#*:}";;
+		*) break;;
+		esac
+	done
+	echo $((count + 1))
+}
+
+users_field_merge() {
+	if [ "$1" = "$2" ]; then
+		echo "$3"
+	else
+		echo "$2"
+	fi
+}
+
+users_members_merge() {
+	local b="$1" l="$2" n="$3"
+	local out="" union="" rest m base_in local_in new_in keep
+	for rest in "$b" "$l" "$n"; do
+		while [ -n "$rest" ]; do
+			m="${rest%%,*}"
+			[ "$m" = "$rest" ] && rest="" || rest="${rest#*,}"
+			[ -n "$m" ] || continue
+			users_member_in "$union" "$m" && continue
+			append union "$m" ","
+		done
+	done
+	for rest in "$union"; do
+		while [ -n "$rest" ]; do
+			m="${rest%%,*}"
+			[ "$m" = "$rest" ] && rest="" || rest="${rest#*,}"
+			[ -n "$m" ] || continue
+			base_in=0; users_member_in "$b" "$m" && base_in=1
+			local_in=0; users_member_in "$l" "$m" && local_in=1
+			new_in=0; users_member_in "$n" "$m" && new_in=1
+			if [ "$base_in" -eq "$local_in" ]; then
+				keep=$new_in
+			else
+				keep=$local_in
+			fi
+			[ "$keep" -eq 1 ] && append out "$m" ","
+		done
+	done
+	echo "$out"
+}
+
+merge_users_line() { # kind base local new
+	local kind="$1" b="$2" l="$3" n="$4"
+	local i nf name f out fbase flocal fnew
+	case "$kind" in
+	passwd|shadow|group) ;;
+	*) return 1;;
+	esac
+	name="$b"; [ -n "$name" ] || name="$l"; [ -n "$name" ] || name="$n"
+	[ -n "$name" ] || return 1
+	# Absent from the new image: keep the local line verbatim (stale entry, or a
+	# user account the new image's packages no longer define).
+	[ -n "$n" ] || { echo "$l"; return 0; }
+	name="${name%%:*}"
+	# Field count = widest of the three lines, so trailing empty fields (e.g. the
+	# shadow "reserved" field) round-trip exactly.
+	nf="$(users_line_fields_count "$b")"
+	f="$(users_line_fields_count "$l")"; [ "$f" -gt "$nf" ] && nf=$f
+	f="$(users_line_fields_count "$n")"; [ "$f" -gt "$nf" ] && nf=$f
+	out="$name"
+	i=2
+	while [ "$i" -le "$nf" ]; do
+		if [ "$kind" = group ] && [ "$i" -eq 4 ]; then
+			fbase="$(users_line_field "$b" 4)"
+			flocal="$(users_line_field "$l" 4)"
+			fnew="$(users_line_field "$n" 4)"
+			f="$(users_members_merge "$fbase" "$flocal" "$fnew")"
+		else
+			fbase="$(users_line_field "$b" $i)"
+			flocal="$(users_line_field "$l" $i)"
+			fnew="$(users_line_field "$n" $i)"
+			f="$(users_field_merge "$fbase" "$flocal" "$fnew")"
+		fi
+		out="$out:$f"
+		i=$((i + 1))
+	done
+	echo "$out"
+}
+
+merge_users_file() {
+	local base="$1" local_file="$2" new="$3" kind="$4"
+	local rest name b l n out
+	[ -f "$base" ] || base=/dev/null
+	[ -f "$local_file" ] || local_file=/dev/null
+	[ -f "$new" ] || new=/dev/null
+	out=""
+	rest="$(users_names "$base" "$local_file" "$new")"
+	while [ -n "$rest" ]; do
+		name="${rest%%,*}"
+		[ "$name" = "$rest" ] && rest="" || rest="${rest#*,}"
+		b="$(users_line_get "$base" "$name")"
+		l="$(users_line_get "$local_file" "$name")"
+		n="$(users_line_get "$new" "$name")"
+		[ -n "$l" ] || { [ -n "$b" ] && continue; }
+		[ -z "$b" ] && [ -n "$l" ] && {
+			[ -n "$n" ] && [ "$l" != "$n" ] && \
+				echo "merge_users_file: $name: conflicting local and new entry, keeping local" >&2
+			out="${out}${l}
+"
+			continue
+		}
+		n="$(merge_users_line "$kind" "$b" "$l" "$n")" || continue
+		out="${out}${n}
+"
+	done
+	[ -n "$out" ] && printf '%s' "$out"
+}
+
+users_group_members_add() { # target new
+	local target="$1" new="$2"
+	local out="" line n
+	while IFS= read -r line || [ -n "$line" ]; do
+		n="$(users_line_get "$new" "${line%%:*}")"
+		[ -n "${line%%:*}" ] && [ -n "$n" ] && \
+			[ "$(users_line_fields_count "$line")" -eq 4 ] && \
+			line="${line%:*}:$(users_members_merge "" \
+				"$(users_line_field "$line" 4)" "$(users_line_field "$n" 4)")"
+		out="${out}${line}
+"
+	done < "$target"
+	printf '%s' "$out" > "$target"
+}
+
+merge_users_restore() { # target base new kind
+	local target="$1" base="$2" new="$3" kind="$4"
+	local tmp
+	tmp="$(mktemp /tmp/.users-restore.XXXXXX)"
+	if [ -f "$base" ] && \
+		merge_users_file "$base" "$target" "$new" "$kind" > "$tmp" \
+		&& [ -s "$tmp" ]; then
+		cat "$tmp" > "$target"
+	else
+		echo "merge_users_restore: falling back for $target" >&2
+		[ "$kind" = group ] && users_group_members_add "$target" "$new"
+		missing_lines "$new" "$target" >> "$target"
+	fi
+	rm -f "$tmp"
 }
 
 board_name() {
