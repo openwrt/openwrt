@@ -21,6 +21,7 @@ PKG_LICENSE:=GPL-2.0
 
 # Extend depends from version.mk
 PKG_CONFIG_DEPENDS += \
+	CONFIG_INSTALL_BUILD_KEY \
 	CONFIG_SIGNED_PACKAGES \
 	CONFIG_TARGET_INIT_PATH \
 	CONFIG_TARGET_PREINIT_DISABLE_FAILSAFE \
@@ -123,7 +124,7 @@ endef
 Build/Compile = $(Build/Compile/Default)
 
 ifneq ($(CONFIG_USE_APK),)
-ifndef CONFIG_BUILDBOT
+ifdef CONFIG_INSTALL_BUILD_KEY
   define Package/base-files/install-key
 	mkdir -p $(1)/etc/apk/keys
 	$(CP) $(BUILD_KEY_APK_PUB) $(1)/etc/apk/keys/
@@ -140,7 +141,7 @@ ifdef CONFIG_SIGNED_PACKAGES
 
   endef
 
-ifndef CONFIG_BUILDBOT
+ifdef CONFIG_INSTALL_BUILD_KEY
   define Package/base-files/install-key
 	mkdir -p $(1)/etc/opkg/keys
 	$(CP) $(BUILD_KEY).pub $(1)/etc/opkg/keys/`$(STAGING_DIR_HOST)/bin/usign -F -p $(BUILD_KEY).pub`
