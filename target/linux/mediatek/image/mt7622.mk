@@ -31,6 +31,24 @@ define Build/uboot-fit
 	@mv $@.new $@
 endef
 
+# 256KiB "COMC" header for I-O DATA devices manufactured by MSTC,
+# stock U-Boot checks magic and CRC32 of the payload (the current image)
+# and the stock WebUI also requires the product ID ("XIL") in the version
+define Build/iodata-comc-header
+	gzip -c $@ | tail -c8 > $@.crclen
+	( \
+		printf "COMC"; \
+		tail -c+5 $@.crclen; head -c4 $@.crclen; head -c4 $@.crclen; \
+		dd if=/dev/zero bs=4 count=1 2>/dev/null; \
+		printf "$(1)" | dd bs=28 count=1 conv=sync iflag=fullblock 2>/dev/null; \
+		dd if=/dev/zero bs=$$((0x40000 - 0x30)) count=1 2>/dev/null | \
+			tr "\0" "\377"; \
+		cat $@; \
+	) > $@.new
+	mv $@.new $@
+	rm -f $@.crclen
+endef
+
 define Build/mt7622-gpt
 	cp $@ $@.tmp 2>/dev/null || true
 	ptgen -g -o $@.tmp -a 1 -l 1024 \
@@ -261,6 +279,27 @@ define Device/elecom_wrc-x3200gst3
 	append-string MT7622_ELECOM_WRC-X3200GST3
 endef
 TARGET_DEVICES += elecom_wrc-x3200gst3
+
+define Device/iodata_wn-tx4266gr
+  DEVICE_VENDOR := I-O DATA
+  DEVICE_MODEL := WN-TX4266GR
+  DEVICE_DTS := mt7622-iodata-wn-tx4266gr
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7615-firmware
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 8192k
+  UBINIZE_OPTS := -E 5
+  KERNEL := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb | \
+	iodata-comc-header 4.04(XIL.2)b11 | check-size $$(KERNEL_SIZE)
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | \
+	iodata-comc-header 4.04(XIL.2)b11
+  IMAGE_SIZE := 51456k
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += iodata_wn-tx4266gr
 
 define Device/linksys_e8450
   DEVICE_VENDOR := Linksys
