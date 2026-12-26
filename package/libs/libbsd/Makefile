@@ -14,7 +14,7 @@ PKG_CPE_ID:=cpe:/a:freedesktop:libbsd
 
 PKG_INSTALL:=1
 PKG_BUILD_PARALLEL:=1
-PKG_BUILD_DEPENDS := libmd
+PKG_BUILD_DEPENDS:=libmd
 PKG_FIXUP:=autoreconf
 
 include $(INCLUDE_DIR)/package.mk

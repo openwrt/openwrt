@@ -20,8 +20,8 @@ CMAKE_INSTALL:=1
 PKG_FLAGS:=nonshared
 
 PKG_LICENSE:=GPL-2.0
-PKG_MAINTAINER := Felix Fietkau <nbd@nbd.name>
-PKG_BUILD_DEPENDS := fwtool/host
+PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
+PKG_BUILD_DEPENDS:=fwtool/host
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/host-build.mk

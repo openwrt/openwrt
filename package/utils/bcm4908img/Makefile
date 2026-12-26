@@ -7,7 +7,7 @@ PKG_RELEASE:=3
 
 PKG_FLAGS:=nonshared
 
-PKG_BUILD_DEPENDS := bcm4908img/host
+PKG_BUILD_DEPENDS:=bcm4908img/host
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/host-build.mk
