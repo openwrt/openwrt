@@ -2656,13 +2656,14 @@ static void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	/* Nothing tells the driver when the switch learns the gateway, as after
 	 * its route moved to another VID: look for its entry again
 	 */
-	if (no_l2 && !r->l2_wait &&
-	    (!delayed_work_pending(&ctrl->l2_wait_work) ||
-	     time_after(ctrl->l2_wait_due, jiffies + HZ))) {
-		/* Bring the next look forward, never put it off */
+	if (no_l2 && !r->l2_wait) {
 		ctrl->l2_wait_delay = HZ;
-		ctrl->l2_wait_due = jiffies + HZ;
-		mod_delayed_work(priv->wq, &ctrl->l2_wait_work, HZ);
+		/* Bring the next look forward, never put it off */
+		if (!delayed_work_pending(&ctrl->l2_wait_work) ||
+		    time_after(ctrl->l2_wait_due, jiffies + HZ)) {
+			ctrl->l2_wait_due = jiffies + HZ;
+			mod_delayed_work(priv->wq, &ctrl->l2_wait_work, HZ);
+		}
 	}
 	r->l2_wait = no_l2;
 
