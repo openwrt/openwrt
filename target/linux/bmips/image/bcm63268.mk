@@ -135,6 +135,28 @@ define Device/sercomm_shg2500
 endef
 TARGET_DEVICES += sercomm_shg2500
 
+define Device/sercomm_vd625
+  $(Device/sercomm-nand)
+  DEVICE_VENDOR := Sercomm
+  DEVICE_MODEL := VD625
+  CHIP_ID := 63268
+  SOC := bcm63168
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  SUBPAGESIZE := 512
+  VID_HDR_OFFSET := 2048
+  DEVICE_PACKAGES += $(USB2_PACKAGES) \
+    broadcom-4360-sprom broadcom-6362-sprom \
+    kmod-b43 wpad-basic-mbedtls \
+    kmod-i2c-gpio kmod-leds-sercomm-msp430 kmod-ledtrig-pattern
+  SERCOMM_FSVER := 1001
+  SERCOMM_HWVER := 424e55
+  SERCOMM_SWVER := 1000
+  IMAGE/factory.img := append-kernel | pad-to $$$$(KERNEL_SIZE) | append-ubi | \
+    cfe-sercomm-vd625-factory
+endef
+TARGET_DEVICES += sercomm_vd625
+
 define Device/smartrg_sr505n
   $(Device/bcm63xx-cfe)
   DEVICE_VENDOR := SmartRG
