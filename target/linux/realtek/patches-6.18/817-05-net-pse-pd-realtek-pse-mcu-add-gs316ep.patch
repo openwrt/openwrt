@@ -1,0 +1,181 @@
+From b3792eca95048f7f557152b99545154a7bf5572a Mon Sep 17 00:00:00 2001
+From: Hiroya YAMAUCHI <hiroya@hotmail.co.jp>
+Date: Fri, 18 Dec 2026 10:00:06 +0900
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: identify BCM59011 behind an
+ ambiguous Gen1 MCU
+
+The GS316EP has two BCM59011A0KMLG managers. Its Gen1 MCU reports
+0xe1ff, an ID also seen with a BCM59121 on a different board.
+
+Select a quirk through the UART match data. Only use the 30 W
+BCM59011 profile for MCU type 6 with 16 channels and that ambiguous
+ID. Exclude the unwired channel and keep the 0xe011 limit at 15.4 W.
+
+---
+ drivers/net/pse-pd/realtek-pse-mcu-core.c | 63 ++++++++++++++++++++++++------
+ drivers/net/pse-pd/realtek-pse-mcu-uart.c |  1 +
+ drivers/net/pse-pd/realtek-pse-mcu.h      |  3 +++
+ 3 files changed, 58 insertions(+), 9 deletions(-)
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -52,6 +52,7 @@
+ #define RTPSE_MCU_DEVICE_ID_BCM59011		0xe011
+ #define RTPSE_MCU_DEVICE_ID_BCM59111		0xe111
+ #define RTPSE_MCU_DEVICE_ID_BCM59121		0xe121
++#define RTPSE_MCU_DEVICE_ID_GEN1_UNSPEC	0xe1ff
+ 
+ #define RTPSE_MCU_PORT_STS_DISABLED		0x00
+ #define RTPSE_MCU_PORT_STS_SEARCHING		0x01
+@@ -110,6 +111,7 @@ struct rtpse_mcu_opcode {
+ /* Parsed MCU response structures (decoded from rtpse_mcu_msg replies) */
+ 
+ struct rtpse_mcu_info {
++	const struct rtpse_mcu_board *board;
+ 	u8 max_ports;
+ 	bool system_enable;
+ 	u16 device_id;
+@@ -188,13 +190,16 @@ static const struct rtpse_mcu_chip_info
+ 	.pw_set_lsb_mW = 400,
+ };
+ 
+-static const struct rtpse_mcu_chip_info bcm59011_info = {
+-	.max_mW_per_port = 15400,
+-	.name = "BCM59011",
+-	.pw_read_lsb_mW = 200,
+-	.pw_set_cmd = RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT,
+-	.pw_set_lsb_mW = 200,
+-};
++#define BCM59011_INFO(_max_mw) {					\
++	.max_mW_per_port = (_max_mw),					\
++	.name = "BCM59011",						\
++	.pw_read_lsb_mW = 200,						\
++	.pw_set_cmd = RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT,		\
++	.pw_set_lsb_mW = 200,						\
++}
++
++static const struct rtpse_mcu_chip_info bcm59011_info = BCM59011_INFO(15400);
++static const struct rtpse_mcu_chip_info bcm59011_30w_info = BCM59011_INFO(30000);
+ 
+ static const struct rtpse_mcu_chip_info bcm59111_info = {
+ 	.max_mW_per_port = 30000,
+@@ -217,6 +222,26 @@ static const struct rtpse_mcu_chip_info
+ 	.pw_set_lsb_mW = 200,
+ };
+ 
++/* Some Gen1 MCUs report 0xe1ff instead of identifying the manager.
++ * Only a verified board can disambiguate this response.
++ */
++struct rtpse_mcu_board {
++	const struct rtpse_mcu_chip_info *chip;
++	u8 wired_ports;
++};
++
++static const struct rtpse_mcu_board gs316ep_board = {
++	.chip = &bcm59011_30w_info,
++	.wired_ports = 15, /* Port 16 is SFP. */
++};
++
++static void rtpse_mcu_gs316ep_apply_quirks(struct rtpse_mcu_info *info)
++{
++	if (info->device_id == RTPSE_MCU_DEVICE_ID_GEN1_UNSPEC &&
++	    info->mcu_type == 0x06 && info->max_ports == 16)
++		info->board = &gs316ep_board;
++}
++
+ /* Helpers and basic functions */
+ 
+ static struct rtpse_mcu_ctrl *to_rtpse_mcu_ctrl(struct pse_controller_dev *pcdev)
+@@ -871,7 +896,9 @@ static const struct pse_controller_ops r
+ 	.pi_set_prio = rtpse_mcu_port_set_prio,
+ };
+ 
+-static int rtpse_mcu_discover(struct rtpse_mcu_ctrl *pse, struct rtpse_mcu_info *info)
++static int rtpse_mcu_discover(struct rtpse_mcu_ctrl *pse,
++			      const struct rtpse_mcu_match_data *match,
++			      struct rtpse_mcu_info *info)
+ {
+ 	struct rtpse_mcu_ext_config ext_config;
+ 	unsigned long deadline;
+@@ -895,6 +922,10 @@ static int rtpse_mcu_discover(struct rtp
+ 	if (ret)
+ 		return dev_err_probe(pse->dev, ret, "failed to read MCU info\n");
+ 
++	info->board = NULL;
++	if (match->apply_quirks)
++		match->apply_quirks(info);
++
+ 	switch (info->device_id) {
+ 	case RTPSE_MCU_DEVICE_ID_RTL8238B:
+ 	case RTPSE_MCU_DEVICE_ID_RTL8238C:
+@@ -915,6 +946,14 @@ static int rtpse_mcu_discover(struct rtp
+ 	case RTPSE_MCU_DEVICE_ID_BCM59121:
+ 		pse->chip = &bcm59121_info;
+ 		break;
++	case RTPSE_MCU_DEVICE_ID_GEN1_UNSPEC:
++		if (!info->board)
++			return dev_err_probe(pse->dev, -ENODEV,
++					     "unidentified PSE manager for 0xe1ff\n");
++
++		pse->chip = info->board->chip;
++		info->max_ports = info->board->wired_ports;
++		break;
+ 	default:
+ 		return dev_err_probe(pse->dev, -EINVAL, "unknown PSE id 0x%x\n",
+ 				     info->device_id);
+@@ -989,7 +1028,7 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 		return dev_err_probe(pse->dev, PTR_ERR(gpiod),
+ 				     "failed to get reset gpio\n");
+ 
+-	ret = rtpse_mcu_discover(pse, &info);
++	ret = rtpse_mcu_discover(pse, match, &info);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1183,6 +1222,12 @@ const struct rtpse_mcu_match_data rtpse_
+ };
+ EXPORT_SYMBOL_GPL(rtpse_mcu_gen1_data);
+ 
++const struct rtpse_mcu_match_data rtpse_mcu_gs316ep_data = {
++	.dialect = &rtpse_mcu_dialect_gen1,
++	.apply_quirks = rtpse_mcu_gs316ep_apply_quirks,
++};
++EXPORT_SYMBOL_GPL(rtpse_mcu_gs316ep_data);
++
+ const struct rtpse_mcu_match_data rtpse_mcu_gen2_data = {
+ 	.dialect = &rtpse_mcu_dialect_gen2,
+ };
+--- a/drivers/net/pse-pd/realtek-pse-mcu-uart.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-uart.c
+@@ -144,6 +144,7 @@ static int rtpse_mcu_uart_probe(struct s
+ }
+ 
+ static const struct of_device_id rtpse_mcu_uart_of_match[] = {
++	{ .compatible = "netgear,gs316ep-pse", .data = &rtpse_mcu_gs316ep_data },
+ 	{ .compatible = "realtek,pse-mcu-gen1", .data = &rtpse_mcu_gen1_data },
+ 	{ .compatible = "realtek,pse-mcu-gen2", .data = &rtpse_mcu_gen2_data },
+ 	{ /* sentinel */ }
+--- a/drivers/net/pse-pd/realtek-pse-mcu.h
++++ b/drivers/net/pse-pd/realtek-pse-mcu.h
+@@ -62,11 +62,13 @@ static inline bool rtpse_mcu_resp_is_fin
+ struct rtpse_mcu_dialect;
+ struct rtpse_mcu_chip_info;
+ struct rtpse_mcu_ctrl;
++struct rtpse_mcu_info;
+ struct regulator;
+ 
+ /* Per-compatible match data (the of_match .data). */
+ struct rtpse_mcu_match_data {
+ 	const struct rtpse_mcu_dialect *dialect;
++	void (*apply_quirks)(struct rtpse_mcu_info *info);
+ 	bool native_i2c;	/* raw-I2C framing (vs SMBus); I2C transport only */
+ };
+ 
+@@ -91,6 +93,7 @@ struct rtpse_mcu_ctrl {
+ int rtpse_mcu_register(struct rtpse_mcu_ctrl *pse);
+ 
+ extern const struct rtpse_mcu_match_data rtpse_mcu_gen1_data;
++extern const struct rtpse_mcu_match_data rtpse_mcu_gs316ep_data;
+ extern const struct rtpse_mcu_match_data rtpse_mcu_gen2_data;
+ extern const struct rtpse_mcu_match_data rtpse_mcu_gen2_i2c_data;
+ 

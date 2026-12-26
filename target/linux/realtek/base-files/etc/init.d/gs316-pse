@@ -1,0 +1,50 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+# Pass the saved port policy to the core before S10boot loads the UART.
+START=09
+
+pse_device() {
+	local name pse bit
+
+	config_get name "$1" name
+	case "$name" in
+		lan[1-9]|lan1[0-5]) bit=$((1 << (${name#lan} - 1))) ;;
+		*) return 0 ;;
+	esac
+
+	config_get pse "$1" pse
+	[ -n "$pse" ] || return 0
+	case "$(get_bool "$pse" invalid)" in
+		0) mask=$((mask | bit)) ;;
+		1) ;;
+		*) invalid=1 ;;
+	esac
+}
+
+boot() {
+	local mask=0 invalid=0
+
+	case "$(board_name)" in
+		netgear,gs316ep|netgear,gs316epp) ;;
+		*) return 0 ;;
+	esac
+
+	# No network file is normal on first boot. Reject malformed files
+	# instead of treating a failed read as an empty policy.
+	if [ -e /etc/config/network ]; then
+		if uci -q export network >/dev/null && config_load network; then
+			config_foreach pse_device device
+		else
+			invalid=1
+		fi
+	fi
+
+	if [ "$invalid" = 1 ]; then
+		echo '<3>gs316-pse: cannot read saved PoE policy' >/dev/kmsg
+		return 1
+	fi
+
+	/sbin/insmod realtek-pse-mcu-core "startup_off_mask=$mask" ||
+		echo '<3>gs316-pse: cannot preload saved PoE policy' >/dev/kmsg
+}
