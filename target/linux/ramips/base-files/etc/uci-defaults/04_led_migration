@@ -1,6 +1,19 @@
 . /lib/functions.sh
 . /lib/functions/migrations.sh
 
+case "$(board_name)" in
+zbtlink,zbt-we826-16m|\
+zbtlink,zbt-we826-32m|\
+zbtlink,zbt-wr8305rt)
+	# drop the old generated netdev trigger on wlan0 so the DTS default
+	# trigger (phy0tpt) applies; leave user-modified entries alone
+	[ "$(uci -q get system.led_wifi_led.sysfs)" = "green:wifi" ] &&
+	[ "$(uci -q get system.led_wifi_led.trigger)" = "netdev" ] &&
+	[ "$(uci -q get system.led_wifi_led.dev)" = "wlan0" ] &&
+		uci -q delete system.led_wifi_led
+	;;
+esac
+
 remove_devicename_leds "rt2800soc-phy0" "rt2800pci-phy0"
 
 migrations_apply system
