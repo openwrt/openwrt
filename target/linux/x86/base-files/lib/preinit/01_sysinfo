@@ -8,7 +8,7 @@ sanitize_name_x86() {
 }
 
 do_sysinfo_x86() {
-	local vendor product file
+	local vendor product file model
 
 	for file in sys_vendor board_vendor; do
 		vendor="$(cat /sys/devices/virtual/dmi/id/$file 2>/dev/null)"
@@ -56,6 +56,25 @@ do_sysinfo_x86() {
 			;;
 		esac
 	done
+
+	if [ ! -d /sys/devices/virtual/dmi/id/ ]; then
+		# PC Engines ALIX.2, ALIX.3 or other generic geode boards that
+		# lack DMI get handled here.  Note that all of the Traverse
+		# Technology GEOS, Soekris Engineering net5501 and Futro A250
+		# are Geode, but they implement DMI so will be handled above.
+
+		model="$(grep -m1 "^model name" /proc/cpuinfo | sed "s/model name.*: //g")"
+		case "$model" in
+		"Geode(TM) Integrated Processor by AMD PCS")
+			vendor="PC Engines"
+			product="generic"
+			;;
+		*)
+			vendor="unknown"
+			product="generic"
+			;;
+		esac
+	fi
 
 	[ -n "$vendor" -a -n "$product" ] || return
 
