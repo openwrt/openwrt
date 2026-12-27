@@ -1184,9 +1184,12 @@ int otto_l3tbl_930x_setup(struct otto_l3_ctrl *ctrl)
 	 * 21, two bits each, and the Realtek GPL SDK lists the values as
 	 * drop, trap to CPU, trap to master CPU in that order
 	 * (dal_longan_l3.c, _actIpucRouteCtrlTtlFail and
-	 * _actIp6ucRouteCtrlHlFail).
+	 * _actIp6ucRouteCtrlHlFail). Packets with IPv4 options or a hop-by-hop
+	 * header go to the CPU as well: HDR_OPT_ACT, bits 14:12, and HBH_ACT,
+	 * bits 12:10, count 0 drop, 1 trap to CPU, 2 route
+	 * (_actIpucRouteCtrlHdrOpt and _actIp6ucRouteCtrlHbh).
 	 */
-	err = regmap_write(priv->map, RTL930X_L3_IPUC_ROUTE_CTRL, 0x00022001);
+	err = regmap_write(priv->map, RTL930X_L3_IPUC_ROUTE_CTRL, 0x00021001);
 	if (err)
 		return err;
 	err = regmap_write(priv->map, RTL930X_L3_IP6UC_ROUTE_CTRL, 0x00214581);

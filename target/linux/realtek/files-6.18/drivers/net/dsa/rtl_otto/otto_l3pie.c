@@ -724,6 +724,13 @@ int otto_l3pie_setup(struct otto_l3_ctrl *ctrl)
 	if (err)
 		return err;
 
+	/* Only the CPU looks at IPv4 options and hop-by-hop headers: IP4_OPT,
+	 * bits 5:4, and IP6_HOPBYHOP, bits 11:10, same encoding.
+	 */
+	err = regmap_write_bits(priv->map, reg, 0x3 << 4 | 0x3 << 10, 2 << 4 | 2 << 10);
+	if (err)
+		return err;
+
 	/* A packet routed through a gateway whose L2 entry has aged out goes
 	 * to the CPU alone. Forwarded, the default, it is routed and reaches
 	 * the CPU as well, which routes it a second time. ROUTING_AGE, bits
