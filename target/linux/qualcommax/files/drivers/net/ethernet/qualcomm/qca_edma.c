@@ -5110,6 +5110,20 @@ static void edma_remove(struct platform_device *pdev)
 	edma_port_md_free(priv);
 }
 
+/* A kexec jumps without a reset of the SoC, and closing the netdev leaves the
+ * rings running, so they would go on receiving into memory that the next
+ * kernel uses. The core does not open or resize a detached device again.
+ */
+static void edma_shutdown(struct platform_device *pdev)
+{
+	struct edma_priv *priv = platform_get_drvdata(pdev);
+
+	rtnl_lock();
+	netif_device_detach(priv->netdev);
+	edma_hw_stop(priv);
+	rtnl_unlock();
+}
+
 static const struct edma_soc_data ipq60xx_data = {
 	.txcmpl_base = 0x79000,
 	.tx_int_base = 0x91000,
@@ -5146,6 +5160,7 @@ static struct platform_driver edma_driver = {
 	},
 	.probe = edma_probe,
 	.remove = edma_remove,
+	.shutdown = edma_shutdown,
 };
 
 module_platform_driver(edma_driver);
