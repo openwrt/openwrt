@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akbar <akbar.npj@protonmail.com>
+Subject: [PATCH] wifi: wcn36xx: keep AP group key in software
+
+Return -EOPNOTSUPP for AP-mode group (GTK/IGTK) keys so mac80211
+handles broadcast/multicast encryption in software rather than relying
+on broken WCN36xx firmware GTK handling.
+
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -518,6 +518,21 @@ static int wcn36xx_set_key(struct ieee80
+ 			 key_conf->key,
+ 			 key_conf->keylen);
+ 
++	/*
++	 * AP-mode group key (GTK).
++	 *
++	 * The firmware installs the BSS group key via SET_BSSKEY but in AP
++	 * mode it does not encrypt or transmit group-addressed frames with
++	 * it, so broadcast/multicast (ARP, DHCP, mDNS) is silently lost.
++	 * That breaks all traffic between two clients of the same AP.
++	 * Returning 1 asks mac80211 to keep the GTK in software; the DPU
++	 * is then told not to re-encrypt already protected frames in
++	 * txrx.c (dpu_ne).
++	 */
++	if (vif->type == NL80211_IFTYPE_AP &&
++	    !(key_conf->flags & IEEE80211_KEY_FLAG_PAIRWISE))
++		return 1;
++
+ 	mutex_lock(&wcn->conf_mutex);
+ 
+ 	switch (key_conf->cipher) {
+--- a/drivers/net/wireless/ath/wcn36xx/txrx.c
++++ b/drivers/net/wireless/ath/wcn36xx/txrx.c
+@@ -576,6 +576,15 @@ static void wcn36xx_set_tx_data(struct w
+ 		bd->dpu_ne = 1;
+ 	}
+ 
++	/*
++	 * The frame was already encrypted by mac80211 with a software key
++	 * (e.g. the AP group key handled above); tell the DPU not to
++	 * encrypt it a second time.
++	 */
++	if (!info->control.hw_key &&
++	    ieee80211_has_protected(hdr->frame_control))
++		bd->dpu_ne = 1;
++
+ 	if (ieee80211_is_any_nullfunc(hdr->frame_control)) {
+ 		/* Don't use a regular queue for null packet (no ampdu) */
+ 		bd->queue_id = WCN36XX_TX_U_WQ_ID;

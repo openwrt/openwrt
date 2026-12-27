@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wei Fang <fuwh1120@163.com>
+Subject: [PATCH v2 2/2] wifi: wcn36xx: drop SMEM state references on
+ registration failure
+
+Upstream: https://patchwork.kernel.org/patch/15040535/ (not yet merged)
+
+wcn36xx_probe() leaks the two qcom smem state references when
+ieee80211_register_hw() fails, and wcn36xx_remove() open-codes the same
+teardown.  Factor the release into wcn36xx_platform_release_resources()
+and call it from both places.
+
+Signed-off-by: Wei Fang <fuwh1120@163.com>
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+ drivers/net/wireless/ath/wcn36xx/main.c | 26 +++++++++++++-------------
+ 1 file changed, 13 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -1647,6 +1647,14 @@ put_enable_handle:
+ 	return ret;
+ }
+ 
++static void wcn36xx_platform_release_resources(struct wcn36xx *wcn)
++{
++	iounmap(wcn->dxe_base);
++	iounmap(wcn->ccu_base);
++	qcom_smem_state_put(wcn->tx_rings_empty_state);
++	qcom_smem_state_put(wcn->tx_enable_state);
++}
++
+ static int wcn36xx_probe(struct platform_device *pdev)
+ {
+ 	struct ieee80211_hw *hw;
+@@ -1720,13 +1728,12 @@ static int wcn36xx_probe(struct platform
+ 	wcn36xx_init_ieee80211(wcn);
+ 	ret = ieee80211_register_hw(wcn->hw);
+ 	if (ret)
+-		goto out_unmap;
++		goto out_free_res;
+ 
+ 	return 0;
+ 
+-out_unmap:
+-	iounmap(wcn->ccu_base);
+-	iounmap(wcn->dxe_base);
++out_free_res:
++	wcn36xx_platform_release_resources(wcn);
+ out_destroy_ept:
+ 	rpmsg_destroy_ept(wcn->smd_channel);
+ out_wq:
+@@ -1745,14 +1752,10 @@ static void wcn36xx_remove(struct platfo
+ 
+ 	ieee80211_unregister_hw(hw);
+ 
+-	qcom_smem_state_put(wcn->tx_enable_state);
+-	qcom_smem_state_put(wcn->tx_rings_empty_state);
++	wcn36xx_platform_release_resources(wcn);
+ 
+ 	rpmsg_destroy_ept(wcn->smd_channel);
+ 
+-	iounmap(wcn->dxe_base);
+-	iounmap(wcn->ccu_base);
+-
+ 	__skb_queue_purge(&wcn->amsdu);
+ 
+ 	mutex_destroy(&wcn->hal_mutex);

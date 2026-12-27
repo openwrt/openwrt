@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akbar <akbar.npj@protonmail.com>
+Subject: [PATCH] wifi: wcn36xx: only send multicast list when STA is associated
+
+Avoid sending HAL multicast list updates to WCN36xx firmware before a
+STA interface is associated, preventing spurious HAL errors on AP/idle
+interfaces.
+
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -445,10 +445,13 @@ static void wcn36xx_configure_filter(str
+ 		vif = wcn36xx_priv_to_vif(tmp);
+ 
+ 		/* FW handles MC filtering only when connected as STA */
+-		if (*total & FIF_ALLMULTI)
+-			wcn36xx_smd_set_mc_list(wcn, vif, NULL);
+-		else if (NL80211_IFTYPE_STATION == vif->type && tmp->sta_assoc)
+-			wcn36xx_smd_set_mc_list(wcn, vif, fp);
++		if (NL80211_IFTYPE_STATION == vif->type && tmp->sta_assoc &&
++		    tmp->bss_index != WCN36XX_HAL_BSS_INVALID_IDX) {
++			if (*total & FIF_ALLMULTI)
++				wcn36xx_smd_set_mc_list(wcn, vif, NULL);
++			else
++				wcn36xx_smd_set_mc_list(wcn, vif, fp);
++		}
+ 	}
+ 
+ 	mutex_unlock(&wcn->conf_mutex);

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atlr-engineering <atlr@atlr-engineering.com>
+Subject: [PATCH v4 2/3] wifi: wcn36xx: Do not enforce interrupt trigger type
+
+Upstream: https://patchwork.kernel.org/patch/15037964/ (not yet merged)
+
+wcn36xx_dxe_request_irqs() passes IRQF_TRIGGER_HIGH explicitly, but the
+trigger type belongs to the interrupt specifier in the device tree.  When
+the DT (or the parent irqchip) describes anything else, request_irq()
+either rejects the request or reprograms the line to a level that does not
+match the hardware.  Pass 0 and let the irq domain supply the type.
+
+Signed-off-by: atlr-engineering <atlr@atlr-engineering.com>
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+ drivers/net/wireless/ath/wcn36xx/dxe.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/wcn36xx/dxe.c
++++ b/drivers/net/wireless/ath/wcn36xx/dxe.c
+@@ -552,14 +552,14 @@ static int wcn36xx_dxe_request_irqs(stru
+ {
+ 	int ret;
+ 
+-	ret = request_irq(wcn->tx_irq, wcn36xx_irq_tx_complete,
+-			  IRQF_TRIGGER_HIGH, "wcn36xx_tx", wcn);
++	ret = request_irq(wcn->tx_irq, wcn36xx_irq_tx_complete, 0,
++			  "wcn36xx_tx", wcn);
+ 	if (ret) {
+ 		wcn36xx_err("failed to alloc tx irq\n");
+ 		goto out_err;
+ 	}
+ 
+-	ret = request_irq(wcn->rx_irq, wcn36xx_irq_rx_ready, IRQF_TRIGGER_HIGH,
++	ret = request_irq(wcn->rx_irq, wcn36xx_irq_rx_ready, 0,
+ 			  "wcn36xx_rx", wcn);
+ 	if (ret) {
+ 		wcn36xx_err("failed to alloc rx irq\n");
