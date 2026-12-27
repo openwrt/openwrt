@@ -4,6 +4,7 @@
 #include <linux/delay.h>
 #include <linux/jiffies.h>
 #include <linux/mdio.h>
+#include <linux/property.h>
 
 #include "pcs-rtl-otto.h"
 
@@ -306,6 +307,8 @@ int rtpcs_93xx_sds_set_autoneg(struct rtpcs_serdes *sds, unsigned int neg_mode,
 
 void rtpcs_93xx_sds_usxgmii_config(struct rtpcs_serdes *sds)
 {
+	u32 am_period = 0xa4;
+
 	/*
 	 * USXGMII and QHSGMII presumably share a functional block, hence the
 	 * QHSG-named controls used here.
@@ -328,8 +331,11 @@ void rtpcs_93xx_sds_usxgmii_config(struct rtpcs_serdes *sds)
 	/* USXGMII AN mode */
 	rtpcs_sds_write_mask(sds, PAGE_TGR_PRO_1, TGR_PRO_1_REG16, RTL93XX_CFG_QHSG_AN_OPC,
 			     RTL93XX_CFG_QHSG_AN_OPC_STD);
+
+	/* The suitable alignment-marker period depends on the PHY, set it on both ends */
+	fwnode_property_read_u32(sds->fwnode, "realtek,usxgmii-am-period", &am_period);
 	rtpcs_sds_write_mask(sds, PAGE_TGR_PRO_0, TGR_PRO_0_REG18, RTL93XX_CFG_AM_INSERT_PERIOD,
-			     0xa4);
+			     am_period);
 
 	/* Clear alignment-marker configuration registers. */
 	rtpcs_sds_write_mask(sds, PAGE_TGR_PRO_0, TGR_PRO_0_REG19,
