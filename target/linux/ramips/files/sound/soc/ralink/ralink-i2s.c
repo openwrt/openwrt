@@ -873,8 +873,8 @@ static int ralink_i2s_probe(struct platform_device *pdev)
 
 	/* disable capture support */
 	if (i2s->flags & RALINK_FLAGS_TXONLY)
-		memset(&ralink_i2s_dai.capture, sizeof(ralink_i2s_dai.capture),
-				0);
+		memset(&ralink_i2s_dai.capture, 0,
+				sizeof(ralink_i2s_dai.capture));
 
 	ret = devm_snd_soc_register_component(dev, &ralink_i2s_component,
 			&ralink_i2s_dai, 1);
