@@ -1,0 +1,46 @@
+#!/bin/sh
+
+# Dinstar DS100: the cellular modem is powered through the mod-powerkey
+# GPIO exposed by the gpio-leds node.  The vendor firmware pulses it for
+# about two seconds when the USB modem is not already enumerated.
+
+LEDS=/sys/class/leds
+
+log() {
+	logger -t ds100-modem "$*" 2>/dev/null || echo "$*"
+}
+
+modem_present() {
+	[ -e /dev/ttyUSB2 ] || [ -e /dev/ttyUSB0 ] || \
+		[ -e /dev/cdc-wdm0 ] || [ -e /dev/wwan0 ]
+}
+
+modem_present && exit 0
+
+# Give the USB stack a moment to enumerate an already powered module.
+i=0
+while [ "$i" -lt 5 ]; do
+	modem_present && exit 0
+	sleep 1
+	i=$((i + 1))
+done
+
+# Hold reset low (the gpio-leds are active high), then pulse power-key.
+echo 0 > "$LEDS/mod-reset/brightness" 2>/dev/null
+sleep 1
+echo 1 > "$LEDS/mod-powerkey/brightness" 2>/dev/null
+sleep 2
+echo 0 > "$LEDS/mod-powerkey/brightness" 2>/dev/null
+log "pulsed modem power key"
+
+# Quectel modules can take about 25 seconds to expose ttyUSB2.
+i=0
+while [ "$i" -lt 40 ]; do
+	[ -e /dev/ttyUSB2 ] && { log "modem AT port is ready"; exit 0; }
+	[ -e /dev/cdc-wdm0 ] && { log "modem QMI/MBIM port is ready"; exit 0; }
+	sleep 1
+	i=$((i + 1))
+done
+
+log "modem did not enumerate within 40 seconds"
+exit 0
