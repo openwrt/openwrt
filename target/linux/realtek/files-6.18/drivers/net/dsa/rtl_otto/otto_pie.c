@@ -1181,13 +1181,13 @@ static bool otto_pie_838x_templ_has(int t, enum rtl838x_template_field_id field_
 	return false;
 }
 
-static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
+static bool otto_pie_838x_verify_template(const struct pie_rule *pr, int t)
 {
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SIP0))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_DIP0))
-		return -1;
+		return false;
 
 	if (pr->is_ipv6) {
 		if ((pr->sip6_m.s6_addr32[0] ||
@@ -1195,41 +1195,41 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 		     pr->sip6_m.s6_addr32[2] ||
 		     pr->sip6_m.s6_addr32[3]) &&
 		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SIP2))
-			return -1;
+			return false;
 		if ((pr->dip6_m.s6_addr32[0] ||
 		     pr->dip6_m.s6_addr32[1] ||
 		     pr->dip6_m.s6_addr32[2] ||
 		     pr->dip6_m.s6_addr32[3]) &&
 		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_DIP2))
-			return -1;
+			return false;
 	}
 
 	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SMAC0))
-		return -1;
+		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_DMAC0))
-		return -1;
+		return false;
 
 	if (pr->itag_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ITAG))
-		return -1;
+		return false;
 
 	if (pr->sport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	if (pr->dport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_DPORT))
-		return -1;
+		return false;
 
 	if (pr->icmp_igmp_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ICMP_IGMP))
-		return -1;
+		return false;
 
 	for (int w = 0; w < 2; w++)
 		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
 		    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_SPM0 + w))
-			return -1;
+			return false;
 
 	/* TODO: Check more */
 
-	return 0;
+	return true;
 }
 
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
@@ -1245,7 +1245,7 @@ static int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
 	for (j = 0; j < 3; j++) {
 		t = (t_select >> (j * 3)) & 0x7;
-		if (!otto_pie_838x_verify_template(pr, t))
+		if (otto_pie_838x_verify_template(pr, t))
 			break;
 	}
 	if (j == 3)
@@ -1287,7 +1287,7 @@ static int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 			t = (t_select >> (j * 3)) & 0x7;
 
 			pr_debug("Testing block %d, template %d, template id %d\n", block, j, t);
-			if (!otto_pie_838x_verify_template(pr, t)) {
+			if (otto_pie_838x_verify_template(pr, t)) {
 				idx = otto_pie_find_free_slot(priv, block);
 				if (idx >= 0)
 					break;
@@ -2140,13 +2140,13 @@ static bool otto_pie_839x_templ_has(int t, enum rtl839x_template_field_id field_
 	return false;
 }
 
-static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
+static bool otto_pie_839x_verify_template(const struct pie_rule *pr, int t)
 {
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SIP0))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_DIP0))
-		return -1;
+		return false;
 
 	if (pr->is_ipv6) {
 		if ((pr->sip6_m.s6_addr32[0] ||
@@ -2154,41 +2154,41 @@ static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 		     pr->sip6_m.s6_addr32[2] ||
 		     pr->sip6_m.s6_addr32[3]) &&
 		    !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SIP2))
-			return -1;
+			return false;
 		if ((pr->dip6_m.s6_addr32[0] ||
 		     pr->dip6_m.s6_addr32[1] ||
 		     pr->dip6_m.s6_addr32[2] ||
 		     pr->dip6_m.s6_addr32[3]) &&
 		    !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_DIP2))
-			return -1;
+			return false;
 	}
 
 	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SMAC0))
-		return -1;
+		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_DMAC0))
-		return -1;
+		return false;
 
 	if (pr->itag_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ITAG))
-		return -1;
+		return false;
 
 	if (pr->sport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	if (pr->dport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_DPORT))
-		return -1;
+		return false;
 
 	if (pr->icmp_igmp_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ICMP_IGMP))
-		return -1;
+		return false;
 
 	for (int w = 0; w < 4; w++)
 		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
 		    !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_SPM0 + w))
-			return -1;
+			return false;
 
 	/* TODO: Check more */
 
-	return 0;
+	return true;
 }
 
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
@@ -2204,7 +2204,7 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
 	for (j = 0; j < 2; j++) {
 		t = (t_select >> (j * 3)) & 0x7;
-		if (!otto_pie_839x_verify_template(pr, t))
+		if (otto_pie_839x_verify_template(pr, t))
 			break;
 	}
 	if (j == 2)
@@ -2248,7 +2248,7 @@ static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 		for (j = 0; j < 2; j++) {
 			regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
 			t = (t_select >> (j * 3)) & 0x7;
-			if (!otto_pie_839x_verify_template(pr, t)) {
+			if (otto_pie_839x_verify_template(pr, t)) {
 				idx = otto_pie_find_free_slot(priv, block);
 				if (idx >= 0)
 					break;
@@ -3657,14 +3657,13 @@ static bool otto_pie_931x_templ_has(int t, enum rtl931x_template_field_id field_
  * Note that this function is SoC specific since the values of e.g. RTL931X_TEMPLATE_FIELD_SIP0
  * depend on the SoC
  */
-static int otto_pie_931x_verify_template(struct otto_dsa_priv *priv,
-					 struct pie_rule *pr, int t, int block)
+static bool otto_pie_931x_verify_template(const struct pie_rule *pr, int t)
 {
 	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_SIP0))
-		return -1;
+		return false;
 
 	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_DIP0))
-		return -1;
+		return false;
 
 	if (pr->is_ipv6) {
 		if ((pr->sip6_m.s6_addr32[0] ||
@@ -3672,36 +3671,36 @@ static int otto_pie_931x_verify_template(struct otto_dsa_priv *priv,
 		     pr->sip6_m.s6_addr32[2] ||
 		     pr->sip6_m.s6_addr32[3]) &&
 		    !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_SIP2))
-			return -1;
+			return false;
 		if ((pr->dip6_m.s6_addr32[0] ||
 		     pr->dip6_m.s6_addr32[1] ||
 		     pr->dip6_m.s6_addr32[2] ||
 		     pr->dip6_m.s6_addr32[3]) &&
 		    !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_DIP2))
-			return -1;
+			return false;
 	}
 
 	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_SMAC0))
-		return -1;
+		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_DMAC0))
-		return -1;
+		return false;
 
 	if (pr->itag_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_VLAN))
-		return -1;
+		return false;
 
 	if (pr->sport_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	if (pr->dport_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_DPORT))
-		return -1;
+		return false;
 
 	if (pr->icmp_igmp_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_SPORT))
-		return -1;
+		return false;
 
 	/* TODO: Check more */
 
-	return otto_pie_find_free_slot(priv, block);
+	return true;
 }
 
 static int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
@@ -3733,9 +3732,11 @@ static int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 			pr_debug("Testing block %d, template %d, template id %d\n", block, j, t);
 			pr_debug("%s: %08x\n",
 				 __func__, t_select);
-			idx = otto_pie_931x_verify_template(priv, pr, t, block);
-			if (idx >= 0)
-				break;
+			if (otto_pie_931x_verify_template(pr, t)) {
+				idx = otto_pie_find_free_slot(priv, block);
+				if (idx >= 0)
+					break;
+			}
 		}
 		if (j < 2)
 			break;
