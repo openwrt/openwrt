@@ -1,0 +1,12 @@
+#!/bin/sh
+
+case "$ACTION" in
+	add|bind) ;;
+	*) exit 0 ;;
+esac
+
+[ -n "$INTERFACE" ] || exit 0
+[ -d "/sys/class/net/$INTERFACE" ] || exit 0
+[ -x /usr/bin/rg200u-ctl ] || exit 0
+
+/usr/bin/rg200u-ctl bind "$INTERFACE" >/dev/null 2>&1

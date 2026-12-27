@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+
+boot() {
+	[ -x /usr/bin/rg200u-ctl ] && /usr/bin/rg200u-ctl bind >/dev/null 2>&1
+}
+
+start() {
+	boot
+}

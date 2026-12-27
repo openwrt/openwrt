@@ -1,0 +1,625 @@
+#!/bin/sh
+#
+# RG200U-CN 5G modem management utility for NRadio C8-660.
+# Provides AT-command access, status reporting and basic connection control.
+#
+
+JSHN_SH="${RG200U_JSHN_SH:-/usr/share/libubox/jshn.sh}"
+if [ -r "$JSHN_SH" ]; then
+	. "$JSHN_SH"
+fi
+
+CONFIG_NAME=rg200u
+SECTION=modem
+RUN_DIR="${RG200U_RUN_DIR:-/tmp/run/rg200u}"
+CACHE_PORT="$RUN_DIR/at_port"
+DEFAULT_BAUD=115200
+AT_TIMEOUT_DEFAULT=500
+PROBE_TIMEOUT=800
+LOCK_TIMEOUT=20
+AT_PORT=""
+BAUD="$DEFAULT_BAUD"
+
+log() {
+	logger -t rg200u "$*" 2>/dev/null || true
+}
+
+die() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+cfg_get() {
+	local value
+	value="$(uci -q get "$CONFIG_NAME.$SECTION.$1" 2>/dev/null)"
+	printf '%s' "$value"
+}
+
+main_iface() {
+	local iface
+	iface="$(cfg_get interface)"
+	[ -n "$iface" ] || iface=rg200u
+	printf '%s' "$iface"
+}
+
+acquire_lock() {
+	mkdir -p "$RUN_DIR" 2>/dev/null
+	if [ "${RG200U_TESTING:-0}" = "1" ]; then
+		return 0
+	fi
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>"$RUN_DIR/lock" 2>/dev/null || return 0
+		flock -w "$LOCK_TIMEOUT" 9 || die "RG200U 模块忙，请稍后重试"
+	fi
+}
+
+at_probe() {
+	local port="$1" response
+	[ -n "$port" ] || return 1
+	response="$({ printf 'ATE0\rATI\r'; } | microcom -t "$PROBE_TIMEOUT" -s "$BAUD" "$port" 2>/dev/null | tr -d '\r')"
+	case "$response" in
+		*Quectel*|*RG200U*|*RG500U*|*RM500U*)
+			return 0
+			;;
+	esac
+	return 1
+}
+
+resolve_port() {
+	local want cached candidate tried=""
+	BAUD="$(cfg_get baud)"
+	[ -n "$BAUD" ] || BAUD="$DEFAULT_BAUD"
+
+	if [ -n "${RG200U_AT_PORT:-}" ]; then
+		AT_PORT="$RG200U_AT_PORT"
+		return 0
+	fi
+
+	want="$(cfg_get at_port)"
+	[ -n "$want" ] || want=auto
+	if [ "$want" != "auto" ] && [ -c "$want" ] && at_probe "$want"; then
+		AT_PORT="$want"
+		mkdir -p "$RUN_DIR" 2>/dev/null
+		printf '%s\n' "$want" > "$CACHE_PORT" 2>/dev/null
+		return 0
+	fi
+
+	if [ -s "$CACHE_PORT" ]; then
+		cached="$(cat "$CACHE_PORT" 2>/dev/null)"
+		if [ -n "$cached" ] && [ -c "$cached" ] && at_probe "$cached"; then
+			AT_PORT="$cached"
+			return 0
+		fi
+	fi
+
+	for candidate in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB4 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1; do
+		case " $tried " in
+			*" $candidate "*) continue ;;
+		esac
+		tried="$tried $candidate"
+		[ -c "$candidate" ] || continue
+		if at_probe "$candidate"; then
+			AT_PORT="$candidate"
+			mkdir -p "$RUN_DIR" 2>/dev/null
+			printf '%s\n' "$candidate" > "$CACHE_PORT" 2>/dev/null
+			return 0
+		fi
+	done
+
+	for candidate in /dev/ttyUSB* /dev/ttyACM*; do
+		case " $tried " in
+			*" $candidate "*) continue ;;
+		esac
+		[ -c "$candidate" ] || continue
+		if at_probe "$candidate"; then
+			AT_PORT="$candidate"
+			mkdir -p "$RUN_DIR" 2>/dev/null
+			printf '%s\n' "$candidate" > "$CACHE_PORT" 2>/dev/null
+			return 0
+		fi
+	done
+
+	rm -f "$CACHE_PORT" 2>/dev/null
+	return 1
+}
+
+at_cmd() {
+	local command="$1" timeout="${2:-$AT_TIMEOUT_DEFAULT}" response
+	[ -n "$AT_PORT" ] || return 1
+	response="$({ printf '%s\r' "$command"; } | microcom -t "$timeout" -s "$BAUD" "$AT_PORT" 2>/dev/null | tr -d '\r')"
+	printf '%s\n' "$response"
+}
+
+at_ok() {
+	printf '%s\n' "$1" | grep -q '^OK[[:space:]]*$'
+}
+
+at_error() {
+	printf '%s\n' "$1" | grep -qE '(^|[[:space:]])ERROR|CME ERROR|CMS ERROR'
+}
+
+dev_driver() {
+	local dev="$1" driver=""
+	if [ -n "$dev" ] && [ -L "/sys/class/net/$dev/device/driver" ]; then
+		driver="$(basename "$(readlink "/sys/class/net/$dev/device/driver" 2>/dev/null)" 2>/dev/null)"
+	fi
+	printf '%s' "$driver"
+}
+
+scan_data_dev() {
+	local path name driver
+	for path in /sys/class/net/*; do
+		[ -e "$path" ] || continue
+		name="${path##*/}"
+		case "$name" in
+			lo|wan|lan*|br-*|phy*|sit*|ip6tnl*|gre*|erspan*) continue ;;
+		esac
+		driver="$(dev_driver "$name")"
+		case "$driver" in
+			cdc_ncm|cdc_ether|rndis_host)
+				printf '%s\n' "$name"
+				return 0
+				;;
+		esac
+	done
+	return 1
+}
+
+renew_iface() {
+	local iface
+	iface="$(main_iface)"
+	[ -n "$iface" ] || return 0
+	if command -v ifdown >/dev/null 2>&1; then
+		ifdown "$iface" >/dev/null 2>&1
+	fi
+	sleep 1
+	if command -v ifup >/dev/null 2>&1; then
+		ifup "$iface" >/dev/null 2>&1
+	fi
+}
+
+cmd_bind() {
+	local iface dev driver requested="${1:-}" current_proto current_dev
+	iface="$(main_iface)"
+	case "$iface" in
+		''|*[!A-Za-z0-9_]*) die "网络接口名称无效：$iface" ;;
+	esac
+
+	dev=""
+	if [ -n "$requested" ]; then
+		driver="$(dev_driver "$requested")"
+		case "$driver" in
+			cdc_ncm|cdc_ether|rndis_host) dev="$requested" ;;
+		esac
+	fi
+
+	if [ -z "$dev" ]; then
+		current_dev="$(uci -q get "network.$iface.device" 2>/dev/null)"
+		if [ -n "$current_dev" ] && [ -d "/sys/class/net/$current_dev" ]; then
+			driver="$(dev_driver "$current_dev")"
+			case "$driver" in
+				cdc_ncm|cdc_ether|rndis_host) dev="$current_dev" ;;
+			esac
+		fi
+	fi
+
+	if [ -z "$dev" ]; then
+		dev="$(scan_data_dev 2>/dev/null)" || return 0
+	fi
+	[ -n "$dev" ] || return 0
+	driver="$(dev_driver "$dev")"
+	case "$driver" in
+		cdc_ncm|cdc_ether|rndis_host) ;;
+		*) return 0 ;;
+	esac
+
+	current_proto="$(uci -q get "network.$iface.proto" 2>/dev/null)"
+	current_dev="$(uci -q get "network.$iface.device" 2>/dev/null)"
+	if [ "$current_proto" != "dhcp" ] || [ "$current_dev" != "$dev" ]; then
+		uci -q set "network.$iface=interface"
+		uci -q set "network.$iface.proto=dhcp"
+		uci -q set "network.$iface.device=$dev"
+		uci -q set "network.$iface.auto=1"
+		uci commit network
+		log "bound $dev ($driver) to network.$iface"
+		if command -v ifdown >/dev/null 2>&1; then
+			ifdown "$iface" >/dev/null 2>&1
+		fi
+		sleep 1
+		if command -v ifup >/dev/null 2>&1; then
+			ifup "$iface" >/dev/null 2>&1
+		fi
+	fi
+	printf '%s\n' "$dev"
+}
+
+cmd_status() {
+	local ati model revision imei cpin_resp sim csq_resp csq dbm qcsq_resp qcsq
+	local cops_resp operator qnw_resp network_type band reg_resp regcmd registered
+	local usb_resp usb_mode usb_name nat_resp nat_mode nat_name nctl_resp qnetdevctl
+	local iface dev driver proto ipv4 ipv6 operstate connected apn user auth cid has_password
+	local driver_name
+
+	acquire_lock
+
+	apn="$(cfg_get apn)"
+	user="$(cfg_get username)"
+	auth="$(cfg_get auth)"
+	[ -n "$auth" ] || auth=0
+	cid="$(cfg_get cid)"
+	[ -n "$cid" ] || cid=1
+	has_password=0
+	[ -n "$(cfg_get password)" ] && has_password=1
+	iface="$(main_iface)"
+	proto="$(uci -q get "network.$iface.proto" 2>/dev/null)"
+
+	if ! resolve_port; then
+		json_init
+		json_add_boolean available 0
+		json_add_string error "未检测到 RG200U-CN 模块（请检查模块供电、SIM 卡和 USB 连接）"
+		json_add_string at_port ""
+		json_add_string apn "$apn"
+		json_add_string username "$user"
+		json_add_string auth "$auth"
+		json_add_string cid "$cid"
+		json_add_boolean has_password "$has_password"
+		json_add_string interface "$iface"
+		json_add_string proto "$proto"
+		json_add_string data_dev ""
+		json_add_string data_driver ""
+		json_add_string ipv4 ""
+		json_add_string ipv6 ""
+		json_add_string operstate "unknown"
+		json_add_boolean connected 0
+		json_dump
+		return 0
+	fi
+
+	ati="$(at_cmd 'ATI' 800)"
+	model="$(printf '%s\n' "$ati" | grep -Eo '(RM|RG|EC|EG|EM|EP|UC|LC)[0-9]{3}[A-Za-z0-9-]*' | head -n 1)"
+	if [ -z "$model" ]; then
+		model="$(printf '%s\n' "$ati" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -Ev '^(ATI|ATE0|AT|OK|ERROR|Quectel.*|Revision:.*|)$' | head -n 1)"
+	fi
+	revision="$(printf '%s\n' "$ati" | sed -n 's/^Revision:[[:space:]]*//p' | head -n 1)"
+	if [ -z "$revision" ]; then
+		revision="$(at_cmd 'AT+CGMR')"
+		revision="$(printf '%s\n' "$revision" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -Ev '^(AT\+CGMR|AT|OK|ERROR|)$' | head -n 1)"
+	fi
+
+	imei="$(at_cmd 'AT+CGSN')"
+	imei="$(printf '%s\n' "$imei" | grep -Eo '[0-9]{14,17}' | head -n 1)"
+
+	cpin_resp="$(at_cmd 'AT+CPIN?')"
+	case "$cpin_resp" in
+		*'+CPIN: READY'*) sim="ready" ;;
+		*'SIM PIN'*) sim="pin" ;;
+		*'SIM PUK'*) sim="puk" ;;
+		*'CME ERROR: 10'*|*'SIM not inserted'*) sim="absent" ;;
+		*'CME ERROR: 13'*) sim="failure" ;;
+		*) sim="unknown" ;;
+	esac
+
+	csq_resp="$(at_cmd 'AT+CSQ')"
+	csq="$(printf '%s\n' "$csq_resp" | sed -n 's/^+CSQ:[[:space:]]*\([0-9][0-9]*\),.*/\1/p' | head -n 1)"
+	case "$csq" in
+		''|*[!0-9]*) csq="" ;;
+	esac
+	dbm=""
+	if [ -n "$csq" ] && [ "$csq" -lt 99 ]; then
+		dbm="$(( -113 + 2 * csq )) dBm"
+	fi
+
+	qcsq_resp="$(at_cmd 'AT+QCSQ')"
+	qcsq="$(printf '%s\n' "$qcsq_resp" | sed -n 's/^+QCSQ:[[:space:]]*//p' | head -n 1)"
+
+	cops_resp="$(at_cmd 'AT+COPS?')"
+	operator="$(printf '%s\n' "$cops_resp" | awk -F'"' '/^\+COPS:/ { if (NF >= 2) print $2; exit }')"
+
+	qnw_resp="$(at_cmd 'AT+QNWINFO')"
+	network_type="$(printf '%s\n' "$qnw_resp" | awk -F'"' '/^\+QNWINFO:/ { if (NF >= 2) print $2; exit }')"
+	band="$(printf '%s\n' "$qnw_resp" | awk -F'"' '/^\+QNWINFO:/ { if (NF >= 6) print $6; exit }')"
+
+	registered=0
+	for regcmd in 'AT+CREG?' 'AT+CEREG?' 'AT+C5GREG?'; do
+		reg_resp="$(at_cmd "$regcmd")"
+		if printf '%s\n' "$reg_resp" | grep -qE '^\+C(EREG|REG|5GREG):[[:space:]]*[0-9]+,[[:space:]]*[15]([,[:space:]]|$)'; then
+			registered=1
+		fi
+	done
+
+	usb_resp="$(at_cmd 'AT+QCFG="usbnet"')"
+	usb_mode="$(printf '%s\n' "$usb_resp" | sed -n 's/^+QCFG: "usbnet",[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+	case "$usb_mode" in
+		1) usb_name="ECM" ;;
+		2) usb_name="MBIM" ;;
+		3) usb_name="RNDIS" ;;
+		5) usb_name="NCM" ;;
+		*) usb_name="未知" ;;
+	esac
+
+	nat_resp="$(at_cmd 'AT+QCFG="nat"')"
+	nat_mode="$(printf '%s\n' "$nat_resp" | sed -n 's/^+QCFG: "nat",[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+	case "$nat_mode" in
+		0) nat_name="网卡模式" ;;
+		1) nat_name="路由模式" ;;
+		2) nat_name="网桥模式" ;;
+		*) nat_name="未知" ;;
+	esac
+
+	nctl_resp="$(at_cmd 'AT+QNETDEVCTL?')"
+	qnetdevctl="$(printf '%s\n' "$nctl_resp" | sed -n 's/^+QNETDEVCTL:[[:space:]]*//p' | head -n 1)"
+
+	dev="${RG200U_DATA_DEV:-}"
+	if [ -z "$dev" ]; then
+		dev="$(uci -q get "network.$iface.device" 2>/dev/null)"
+	fi
+	if [ -n "$dev" ] && [ -z "${RG200U_DATA_DEV:-}" ] && [ ! -d "/sys/class/net/$dev" ]; then
+		dev=""
+	fi
+	if [ -z "$dev" ]; then
+		dev="$(scan_data_dev 2>/dev/null)" || dev=""
+	fi
+	driver="$(dev_driver "$dev")"
+	driver_name="$driver"
+
+	ipv4=""
+	ipv6=""
+	operstate="unknown"
+	if [ -n "$dev" ]; then
+		ipv4="$(ip -4 addr show dev "$dev" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "inet") { sub(/\/.*/, "", $(i+1)); print $(i+1); exit } }')"
+		ipv6="$(ip -6 addr show dev "$dev" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "inet6" && $(i+1) !~ /^fe80:/) { sub(/\/.*/, "", $(i+1)); print $(i+1); exit } }')"
+		if [ -r "/sys/class/net/$dev/operstate" ]; then
+			operstate="$(cat "/sys/class/net/$dev/operstate" 2>/dev/null)"
+		fi
+	fi
+	connected=0
+	if [ -n "$ipv4" ] || [ -n "$ipv6" ]; then
+		connected=1
+	fi
+
+	json_init
+	json_add_boolean available 1
+	json_add_string error ""
+	json_add_string at_port "$AT_PORT"
+	json_add_string model "$model"
+	json_add_string revision "$revision"
+	json_add_string imei "$imei"
+	json_add_string sim "$sim"
+	json_add_string csq "$csq"
+	json_add_string signal_dbm "$dbm"
+	json_add_string qcsq "$qcsq"
+	json_add_string operator "$operator"
+	json_add_string network_type "$network_type"
+	json_add_string band "$band"
+	json_add_boolean registered "$registered"
+	json_add_string usb_mode "$usb_mode"
+	json_add_string usb_name "$usb_name"
+	json_add_string nat_mode "$nat_mode"
+	json_add_string nat_name "$nat_name"
+	json_add_string qnetdevctl "$qnetdevctl"
+	json_add_string apn "$apn"
+	json_add_string username "$user"
+	json_add_string auth "$auth"
+	json_add_string cid "$cid"
+	json_add_boolean has_password "$has_password"
+	json_add_string interface "$iface"
+	json_add_string proto "$proto"
+	json_add_string data_dev "$dev"
+	json_add_string data_driver "$driver_name"
+	json_add_string ipv4 "$ipv4"
+	json_add_string ipv6 "$ipv6"
+	json_add_string operstate "$operstate"
+	json_add_boolean connected "$connected"
+	json_dump
+}
+
+cmd_set_apn() {
+	local apn="${1-}" user="${2-}" pass="${3-__KEEP__}" auth="${4-0}" cid="${5-1}" response
+
+	case "$apn" in
+		*[!A-Za-z0-9._-]*) die "APN 格式无效（仅允许字母、数字、点、下划线和连字符）" ;;
+	esac
+	[ "${#apn}" -le 63 ] || die "APN 过长"
+	case "$user$pass" in
+		*'"'*|*','*|*\\*) die "用户名或密码包含不允许的字符" ;;
+	esac
+	case "$auth" in 0|1|2|3) ;; *) die "鉴权方式必须为 0-3" ;; esac
+	case "$cid" in
+		''|*[!0-9]*) die "CID 必须是 1-16 的整数" ;;
+	esac
+	[ "$cid" -ge 1 ] && [ "$cid" -le 16 ] || die "CID 必须是 1-16 的整数"
+	if printf '%s%s' "$user" "$pass" | grep -q '[[:cntrl:]]'; then
+		die "用户名或密码包含控制字符"
+	fi
+	[ "${#user}" -le 64 ] && [ "${#pass}" -le 64 ] || die "用户名或密码过长"
+
+	if [ "$pass" = "__KEEP__" ]; then
+		pass="$(cfg_get password)"
+	fi
+	acquire_lock
+
+	uci -q set "$CONFIG_NAME.$SECTION.apn=$apn"
+	uci -q set "$CONFIG_NAME.$SECTION.username=$user"
+	uci -q set "$CONFIG_NAME.$SECTION.password=$pass"
+	uci -q set "$CONFIG_NAME.$SECTION.auth=$auth"
+	uci -q set "$CONFIG_NAME.$SECTION.cid=$cid"
+	uci commit "$CONFIG_NAME"
+	log "APN configuration updated (cid=$cid auth=$auth)"
+
+	if ! resolve_port; then
+		printf 'APN 已保存，但当前未检测到 RG200U-CN 模块\n'
+		return 0
+	fi
+	if [ -z "$apn" ]; then
+		printf 'APN 已清空，将使用模块当前默认配置\n'
+		return 0
+	fi
+
+	response="$(at_cmd "AT+QICSGP=$cid,3,\"$apn\",\"$user\",\"$pass\",$auth" 1200)"
+	if ! at_ok "$response"; then
+		response="$(at_cmd "AT+QICSGP=$cid,1,\"$apn\",\"$user\",\"$pass\",$auth" 1200)"
+	fi
+	if ! at_ok "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	printf 'APN 已保存并应用到模块\n%s\n' "$response"
+}
+
+cmd_dial() {
+	local apn user pass auth cid response
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+
+	apn="$(cfg_get apn)"
+	user="$(cfg_get username)"
+	pass="$(cfg_get password)"
+	auth="$(cfg_get auth)"
+	[ -n "$auth" ] || auth=0
+	cid="$(cfg_get cid)"
+	[ -n "$cid" ] || cid=1
+
+	if [ -n "$apn" ]; then
+		response="$(at_cmd "AT+QICSGP=$cid,3,\"$apn\",\"$user\",\"$pass\",$auth" 1200)"
+		if ! at_ok "$response"; then
+			response="$(at_cmd "AT+QICSGP=$cid,1,\"$apn\",\"$user\",\"$pass\",$auth" 1200)"
+		fi
+		if ! at_ok "$response"; then
+			printf 'APN 应用失败：\n%s\n' "$response" >&2
+			return 1
+		fi
+	fi
+
+	# CID, op=3 (dial and save configuration), state=1 (auto reconnect).
+	response="$(at_cmd "AT+QNETDEVCTL=$cid,3,1" 2000)"
+	if ! at_ok "$response"; then
+		# Some firmware revisions only accept the non-persistent dial opcode.
+		response="$(at_cmd "AT+QNETDEVCTL=$cid,1,1" 2000)"
+	fi
+	if ! at_ok "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	log "dial requested on CID $cid"
+	printf '已发送拨号指令（CID %s，已设置自动拨号）\n%s\n' "$cid" "$response"
+	renew_iface
+}
+
+cmd_disconnect() {
+	local cid response
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+	cid="$(cfg_get cid)"
+	[ -n "$cid" ] || cid=1
+
+	# CID, op=2 (disconnect and save configuration), state=0.
+	response="$(at_cmd "AT+QNETDEVCTL=$cid,2,0" 2000)"
+	if ! at_ok "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	log "disconnect requested on CID $cid"
+	printf '已断开拨号连接\n%s\n' "$response"
+	renew_iface
+}
+
+cmd_reboot() {
+	local response
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+	response="$(at_cmd 'AT+CFUN=1,1' 1500)"
+	if at_error "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	log "modem reboot requested via CFUN=1,1"
+	printf '模块重启指令已发送，USB 设备将重新枚举\n%s\n' "$response"
+}
+
+cmd_set_usbnet() {
+	local mode_name="${1-}" mode response
+	case "$mode_name" in
+		ecm) mode=1 ;;
+		mbim) mode=2 ;;
+		rndis) mode=3 ;;
+		ncm) mode=5 ;;
+		*) die "USB 模式必须是 ncm、ecm、mbim 或 rndis" ;;
+	esac
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+	response="$(at_cmd "AT+QCFG=\"usbnet\",$mode" 1200)"
+	if ! at_ok "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	log "usbnet set to $mode_name ($mode)"
+	printf 'USB 模式已设置为 %s，重启模块后生效\n%s\n' "$(printf '%s' "$mode_name" | tr 'a-z' 'A-Z')" "$response"
+}
+
+cmd_set_nat() {
+	local mode_name="${1-}" mode label response
+	case "$mode_name" in
+		nic) mode=0; label="网卡模式" ;;
+		router) mode=1; label="路由模式" ;;
+		bridge) mode=2; label="网桥模式" ;;
+		*) die "NAT 模式必须是 nic、router 或 bridge" ;;
+	esac
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+	response="$(at_cmd "AT+QCFG=\"nat\",$mode" 1200)"
+	if ! at_ok "$response"; then
+		printf '%s\n' "$response" >&2
+		return 1
+	fi
+	log "nat set to $mode_name ($mode)"
+	printf 'NAT 模式已设置为 %s，重启模块后生效\n%s\n' "$label" "$response"
+}
+
+cmd_at() {
+	local command="$*" response
+	[ -n "$command" ] || die "AT 指令不能为空"
+	if printf '%s' "$command" | grep -q '[[:cntrl:]]'; then
+		die "AT 指令不能包含控制字符"
+	fi
+	[ "${#command}" -le 200 ] || die "AT 指令过长（最多 200 字符）"
+	acquire_lock
+	resolve_port || die "未检测到 RG200U-CN 模块"
+	response="$(at_cmd "$command" 3000)"
+	[ -n "$response" ] || die "模块无响应"
+	printf '%s\n' "$response"
+}
+
+usage() {
+	cat <<'EOF'
+Usage: rg200u-ctl <command> [arguments]
+
+Commands:
+  status                         Print modem status as JSON
+  at <command>                   Send an AT command and print the response
+  set-apn <apn> <user> <password> <auth> <cid>
+                                 Save APN settings and apply them to the modem
+  dial | connect                 Dial (CID op=3 save config, state=1)
+  disconnect                     Disconnect (CID op=2 save config, state=0)
+  reboot-modem                   Restart the modem with AT+CFUN=1,1
+  set-usbnet <ncm|ecm|mbim|rndis> Set the USB network mode
+  set-nat <nic|router|bridge>    Set the NAT mode
+  bind [netdev]                  Bind a USB network device to the DHCP interface
+EOF
+}
+
+cmd="${1:-}"
+[ "$#" -gt 0 ] && shift
+
+case "$cmd" in
+	status) cmd_status "$@" ;;
+	at) cmd_at "$@" ;;
+	set-apn) cmd_set_apn "$@" ;;
+	dial|connect) cmd_dial "$@" ;;
+	disconnect) cmd_disconnect "$@" ;;
+	reboot-modem) cmd_reboot "$@" ;;
+	set-usbnet) cmd_set_usbnet "$@" ;;
+	set-nat) cmd_set_nat "$@" ;;
+	bind) cmd_bind "$@" ;;
+	help|-h|--help) usage ;;
+	*) usage >&2; exit 1 ;;
+esac

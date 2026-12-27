@@ -1,0 +1,14 @@
+{
+	"luci-app-rg200u": {
+		"description": "Allow the RG200U-CN LuCI page to query and control the modem",
+		"read": {
+			"file": {
+				"/usr/bin/rg200u-ctl": [ "exec" ],
+				"/usr/bin/rg200u-ctl *": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}
