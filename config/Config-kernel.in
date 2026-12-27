@@ -892,8 +892,12 @@ config KERNEL_PROC_PAGE_MONITOR
 config KERNEL_RELAY
 	bool
 
+config KERNEL_SUSPEND
+	bool
+
 config KERNEL_KEXEC
 	bool "Enable kexec support"
+	select KERNEL_SUSPEND if aarch64
 
 config KERNEL_PROC_VMCORE
 	bool
