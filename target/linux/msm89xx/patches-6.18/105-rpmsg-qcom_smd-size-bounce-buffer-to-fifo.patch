@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: akbar_npj <akbar.npj@protonmail.com>
+Subject: [PATCH] rpmsg: qcom_smd: size bounce buffer to the RX FIFO
+
+qcom_smd_channel_open() allocates the wrapped-packet bounce buffer as
+min(channel->fifo_size, SZ_4K), assuming packets are at most 4 KiB.
+qcom_smd_channel_intr() takes pkt_size straight from the 4-byte header
+written by the remote processor and only checks avail >= pkt_size, where
+avail is bounded by fifo_size - 1, not by the bounce buffer size.
+
+A channel with a FIFO larger than 4 KiB (e.g. the modem DIAG log channel)
+can therefore receive a wrapped packet with 4 KiB < pkt_size < fifo_size.
+qcom_smd_channel_recv_single() passes it to qcom_smd_channel_peek() with
+bounce_buffer as the destination, overflowing the kmalloc-4k object into
+the following slab metadata and padding.
+
+Observed on msm8916 (HM-MIFIB-V12) with slub_debug=FZPU,kmalloc-4k: the
+DIAG channel's bounce_buffer had its right redzone, tracking metadata and
+padding overwritten by ~2 KiB of wrapped DIAG data (first fault right at
+object + 4096).
+
+Allocate the bounce buffer with the full RX FIFO size, which is the actual
+upper bound of pkt_size.
+
+Signed-off-by: akbar_npj <akbar.npj@protonmail.com>
+---
+--- a/drivers/rpmsg/qcom_smd.c
++++ b/drivers/rpmsg/qcom_smd.c
+@@ -821,9 +821,10 @@ static int qcom_smd_channel_open(struct
+ 	int ret;
+ 
+ 	/*
+-	 * Packets are maximum 4k, but reduce if the fifo is smaller
++	 * The packet size comes from the remote processor and is only bounded
++	 * by the RX FIFO size, so the bounce buffer must hold a full FIFO.
+ 	 */
+-	bb_size = min(channel->fifo_size, SZ_4K);
++	bb_size = channel->fifo_size;
+ 	channel->bounce_buffer = kmalloc(bb_size, GFP_KERNEL);
+ 	if (!channel->bounce_buffer)
+ 		return -ENOMEM;

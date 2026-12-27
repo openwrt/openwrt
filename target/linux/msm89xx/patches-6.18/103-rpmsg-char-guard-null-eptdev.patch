@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akbar <akbar.npj@protonmail.com>
+Subject: [PATCH] rpmsg: char: guard against NULL eptdev on teardown
+
+Avoid a NULL pointer dereference in rpmsg_char when an endpoint device
+is torn down concurrently with SSR or close.
+
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+--- a/drivers/rpmsg/rpmsg_char.c
++++ b/drivers/rpmsg/rpmsg_char.c
+@@ -112,6 +112,9 @@ static int rpmsg_ept_cb(struct rpmsg_dev
+ 	if (!eptdev)
+ 		return 0;
+ 
++	if (!eptdev)
++		return 0;
++
+ 	skb = alloc_skb(len, GFP_ATOMIC);
+ 	if (!skb)
+ 		return -ENOMEM;
+@@ -134,6 +137,9 @@ static int rpmsg_ept_flow_cb(struct rpms
+ 
+ 	if (!eptdev)
+ 		return 0;
++
++	if (!eptdev)
++		return 0;
+ 
+ 	eptdev->remote_flow_restricted = enable;
+ 	eptdev->remote_flow_updated = true;

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Reset button: hold for 5 seconds to wipe the overlay and reboot.
+
+RESET_MARKER=/tmp/.reset_button_armed
+
+do_reset() {
+	rm -f "$RESET_MARKER"
+	[ -d /overlay ] || return 0
+
+	echo "Reset button held 5s: wiping overlay" >/dev/console
+	if command -v jffs2reset >/dev/null 2>&1; then
+		jffs2reset -y
+	else
+		firstboot -y
+	fi
+	sync
+	reboot &
+}
+
+case "$ACTION" in
+pressed)
+	# Arm a 5s timer; the released handler below is the normal trigger.
+	[ -d /overlay ] || exit 0
+	[ -f "$RESET_MARKER" ] && exit 0
+	: > "$RESET_MARKER"
+	( sleep 5; [ -f "$RESET_MARKER" ] && do_reset ) &
+	;;
+released)
+	[ "${SEEN:-0}" -ge 5 ] && do_reset
+	rm -f "$RESET_MARKER"
+	;;
+esac

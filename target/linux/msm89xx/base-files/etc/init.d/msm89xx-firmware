@@ -1,0 +1,103 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Publish /dev/disk/by-partlabel symlinks and, on first boot, extract the
+# factory modem/wireless firmware out of the read-only modem and persist
+# partitions into /lib/firmware.  Runs before rmtfs so the modem can load.
+
+START=14
+
+MARKER=/lib/firmware/.msm89xx-extracted
+FW=/lib/firmware
+
+part_dev() {
+	local want="$1" uevent pname
+
+	for uevent in /sys/block/mmcblk0/mmcblk0p*/uevent; do
+		[ -f "$uevent" ] || continue
+		pname="$(grep '^PARTNAME=' "$uevent" 2>/dev/null | cut -d= -f2 | tr -d '"\r\n ')"
+		[ "$pname" = "$want" ] || continue
+		echo "/dev/$(basename "$(dirname "$uevent")")"
+		return 0
+	done
+	return 1
+}
+
+make_partlabel_links() {
+	local uevent pname dev f
+
+	mkdir -p /dev/disk/by-partlabel
+	for uevent in /sys/block/mmcblk0/mmcblk0p*/uevent; do
+		[ -f "$uevent" ] || continue
+		pname="$(grep '^PARTNAME=' "$uevent" 2>/dev/null | cut -d= -f2 | tr -d '"\r\n ')"
+		[ -n "$pname" ] || continue
+		f="$(basename "$(dirname "$uevent")")"
+		dev="/dev/$f"
+		[ -b "$dev" ] || continue
+		ln -sf "$dev" "/dev/disk/by-partlabel/$pname" 2>/dev/null
+	done
+}
+
+# copy_fw <dst_dir> <src>... ; sets copied=1 when at least one file landed.
+copy_fw() {
+	local dst="$1" f
+	shift
+
+	mkdir -p "$dst"
+	for f in "$@"; do
+		[ -f "$f" ] || continue
+		cp -f "$f" "$dst/" 2>/dev/null && copied=1
+	done
+}
+
+extract_firmware() {
+	local mnt=/tmp/fw-extract
+	local dev copied=0
+
+	mkdir -p "$mnt"
+
+	dev="$(part_dev modem)"
+	if [ -n "$dev" ] && [ -b "$dev" ] && mount -t vfat -o ro "$dev" "$mnt" 2>/dev/null; then
+		copy_fw "$FW" "$mnt"/image/modem.mdt "$mnt"/image/modem.mbn \
+			"$mnt"/image/modem.b* "$mnt"/image/mba.mbn \
+			"$mnt"/image/wcnss.mdt "$mnt"/image/wcnss.mbn "$mnt"/image/wcnss.b*
+		umount "$mnt" 2>/dev/null
+	fi
+
+	dev="$(part_dev persist)"
+	if [ -n "$dev" ] && [ -b "$dev" ] && mount -t ext4 -o ro,noload "$dev" "$mnt" 2>/dev/null; then
+		copy_fw "$FW/wlan/prima" "$mnt"/WCNSS_qcom_wlan_nv.bin \
+			"$mnt"/wlan/prima/WCNSS_qcom_wlan_nv.bin \
+			"$mnt"/wlan/prima/WCNSS_cfg.dat
+		copy_fw "$FW" "$mnt"/image/wcnss.mdt "$mnt"/image/wcnss.mbn "$mnt"/image/wcnss.b* \
+			"$mnt"/image/modem.mdt "$mnt"/image/modem.mbn "$mnt"/image/mba.mbn
+		umount "$mnt" 2>/dev/null
+	fi
+
+	rmdir "$mnt" 2>/dev/null
+	# Only latch the marker once something was really copied, so a transient
+	# mount failure retries on the next boot instead of disabling extraction.
+	[ "$copied" = "1" ] && : > "$MARKER"
+	sync
+}
+
+start_remoteproc() {
+	local rp
+
+	for rp in /sys/class/remoteproc/remoteproc*; do
+		[ -d "$rp" ] || continue
+		[ "$(cat "$rp/state" 2>/dev/null)" = "offline" ] || continue
+		echo start > "$rp/state" 2>/dev/null
+	done
+}
+
+start() {
+	make_partlabel_links
+
+	[ -f "$MARKER" ] || extract_firmware
+
+	start_remoteproc
+}
+
+stop() {
+	return 0
+}

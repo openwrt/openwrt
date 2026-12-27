@@ -1,0 +1,22 @@
+#!/bin/sh
+# Blink the power LED for the 7 second preinit failsafe window.
+
+blink_failsafe_window() {
+	local led=/sys/class/leds/red:power
+	local i=0
+
+	[ -d "$led" ] || return 0
+	[ -w "$led/brightness" ] || return 0
+
+	(
+		while [ "$i" -lt 35 ]; do
+			echo 1 > "$led/brightness" 2>/dev/null
+			sleep 0.1
+			echo 0 > "$led/brightness" 2>/dev/null
+			sleep 0.1
+			i=$((i + 1))
+		done
+	) &
+}
+
+boot_hook_add preinit_main blink_failsafe_window

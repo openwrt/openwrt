@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akbar <akbar.npj@protonmail.com>
+Subject: [PATCH] thermal: qcom: tsens: propagate -EPROBE_DEFER from nvmem
+
+Propagate -EPROBE_DEFER when nvmem calibration data is not yet ready
+instead of failing tsens probe permanently.
+
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+--- a/drivers/thermal/qcom/tsens-v0_1.c
++++ b/drivers/thermal/qcom/tsens-v0_1.c
+@@ -90,6 +90,11 @@ static int calibrate_8916(struct tsens_p
+ 	int mode, ret;
+ 
+ 	ret = tsens_calibrate_nvmem(priv, 3);
++
++	if (ret == -EPROBE_DEFER) {
++		return ret;
++	}
++
+ 	if (!ret)
+ 		return 0;
+ 

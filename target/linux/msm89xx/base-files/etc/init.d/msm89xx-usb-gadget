@@ -1,0 +1,109 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Bring up the ConfigFS NCM+ACM gadget (usb0 + /dev/ttyGS0) for the MSM8916
+# dongles.  Idempotent: an existing gadget with a bound UDC is left alone.
+# A procd instance keeps an askfirst console on /dev/ttyGS0 (procd parses
+# /etc/inittab before this script creates the tty, so inittab cannot be used).
+
+USE_PROCD=1
+START=12
+STOP=10
+
+GADGET_PATH=/sys/kernel/config/usb_gadget/g1
+
+# Stable per-unit identity derived from the SoC serial, so the host does not see
+# every dongle as the same USB device. Fixed fallback if the serial or a hash
+# tool is missing. Addresses stay locally administered unicast (02:...).
+load_identity() {
+	local src id=""
+
+	for src in /sys/devices/soc0/serial_number /proc/device-tree/serial-number; do
+		[ -r "$src" ] || continue
+		if command -v sha256sum >/dev/null 2>&1; then
+			id="$(sha256sum "$src" 2>/dev/null | cut -c1-32)"
+		elif command -v md5sum >/dev/null 2>&1; then
+			id="$(md5sum "$src" 2>/dev/null | cut -c1-32)"
+		fi
+		[ -n "$id" ] && break
+	done
+
+	if [ -n "$id" ]; then
+		SERIAL="$(echo "$id" | cut -c1-12)"
+		DEV_ADDR="02:$(echo "$id" | cut -c13-22 | sed 's/../&:/g; s/:$//')"
+		HOST_ADDR="02:$(echo "$id" | cut -c23-32 | sed 's/../&:/g; s/:$//')"
+	else
+		SERIAL="0000000000"
+		DEV_ADDR="02:1d:6b:00:00:01"
+		HOST_ADDR="02:1d:6b:00:00:02"
+	fi
+}
+
+setup_gadget() {
+	local g="$GADGET_PATH" udc
+
+	load_identity
+
+	grep -q ' /sys/kernel/config ' /proc/mounts || \
+		mount -t configfs none /sys/kernel/config 2>/dev/null || return 1
+
+	mkdir -p "$g" || return 1
+
+	echo 0x1d6b > "$g/idVendor"
+	echo 0x0104 > "$g/idProduct"
+	echo 0x0100 > "$g/bcdDevice"
+	echo 0xef > "$g/bDeviceClass"
+	echo 0x02 > "$g/bDeviceSubClass"
+	echo 0x01 > "$g/bDeviceProtocol"
+
+	mkdir -p "$g/strings/0x409"
+	echo "$SERIAL" > "$g/strings/0x409/serialnumber"
+	echo "OpenWrt" > "$g/strings/0x409/manufacturer"
+	echo "OpenWrt" > "$g/strings/0x409/product"
+
+	mkdir -p "$g/configs/c.1/strings/0x409"
+	echo "ncm_acm" > "$g/configs/c.1/strings/0x409/configuration"
+	echo 0xe0 > "$g/configs/c.1/bmAttributes"
+	echo 250 > "$g/configs/c.1/MaxPower"
+
+	mkdir -p "$g/functions/ncm.usb0"
+	echo "$DEV_ADDR" > "$g/functions/ncm.usb0/dev_addr" 2>/dev/null
+	echo "$HOST_ADDR" > "$g/functions/ncm.usb0/host_addr" 2>/dev/null
+	[ -L "$g/configs/c.1/ncm.usb0" ] || \
+		ln -sf "$g/functions/ncm.usb0" "$g/configs/c.1/" 2>/dev/null
+
+	mkdir -p "$g/functions/acm.GS0"
+	[ -L "$g/configs/c.1/acm.GS0" ] || \
+		ln -sf "$g/functions/acm.GS0" "$g/configs/c.1/" 2>/dev/null
+
+	[ -n "$(cat "$g/UDC" 2>/dev/null)" ] && return 0
+
+	udc="$(ls /sys/class/udc/ 2>/dev/null | head -1)"
+	[ -n "$udc" ] || return 1
+	echo "$udc" > "$g/UDC" 2>/dev/null || return 1
+	return 0
+}
+
+start_service() {
+	local i=0
+
+	setup_gadget || return 1
+
+	# /dev/ttyGS0 appears asynchronously once the UDC is bound.
+	while [ "$i" -lt 3 ] && [ ! -c /dev/ttyGS0 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+
+	[ -c /dev/ttyGS0 ] || return 0
+
+	procd_open_instance console
+	procd_set_param command /bin/sh -c 'exec setsid -c /sbin/askfirst /usr/libexec/login.sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+	procd_set_param respawn
+	procd_close_instance
+}
+
+stop_service() {
+	[ -n "$(cat "$GADGET_PATH/UDC" 2>/dev/null)" ] && \
+		echo "" > "$GADGET_PATH/UDC" 2>/dev/null
+	return 0
+}

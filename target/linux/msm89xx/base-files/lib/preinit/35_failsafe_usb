@@ -1,0 +1,193 @@
+#!/bin/sh
+# Headless USB ConfigFS (NCM + ACM) failsafe gadget for the MSM8916 dongles.
+# These boards have no Ethernet and no usable serial port, so failsafe is only
+# reachable over a gadget we create here: preinit stops before init, so nothing
+# else brings the USB device up.
+
+FS_GADGET_PATH=/sys/kernel/config/usb_gadget/g1
+FS_NETDEV=usb0
+FS_ACM_TTY=ttyGS0
+
+fs_ncm_ifname() {
+	local f="$FS_GADGET_PATH/functions/ncm.usb0/ifname" n=""
+	[ -r "$f" ] && n="$(cat "$f" 2>/dev/null)"
+	[ -n "$n" ] && echo "$n" || echo "$FS_NETDEV"
+}
+
+fs_log() {
+	local consoles="$(cat /sys/class/tty/console/active 2>/dev/null)"
+	[ -n "$consoles" ] || consoles=console
+	echo "failsafe-usb: $*" > /dev/kmsg 2>/dev/null
+	for c in $consoles; do
+		[ -c "/dev/$c" ] && echo "failsafe-usb: $*" >"/dev/$c"
+	done
+}
+
+# Fast-flash a status LED so the user can see failsafe was entered.  Prefer red
+# but never the battery lamp (red means battery fault on those boards).
+fs_led_failsafe() {
+	local leds="" l n
+	for l in /sys/class/leds/*red*; do
+		n="${l##*/}"
+		case "$n" in *bat*|*charging*) continue ;; esac
+		[ -d "$l" ] && leds="$leds $l"
+	done
+	[ -n "$leds" ] || for l in /sys/class/leds/*green*; do
+		n="${l##*/}"
+		case "$n" in *bat*|*charging*) continue ;; esac
+		[ -d "$l" ] && leds="$leds $l"
+	done
+	[ -n "$leds" ] || for l in /sys/class/leds/*; do
+		[ -d "$l" ] && leds="$leds $l"
+	done
+
+	for l in $leds; do
+		[ -w "$l/trigger" ] || continue
+		echo timer >"$l/trigger" 2>/dev/null
+		echo 40 >"$l/delay_on" 2>/dev/null
+		echo 40 >"$l/delay_off" 2>/dev/null
+	done
+}
+
+fs_mount_configfs() {
+	grep -q " /sys/kernel/config configfs " /proc/mounts && return 0
+	mount -t configfs none /sys/kernel/config 2>/dev/null || return 1
+	return 0
+}
+
+fs_find_udc() {
+	ls /sys/class/udc/ 2>/dev/null | head -1
+}
+
+# Preinit's /dev is a plain tmpfs with no node for ttyGS0; mknod it ourselves.
+fs_ensure_tty() {
+	local tty="$1" dev
+	[ -c "/dev/$tty" ] && return 0
+	dev="$(cat "/sys/class/tty/$tty/dev" 2>/dev/null)"
+	[ -n "$dev" ] || return 1
+	mknod "/dev/$tty" c "${dev%%:*}" "${dev##*:}" 2>/dev/null
+	[ -c "/dev/$tty" ]
+}
+
+# Serve DHCP so the host needs no manual configuration.  No default router and
+# no DNS are advertised: a failsafe gadget must not take over the host's route.
+fs_dhcp_start() {
+	local netdev="$1" ip="$2"
+	local base="$(echo "$ip" | cut -d. -f1-3)"
+
+	if [ ! -x /usr/sbin/dnsmasq ]; then
+		fs_log "WARNING: no dnsmasq; set $ip/24 on the host manually"
+		return 0
+	fi
+
+	start-stop-daemon -Sb -p /tmp/failsafe-dnsmasq.pid -x /usr/sbin/dnsmasq -- \
+		--conf-file= --interface="$netdev" --bind-interfaces \
+		--except-interface=lo --port=0 \
+		--dhcp-range="$base.10,$base.50,12h" \
+		--dhcp-authoritative --no-resolv --no-hosts --no-daemon \
+		--leasefile-ro --log-dhcp --log-facility=/tmp/failsafe-dnsmasq.log \
+		>/dev/null 2>&1
+
+	sleep 1
+	if pgrep -f "dnsmasq.*--interface=$netdev" >/dev/null 2>&1; then
+		fs_log "DHCP server on $netdev ($base.10-$base.50; log /tmp/failsafe-dnsmasq.log)"
+	else
+		fs_log "WARNING: DHCP server did not start; set $ip/24 manually"
+	fi
+}
+
+fs_usb_setup() {
+	fs_led_failsafe
+	fs_log "entered failsafe; bringing up USB gadget"
+
+	fs_mount_configfs || {
+		fs_log "ERROR: cannot mount configfs; no network/console (use serial 'f' key)"
+		return 0
+	}
+
+	[ -d "$FS_GADGET_PATH" ] && {
+		fs_log "gadget already present, skipping creation"
+		return 0
+	}
+
+	mkdir -p "$FS_GADGET_PATH" 2>/dev/null || {
+		fs_log "ERROR: cannot create gadget dir"
+		return 0
+	}
+
+	local g="$FS_GADGET_PATH"
+
+	echo 0x1d6b >"$g/idVendor"
+	echo 0x0104 >"$g/idProduct"
+	echo 0x0100 >"$g/bcdDevice"
+	echo 0xef >"$g/bDeviceClass"
+	echo 0x02 >"$g/bDeviceSubClass"
+	echo 0x01 >"$g/bDeviceProtocol"
+
+	mkdir -p "$g/strings/0x409"
+	echo "0000000000" >"$g/strings/0x409/serialnumber"
+	echo "OpenWrt" >"$g/strings/0x409/manufacturer"
+	echo "OpenWrt Failsafe" >"$g/strings/0x409/product"
+
+	mkdir -p "$g/configs/c.1/strings/0x409"
+	echo "failsafe" >"$g/configs/c.1/strings/0x409/configuration"
+	echo 0xe0 >"$g/configs/c.1/bmAttributes"
+	echo 250 >"$g/configs/c.1/MaxPower"
+
+	mkdir -p "$g/functions/ncm.usb0" 2>/dev/null
+	echo "02:1d:6b:00:00:01" >"$g/functions/ncm.usb0/dev_addr" 2>/dev/null
+	echo "02:1d:6b:00:00:02" >"$g/functions/ncm.usb0/host_addr" 2>/dev/null
+	ln -sf "$g/functions/ncm.usb0" "$g/configs/c.1/" 2>/dev/null
+
+	mkdir -p "$g/functions/acm.GS0" 2>/dev/null
+	ln -sf "$g/functions/acm.GS0" "$g/configs/c.1/" 2>/dev/null
+
+	local udc="$(fs_find_udc)"
+	if [ -z "$udc" ]; then
+		fs_log "ERROR: no UDC found; serial 'f' key only"
+		return 0
+	fi
+	echo "$udc" >"$g/UDC" 2>/dev/null || {
+		fs_log "ERROR: failed to bind UDC $udc"
+		return 0
+	}
+	fs_log "gadget bound to UDC $udc"
+
+	local netdev i
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		netdev="$(fs_ncm_ifname)"
+		[ -d "/sys/class/net/$netdev" ] && break
+		sleep 1
+	done
+
+	if [ -d "/sys/class/net/$netdev" ]; then
+		local ip="${pi_ip:-192.168.1.1}"
+		local mask="${pi_netmask:-255.255.255.0}"
+		local bcast="${pi_broadcast:-192.168.1.255}"
+		ip link set "$netdev" up 2>/dev/null
+		ip -4 address add "$ip/$mask" broadcast "$bcast" dev "$netdev" 2>/dev/null
+		fs_log "$netdev up at $ip (ssh root@$ip)"
+		fs_dhcp_start "$netdev" "$ip"
+	else
+		fs_log "WARNING: NCM netdev did not appear"
+	fi
+
+	# Root login shell on the ACM tty; the loop reopens the tty so it works
+	# whenever the host connects.
+	i=0
+	while [ "$i" -lt 10 ]; do
+		fs_ensure_tty "$FS_ACM_TTY" && break
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -c "/dev/$FS_ACM_TTY" ]; then
+		fs_log "ACM tty /dev/$FS_ACM_TTY ready; starting login shell"
+	else
+		fs_log "WARNING: /dev/$FS_ACM_TTY could not be created; serial console disabled (network only)"
+	fi
+	start-stop-daemon -Sb -p /dev/null -- \
+		env -i ash -c "while true; do setsid -c env -i USER=root LOGNAME=root SHELL=/bin/ash TERM=vt102 ash --login <\"/dev/$FS_ACM_TTY\" >\"/dev/$FS_ACM_TTY\" 2>\"/dev/$FS_ACM_TTY\"; sleep 1; done"
+	fs_log "serial login shell started on /dev/$FS_ACM_TTY"
+}
+
+boot_hook_add failsafe fs_usb_setup

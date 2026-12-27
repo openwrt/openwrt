@@ -1,0 +1,45 @@
+#!/bin/sh
+# Make sure the rootfs_data partition carries a usable ext4 filesystem.
+# Found by PARTNAME so the eMMC partition layout is not hard-coded; only a
+# blank partition is formatted.  Existing (even non-ext4) data is left alone.
+
+find_rootfs_data() {
+	local uevent pname
+
+	for uevent in /sys/block/mmcblk0/mmcblk0p*/uevent; do
+		[ -f "$uevent" ] || continue
+		pname="$(grep '^PARTNAME=' "$uevent" 2>/dev/null | cut -d= -f2 | tr -d '"\r\n ')"
+		[ "$pname" = "rootfs_data" ] || continue
+		echo "/dev/$(basename "$(dirname "$uevent")")"
+		return 0
+	done
+
+	[ -b /dev/mmcblk0p15 ] || return 1
+	echo /dev/mmcblk0p15
+}
+
+check_rootfs_data() {
+	local dev magic
+
+	dev="$(find_rootfs_data)" || return 0
+	[ -b "$dev" ] || return 0
+
+	# ext4 superblock magic 0xEF53 lives at offset 1024 + 56 = 1080.
+	magic="$(dd if="$dev" bs=1 skip=1080 count=2 2>/dev/null | \
+		hexdump -v -e '1/1 "%02x"')"
+
+	if [ "$magic" = "53ef" ]; then
+		e2fsck -p "$dev" 2>/dev/null || true
+		return 0
+	fi
+
+	# Not ext4: if it holds any filesystem signature it is not ours to wipe.
+	if command -v blkid >/dev/null 2>&1; then
+		blkid "$dev" 2>/dev/null | grep -q 'TYPE=' && return 0
+	fi
+
+	mkfs.ext4 -q -F -L rootfs_data "$dev" 2>/dev/null || return 0
+	sync
+}
+
+boot_hook_add preinit_main check_rootfs_data

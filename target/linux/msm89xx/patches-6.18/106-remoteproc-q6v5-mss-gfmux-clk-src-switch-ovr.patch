@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Akbar <akbar.npj@protonmail.com>
+Subject: [PATCH] remoteproc: qcom: q6v5_mss: set Q6SS_CLK_SRC_SWITCH_CLK_OVR on boot
+
+Match the downstream Qualcomm q6v56 power-up sequence by setting
+Q6SS_CLK_SRC_SWITCH_CLK_OVR (BIT(8)) alongside Q6SS_CLK_ENABLE in
+QDSP6SS_GFMUX_CTL_REG so the modem core clock stays enabled across
+clock source switches.
+
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+--- a/drivers/remoteproc/qcom_q6v5_mss.c
++++ b/drivers/remoteproc/qcom_q6v5_mss.c
+@@ -101,6 +101,7 @@
+ 
+ /* QDSP6SS_GFMUX_CTL */
+ #define Q6SS_CLK_ENABLE			BIT(1)
++#define Q6SS_CLK_SRC_SWITCH_CLK_OVR	BIT(8)
+ 
+ /* QDSP6SS_PWR_CTL */
+ #define Q6SS_L2DATA_SLP_NRET_N_0	BIT(0)
+@@ -887,7 +888,7 @@ static int q6v5proc_reset(struct q6v5 *q
+ 
+ 	/* Turn on core clock */
+ 	val = readl(qproc->reg_base + QDSP6SS_GFMUX_CTL_REG);
+-	val |= Q6SS_CLK_ENABLE;
++	val |= Q6SS_CLK_ENABLE | Q6SS_CLK_SRC_SWITCH_CLK_OVR;
+ 	writel(val, qproc->reg_base + QDSP6SS_GFMUX_CTL_REG);
+ 
+ 	/* Start core execution */
