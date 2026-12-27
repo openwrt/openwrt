@@ -1177,7 +1177,7 @@ static int ptm_set_mac_address(struct net_device *dev, void *p)
 		}
 #endif
 
-	memcpy(dev->dev_addr, addr->sa_data, dev->addr_len);
+	eth_hw_addr_set(dev, addr->sa_data);
 
 	return 0;
 }
