@@ -44,10 +44,13 @@ struct otto_pie_tc_status {
 
 struct otto_pie_cfg {
 	int n_blocks;
+	int tc_blocks;	/* blocks searched for tc rules, from block 0 */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	int (*init)(struct otto_dsa_priv *priv);
-	int (*rule_add)(struct otto_dsa_priv *priv, struct pie_rule *pr);
+	/* The template of a block that covers a row, and writing a row */
+	int (*rule_template)(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block);
+	int (*rule_install)(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 	/* For a row that could not be cleared: take its block out of service */
 	void (*block_disable)(struct otto_dsa_priv *priv, int block);
 	/* Fills in all but the used rows and the failed state. A family without
@@ -62,7 +65,6 @@ struct otto_pie_cfg {
 	int gate_rules;	/* tag gate before the traps and routes */
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-	int (*rule_install)(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 };
 
 extern const struct otto_pie_cfg otto_pie_838x_cfg;
@@ -77,6 +79,9 @@ int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 
 int otto_pie_rule_rows(const struct pie_rule *pr);
+bool otto_pie_rule_needs_pair(const struct pie_rule *pr);
+bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, int idx);
+int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
