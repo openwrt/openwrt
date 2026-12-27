@@ -95,6 +95,16 @@ define Device/jiorouter_ax6000-jidu6911
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6911
 
+# Stock scans for the overlay marker at 64 KiB boundaries on eMMC.
+define Build/ln6001-factory
+	test -s $(IMAGE_KERNEL) && test -s $@
+	test "$$(stat -c%s $(IMAGE_KERNEL))" -le 8388608
+	printf '\336\255\300\336' >> $@
+	$(TOPDIR)/scripts/mkits-qsdk-ipq-image.sh $@.its hlos $(IMAGE_KERNEL) rootfs $@
+	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $@.its $@.new
+	mv $@.new $@
+endef
+
 define Device/linksys_ln6001
 	$(call Device/FitImage)
 	DEVICE_VENDOR := Linksys
@@ -104,6 +114,8 @@ define Device/linksys_ln6001
 	DEVICE_PACKAGES += bluetooth-uart kmod-leds-pwm kmod-fs-f2fs mkf2fs f2fsck
 	IMAGE/sysupgrade.bin/squashfs := append-rootfs | pad-to 64k | \
 		check-size 128m | sysupgrade-tar rootfs=$$$$@ | append-metadata
+	IMAGES += factory.bin
+	IMAGE/factory.bin/squashfs := append-rootfs | pad-to 64k | check-size 128m | ln6001-factory
 endef
 TARGET_DEVICES += linksys_ln6001
 
