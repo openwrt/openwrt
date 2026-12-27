@@ -105,7 +105,8 @@ $(eval $(call KernelPackage,fsl-enetc-net))
 define KernelPackage/fsl-dpaa1-net
   SUBMENU:=$(NETWORK_DEVICES_MENU)
   TITLE:=NXP DPAA1 (LS1043/LS1046) Ethernet
-  DEPENDS:=@TARGET_armsr +kmod-fsl-xgmac-mdio +kmod-libphy +kmod-crypto-crc32
+  DEPENDS:=@TARGET_armsr +kmod-fsl-xgmac-mdio +kmod-libphy \
+    +kmod-crypto-crc32 +kmod-phylink +kmod-fsl-pcs-lynx
   KCONFIG:= \
     CONFIG_FSL_DPAA=y \
     CONFIG_FSL_DPAA_ETH \
@@ -113,11 +114,12 @@ define KernelPackage/fsl-dpaa1-net
     CONFIG_FSL_DPAA_CHECKING=n \
     CONFIG_FSL_BMAN_TEST=n \
     CONFIG_FSL_QMAN_TEST=n
-  MODULES:= \
+  FILES:= \
     $(LINUX_DIR)/drivers/net/ethernet/freescale/dpaa/fsl_dpa.ko \
     $(LINUX_DIR)/drivers/net/ethernet/freescale/fman/fsl_dpaa_fman.ko \
+    $(LINUX_DIR)/drivers/net/ethernet/freescale/fman/fsl_dpaa_fman_port.ko \
     $(LINUX_DIR)/drivers/net/ethernet/freescale/fman/fsl_dpaa_mac.ko
-  AUTOLOAD=$(call AutoLoad,35,fsl-dpa)
+  AUTOLOAD=$(call AutoLoad,35,fsl_dpaa_mac fsl_dpa)
 endef
 
 $(eval $(call KernelPackage,fsl-dpaa1-net))
