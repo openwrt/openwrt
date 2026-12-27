@@ -1054,7 +1054,12 @@ static int ltq_ptm_probe(struct platform_device *pdev)
         err("ifx_pp32_start fail!");
         goto PP32_START_FAIL;
     }
-    IFX_REG_W32(1 << 16, MBOX_IGU1_IER);    //  enable SWAP interrupt
+    /*
+     * Set the SWAP interrupt enable without clearing the RX interrupt
+     * enable; the netdev is already registered, so ptm_open() may have
+     * set it.
+     */
+    IFX_REG_W32_MASK(0, 1 << 16, MBOX_IGU1_IER);
     IFX_REG_W32(~0, MBOX_IGU1_ISRC);
 
     enable_irq(g_ptm_priv_data.irq);
