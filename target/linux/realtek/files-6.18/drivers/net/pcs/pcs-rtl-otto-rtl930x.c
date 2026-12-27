@@ -690,9 +690,16 @@ static int rtpcs_930x_sds_rxeq_tap_get(struct rtpcs_serdes *sds, unsigned int ta
 	return 0;
 }
 
+static bool rtpcs_930x_sds_is_dac(struct rtpcs_serdes *sds)
+{
+	return sds->attachment == RTPCS_SDS_ATTACH_DAC_SHORT ||
+	       sds->attachment == RTPCS_SDS_ATTACH_DAC_LONG;
+}
+
 static void rtpcs_930x_sds_rxcal_init(struct rtpcs_serdes *sds, enum rtpcs_sds_mode hw_mode)
 {
 	bool fiber = sds->attachment == RTPCS_SDS_ATTACH_FIBER;
+	bool dac = rtpcs_930x_sds_is_dac(sds);
 	int tap0_init_val = 0x1f; /* initial DFE TAP0 */
 	int vth_min = 0x1;
 
@@ -745,8 +752,12 @@ static void rtpcs_930x_sds_rxcal_init(struct rtpcs_serdes *sds, enum rtpcs_sds_m
 	/* LEQ and DFE setting */
 
 	if (hw_mode == RTPCS_SDS_MODE_10GBASER) {
-		/* Restore the ordinary values when replacing fiber with a DAC. */
-		rtpcs_sds_write_bits(sds, PAGE_ANA_10G, 0x03, 13, 8, fiber ? 0x1f : 0x0a);
+		/*
+		 * Written for every attachment, as the module may have been replaced.
+		 * The SDK has 0x0a for a DAC, which leaves block errors; 0x14 is measured.
+		 */
+		rtpcs_sds_write_bits(sds, PAGE_ANA_10G, 0x03, 13, 8,
+				     fiber ? 0x1f : dac ? 0x14 : 0x0a);
 		rtpcs_sds_write_bits(sds, PAGE_ANA_10G, 0x00, 13, 13, fiber);
 	}
 
@@ -928,6 +939,30 @@ static void rtpcs_930x_sds_rxeq_dfe_disable(struct rtpcs_serdes *sds)
 	usleep_range(10000, 11000);
 }
 
+/*
+ * TAP0 was locked while the other TAPs were held at 0. On a DAC it may have run to
+ * its limit then, which leaves block errors. With the others adapted it settles lower.
+ */
+static int rtpcs_930x_sds_rxcal_tap0_readapt(struct rtpcs_serdes *sds)
+{
+	int tap0, ret;
+
+	ret = rtpcs_930x_sds_rxeq_tap_set_adapt(sds, 0, true);
+	if (ret < 0)
+		return ret;
+	msleep(100);
+
+	ret = rtpcs_930x_sds_rxeq_tap_get(sds, 0, &tap0, NULL);
+	if (ret < 0)
+		return ret;
+
+	ret = rtpcs_930x_sds_rxeq_tap_set_value(sds, 0, tap0, 0);
+	if (ret < 0)
+		return ret;
+
+	return rtpcs_930x_sds_rxeq_tap_set_adapt(sds, 0, false);
+}
+
 static int rtpcs_930x_sds_check_calibration(struct rtpcs_serdes *sds,
 					    enum rtpcs_sds_mode hw_mode)
 {
@@ -1015,6 +1050,12 @@ static int rtpcs_930x_sds_rx_calibrate(struct rtpcs_serdes *sds)
 			rtpcs_930x_sds_rxeq_dfe_disable(sds);
 			rtpcs_930x_sds_rxcal_vth_tap0_adapt_lock(sds);
 			rtpcs_930x_sds_rxeq_dfe_taps_adapt(sds);
+		}
+
+		if (rtpcs_930x_sds_is_dac(sds)) {
+			ret = rtpcs_930x_sds_rxcal_tap0_readapt(sds);
+			if (ret < 0)
+				return ret;
 		}
 	}
 
