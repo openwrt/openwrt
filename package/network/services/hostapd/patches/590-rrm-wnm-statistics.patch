@@ -84,15 +84,15 @@ method.
  	wpa_printf(MSG_DEBUG, "WNM: Send BSS Transition Management Request frame to indicate imminent disassociation (disassoc_timer=%d) to "
  		   MACSTR, disassoc_timer, MAC2STR(sta->addr));
  	if (hostapd_drv_send_mlme(hapd, buf, pos - buf, 0, NULL, 0, 0) < 0) {
-@@ -946,6 +950,7 @@ int wnm_send_ess_disassoc_imminent(struc
+@@ -950,6 +954,7 @@ int wnm_send_ess_disassoc_imminent(struc
  		return -1;
  	}
  
 +	hapd->openwrt_stats.wnm.bss_transition_request_tx++;
  	if (disassoc_timer) {
  		/* send disassociation frame after time-out */
- 		set_disassoc_timer(hapd, sta, disassoc_timer);
-@@ -1029,6 +1034,7 @@ int wnm_send_bss_tm_req(struct hostapd_d
+ 		set_disassoc_timer(hapd, sta, disassoc_timer, true);
+@@ -1033,6 +1038,7 @@ int wnm_send_bss_tm_req(struct hostapd_d
  	}
  	os_free(buf);
  
