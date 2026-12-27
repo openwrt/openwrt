@@ -95,8 +95,10 @@ KERNEL_FILES := $(patsubst $(TOPDIR)/%,%,$(wildcard $(addprefix $(LINUX_DIR)/,$(
 #
 USERSPACE_UTILS_FILES := \
 	tools/build \
+	tools/include \
 	tools/leds \
 	tools/power/cpupower \
+	tools/power/x86/turbostat \
 	tools/scripts \
 	tools/spi \
 	tools/thermal/tmon \
