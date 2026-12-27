@@ -916,7 +916,7 @@ menu "Encryption options"
 
 	config DROPBEAR_ED25519
 		bool "Ed25519"
-		default y if !SMALL_FLASH
+		default y
 		help
 			This enables the following public key algorithm:
 			 * ssh-ed25519
@@ -926,7 +926,7 @@ menu "Encryption options"
 
 			Ed25519 uses Curve25519 and SHA512 and is faster than RSA and ECDSA.
 
-			Default: enabled, except devices with very small flash.
+			Default: enabled.
 
 	comment "WARNING! At least one asymmetric-key algorithm must be enabled."
 		depends on !DROPBEAR_DSS && !DROPBEAR_RSA && !DROPBEAR_ECDSA && !DROPBEAR_ED25519
