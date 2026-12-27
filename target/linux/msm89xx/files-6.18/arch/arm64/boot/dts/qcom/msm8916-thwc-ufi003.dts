@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+
+#include "msm8916-ufi.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "THWC UFI003 (MB V02) 4G Modem Stick";
+	compatible = "thwc,ufi003", "qcom,msm8916";
+};
+
+&{/reserved-memory} {
+	ramoops@8db00000 {
+		compatible = "ramoops";
+		reg = <0x0 0x8db00000 0x0 0x00100000>;
+		record-size = <0x00040000>;
+		console-size = <0x00040000>;
+		pmsg-size = <0x00040000>;
+	};
+};
+
+&button_restart {
+	gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+};
+
+&button_default {
+	pins = "gpio37";
+	bias-pull-down;
+};
+
+&{/leds} {
+	/delete-node/ led-r;
+	/delete-node/ led-g;
+	/delete-node/ led-b;
+
+	led-power {
+		function = LED_FUNCTION_POWER;
+		color = <LED_COLOR_ID_RED>;
+		gpios = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+		default-state = "on";
+	};
+
+	led-wan {
+		function = LED_FUNCTION_WAN;
+		color = <LED_COLOR_ID_GREEN>;
+		gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+	};
+
+	led-wlan {
+		function = LED_FUNCTION_WLAN;
+		color = <LED_COLOR_ID_BLUE>;
+		gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&gpio_leds_default {
+	pins = "gpio20", "gpio21", "gpio22";
+};
+
+&tlmm {
+	esim-sel {
+		gpio-hog;
+		gpios = <0 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "esim_sel";
+	};
+
+	esim2-sel {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "esim2_sel";
+	};
+
+	lte-aux {
+		gpio-hog;
+		gpios = <68 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "4G_L3";
+	};
+
+	sim-en {
+		gpio-hog;
+		gpios = <1 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "sim_en";
+	};
+
+	sim-sel {
+		gpio-hog;
+		gpios = <2 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "sim_sel";
+	};
+};
