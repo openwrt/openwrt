@@ -1864,6 +1864,7 @@ static int ppe_flow_shape(struct qca_ppe_priv *priv, struct ppe_flow_data *data,
 		ppe_flow_xdev_set(priv, entry, ul);
 		entry->xdev |= PPE_XDEV_UL;
 		entry->xport = port + 1;
+		entry->vid = data->vlan_valid ? data->vlan_id : 0;
 		/* From a virtual port the frame is the host's before the PPE
 		 * sees it, so it is shaped then and the PPE sends it on out of
 		 * the uplink's port. That takes the driver's own shaper device,
@@ -2634,7 +2635,7 @@ static struct net_device *ppe_shaper_create(struct qca_ppe_priv *priv,
 
 /* An upload frame the PPE built for the shaper device carries its PPPoE
  * header already; the qdisc classifies and marks by the IP header behind it,
- * which the network header points at. The uplink's VLAN tag, @vid, is in the
+ * which the network header points at. The flow's VLAN tag, @vid, is in the
  * frame or, when the engine took it off on the way to the CPU, added on the
  * way out as the host would.
  */
@@ -2920,7 +2921,7 @@ bool ppe_flow_xmit(struct dsa_switch *ds, struct sk_buff *skb, u32 flow)
 	skb_set_hash(skb, hash_32(flow, 32), PKT_HASH_TYPE_L4);
 
 	if (xdev & PPE_XDEV_PUSH) {
-		if (unlikely(!ppe_flow_push_parse(skb, READ_ONCE(priv->ul_vid))))
+		if (unlikely(!ppe_flow_push_parse(skb, entry->vid)))
 			goto drop;
 	} else if ((xdev & PPE_XDEV_UL) && uplink->type != ARPHRD_ETHER) {
 		/* An uplink that is not Ethernet, PPPoE's ppp device, takes
