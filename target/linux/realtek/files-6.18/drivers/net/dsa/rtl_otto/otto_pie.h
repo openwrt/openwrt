@@ -48,7 +48,8 @@ struct otto_pie_cfg {
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	int (*init)(struct otto_dsa_priv *priv);
 	int (*rule_add)(struct otto_dsa_priv *priv, struct pie_rule *pr);
-	void (*rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *pr);
+	/* For a row that could not be cleared: take its block out of service */
+	void (*block_disable)(struct otto_dsa_priv *priv, int block);
 	/* Fills in all but the used rows and the failed state. A family without
 	 * it has no TC debugfs.
 	 */
@@ -75,6 +76,8 @@ int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_r
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 
+int otto_pie_rule_rows(const struct pie_rule *pr);
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);

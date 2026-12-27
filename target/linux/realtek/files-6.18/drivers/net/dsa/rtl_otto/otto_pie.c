@@ -118,9 +118,48 @@ void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *s
 	}
 }
 
-static int otto_pie_rule_rows(const struct pie_rule *pr)
+int otto_pie_rule_rows(const struct pie_rule *pr)
 {
 	return pr->n_rows == 2 ? 2 : 1;
+}
+
+static int __otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
+{
+	struct pie_rule none = {};
+	int ret = 0;
+
+	lockdep_assert_held(&priv->pie_mutex);
+
+	for (int i = idx + rows - 1; i >= idx; i--) {
+		int err = priv->pie->rule_write(priv, i, &none);
+
+		if (err)
+			err = priv->pie->rule_write(priv, i, &none);
+		if (!err) {
+			clear_bit(i, priv->pie_use_bm);
+			continue;
+		}
+
+		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", i, err);
+		if (priv->pie->block_disable)
+			priv->pie->block_disable(priv, i / PIE_BLOCK_SIZE);
+		ret = err;
+	}
+
+	return ret;
+}
+
+/* Free the rows of a rule by writing empty ones. Unlike the clear command, for which
+ * RTL838x turns off the lookup of the block, this leaves the other rules in use. The head
+ * of a pair goes last: joined with an empty row it matches nothing. A failed write may or
+ * may not have reached the table and is repeated once. A row that still cannot be cleared
+ * stays marked as used.
+ */
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
+{
+	guard(mutex)(&priv->pie_mutex);
+
+	return __otto_pie_rule_clear(priv, idx, rows);
 }
 
 static bool otto_pie_rule_needs_pair(const struct pie_rule *pr)
@@ -1318,16 +1357,6 @@ static int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	return 0;
 }
 
-static void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_838x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 /* Initializes the Packet Inspection Engine:
  * powers it up, enables default matching templates for all blocks
  * and clears all rules possibly installed by u-boot
@@ -1405,7 +1434,6 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.rule_add = otto_pie_838x_rule_add,
 	.rule_install = otto_pie_838x_rule_install,
 	.rule_read = otto_pie_838x_rule_read,
-	.rule_rm = otto_pie_838x_rule_rm,
 	.rule_write = otto_pie_838x_rule_write,
 };
 
@@ -2278,16 +2306,6 @@ static int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 	return 0;
 }
 
-static void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_839x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 {
 	u8 fields[N_FIXED_FIELDS];
@@ -2376,7 +2394,6 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.rule_add = otto_pie_839x_rule_add,
 	.rule_install = otto_pie_839x_rule_install,
 	.rule_read = otto_pie_839x_rule_read,
-	.rule_rm = otto_pie_839x_rule_rm,
 	.rule_write = otto_pie_839x_rule_write,
 };
 
@@ -2823,26 +2840,16 @@ static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	return err;
 }
 
-/* TC discards a failed flow, so no later remove callback can withdraw it.
- * The table API waits for the preceding command before writing the empty row.
- * If that cannot complete, keep the whole block disabled until reprobe: a
- * delayed write must not become active when another rule enables lookup.
+/* TC forgets a rule that could not be cleared, so nobody withdraws it later.
+ * Keep the whole block disabled until reprobe: a delayed write must not become
+ * active when another rule enables lookup.
  */
-static void otto_pie_930x_rule_rollback(struct otto_dsa_priv *priv, struct pie_rule *pr)
+static void otto_pie_930x_block_disable(struct otto_dsa_priv *priv, int block)
 {
-	int block = pr->id / PIE_BLOCK_SIZE;
-	int rows = otto_pie_rule_rows(pr);
-	int err = 0;
 	u32 lookup;
+	int err;
 
 	lockdep_assert_held(&priv->pie_mutex);
-	pr->valid = false;
-	for (int i = 0; i < rows && !err; i++)
-		err = otto_pie_930x_rule_write(priv, pr->id + i, pr);
-	if (!err) {
-		bitmap_clear(priv->pie_use_bm, pr->id, rows);
-		return;
-	}
 
 	priv->pie_failed_blocks |= BIT(block);
 	bitmap_set(priv->pie_use_bm, block * PIE_BLOCK_SIZE, PIE_BLOCK_SIZE);
@@ -3049,7 +3056,7 @@ static int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *p
 		err = otto_pie_930x_lookup_enable(priv, idx);
 	if (err) {
 		/* A failed operation may have reached hardware. Withdraw it before reuse. */
-		otto_pie_930x_rule_rollback(priv, pr);
+		__otto_pie_rule_clear(priv, idx, pr->n_rows);
 		dev_err(priv->dev, "TC rule programming failed: %d\n", err);
 	}
 
@@ -3119,33 +3126,6 @@ out:
 		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
 	}
 	return err;
-}
-
-static void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int rows = otto_pie_rule_rows(pr);
-	int idx = pr->id;
-	int err = 0;
-
-	if (idx < 0 || idx + rows > priv->pie->n_blocks * PIE_BLOCK_SIZE)
-		return;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	/* The row with the action goes first */
-	for (int i = 0; i < rows && !err; i++)
-		err = otto_pie_930x_rule_del(priv, idx + i, idx + i);
-	if (!err) {
-		bitmap_clear(priv->pie_use_bm, idx, rows);
-		return;
-	}
-
-	/* The caller forgets the rule either way, so it must not stay active:
-	 * invalidate its rows in the table, or disable the block if that fails
-	 * too. The clear command may still be pending, so keep the rows taken.
-	 */
-	otto_pie_930x_rule_rollback(priv, pr);
-	bitmap_set(priv->pie_use_bm, idx, rows);
 }
 
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
@@ -3230,9 +3210,10 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.n_blocks = 16,
 	.rule_id_is_log_counter = true,
 
+	.block_disable = otto_pie_930x_block_disable,
 	.init = otto_pie_930x_init,
 	.rule_add = otto_pie_930x_rule_add,
-	.rule_rm = otto_pie_930x_rule_rm,
+	.rule_write = otto_pie_930x_rule_write,
 	.tc_block_status = otto_pie_930x_tc_block_status,
 };
 
@@ -3790,16 +3771,6 @@ out:
 	return err;
 }
 
-static void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_931x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
@@ -3865,5 +3836,5 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 
 	.init = otto_pie_931x_init,
 	.rule_add = otto_pie_931x_rule_add,
-	.rule_rm = otto_pie_931x_rule_rm,
+	.rule_write = otto_pie_931x_rule_write,
 };
