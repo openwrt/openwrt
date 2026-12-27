@@ -1,0 +1,26 @@
+From f9ecd3be72adb622d7465f2c22c83dd5f968d517 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sun, 27 Dec 2026 16:35:42 +0100
+Subject: [PATCH] vectoring: print all the data in the test module
+
+The loop in dump() stops at the padding before the buffer, so it never
+prints a byte of the data. Go on to the end of the buffer.
+
+Clang found it, because the size was never used.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ src/vectoring/ifxmips_vectoring_test.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/vectoring/ifxmips_vectoring_test.c
++++ b/src/vectoring/ifxmips_vectoring_test.c
+@@ -32,7 +32,7 @@ static void dump(void *buffer, unsigned
+     size += precede;
+     p = (unsigned char *)((unsigned int)buffer & ~0x07);
+ 
+-    for ( i = 0; i < precede; i++ )
++    for ( i = 0; i < size; i++ )
+     {
+         if ( (i & 0x07) == 0 )
+             printk("%p:", &p[i]);
