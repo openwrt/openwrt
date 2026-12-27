@@ -1,0 +1,72 @@
+From a5fbeac00f21d8d16a84c4264f0c143b1b572bdb Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sat, 26 Dec 2026 20:30:57 -0600
+Subject: [PATCH] wifi: ath12k: reconnect the stations of an AP after a restart
+
+After a firmware crash and recovery, mac80211 installs the same keys
+again and the stations of an AP stay associated. The restarted firmware
+begins at 0 with the sequence number of its data frames and with the
+packet number (PN) of the pairwise key. The stations drop the frames as
+old or as replays, and an encrypted station that has been connected for
+a while gets no more data until it reconnects. It also means that packet
+numbers are used twice with one key, which CCMP and GCMP do not allow.
+
+For its own station interfaces the driver already disconnects after a
+restart, because of the PN. Do the like for an AP: report every station
+with ieee80211_report_low_ack(), as for a kickout by the firmware.
+hostapd then disassociates the station, if disassoc_low_ack is set, and
+it comes back with a new key and new numbers.
+
+Tested on an access point with an IPQ9574 and three QCN9274 (ath12k from
+backports 7.2), with forced firmware crashes on the 2.4 GHz and the
+5 GHz radio, one WPA2 client, and 1000 or 3000 pings before the crash.
+With this patch the client was associated again by itself after 4 of 4
+crashes, and data was back 5 to 8 seconds after the crash. With
+disassoc_low_ack=0, 2 of 2 crashes left it without data to the end of
+the run, 45 seconds. On ath-next this is compile-tested only.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+
+Link: https://lore.kernel.org/r/20261210113649.3085487-1-fmaurer@disroot.org
+Link: https://lore.kernel.org/r/20261226-b4-ath-recovery-reconnect-ap-clients-v1-2-4873737b2b2b@gmail.com
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -13513,6 +13513,15 @@ out:
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_set_bitrate_mask);
+ 
++static void ath12k_mac_restart_disconnect_sta(void *data,
++					      struct ieee80211_sta *sta)
++{
++	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
++
++	if (ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_AP)
++		ieee80211_report_low_ack(sta, 1);
++}
++
+ void
+ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+ 				enum ieee80211_reconfig_type reconfig_type)
+@@ -13593,6 +13602,14 @@ ath12k_mac_op_reconfig_complete(struct i
+ 			}
+ 		}
+ 	}
++
++	/* The restarted firmware numbers its data frames from 0 again, both the
++	 * sequence number and the PN of the unchanged key, and the stations drop
++	 * them as old. Let user space disconnect the stations of an AP: they come
++	 * back with a new key.
++	 */
++	ieee80211_iterate_stations_atomic(hw, ath12k_mac_restart_disconnect_sta,
++					  NULL);
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_reconfig_complete);
+ 
