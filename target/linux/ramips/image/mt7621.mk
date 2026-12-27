@@ -243,6 +243,10 @@ define Build/zyxel-nwa-fit
 	@mv $@.new $@
 endef
 
+define Build/append-installer-dtb
+	cat "$(KDIR)/image-$(1).dtb" >> "$@"
+endef
+
 define Device/dsa-migration
   DEVICE_COMPAT_VERSION := 1.1
   DEVICE_COMPAT_MESSAGE := Config cannot be migrated from swconfig to DSA
@@ -2407,6 +2411,23 @@ define Device/mts_wg430223
   DEVICE_PACKAGES := kmod-mt7615-firmware uencrypt-mbedtls
 endef
 TARGET_DEVICES += mts_wg430223
+
+define Device/netcraze_nc-3013
+  $(Device/nand)
+  $(Device/uimage-lzma-loader)
+  DEVICE_DTS := mt7621_netcraze_nc-3013 mt7621_netcraze_nc-3013-installer
+  KERNEL_INITRAMFS := kernel-bin | \
+	append-installer-dtb mt7621_netcraze_nc-3013-installer | lzma | \
+	loader-kernel | uImage none
+  # Leave room for UBI reserves and rootfs_data.
+  IMAGE_SIZE := 65536k
+  DEVICE_VENDOR := Netcraze
+  DEVICE_MODEL := Speedster (NC-3013)
+  IMAGE/sysupgrade.bin := sysupgrade-tar | check-size | append-metadata
+  DEVICE_PACKAGES := kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap \
+	-uboot-envtools
+endef
+TARGET_DEVICES += netcraze_nc-3013
 
 define Device/netgear_eax12
   $(Device/nand)

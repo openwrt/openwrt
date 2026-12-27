@@ -19,6 +19,9 @@ platform_check_image() {
 	buffalo,wsr-2533dhpls)
 		buffalo_check_image "$board" "$magic" "$1" || return 1
 		;;
+	netcraze,nc-3013)
+		nand_do_platform_check "$board" "$1" || return 1
+		;;
 	esac
 
 	return 0
@@ -194,6 +197,11 @@ platform_do_upgrade() {
 	iodata,wn-dx1200gr)
 		iodata_mstc_set_flag "debugflag" "factory" "0x1fe75" "0,1" "1"
 		iodata_mstc_set_flag "bootnum" "persist" "0x4" "1,2" "1"
+		nand_do_upgrade "$1"
+		;;
+	netcraze,nc-3013)
+		# RAM installer deliberately names the UBI partition differently.
+		[ -z "$(find_mtd_index install-ubi)" ] || CI_UBIPART=install-ubi
 		nand_do_upgrade "$1"
 		;;
 	plasmacloud,pax1800-lite)

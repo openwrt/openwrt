@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+#include "mt7621_netcraze_nc-3013.dts"
+
+/* Prevent UBI auto-attach from writing to NAND during initramfs boot. */
+&ubi_partition {
+	label = "install-ubi";
+};
