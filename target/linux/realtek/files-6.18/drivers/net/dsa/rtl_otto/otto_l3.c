@@ -62,7 +62,7 @@
  * - RTL930x: IPv4 and IPv6 unicast routes through a gateway are forwarded.
  *   The prefix table has 512 rows shared by both families; an IPv6 entry
  *   takes three, and at most two start in every eight rows. The driver takes
- *   up to 1536 host routes. Trapped to the CPU: addresses of the box, on-link
+ *   up to 1536 host routes. Trapped to the CPU: own and broadcast IPs, on-link
  *   prefixes, blackhole, unreachable and prohibit routes, routes through a
  *   device outside the switch, a nexthop object or a lightweight tunnel,
  *   multipath routes, IPv4 routes for one DSCP value or with an MTU of their
@@ -1625,8 +1625,8 @@ static int otto_l3_fib_check_v4(struct otto_l3_ctrl *ctrl,
 		event == FIB_EVENT_ENTRY_ADD ? "add" : "delete",
 		&info->dst, info->dst_len, gw_message, vlan, ndev->dev_addr);
 
-	if ((info->type == RTN_BROADCAST) || ipv4_is_loopback(info->dst) || !info->dst) {
-		dev_dbg(ctrl->dev, "skip loopback/broadcast addresses and default routes\n");
+	if (ipv4_is_loopback(info->dst) || !info->dst) {
+		dev_dbg(ctrl->dev, "skip loopback addresses and default routes\n");
 		return -EINVAL;
 	}
 
