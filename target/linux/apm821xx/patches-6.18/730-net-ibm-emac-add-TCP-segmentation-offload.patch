@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0200
+Subject: [PATCH] net: ibm: emac: add TCP segmentation offload
+
+The TAH can segment TCP over IPv4 and compute the checksums, but the driver
+only used it for checksums. A server sending bulk data on an 800 MHz
+APM82181 therefore pays the full per-packet cost for every segment.
+
+Program the six TAH segment size registers and select one per GSO skb.
+The sizes are fixed: changing them with the MTU would affect packets that
+are already queued. The largest one that does not exceed what TCP asked for
+is used, and an skb that fits none of them is segmented in software.
+
+Packets with TCP options also go through the software, because the TAH only
+repeats the first 20 bytes of the TCP header. So do packets without DF if
+the segments would be smaller than requested: there would be more of them
+than the stack counted, and some IP IDs would repeat.
+
+The register layout (IP datagram length in half-words, bits 29:17) and the
+descriptor encoding come from ewaldc's My Book Live 4.19 patches.
+
+iperf3 sending on a WD My Book Live (APM82181), MTU 1500, with TSO switched
+during the run: 728 -> 904 Mbit/s.
+
+Link: https://github.com/ewaldc/My-Book-Live
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -41,6 +41,8 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <linux/tcp.h>
++#include <net/ip.h>
+ #include <net/page_pool/helpers.h>
+ 
+ #include <asm/processor.h>
+@@ -563,6 +565,24 @@ static inline u32 emac_calc_rwmr(struct
+ 		return (low << 23) | ( (high & 0x1ff) << 7);
+ }
+ 
++/* IP datagram lengths for the TAH segmentation, largest first. They don't
++ * depend on the MTU, as queued packets may still use them when it changes.
++ */
++static const u16 emac_tso_len[TAH_NUM_SSR] = {
++	9000, 1500, 1492, 1400, 1280, 576
++};
++
++static void emac_setup_tso(struct emac_instance *dev)
++{
++	int i;
++
++	if (!emac_has_feature(dev, EMAC_FTR_HAS_TAH))
++		return;
++
++	for (i = 0; i < TAH_NUM_SSR; i++)
++		tah_set_ssr(dev->tah_dev, i, emac_tso_len[i]);
++}
++
+ static int emac_configure(struct emac_instance *dev)
+ {
+ 	struct emac_regs __iomem *p = dev->emacp;
+@@ -581,6 +601,7 @@ static int emac_configure(struct emac_in
+ 
+ 	if (emac_has_feature(dev, EMAC_FTR_HAS_TAH))
+ 		tah_reset(dev->tah_dev);
++	emac_setup_tso(dev);
+ 
+ 	DBG(dev, " link = %d duplex = %d, tx_pause = %d, rx_pause = %d\n",
+ 	    link, dev->link_duplex, dev->link_tx_pause, dev->link_rx_pause);
+@@ -1397,21 +1418,89 @@ static int emac_close(struct net_device
+ 	return 0;
+ }
+ 
++/* IP datagram length of the segments that TCP asked for */
++static unsigned int emac_gso_len(struct sk_buff *skb)
++{
++	return skb_shinfo(skb)->gso_size + skb_tcp_all_headers(skb) -
++	       skb_network_offset(skb);
++}
++
++/* Pick the largest segment size that does not exceed what TCP asked for.
++ * Returns the index of the segment size register, or -1 if none fits.
++ */
++static int emac_tso_ssr(struct sk_buff *skb)
++{
++	unsigned int len = emac_gso_len(skb);
++	int i;
++
++	for (i = 0; i < TAH_NUM_SSR; i++)
++		if (emac_tso_len[i] <= len)
++			return i;
++
++	return -1;
++}
++
++static bool emac_can_tso(struct sk_buff *skb)
++{
++	unsigned int type = skb_shinfo(skb)->gso_type;
++	int ssr;
++
++	if (!(type & SKB_GSO_TCPV4))
++		return false;
++
++	/* The TAH only repeats the first 20 bytes of the TCP header, so options
++	 * such as timestamps would be missing in all segments but the first.
++	 */
++	if (tcp_hdrlen(skb) != sizeof(struct tcphdr))
++		return false;
++
++	ssr = emac_tso_ssr(skb);
++	if (ssr < 0)
++		return false;
++
++	/* With smaller segments than TCP asked for, the TAH uses more IP IDs
++	 * than the stack counted, so some repeat. Only allow that with DF set.
++	 */
++	return emac_tso_len[ssr] == emac_gso_len(skb) ||
++	       (ip_hdr(skb)->frag_off & htons(IP_DF));
++}
++
++static netdev_features_t emac_features_check(struct sk_buff *skb,
++					     struct net_device *ndev,
++					     netdev_features_t features)
++{
++	if (skb_is_gso(skb) && !emac_can_tso(skb))
++		features &= ~NETIF_F_GSO_MASK;
++
++	/* The TAH aborts IPv4 packets with IP options */
++	if (skb->ip_summed == CHECKSUM_PARTIAL &&
++	    vlan_get_protocol(skb) == htons(ETH_P_IP) &&
++	    ip_hdrlen(skb) != sizeof(struct iphdr))
++		features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
++
++	return vlan_features_check(skb, features);
++}
++
+ static inline u16 emac_tx_csum(struct emac_instance *dev,
+ 			       struct sk_buff *skb)
+ {
+ 	if (emac_has_feature(dev, EMAC_FTR_HAS_TAH) &&
+ 		(skb->ip_summed == CHECKSUM_PARTIAL)) {
+ 		++dev->stats.tx_packets_csum;
++		/* emac_features_check() made sure that a segment size fits */
++		if (skb_is_gso(skb))
++			return EMAC_TX_CTRL_TAH_SSR(emac_tso_ssr(skb));
+ 		return EMAC_TX_CTRL_TAH_CSUM;
+ 	}
+ 	return 0;
+ }
+ 
+-static inline netdev_tx_t emac_xmit_finish(struct emac_instance *dev, int len)
++static inline netdev_tx_t emac_xmit_finish(struct emac_instance *dev,
++					   struct sk_buff *skb)
+ {
+ 	struct emac_regs __iomem *p = dev->emacp;
+ 	struct net_device *ndev = dev->ndev;
++	unsigned int segs = 1, len = skb->len;
+ 
+ 	/* Send the packet out. If the if makes a significant perf
+ 	 * difference, then we can store the TMR0 value in "dev"
+@@ -1427,8 +1516,21 @@ static inline netdev_tx_t emac_xmit_fini
+ 		DBG2(dev, "stopped TX queue" NL);
+ 	}
+ 
++	/* Count what goes on the wire. The TAH repeats the headers for each
++	 * segment and can use smaller segments than gso_size.
++	 */
++	if (skb_is_gso(skb)) {
++		unsigned int hdr = skb_tcp_all_headers(skb);
++		int ssr = emac_tso_ssr(skb);
++
++		if (ssr >= 0)
++			segs = DIV_ROUND_UP(len - hdr, emac_tso_len[ssr] +
++					    skb_network_offset(skb) - hdr);
++		len += (segs - 1) * hdr;
++	}
++
+ 	netif_trans_update(ndev);
+-	++dev->stats.tx_packets;
++	dev->stats.tx_packets += segs;
+ 	dev->stats.tx_bytes += len;
+ 
+ 	return NETDEV_TX_OK;
+@@ -1460,7 +1562,7 @@ static netdev_tx_t emac_start_xmit(struc
+ 	wmb();
+ 	dev->tx_desc[slot].ctrl = ctrl;
+ 
+-	return emac_xmit_finish(dev, len);
++	return emac_xmit_finish(dev, skb);
+ }
+ 
+ static inline int emac_xmit_split(struct emac_instance *dev, int slot,
+@@ -1557,7 +1659,7 @@ emac_start_xmit_sg(struct sk_buff *skb,
+ 	dev->tx_desc[dev->tx_slot].ctrl = ctrl;
+ 	dev->tx_slot = (slot + 1) % NUM_TX_BUFF;
+ 
+-	return emac_xmit_finish(dev, skb->len);
++	return emac_xmit_finish(dev, skb);
+ 
+  undo_frame:
+ 	/* Well, too bad. Our previous estimation was overly optimistic.
+@@ -2833,6 +2935,7 @@ static const struct net_device_ops emac_
+ 	.ndo_validate_addr	= eth_validate_addr,
+ 	.ndo_set_mac_address	= emac_set_mac_address,
+ 	.ndo_start_xmit		= emac_start_xmit_sg,
++	.ndo_features_check	= emac_features_check,
+ 	.ndo_change_mtu		= emac_change_mtu,
+ };
+ 
+@@ -2971,6 +3074,9 @@ static int emac_probe(struct platform_de
+ 
+ 	if (dev->tah_dev) {
+ 		ndev->hw_features = NETIF_F_IP_CSUM | NETIF_F_SG;
++		/* TSO needs the SG xmit path */
++		if (emac_phy_supports_gige(dev->phy_mode))
++			ndev->hw_features |= NETIF_F_TSO;
+ 		ndev->features |= ndev->hw_features | NETIF_F_RXCSUM;
+ 	}
+ 	ndev->watchdog_timeo = 5 * HZ;
+--- a/drivers/net/ethernet/ibm/emac/emac.h
++++ b/drivers/net/ethernet/ibm/emac/emac.h
+@@ -260,6 +260,8 @@ struct emac_regs {
+ #define EMAC_TX_CTRL_RSA		0x0040
+ #define EMAC_TX_CTRL_IVT		0x0020
+ #define EMAC_TX_CTRL_RVT		0x0010
++/* TAH: checksum + TCP segmentation using segment size register i (0-5) */
++#define EMAC_TX_CTRL_TAH_SSR(i)		(((i) + 1) << 1)
+ #define EMAC_TX_CTRL_TAH_CSUM		0x000e
+ 
+ /* EMAC specific TX descriptor status fields (read access) */
+--- a/drivers/net/ethernet/ibm/emac/tah.c
++++ b/drivers/net/ethernet/ibm/emac/tah.c
+@@ -64,6 +64,13 @@ void tah_reset(struct platform_device *o
+ 		 TAH_MR_DIG);
+ }
+ 
++void tah_set_ssr(struct platform_device *ofdev, int idx, unsigned int len)
++{
++	struct tah_instance *dev = platform_get_drvdata(ofdev);
++
++	out_be32(&dev->base->ssr0 + idx, TAH_SSR_SIZE(len));
++}
++
+ int tah_get_regs_len(struct platform_device *ofdev)
+ {
+ 	return sizeof(struct emac_ethtool_regs_subhdr) +
+@@ -109,7 +116,9 @@ static int tah_probe(struct platform_dev
+ 
+ 	platform_set_drvdata(ofdev, dev);
+ 
+-	/* Initialize TAH and enable IPv4 checksum verification, no TSO yet */
++	/* Initialize TAH and enable IPv4 checksum verification. The EMAC
++	 * driver sets the segment sizes for TSO.
++	 */
+ 	tah_reset(ofdev);
+ 
+ 	printk(KERN_INFO "TAH %pOF initialized\n", ofdev->dev.of_node);
+--- a/drivers/net/ethernet/ibm/emac/tah.h
++++ b/drivers/net/ethernet/ibm/emac/tah.h
+@@ -48,6 +48,11 @@ struct tah_instance {
+ };
+ 
+ 
++/* Number of segment size registers */
++#define TAH_NUM_SSR		6
++/* Segment size: length of the IP datagram, in half-words */
++#define TAH_SSR_SIZE(len)	((((len) >> 1) & 0x1fff) << 17)
++
+ /* TAH engine */
+ #define TAH_MR_CVR		0x80000000
+ #define TAH_MR_SR		0x40000000
+@@ -73,6 +78,7 @@ void tah_exit(void);
+ int tah_attach(struct platform_device *ofdev, int channel);
+ void tah_detach(struct platform_device *ofdev, int channel);
+ void tah_reset(struct platform_device *ofdev);
++void tah_set_ssr(struct platform_device *ofdev, int idx, unsigned int len);
+ int tah_get_regs_len(struct platform_device *ofdev);
+ void *tah_dump_regs(struct platform_device *ofdev, void *buf);
+ 
+@@ -83,6 +89,7 @@ void *tah_dump_regs(struct platform_devi
+ # define tah_attach(x,y)	(-ENXIO)
+ # define tah_detach(x,y)	do { } while(0)
+ # define tah_reset(x)		do { } while(0)
++# define tah_set_ssr(x, i, l)	do { } while (0)
+ # define tah_get_regs_len(x)	0
+ # define tah_dump_regs(x,buf)	(buf)
+ 
