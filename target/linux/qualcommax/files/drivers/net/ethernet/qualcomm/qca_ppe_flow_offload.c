@@ -1448,6 +1448,18 @@ static bool ppe_flow_shaper_path(struct qca_ppe_priv *priv)
 	return changed;
 }
 
+/* The flows of the old path go: they hold its port, VLAN or session, or were
+ * taken for the uplink's.
+ */
+static void ppe_flow_shaper_resolve(struct qca_ppe_priv *priv)
+{
+	if (!ppe_flow_shaper_path(priv))
+		return;
+
+	ppe_flow_shaper_drop(priv, true);
+	ppe_flow_shaper_drop(priv, false);
+}
+
 /* Takes the egress device of a flow handed to the host: its index goes where
  * ppe_flow_xmit() reads the flags beside it, and the device itself where it
  * reads it from. The netdev notifier clears the pointer when the device
@@ -1537,10 +1549,8 @@ static void ppe_flow_shaper_track(struct qca_ppe_priv *priv,
 		if (now == *shaper) {
 			/* A PPPoE device is up before its session is. */
 			if ((upload || uplink) && now && now == dev->ifindex &&
-			    event == NETDEV_UP && ppe_flow_shaper_path(priv)) {
-				ppe_flow_shaper_drop(priv, true);
-				ppe_flow_shaper_drop(priv, false);
-			}
+			    event == NETDEV_UP)
+				ppe_flow_shaper_resolve(priv);
 			continue;
 		}
 
@@ -3610,6 +3620,12 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 
 	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
+
+	/* A session that pppd attaches to a ppp device that is up already, as
+	 * its demand option does, changes the path without a netdev event.
+	 */
+	if (priv->ul_shaper || priv->dl_shaper)
+		ppe_flow_shaper_resolve(priv);
 
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
