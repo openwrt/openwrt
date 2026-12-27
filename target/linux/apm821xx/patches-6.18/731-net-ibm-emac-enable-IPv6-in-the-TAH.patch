@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 26 Dec 2026 12:00:00 +0200
+Subject: [PATCH] net: ibm: emac: enable IPv6 in the TAH
+
+The TAH of the 460EX and APM82181 handles IPv6 like IPv4: it verifies and
+generates TCP and UDP checksums and segments TCP. This has to be enabled in
+the mode register, otherwise it treats IPv6 packets as an error and aborts
+them when the driver asks for checksums.
+
+Set the bit, and enable the IPv6 checksum and TSO features.
+
+The bit also makes the TAH verify the checksums of received IPv6 packets.
+It only reports plain TCP and UDP as verified. Packets with extension
+headers, fragments and ICMPv6 are still checked in software.
+
+The bit is documented in the PPC460EX/EXr/GT User's Manual, TAHx_MR[IPV6].
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -1445,7 +1445,7 @@ static bool emac_can_tso(struct sk_buff
+ 	unsigned int type = skb_shinfo(skb)->gso_type;
+ 	int ssr;
+ 
+-	if (!(type & SKB_GSO_TCPV4))
++	if (!(type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6)))
+ 		return false;
+ 
+ 	/* The TAH only repeats the first 20 bytes of the TCP header, so options
+@@ -1461,7 +1461,8 @@ static bool emac_can_tso(struct sk_buff
+ 	/* With smaller segments than TCP asked for, the TAH uses more IP IDs
+ 	 * than the stack counted, so some repeat. Only allow that with DF set.
+ 	 */
+-	return emac_tso_len[ssr] == emac_gso_len(skb) ||
++	return !(type & SKB_GSO_TCPV4) ||
++	       emac_tso_len[ssr] == emac_gso_len(skb) ||
+ 	       (ip_hdr(skb)->frag_off & htons(IP_DF));
+ }
+ 
+@@ -3077,6 +3078,11 @@ static int emac_probe(struct platform_de
+ 		/* TSO needs the SG xmit path */
+ 		if (emac_phy_supports_gige(dev->phy_mode))
+ 			ndev->hw_features |= NETIF_F_TSO;
++		if (tah_has_ipv6(dev->tah_dev)) {
++			ndev->hw_features |= NETIF_F_IPV6_CSUM;
++			if (emac_phy_supports_gige(dev->phy_mode))
++				ndev->hw_features |= NETIF_F_TSO6;
++		}
+ 		ndev->features |= ndev->hw_features | NETIF_F_RXCSUM;
+ 	}
+ 	ndev->watchdog_timeo = 5 * HZ;
+--- a/drivers/net/ethernet/ibm/emac/tah.c
++++ b/drivers/net/ethernet/ibm/emac/tah.c
+@@ -43,10 +43,19 @@ void tah_detach(struct platform_device *
+ 	mutex_unlock(&dev->lock);
+ }
+ 
++/* The manual documents this for the 460GT as well, but it is only tested on
++ * the APM82181, which uses the 460EX compatible.
++ */
++bool tah_has_ipv6(struct platform_device *ofdev)
++{
++	return of_device_is_compatible(ofdev->dev.of_node, "ibm,tah-460ex");
++}
++
+ void tah_reset(struct platform_device *ofdev)
+ {
+ 	struct tah_instance *dev = platform_get_drvdata(ofdev);
+ 	struct tah_regs __iomem *p = dev->base;
++	u32 mr;
+ 	int n;
+ 
+ 	/* Reset TAH */
+@@ -59,9 +68,11 @@ void tah_reset(struct platform_device *o
+ 		printk(KERN_ERR "%pOF: reset timeout\n", ofdev->dev.of_node);
+ 
+ 	/* 10KB TAH TX FIFO accommodates the max MTU of 9000 */
+-	out_be32(&p->mr,
+-		 TAH_MR_CVR | TAH_MR_ST_768 | TAH_MR_TFS_10KB | TAH_MR_DTFP |
+-		 TAH_MR_DIG);
++	mr = TAH_MR_CVR | TAH_MR_ST_768 | TAH_MR_TFS_10KB | TAH_MR_DTFP |
++	     TAH_MR_DIG;
++	if (tah_has_ipv6(ofdev))
++		mr |= TAH_MR_IPV6;
++	out_be32(&p->mr, mr);
+ }
+ 
+ void tah_set_ssr(struct platform_device *ofdev, int idx, unsigned int len)
+--- a/drivers/net/ethernet/ibm/emac/tah.h
++++ b/drivers/net/ethernet/ibm/emac/tah.h
+@@ -70,6 +70,8 @@ struct tah_instance {
+ #define TAH_MR_TFS_10KB		0x00a00000
+ #define TAH_MR_DTFP		0x00100000
+ #define TAH_MR_DIG		0x00080000
++/* 460EX and 460GT: handle IPv6 as well as IPv4 */
++#define TAH_MR_IPV6		0x00040000
+ 
+ #ifdef CONFIG_IBM_EMAC_TAH
+ 
+@@ -78,6 +80,7 @@ void tah_exit(void);
+ int tah_attach(struct platform_device *ofdev, int channel);
+ void tah_detach(struct platform_device *ofdev, int channel);
+ void tah_reset(struct platform_device *ofdev);
++bool tah_has_ipv6(struct platform_device *ofdev);
+ void tah_set_ssr(struct platform_device *ofdev, int idx, unsigned int len);
+ int tah_get_regs_len(struct platform_device *ofdev);
+ void *tah_dump_regs(struct platform_device *ofdev, void *buf);
+@@ -89,6 +92,7 @@ void *tah_dump_regs(struct platform_devi
+ # define tah_attach(x,y)	(-ENXIO)
+ # define tah_detach(x,y)	do { } while(0)
+ # define tah_reset(x)		do { } while(0)
++# define tah_has_ipv6(x)	(false)
+ # define tah_set_ssr(x, i, l)	do { } while (0)
+ # define tah_get_regs_len(x)	0
+ # define tah_dump_regs(x,buf)	(buf)
