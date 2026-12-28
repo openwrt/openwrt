@@ -3753,9 +3753,9 @@ static void otto_l3_fast_age_work_do(struct work_struct *work)
 	}
 }
 
-/* Place the routes again whose gateway the switch has learnt since they had to
- * trap for want of its entry. While any still wait, look again, less often
- * each time.
+/* Place the routes again whose gateway the switch has learnt, or whose entry is
+ * free, since they had to trap for want of it. While any still wait, look again,
+ * less often each time.
  */
 static void otto_l3_l2_wait_work_do(struct work_struct *work)
 {
@@ -3777,7 +3777,7 @@ static void otto_l3_l2_wait_work_do(struct work_struct *work)
 		}
 
 		if (!otto_l3_row_frozen(ctrl, r) &&
-		    otto_fdb_nexthop_learnt(ctrl->priv, &r->nh.fdb)) {
+		    otto_fdb_nexthop_ready(ctrl->priv, &r->nh.fdb, r->gw_port)) {
 			otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 			otto_l3_fib6_flags_report(ctrl, r);
 		}

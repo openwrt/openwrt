@@ -102,7 +102,7 @@ struct otto_l3_route {
 	bool hw_forward;
 	bool vid_lost;			/* its device has no VID to route in any more */
 	bool waits_for_dev;	/* trapped until its device has a switch port and a VID */
-	bool l2_wait;		/* trapped until the switch learns its gateway */
+	bool l2_wait;		/* trapped for want of the L2 entry of its gateway */
 	dscp_t dscp;
 	u8 fib_type;
 	struct otto_l3_route_attr attr;
@@ -225,7 +225,7 @@ struct otto_l3_ctrl {
 	struct work_struct fast_age_work;
 	struct work_struct port_work;	/* places the routes of ports again */
 	struct work_struct bridge_work;	/* follows the VIDs of bridges */
-	struct delayed_work l2_wait_work;	/* looks for gateways not learnt yet */
+	struct delayed_work l2_wait_work;	/* looks for these entries */
 	unsigned long l2_wait_delay;
 	unsigned long l2_wait_due;	/* when it looks next */
 	atomic64_t ports_changed;

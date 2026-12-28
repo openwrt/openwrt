@@ -397,19 +397,24 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nextho
 	       e.next_hop && e.port == nh->port;
 }
 
-/* Whether the switch has learnt the gateway @nh names in its VID, in an entry a
- * next hop can name, so that a route waiting for it can take it now
+/* Whether a route that waits for the L2 entry of the gateway @nh names can take it
+ * now: the switch has learnt the address in its VID, in an entry a next hop can name.
+ * Behind a standalone port nothing is learnt, there the route writes the entry
+ * itself, and a free one will do.
  */
-bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)
+bool otto_fdb_nexthop_ready(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh, int port)
 {
 	struct otto_l2_entry e = {};
-	int idx;
+	struct otto_l2_hold *h;
 
 	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find(priv, priv->l2->hash_seed(nh->mac, nh->rvid), &e);
+	if (otto_fdb_nexthop_find(priv, nh, port, &e) < 0)
+		return false;
 
-	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx);
+	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(nh->mac, nh->rvid));
+
+	return !otto_fdb_nexthop_taken(priv, &e, h, port, h ? h->routes : 0);
 }
 
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)

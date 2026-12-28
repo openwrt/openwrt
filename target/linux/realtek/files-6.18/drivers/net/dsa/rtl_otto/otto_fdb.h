@@ -43,7 +43,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh
 			 int port, int route_id);
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
 bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
-bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
+bool otto_fdb_nexthop_ready(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh, int port);
 void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port);
 
 void otto_fdb_dbgfs_init(struct otto_dsa_priv *priv);
