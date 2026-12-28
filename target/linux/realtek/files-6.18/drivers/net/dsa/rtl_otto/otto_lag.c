@@ -9,7 +9,6 @@
 #include <net/dsa.h>
 
 #include "otto_fdb.h"
-#include "otto_l3.h"
 #include "otto_lag.h"
 #include "otto_dsa.h"
 #include "otto_stp.h"
@@ -502,7 +501,7 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 
 	priv->lagmembers &= ~BIT_ULL(port);
 	priv->lag_non_primary &= ~BIT_ULL(port);
-	otto_l3_port_changed(priv, port);
+	otto_dsa_lag_member_removed(priv, port);
 	pr_debug("lag_members = %llX\n", priv->lagmembers);
 
 	if (priv->lag_primary[group] == port) {

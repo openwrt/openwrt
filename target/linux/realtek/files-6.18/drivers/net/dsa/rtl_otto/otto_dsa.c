@@ -498,6 +498,15 @@ static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 prot
 	return -EINVAL;
 }
 
+/* Queue the update after clearing the member bits and before reselecting
+ * the primary port. The caller still holds reg_mutex.
+ */
+void otto_dsa_lag_member_removed(struct otto_dsa_priv *priv, int port)
+				__must_hold(&priv->reg_mutex)
+{
+	otto_l3_port_changed(priv, port);
+}
+
 /* Drop the learnt entries of @port, in VLAN @vid, or in all of them for -1 */
 int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
