@@ -1,0 +1,83 @@
+From 676dd8e24cf0cb7bc0d47c53dc9f24ed8d715a94 Mon Sep 17 00:00:00 2001
+From: Lukas Stockner <lukas@lukasstockner.de>
+Date: Tue, 1 Dec 2026 17:53:07 +0100
+Subject: [PATCH 2/8] powerpc32/bpf: fix argument passing for subprograms
+
+Main programs receive a single 32-bit pointer as the first argument,
+so the current prologue converts it to the 64-bit BPF_REG_1 by moving
+R3 to R4 and zeroing R3.
+
+However, subprograms are called like helper functions, so there the first
+argument already is 64-bit - but the prologue still does its conversion,
+so the argument ends up with its halves swapped and the upper one zeroed.
+The same problem applies to the return value.
+
+In particular, in the common case where the first argument is a context
+pointer, the callee ends up with the upper (zeroed) 32 bits, which then
+triggers a kernel panic as soon as it's used.
+
+Therefore, make JIT emit the appropriate 64-bit prologue/epilogue for
+subprograms.
+
+Fixes: 51c66ad849a7 ("powerpc/bpf: Implement extended BPF on PPC32")
+Signed-off-by: Lukas Stockner <lukas@lukasstockner.de>
+[add is_subprog, this kernel does not have it yet]
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/net/bpf_jit.h        |  1 +
+ arch/powerpc/net/bpf_jit_comp.c   |  1 +
+ arch/powerpc/net/bpf_jit_comp32.c | 16 ++++++++++++----
+ 3 files changed, 14 insertions(+), 4 deletions(-)
+
+--- a/arch/powerpc/net/bpf_jit.h
++++ b/arch/powerpc/net/bpf_jit.h
+@@ -171,6 +171,7 @@ struct codegen_context {
+ 	int b2p[MAX_BPF_JIT_REG + 3];
+ 	unsigned int exentry_idx;
+ 	unsigned int alt_exit_addr;
++	bool is_subprog;
+ 	u64 arena_vm_start;
+ 	u64 user_vm_start;
+ };
+--- a/arch/powerpc/net/bpf_jit_comp.c
++++ b/arch/powerpc/net/bpf_jit_comp.c
+@@ -226,6 +226,7 @@ struct bpf_prog *bpf_int_jit_compile(str
+ 	}
+ 
+ 	memset(&cgctx, 0, sizeof(struct codegen_context));
++	cgctx.is_subprog = bpf_is_subprog(fp);
+ 	bpf_jit_init_reg_mapping(&cgctx);
+ 
+ 	/* Make sure that the stack is quadword aligned. */
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -144,9 +144,11 @@ void bpf_jit_build_prologue(u32 *image,
+ 	if (ctx->seen & SEEN_TAILCALL)
+ 		EMIT(PPC_RAW_STW(_R4, _R1, bpf_jit_stack_offsetof(ctx, BPF_PPC_TC)));
+ 
+-	/* First arg comes in as a 32 bits pointer. */
+-	EMIT(PPC_RAW_MR(bpf_to_ppc(BPF_REG_1), _R3));
+-	EMIT(PPC_RAW_LI(bpf_to_ppc(BPF_REG_1) - 1, 0));
++	/* Programs receive the first arg as a 32 bits pointer, subprograms don't. */
++	if (!ctx->is_subprog) {
++		EMIT(PPC_RAW_MR(bpf_to_ppc(BPF_REG_1), _R3));
++		EMIT(PPC_RAW_LI(bpf_to_ppc(BPF_REG_1) - 1, 0));
++	}
+ 
+ 	/*
+ 	 * We need a stack frame, but we don't necessarily need to
+@@ -196,7 +198,13 @@ static void bpf_jit_emit_common_epilogue
+ 
+ void bpf_jit_build_epilogue(u32 *image, u32 *fimage, struct codegen_context *ctx)
+ {
+-	EMIT(PPC_RAW_MR(_R3, bpf_to_ppc(BPF_REG_0)));
++	/* Programs return a 32-bit value, while subprograms return 64 bit. */
++	if (ctx->is_subprog) {
++		EMIT(PPC_RAW_MR(_R3, bpf_to_ppc(BPF_REG_0) - 1));
++		EMIT(PPC_RAW_MR(_R4, bpf_to_ppc(BPF_REG_0)));
++	} else {
++		EMIT(PPC_RAW_MR(_R3, bpf_to_ppc(BPF_REG_0)));
++	}
+ 
+ 	bpf_jit_emit_common_epilogue(image, ctx);
+ 

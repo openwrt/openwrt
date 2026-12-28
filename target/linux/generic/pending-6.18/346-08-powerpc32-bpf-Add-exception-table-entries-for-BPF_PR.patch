@@ -1,0 +1,49 @@
+From 6048e9ef5729985b5e9cd4e2c66a5040b95044ec Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 28 Dec 2026 05:17:06 +0100
+Subject: [PATCH 8/8] powerpc32/bpf: Add exception table entries for
+ BPF_PROBE_MEMSX loads
+
+BPF_PROBE_MEMSX is a BPF_PROBE_MEM load that extends the sign. When its
+address is not mapped, the program should get 0 and continue. But the JIT
+adds an exception table entry only for BPF_PROBE_MEM, so the kernel
+crashes.
+
+Add the entry for both.
+
+Fixes: 8ecf3c1dab1c ("powerpc/bpf/32: Fix failing test_bpf tests")
+Cc: stable@vger.kernel.org
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/net/bpf_jit_comp32.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -1085,7 +1085,7 @@ int bpf_jit_build_body(struct bpf_prog *
+ 					EMIT(PPC_RAW_LI(dst_reg_h, 0));
+ 			}
+ 
+-			if (BPF_MODE(code) == BPF_PROBE_MEM) {
++			if (BPF_MODE(code) == BPF_PROBE_MEM || BPF_MODE(code) == BPF_PROBE_MEMSX) {
+ 				int insn_idx = ctx->idx - 1;
+ 				int jmp_off = 4;
+ 
+@@ -1099,8 +1099,16 @@ int bpf_jit_build_body(struct bpf_prog *
+ 				 * emitted for BPF_B/H/W case. So, set ex->insn to the
+ 				 * instruction that could fault and skip over both
+ 				 * instructions.
++				 *
++				 * BPF_PROBE_MEMSX always needs a second instruction for
++				 * the higher 32-bit and BPF_B a third one.
+ 				 */
+-				if (size == BPF_DW || !fp->aux->verifier_zext) {
++				if (size == BPF_DW || BPF_MODE(code) == BPF_PROBE_MEMSX ||
++				    !fp->aux->verifier_zext) {
++					insn_idx -= 1;
++					jmp_off += 4;
++				}
++				if (size == BPF_B && BPF_MODE(code) == BPF_PROBE_MEMSX) {
+ 					insn_idx -= 1;
+ 					jmp_off += 4;
+ 				}

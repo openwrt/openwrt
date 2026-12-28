@@ -1,0 +1,41 @@
+From 9062564bca6e0533ae8ec7c332c05a4a82a0ae1b Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 28 Dec 2026 05:16:44 +0100
+Subject: [PATCH 7/8] powerpc32/bpf: Clear the upper half in a skipped 64-bit
+ BPF_PROBE_MEM load
+
+When the address of a BPF_PROBE_MEM load is not a kernel address, the JIT
+skips the load and sets the register to 0. But when the verifier inserts
+zero extensions, it clears only the lower half. The verifier never
+inserts anything for a 64-bit load, so the upper half keeps an old value.
+
+Always clear both halves.
+
+Fixes: e919c0b2323b ("bpf ppc32: Access only if addr is kernel address")
+Cc: stable@vger.kernel.org
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/net/bpf_jit_comp32.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -1026,14 +1026,15 @@ int bpf_jit_build_body(struct bpf_prog *
+ 				PPC_BCC_SHORT(COND_GT, (ctx->idx + 4) * 4);
+ 				EMIT(PPC_RAW_LI(dst_reg, 0));
+ 				/*
+-				 * For BPF_DW case, "li reg_h,0" would be needed when
+-				 * !fp->aux->verifier_zext. Emit NOP otherwise.
++				 * For BPF_DW case, "li reg_h,0" is needed. The verifier
++				 * does not insert a zero extension after a 64-bit load.
++				 * Emit NOP otherwise.
+ 				 *
+ 				 * Note that "li reg_h,0" is emitted for BPF_B/H/W case,
+ 				 * if necessary. So, jump there instead of emitting an
+ 				 * additional "li reg_h,0" instruction.
+ 				 */
+-				if (size == BPF_DW && !fp->aux->verifier_zext)
++				if (size == BPF_DW)
+ 					EMIT(PPC_RAW_LI(dst_reg_h, 0));
+ 				else
+ 					EMIT(PPC_RAW_NOP());

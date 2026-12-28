@@ -1,0 +1,31 @@
+From 9d0dfe20331ae63f0b63425623e70a9f5544dba6 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 28 Dec 2026 03:41:35 +0100
+Subject: [PATCH 5/8] powerpc32/bpf: Always extend the sign in BPF_MEMSX loads
+
+The JIT sets the upper half of the destination register only when the
+verifier does not insert zero extensions. But BPF_MEMSX is a 64-bit load,
+so the verifier never inserts anything for it and the upper half keeps
+an old value.
+
+Always extend the sign.
+
+Fixes: 8ecf3c1dab1c ("powerpc/bpf/32: Fix failing test_bpf tests")
+Cc: stable@vger.kernel.org
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/net/bpf_jit_comp32.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -1048,8 +1048,7 @@ int bpf_jit_build_body(struct bpf_prog *
+ 					EMIT(PPC_RAW_LWZ(dst_reg, src_reg, off));
+ 					break;
+ 				}
+-				if (!fp->aux->verifier_zext)
+-					EMIT(PPC_RAW_SRAWI(dst_reg_h, dst_reg, 31));
++				EMIT(PPC_RAW_SRAWI(dst_reg_h, dst_reg, 31));
+ 
+ 			} else {
+ 				switch (size) {
