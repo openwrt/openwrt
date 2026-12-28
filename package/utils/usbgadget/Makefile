@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=usbgadget
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_LICENSE:=BSD-2-Clause
 
@@ -14,6 +14,7 @@ define Package/$(PKG_NAME)
   CATEGORY:=Utilities
   DEPENDS:=@USB_GADGET_SUPPORT +kmod-usb-gadget +kmod-fs-configfs +kmod-usb-lib-composite
   TITLE:=init script to create USB gadgets
+  ON_UPGRADE:=nothing
 endef
 
 define Package/$(PKG_NAME)/conffiles
