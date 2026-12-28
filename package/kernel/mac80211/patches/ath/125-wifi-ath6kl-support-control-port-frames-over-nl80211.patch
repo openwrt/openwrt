@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 21:00:27 +0100
+Subject: [PATCH] wifi: ath6kl: support control port frames over nl80211
+
+When the queue of the interface is stopped, message 4 of the 4-way
+handshake can still wait there when user space installs the new
+pairwise key. The driver cannot wait for a frame it has not seen yet.
+
+Accept control port frames over nl80211, so they bypass that queue and
+user space learns when the driver refuses one. They take the same path
+as other frames, so the firmware encrypts them as soon as it has a key,
+whatever user space asks for. There is no TX status.
+
+Deliver received control port frames through cfg80211 when user space
+asks for it, which nl80211 allows with this feature alone. hostapd and
+wpa_supplicant only ask when CONTROL_PORT_NO_PREAUTH is announced as
+well. Leave that out, so both keep receiving through their packet
+socket, the path that was tested most.
+
+The firmware does not tell whether these frames were encrypted. Report
+them as encrypted, because user space may drop others once a key is set.
+
+Only announce this on AR6006, the one chip it was tested on.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 74 ++++++++++++++++++++++
+ drivers/net/wireless/ath/ath6kl/core.h     |  3 +
+ drivers/net/wireless/ath/ath6kl/txrx.c     | 49 +++++++++++---
+ 3 files changed, 116 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -450,6 +450,15 @@ static void ath6kl_cfg80211_sta_bmiss_en
+ 			   enable ? "enable" : "disable", err);
+ }
+ 
++/* the types of received frames that user space takes over nl80211 */
++static void ath6kl_set_control_port(struct ath6kl_vif *vif, bool over_nl80211,
++				    bool no_preauth)
++{
++	assign_bit(PAE_OVER_NL80211, &vif->flags, over_nl80211);
++	assign_bit(PREAUTH_OVER_NL80211, &vif->flags,
++		   over_nl80211 && !no_preauth);
++}
++
+ static int ath6kl_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
+ 				   struct cfg80211_connect_params *sme)
+ {
+@@ -503,6 +512,9 @@ static int ath6kl_cfg80211_connect(struc
+ 		}
+ 	}
+ 
++	ath6kl_set_control_port(vif, sme->crypto.control_port_over_nl80211,
++				sme->crypto.control_port_no_preauth);
++
+ 	/* forget the last EAPOL frame of the previous connection */
+ 	spin_lock_bh(&ar->lock);
+ 	WRITE_ONCE(vif->eapol_cookie, NULL);
+@@ -1764,6 +1776,8 @@ static int ath6kl_cfg80211_join_ibss(str
+ 	}
+ 
+ 	vif->nw_type = vif->next_mode;
++	ath6kl_set_control_port(vif, ibss_param->control_port_over_nl80211,
++				false);
+ 
+ 	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG,
+ 		   "%s: connect called with authmode %d dot11 auth %d"
+@@ -3031,6 +3045,8 @@ static int ath6kl_start_ap(struct wiphy
+ 
+ 	p.nw_type = AP_NETWORK;
+ 	vif->nw_type = vif->next_mode;
++	ath6kl_set_control_port(vif, info->crypto.control_port_over_nl80211,
++				info->crypto.control_port_no_preauth);
+ 
+ 	p.ssid_len = vif->ssid_len;
+ 	memcpy(p.ssid, vif->ssid, vif->ssid_len);
+@@ -3592,6 +3608,58 @@ ath6kl_mgmt_stypes[NUM_NL80211_IFTYPES]
+ 	},
+ };
+ 
++/*
++ * Bypass the queue of the interface, so the driver has the EAPOL frame before
++ * user space sets the next key. Otherwise it is sent like a frame from that
++ * queue, under the same lock. The target encrypts by itself as soon as it has a
++ * key, so @noencrypt has no effect. There is no TX status for @cookie.
++ */
++static int ath6kl_tx_control_port(struct wiphy *wiphy, struct net_device *dev,
++				  const u8 *buf, size_t len, const u8 *dest,
++				  const __be16 proto, const bool noencrypt,
++				  int link_id, u64 *cookie)
++{
++	struct netdev_queue *txq = netdev_get_tx_queue(dev, 0);
++	struct sk_buff *skb;
++	struct ethhdr *eth;
++	int ret;
++
++	if (proto != cpu_to_be16(ETH_P_PAE) &&
++	    proto != cpu_to_be16(ETH_P_PREAUTH))
++		return -EINVAL;
++
++	/* nl80211 allows more than the target takes */
++	if (len > READ_ONCE(dev->mtu))
++		return -EMSGSIZE;
++
++	skb = netdev_alloc_skb(dev, dev->needed_headroom + ETH_HLEN + len);
++	if (!skb)
++		return -ENOMEM;
++
++	skb_reserve(skb, dev->needed_headroom + ETH_HLEN);
++	skb_put_data(skb, buf, len);
++	skb_reset_network_header(skb);
++
++	eth = skb_push(skb, ETH_HLEN);
++	ether_addr_copy(eth->h_dest, dest);
++	ether_addr_copy(eth->h_source, dev->dev_addr);
++	eth->h_proto = proto;
++	skb_reset_mac_header(skb);
++	skb->protocol = proto;
++
++	__netif_tx_lock_bh(txq);
++	/* unlike the queue, nothing stops this when the interface goes down */
++	if (netif_running(dev)) {
++		ret = __ath6kl_data_tx(skb, dev);
++	} else {
++		dev_kfree_skb(skb);
++		ret = -ENETDOWN;
++	}
++	__netif_tx_unlock_bh(txq);
++
++	return ret;
++}
++
+ static struct cfg80211_ops ath6kl_cfg80211_ops = {
+ 	.add_virtual_intf = ath6kl_cfg80211_add_iface,
+ 	.del_virtual_intf = ath6kl_cfg80211_del_iface,
+@@ -3633,6 +3701,7 @@ static struct cfg80211_ops ath6kl_cfg802
+ 	.sched_scan_stop = ath6kl_cfg80211_sscan_stop,
+ 	.set_bitrate_mask = ath6kl_cfg80211_set_bitrate,
+ 	.set_cqm_txe_config = ath6kl_cfg80211_set_txe_config,
++	.tx_control_port = ath6kl_tx_control_port,
+ };
+ 
+ void ath6kl_cfg80211_stop(struct ath6kl_vif *vif)
+@@ -4196,6 +4265,11 @@ int ath6kl_cfg80211_init(struct ath6kl *
+ 
+ 	wiphy->max_sched_scan_ssids = MAX_PROBED_SSIDS;
+ 
++	/* only tested on the AR6006 */
++	if (ar->hw.flags & ATH6KL_HW_NO_HTC_CREDIT_FLOW)
++		wiphy_ext_feature_set(ar->wiphy,
++				      NL80211_EXT_FEATURE_CONTROL_PORT_OVER_NL80211);
++
+ 	ar->wiphy->flags |= WIPHY_FLAG_SUPPORTS_FW_ROAM |
+ 			    WIPHY_FLAG_HAVE_AP_SME |
+ 			    WIPHY_FLAG_HAS_REMAIN_ON_CHANNEL |
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -606,6 +606,8 @@ enum ath6kl_vif_state {
+ 	NETDEV_MCAST_ALL_ON,
+ 	NETDEV_MCAST_ALL_OFF,
+ 	SCHED_SCANNING,
++	PAE_OVER_NL80211,
++	PREAUTH_OVER_NL80211,
+ };
+ 
+ struct ath6kl_vif {
+@@ -962,6 +964,7 @@ int ath6kl_tx_eapol_wait(struct ath6kl_v
+ 
+ struct ath6kl_cookie *ath6kl_alloc_cookie(struct ath6kl *ar);
+ void ath6kl_free_cookie(struct ath6kl *ar, struct ath6kl_cookie *cookie);
++int __ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev);
+ netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev);
+ 
+ struct aggr_info *aggr_init(struct ath6kl_vif *vif);
+--- a/drivers/net/wireless/ath/ath6kl/txrx.c
++++ b/drivers/net/wireless/ath/ath6kl/txrx.c
+@@ -207,8 +207,12 @@ static bool ath6kl_process_psq(struct at
+ 	return true;
+ }
+ 
+-static bool ath6kl_powersave_ap(struct ath6kl_vif *vif, struct sk_buff *skb,
+-				u32 *flags)
++/*
++ * Returns 0 when the caller sends the frame, 1 when it is queued here, or an
++ * error when it is freed here.
++ */
++static int ath6kl_powersave_ap(struct ath6kl_vif *vif, struct sk_buff *skb,
++			       u32 *flags)
+ {
+ 	struct ethhdr *datap = (struct ethhdr *) skb->data;
+ 	struct ath6kl_sta *conn = NULL;
+@@ -266,9 +270,7 @@ static bool ath6kl_powersave_ap(struct a
+ 		conn = ath6kl_find_sta(vif, datap->h_dest);
+ 		if (!conn) {
+ 			dev_kfree_skb(skb);
+-
+-			/* Inform the caller that the skb is consumed */
+-			return true;
++			return -ENOENT;
+ 		}
+ 
+ 		if (conn->sta_flags & STA_PS_SLEEP) {
+@@ -361,7 +363,11 @@ static bool ath6kl_tx_key_waits(struct a
+ 	       (vif->ar->hw.flags & ATH6KL_HW_NO_HTC_CREDIT_FLOW);
+ }
+ 
+-netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
++/*
++ * Always takes the skb. Returns an error when it is dropped here, but not when
++ * HTC or USB drops it later.
++ */
++int __ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
+ {
+ 	struct ath6kl *ar = ath6kl_priv(dev);
+ 	struct ath6kl_cookie *cookie = NULL;
+@@ -394,8 +400,9 @@ netdev_tx_t ath6kl_data_tx(struct sk_buf
+ 
+ 	/* AP mode Power saving processing */
+ 	if (vif->nw_type == AP_NETWORK) {
+-		if (ath6kl_powersave_ap(vif, skb, &flags))
+-			return 0;
++		ret = ath6kl_powersave_ap(vif, skb, &flags);
++		if (ret)
++			return ret < 0 ? ret : 0;
+ 	}
+ 
+ 	if (test_bit(WMI_ENABLED, &ar->flag)) {
+@@ -410,7 +417,7 @@ netdev_tx_t ath6kl_data_tx(struct sk_buf
+ 		if (skb_cow_head(skb, dev->needed_headroom)) {
+ 			dev->stats.tx_dropped++;
+ 			kfree_skb(skb);
+-			return 0;
++			return -ENOMEM;
+ 		}
+ 
+ 		if (ath6kl_wmi_dix_2_dot3(ar->wmi, skb)) {
+@@ -534,7 +541,14 @@ fail_tx:
+ 	dev->stats.tx_dropped++;
+ 	dev->stats.tx_aborted_errors++;
+ 
+-	return 0;
++	return -EIO;
++}
++
++netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
++{
++	__ath6kl_data_tx(skb, dev);
++
++	return NETDEV_TX_OK;
+ }
+ 
+ /* indicate tx activity or inactivity on a WMI stream */
+@@ -896,6 +910,8 @@ void ath6kl_tx_data_cleanup(struct ath6k
+ static void ath6kl_deliver_frames_to_nw_stack(struct net_device *dev,
+ 					      struct sk_buff *skb)
+ {
++	struct ath6kl_vif *vif = netdev_priv(dev);
++
+ 	if (!skb)
+ 		return;
+ 
+@@ -908,6 +924,19 @@ static void ath6kl_deliver_frames_to_nw_
+ 
+ 	skb->protocol = eth_type_trans(skb, skb->dev);
+ 
++	if ((skb->protocol == cpu_to_be16(ETH_P_PAE) &&
++	     test_bit(PAE_OVER_NL80211, &vif->flags)) ||
++	    (skb->protocol == cpu_to_be16(ETH_P_PREAUTH) &&
++	     test_bit(PREAUTH_OVER_NL80211, &vif->flags))) {
++		/*
++		 * The target does not tell whether it was encrypted, and user
++		 * space may drop a frame that is marked as not encrypted.
++		 */
++		cfg80211_rx_control_port(dev, skb, false, -1);
++		dev_kfree_skb(skb);
++		return;
++	}
++
+ 	netif_rx(skb);
+ }
+ 

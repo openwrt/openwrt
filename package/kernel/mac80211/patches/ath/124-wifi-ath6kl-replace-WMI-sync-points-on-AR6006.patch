@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 21:00:26 +0100
+Subject: [PATCH] wifi: ath6kl: replace WMI sync points on AR6006
+
+On AR6006 all data endpoints share one USB pipe without HTC credit flow
+control. A new key or a deleted priority stream asks for a sync point,
+and the firmware then holds back data until a sync frame has arrived on
+every endpoint in use. Under load, such a frame can get stuck behind
+data the firmware has stopped accepting. Group rekeying can then stall
+the radio until the driver is reloaded.
+
+Skip the sync points on devices without HTC credits. Message 4 of the
+4-way handshake must still go out before the new pairwise key is set.
+So as a station, wait until USB has taken the last EAPOL frame and give
+the firmware 50 ms to send it. The 50 ms are an empirical margin.
+Refuse the key if the transfer fails or takes longer than a second.
+
+The wait holds the wiphy mutex, for little more than a second at most.
+Other keys need no wait, since no EAPOL frame has to leave before them.
+Data frames are not waited for, and ath6kl does not announce
+NL80211_EXT_FEATURE_CAN_REPLACE_PTK0.
+
+The wait does not cover an EAPOL frame that is still in the queue of the
+interface, because the driver has not seen it yet.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/cfg80211.c | 15 ++++-
+ drivers/net/wireless/ath/ath6kl/core.h     |  8 ++-
+ drivers/net/wireless/ath/ath6kl/txrx.c     | 66 ++++++++++++++++++++++
+ drivers/net/wireless/ath/ath6kl/wmi.c      |  4 ++
+ 4 files changed, 91 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/cfg80211.c
++++ b/drivers/net/wireless/ath/ath6kl/cfg80211.c
+@@ -503,6 +503,12 @@ static int ath6kl_cfg80211_connect(struc
+ 		}
+ 	}
+ 
++	/* forget the last EAPOL frame of the previous connection */
++	spin_lock_bh(&ar->lock);
++	WRITE_ONCE(vif->eapol_cookie, NULL);
++	vif->eapol_status = 0;
++	spin_unlock_bh(&ar->lock);
++
+ 	status = ath6kl_set_assoc_req_ies(vif, sme->ie, sme->ie_len);
+ 	if (status) {
+ 		up(&ar->sem);
+@@ -1205,7 +1211,7 @@ static int ath6kl_cfg80211_add_key(struc
+ 	struct ath6kl_vif *vif = netdev_priv(wdev->netdev);
+ 	struct ath6kl_key *key = NULL;
+ 	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
+-	int seq_len;
++	int seq_len, ret;
+ 	u8 key_usage;
+ 	u8 key_type;
+ 
+@@ -1226,6 +1232,13 @@ static int ath6kl_cfg80211_add_key(struc
+ 		return -ENOENT;
+ 	}
+ 
++	/* message 4 of the 4-way handshake must not go out with the new key */
++	if (pairwise) {
++		ret = ath6kl_tx_eapol_wait(vif);
++		if (ret)
++			return ret;
++	}
++
+ 	key = &vif->keys[key_index];
+ 	memset(key, 0, sizeof(struct ath6kl_key));
+ 
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -166,7 +166,7 @@ struct ath6kl_fw_ie {
+ 
+ enum ath6kl_hw_flags {
+ 	ATH6KL_HW_SDIO_CRC_ERROR_WAR	= BIT(3),
+-	/* the target does not use HTC credit flow control (USB) */
++	/* no HTC credit flow control (USB), so no WMI sync points either */
+ 	ATH6KL_HW_NO_HTC_CREDIT_FLOW	= BIT(4),
+ 	/* WMI layout of Qualcomm's ath6kl-3.5 driver (AR6006 firmware 5.x) */
+ 	ATH6KL_HW_VENDOR_WMI		= BIT(5),
+@@ -657,6 +657,11 @@ struct ath6kl_vif {
+ 	struct wmi_connect_cmd profile;
+ 	u16 rsn_capab;
+ 
++	/* the last EAPOL frame in HTC, or its result and time, see ar->lock */
++	struct ath6kl_cookie *eapol_cookie;
++	int eapol_status;
++	ktime_t eapol_done;
++
+ 	struct list_head mc_filter;
+ };
+ 
+@@ -953,6 +958,7 @@ int ath6kl_diag_read(struct ath6kl *ar,
+ int ath6kl_read_fwlogs(struct ath6kl *ar);
+ void ath6kl_init_profile_info(struct ath6kl_vif *vif);
+ void ath6kl_tx_data_cleanup(struct ath6kl *ar);
++int ath6kl_tx_eapol_wait(struct ath6kl_vif *vif);
+ 
+ struct ath6kl_cookie *ath6kl_alloc_cookie(struct ath6kl *ar);
+ void ath6kl_free_cookie(struct ath6kl *ar, struct ath6kl_cookie *cookie);
+--- a/drivers/net/wireless/ath/ath6kl/txrx.c
++++ b/drivers/net/wireless/ath/ath6kl/txrx.c
+@@ -17,6 +17,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/delay.h>
+ #include "core.h"
+ #include "debug.h"
+ #include "htc-ops.h"
+@@ -353,6 +354,13 @@ fail_ctrl_tx:
+ 	return status;
+ }
+ 
++/* without a sync point the pairwise key of a station waits for message 4 */
++static bool ath6kl_tx_key_waits(struct ath6kl_vif *vif)
++{
++	return vif->nw_type == INFRA_NETWORK &&
++	       (vif->ar->hw.flags & ATH6KL_HW_NO_HTC_CREDIT_FLOW);
++}
++
+ netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
+ {
+ 	struct ath6kl *ar = ath6kl_priv(dev);
+@@ -504,6 +512,14 @@ netdev_tx_t ath6kl_data_tx(struct sk_buf
+ 	ath6kl_dbg_dump(ATH6KL_DBG_RAW_BYTES, __func__, "tx ",
+ 			skb->data, skb->len);
+ 
++	/* the next pairwise key has to wait for this frame */
++	if (skb->protocol == cpu_to_be16(ETH_P_PAE) &&
++	    ath6kl_tx_key_waits(vif)) {
++		spin_lock_bh(&ar->lock);
++		WRITE_ONCE(vif->eapol_cookie, cookie);
++		spin_unlock_bh(&ar->lock);
++	}
++
+ 	/*
+ 	 * HTC interface is asynchronous, if this fails, cleanup will
+ 	 * happen in the ath6kl_tx_complete callback.
+@@ -753,6 +769,13 @@ static void ath6kl_tx_complete_queue(str
+ 			continue;
+ 		}
+ 
++		if (ath6kl_cookie == vif->eapol_cookie) {
++			WRITE_ONCE(vif->eapol_cookie, NULL);
++			vif->eapol_status = status;
++			vif->eapol_done = ktime_get();
++			wake_event = true;
++		}
++
+ 		if (status) {
+ 			if (status == -ECANCELED)
+ 				/* a packet was flushed  */
+@@ -815,6 +838,49 @@ void ath6kl_tx_complete(struct htc_targe
+ 	srcu_read_unlock(&ath6kl_vif_srcu, idx);
+ }
+ 
++/*
++ * USB only tells that the target has a frame, not that it is on the air. In
++ * tests 5 ms were enough, but a full frame in front of it takes 12 ms at
++ * 1 Mbit/s.
++ */
++#define ATH6KL_EAPOL_GUARD_US	(50 * USEC_PER_MSEC)
++
++/*
++ * Wait until the target has the last EAPOL frame and had some time to send it.
++ * HTC keeps the order, so it is enough to wait for the last one. The result of
++ * an older one is not kept. Voice goes first, so only the transfers that USB
++ * already has are in front of it. They can take 0.4 s at 1 Mbit/s.
++ */
++int ath6kl_tx_eapol_wait(struct ath6kl_vif *vif)
++{
++	struct ath6kl *ar = vif->ar;
++	int status;
++	s64 left;
++
++	if (!ath6kl_tx_key_waits(vif))
++		return 0;
++
++	if (!wait_event_timeout(ar->event_wq, !READ_ONCE(vif->eapol_cookie),
++				HZ)) {
++		ath6kl_warn("an EAPOL frame did not leave in time\n");
++		return -ETIMEDOUT;
++	}
++
++	spin_lock_bh(&ar->lock);
++	status = vif->eapol_status;
++	left = ATH6KL_EAPOL_GUARD_US -
++	       ktime_us_delta(ktime_get(), vif->eapol_done);
++	spin_unlock_bh(&ar->lock);
++
++	if (status)
++		return -EIO;
++
++	if (left > 0)
++		fsleep(left);
++
++	return 0;
++}
++
+ void ath6kl_tx_data_cleanup(struct ath6kl *ar)
+ {
+ 	int i;
+--- a/drivers/net/wireless/ath/ath6kl/wmi.c
++++ b/drivers/net/wireless/ath/ath6kl/wmi.c
+@@ -1869,6 +1869,10 @@ int ath6kl_wmi_cmd_send(struct wmi *wmi,
+ 		return -EINVAL;
+ 	}
+ 
++	/* without credits a sync frame can get stuck behind other data */
++	if (wmi->parent_dev->hw.flags & ATH6KL_HW_NO_HTC_CREDIT_FLOW)
++		sync_flag = NO_SYNC_WMIFLAG;
++
+ 	if ((sync_flag == SYNC_BEFORE_WMIFLAG) ||
+ 	    (sync_flag == SYNC_BOTH_WMIFLAG)) {
+ 		/*

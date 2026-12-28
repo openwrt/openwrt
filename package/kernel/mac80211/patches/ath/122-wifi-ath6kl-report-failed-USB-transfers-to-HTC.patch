@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 21:00:27 +0100
+Subject: [PATCH] wifi: ath6kl: report failed USB transfers to HTC
+
+On USB, HTC reports failed transfers, and frames that it flushes from a
+queue, as sent. So nothing above it notices a lost frame, for example
+message 4 of the 4-way handshake, after which the new pairwise key must
+not be installed.
+
+Pass the URB status to HTC, and report flushed frames as canceled, like
+the SDIO code. A transfer that the USB core flushes at an unplug counts
+as canceled, too, and one that the driver kills at a suspend as failed.
+Limit the rate of the warning, since a dead bus fails every frame.
+
+A canceled frame does not wake the queue of its interface, and the
+flush after a lost connection takes the frames of all interfaces. So
+wake those that are still connected. SDIO needs that as well.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/core.c     |  4 ++--
+ drivers/net/wireless/ath/ath6kl/core.h     |  3 ++-
+ drivers/net/wireless/ath/ath6kl/htc-ops.h  |  4 ++--
+ drivers/net/wireless/ath/ath6kl/htc.h      |  2 +-
+ drivers/net/wireless/ath/ath6kl/htc_pipe.c |  7 +++---
+ drivers/net/wireless/ath/ath6kl/main.c     | 12 +++++++++++
+ drivers/net/wireless/ath/ath6kl/txrx.c     |  3 ++-
+ drivers/net/wireless/ath/ath6kl/usb.c      | 25 +++++++++++++++++++++-
+ 8 files changed, 49 insertions(+), 11 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/core.c
++++ b/drivers/net/wireless/ath/ath6kl/core.c
+@@ -53,9 +53,9 @@ MODULE_PARM_DESC(heart_beat_poll,
+ 		 "Enable fw error detection periodic polling in msecs - Also set recovery_enable for this to be effective");
+ 
+ 
+-void ath6kl_core_tx_complete(struct ath6kl *ar, struct sk_buff *skb)
++void ath6kl_core_tx_complete(struct ath6kl *ar, struct sk_buff *skb, int status)
+ {
+-	ath6kl_htc_tx_complete(ar, skb);
++	ath6kl_htc_tx_complete(ar, skb, status);
+ }
+ EXPORT_SYMBOL(ath6kl_core_tx_complete);
+ 
+--- a/drivers/net/wireless/ath/ath6kl/core.h
++++ b/drivers/net/wireless/ath/ath6kl/core.h
+@@ -1017,7 +1017,8 @@ int ath6kl_init_hw_params(struct ath6kl
+ 
+ void ath6kl_check_wow_status(struct ath6kl *ar);
+ 
+-void ath6kl_core_tx_complete(struct ath6kl *ar, struct sk_buff *skb);
++void ath6kl_core_tx_complete(struct ath6kl *ar, struct sk_buff *skb,
++			     int status);
+ void ath6kl_core_rx_complete(struct ath6kl *ar, struct sk_buff *skb, u8 pipe);
+ 
+ struct ath6kl *ath6kl_core_create(struct device *dev);
+--- a/drivers/net/wireless/ath/ath6kl/htc-ops.h
++++ b/drivers/net/wireless/ath/ath6kl/htc-ops.h
+@@ -97,9 +97,9 @@ static inline int ath6kl_htc_credit_setu
+ }
+ 
+ static inline void ath6kl_htc_tx_complete(struct ath6kl *ar,
+-					  struct sk_buff *skb)
++					  struct sk_buff *skb, int status)
+ {
+-	ar->htc_ops->tx_complete(ar, skb);
++	ar->htc_ops->tx_complete(ar, skb, status);
+ }
+ 
+ 
+--- a/drivers/net/wireless/ath/ath6kl/htc.h
++++ b/drivers/net/wireless/ath/ath6kl/htc.h
+@@ -574,7 +574,7 @@ struct ath6kl_htc_ops {
+ 				  struct list_head *pktq);
+ 	int (*credit_setup)(struct htc_target *target,
+ 			    struct ath6kl_htc_credit_info *cred_info);
+-	int (*tx_complete)(struct ath6kl *ar, struct sk_buff *skb);
++	int (*tx_complete)(struct ath6kl *ar, struct sk_buff *skb, int status);
+ 	int (*rx_complete)(struct ath6kl *ar, struct sk_buff *skb, u8 pipe);
+ };
+ 
+--- a/drivers/net/wireless/ath/ath6kl/htc_pipe.c
++++ b/drivers/net/wireless/ath/ath6kl/htc_pipe.c
+@@ -696,7 +696,7 @@ static void htc_flush_tx_endpoint(struct
+ 	while (get_queue_depth(&ep->txq)) {
+ 		packet = list_first_entry(&ep->txq, struct htc_packet, list);
+ 		list_del(&packet->list);
+-		packet->status = 0;
++		packet->status = -ECANCELED;
+ 		send_packet_completion(target, packet);
+ 	}
+ 	spin_unlock_bh(&target->tx_lock);
+@@ -738,7 +738,8 @@ static struct htc_packet *htc_lookup_tx_
+ 	return found_packet;
+ }
+ 
+-static int ath6kl_htc_pipe_tx_complete(struct ath6kl *ar, struct sk_buff *skb)
++static int ath6kl_htc_pipe_tx_complete(struct ath6kl *ar, struct sk_buff *skb,
++				       int status)
+ {
+ 	struct htc_target *target = ar->htc_target;
+ 	struct htc_frame_hdr *htc_hdr;
+@@ -759,7 +760,7 @@ static int ath6kl_htc_pipe_tx_complete(s
+ 		ath6kl_err("HTC TX lookup failed!\n");
+ 	} else {
+ 		/* will be giving this buffer back to upper layers */
+-		packet->status = 0;
++		packet->status = status;
+ 		send_packet_completion(target, packet);
+ 	}
+ 	skb = NULL;
+--- a/drivers/net/wireless/ath/ath6kl/main.c
++++ b/drivers/net/wireless/ath/ath6kl/main.c
+@@ -1025,6 +1025,7 @@ void ath6kl_disconnect_event(struct ath6
+ 			     u16 prot_reason_status)
+ {
+ 	struct ath6kl *ar = vif->ar;
++	struct ath6kl_vif *other;
+ 
+ 	if (vif->nw_type == AP_NETWORK) {
+ 		/* disconnect due to other STA vif switching channels */
+@@ -1126,6 +1127,17 @@ void ath6kl_disconnect_event(struct ath6
+ 	vif->bss_ch = 0;
+ 
+ 	ath6kl_tx_data_cleanup(ar);
++
++	/*
++	 * This flushed the frames of all interfaces, and a flushed frame does
++	 * not wake the queue of its interface.
++	 */
++	spin_lock_bh(&ar->list_lock);
++	list_for_each_entry(other, &ar->vif_list, list) {
++		if (test_bit(CONNECTED, &other->flags))
++			netif_wake_queue(other->ndev);
++	}
++	spin_unlock_bh(&ar->list_lock);
+ }
+ 
+ struct ath6kl_vif *ath6kl_vif_first(struct ath6kl *ar)
+--- a/drivers/net/wireless/ath/ath6kl/txrx.c
++++ b/drivers/net/wireless/ath/ath6kl/txrx.c
+@@ -760,7 +760,8 @@ static void ath6kl_tx_complete_queue(str
+ 
+ 			vif->ndev->stats.tx_errors++;
+ 
+-			if (status != -ENOSPC && status != -ECANCELED)
++			if (status != -ENOSPC && status != -ECANCELED &&
++			    net_ratelimit())
+ 				ath6kl_warn("tx complete error: %d\n", status);
+ 
+ 			ath6kl_dbg(ATH6KL_DBG_WLAN_TX,
+--- a/drivers/net/wireless/ath/ath6kl/usb.c
++++ b/drivers/net/wireless/ath/ath6kl/usb.c
+@@ -556,10 +556,23 @@ cleanup_recv_urb:
+ 	}
+ }
+ 
++/* the result of a transfer, until the work hands the skb back to HTC */
++struct ath6kl_usb_tx_cb {
++	int status;
++};
++
++static struct ath6kl_usb_tx_cb *ath6kl_usb_tx_cb(struct sk_buff *skb)
++{
++	BUILD_BUG_ON(sizeof(struct ath6kl_usb_tx_cb) > sizeof(skb->cb));
++
++	return (struct ath6kl_usb_tx_cb *)skb->cb;
++}
++
+ static void ath6kl_usb_usb_transmit_complete(struct urb *urb)
+ {
+ 	struct ath6kl_urb_context *urb_context = urb->context;
+ 	struct ath6kl_usb_pipe *pipe = urb_context->pipe;
++	int status = urb->status;
+ 	struct sk_buff *skb;
+ 
+ 	ath6kl_dbg(ATH6KL_DBG_USB_BULK,
+@@ -571,9 +584,18 @@ static void ath6kl_usb_usb_transmit_comp
+ 		ath6kl_dbg(ATH6KL_DBG_USB_BULK,
+ 			   "%s:  pipe: %d, failed:%d\n",
+ 			   __func__, pipe->logical_pipe_num, urb->status);
++
++		/*
++		 * The USB core flushed the endpoint at an unbind, an unplug or
++		 * a suspend. A transfer that the driver kills itself (-ENOENT)
++		 * stays an error, so that it wakes the queue.
++		 */
++		if (status == -ESHUTDOWN)
++			status = -ECANCELED;
+ 	}
+ 
+ 	skb = urb_context->skb;
++	ath6kl_usb_tx_cb(skb)->status = status;
+ 	urb_context->skb = NULL;
+ 	ath6kl_usb_free_urb_to_pipe(urb_context->pipe, urb_context);
+ 
+@@ -596,7 +618,8 @@ static void ath6kl_usb_io_comp_work(stru
+ 		if (pipe->flags & ATH6KL_USB_PIPE_FLAG_TX) {
+ 			ath6kl_dbg(ATH6KL_DBG_USB_BULK,
+ 				   "ath6kl usb xmit callback buf:0x%p\n", skb);
+-			ath6kl_core_tx_complete(ar_usb->ar, skb);
++			ath6kl_core_tx_complete(ar_usb->ar, skb,
++						ath6kl_usb_tx_cb(skb)->status);
+ 		} else {
+ 			ath6kl_dbg(ATH6KL_DBG_USB_BULK,
+ 				   "ath6kl usb recv callback buf:0x%p\n", skb);
