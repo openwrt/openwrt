@@ -1,3 +1,10 @@
+# RouterBOOT only loads ELF files, so wrap the zImage and its DTB in one
+define Build/zimage-to-elf
+	$(TARGET_CROSS)ld -n -z noexecstack --format=binary -Tdata=0 -e 0 \
+		-o $@.new $@
+	mv $@.new $@
+endef
+
 define Device/checkpoint_l-71
 	DEVICE_VENDOR := Check Point
 	DEVICE_MODEL := L-71
@@ -76,3 +83,23 @@ define Device/checkpoint_l-72
 		kmod-usb-xhci-pci-renesas
 endef
 TARGET_DEVICES += checkpoint_l-72
+
+define Device/mikrotik_rb4011igs-rm
+	DEVICE_VENDOR := MikroTik
+	DEVICE_MODEL := RB4011iGS+RM
+	DEVICE_DTS := alpine-mikrotik-rb4011igs-rm
+	KERNEL := kernel-bin | append-dtb | zimage-to-elf | \
+		package-kernel-ubifs | ubinize-kernel
+	KERNEL_INITRAMFS := kernel-bin | append-dtb | zimage-to-elf
+	KERNEL_NAME := zImage
+	KERNEL_SIZE := 20480k
+	KERNEL_UBIFS_OPTS = -m $$(PAGESIZE) -e 124KiB -c $$(PAGESIZE) -x none
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	DEVICE_PACKAGES := \
+		-uboot-envtools \
+		kmod-dsa-rtl8365mb \
+		kmod-i2c-gpio \
+		kmod-sfp
+endef
+TARGET_DEVICES += mikrotik_rb4011igs-rm
