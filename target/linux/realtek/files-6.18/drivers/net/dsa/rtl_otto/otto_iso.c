@@ -9,7 +9,6 @@
 
 #include "otto_dsa.h"
 #include "otto_iso.h"
-#include "otto_l3.h"
 
 #define RTL838X_PORT_ISO_CTRL(port)		(0x4100 + ((port) << 2))
 #define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
@@ -54,8 +53,6 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 
 	if (p->enable)
 		priv->iso->set(priv, port, port_mask);
-
-	otto_l3_isolation_changed(priv);
 }
 
 /* The port isolation mask of an RTL838x or RTL839x applies to frames routed in

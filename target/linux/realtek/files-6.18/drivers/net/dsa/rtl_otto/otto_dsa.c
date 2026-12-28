@@ -356,6 +356,14 @@ static void otto_dsa_sync_own_sa_trap(struct otto_dsa_priv *priv)
 				locked ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD);
 }
 
+static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
+					const struct net_device *bridge_dev, bool join)
+					__must_hold(&priv->reg_mutex)
+{
+	otto_iso_update_port_member(priv, port, bridge_dev, join);
+	otto_l3_isolation_changed(priv);
+}
+
 static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa_bridge bridge,
 				     bool *tx_fwd_offload, struct netlink_ext_ack *extack)
 {
@@ -399,7 +407,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
-	otto_iso_update_port_member(priv, port, bridge.dev, true);
+	otto_dsa_update_port_member(priv, port, bridge.dev, true);
 
 	/* The bridge moves a static entry unless it is sticky: let it see the frame */
 	otto_l2_port_action_set(priv, priv->l2->port_static_mv_act, port,
@@ -429,7 +437,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 
 	mutex_lock(&priv->reg_mutex);
 
-	otto_iso_update_port_member(priv, port, bridge.dev, false);
+	otto_dsa_update_port_member(priv, port, bridge.dev, false);
 
 	if (priv->ports[port].qinq) {
 		priv->vlan->port_qinq_set(priv, port, false);
@@ -604,7 +612,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 
 		mutex_lock(&priv->reg_mutex);
-		otto_iso_update_port_member(priv, port, bridge_dev, true);
+		otto_dsa_update_port_member(priv, port, bridge_dev, true);
 		mutex_unlock(&priv->reg_mutex);
 	}
 
