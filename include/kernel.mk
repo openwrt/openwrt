@@ -50,6 +50,9 @@ else
   LINUX_VERMAGIC:=$(if $(LINUX_VERMAGIC),$(LINUX_VERMAGIC),unknown)
 
   LINUX_UNAME_VERSION:=$(KERNEL_BASE)
+  ifeq ($(words $(subst ., ,$(LINUX_UNAME_VERSION))),2)
+    LINUX_UNAME_VERSION:=$(LINUX_UNAME_VERSION).0
+  endif
   ifneq ($(findstring -rc,$(LINUX_VERSION)),)
     LINUX_UNAME_VERSION:=$(LINUX_UNAME_VERSION)-$(strip $(lastword $(subst -, ,$(LINUX_VERSION))))
   endif
@@ -131,7 +134,7 @@ KERNEL_NOSTDINC_FLAGS = \
 
 ifeq ($(call qstrip,$(CONFIG_EXTERNAL_KERNEL_TREE))$(call qstrip,$(CONFIG_KERNEL_GIT_CLONE_URI)),)
   KERNEL_MAKE_FLAGS += \
-	KERNELRELEASE=$(LINUX_VERSION)
+	KERNELRELEASE=$(LINUX_UNAME_VERSION)
 endif
 
 ifdef CONFIG_KERNEL_RUST
