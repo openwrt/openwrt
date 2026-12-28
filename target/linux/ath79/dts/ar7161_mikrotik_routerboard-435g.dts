@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "ar7100_mikrotik_routerboard-4xx.dtsi"
+
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "mikrotik,routerboard-435g", "qca,ar7161";
+	model = "MikroTik RouterBOARD 435G";
+
+	aliases {
+		label-mac-device = &eth1;
+		led-boot = &led_status;
+		led-failsafe = &led_status;
+		led-running = &led_status;
+		led-upgrade = &led_status;
+	};
+
+	buzzer_pwm: pwm {
+		compatible = "pwm-gpio";
+		#pwm-cells = <3>;
+		gpios = <&gpio 6 GPIO_ACTIVE_HIGH>;
+	};
+
+	beeper {
+		compatible = "pwm-beeper";
+		pwms = <&buzzer_pwm 0 250000 0>;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200";
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio 7 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/delete-node/ user;
+		/delete-node/ led1;
+		/delete-node/ led2;
+		/delete-node/ led3;
+		/delete-node/ led4;
+		/delete-node/ led5;
+
+		led_status: led-status {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		/* Physical order right to left: LD401, LD403, LD402, LD404, LD405 */
+		// LD401
+		led_1: led-1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>;
+			gpios = <&cpld_gpio 0 GPIO_ACTIVE_LOW>;
+		};
+
+		// LD402
+		led_2: led-2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>;
+			gpios = <&cpld_gpio 1 GPIO_ACTIVE_LOW>;
+		};
+
+		// LD403
+		led_3: led-3 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
+			gpios = <&cpld_gpio 2 GPIO_ACTIVE_LOW>;
+		};
+
+		// LD404
+		led_4: led-4 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <4>;
+			gpios = <&cpld_gpio 3 GPIO_ACTIVE_LOW>;
+		};
+
+		// LD405, also lit by the CPLD during NAND access
+		led_5: led-5 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_MTD;
+			gpios = <&cpld_gpio 8 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&gpio {
+	gpio-line-names = "", "", "", "", "LED", "RDY", "BUZZER", "RESET",
+			  "RESET2", "", "", "";
+};
+
+&spi {
+	cpld@1 {
+		nand {
+			partitions {
+				/delete-node/ partition@840000;
+
+				partition@40000 {
+					label = "kernel";
+					reg = <0x0040000 0x03c0000>;
+				};
+
+				partition@400000 {
+					label = "ubi";
+					reg = <0x0400000 0x3c00000>;
+				};
+			};
+		};
+	};
+
+	/*mmc-slot@2 {
+		compatible = "mmc-spi-slot";
+		reg = <2>;
+		spi-max-frequency = <25000000>;
+	};*/
+};
+
+&mdio0 {
+	phy4: ethernet-phy@4 {
+		reg = <4>;
+	};
+};
+
+&eth0 {
+	phy-mode = "rgmii";
+	/delete-property/ phy-handle;
+
+	status = "okay";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};
+
+&eth1 {
+	phy-mode = "rgmii";
+	phy-handle = <&phy4>;
+
+	status = "okay";
+};
+
+&pcie0 {
+	interrupt-map-mask = <0xf800 0 0 7>;
+	interrupt-map = <0x9000 0 0 1 &pci_intc 0>, /* J801 (00:12.0) INTA */
+			<0x9000 0 0 2 &pci_intc 1>, /* J801 (00:12.0) INTB */
+			<0x9800 0 0 1 &pci_intc 1>, /* J802 (00:13.0) INTA */
+			<0x9800 0 0 2 &pci_intc 2>, /* J802 (00:13.0) INTB */
+			<0xa000 0 0 1 &pci_intc 2>, /* J803 (00:14.0) INTA */
+			<0xa000 0 0 2 &pci_intc 0>, /* J803 (00:14.0) INTB */
+			<0xb000 0 0 1 &pci_intc 1>, /* J811 (00:16.0) INTA */
+			<0xb000 0 0 2 &pci_intc 2>, /* J811 (00:16.0) INTB */
+			<0xb800 0 0 1 &pci_intc 2>, /* J812 (00:17.0) INTA */
+			<0xb800 0 0 2 &pci_intc 0>; /* J812 (00:17.0) INTB */
+};
+
+&usb1 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+&usb_phy {
+	status = "okay";
+};
