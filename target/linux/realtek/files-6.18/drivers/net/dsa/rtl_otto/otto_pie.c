@@ -3090,6 +3090,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.cls_flower = true,
+	.flow_first = RTL930X_PIE_FLOW_FIRST,
 	.group_blocks = 8,
 	.n_blocks = 16,
 	.rule_id_is_log_counter = true,
