@@ -1,0 +1,20 @@
+#!/bin/sh
+
+# OpenWrt generates /etc/config/wireless with disabled=1 when a board does
+# not provide wlan defaults.  DS100 asks for both radios to be enabled out of
+# the box, so enable the generated radios/interfaces once per image install.
+
+[ -f /etc/config/wireless ] || /sbin/wifi config >/dev/null 2>&1
+[ -f /etc/config/wireless ] || exit 0
+
+for sec in $(uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+	uci -q set "wireless.$sec.disabled=0"
+	uci -q set "wireless.$sec.country=CN"
+done
+
+for sec in $(uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-iface$/\1/p'); do
+	uci -q set "wireless.$sec.disabled=0"
+done
+
+uci -q commit wireless
+exit 0

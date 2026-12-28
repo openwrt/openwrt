@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=05
+
+start() {
+	/usr/sbin/ds100-modem-power >/tmp/ds100-modem-power.log 2>&1 &
+}
+
+boot() {
+	start
+}

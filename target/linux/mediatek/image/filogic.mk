@@ -4710,3 +4710,88 @@ ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 endif
 endef
 TARGET_DEVICES += zyxel_wx5600-t0-ubootmod
+define Device/nradio_c8-660
+  DEVICE_VENDOR := NRadio
+  DEVICE_MODEL := C8-660
+  DEVICE_DTS := mt7981b-nradio-c8-660
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-serial-option kmod-usb-net-qmi-wwan uqmi \
+    kmod-usb-net-cdc-mbim
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  ARTIFACTS := preloader.bin bl31-uboot.fip
+  ARTIFACT/preloader.bin := mt7981-bl2 spim-nand-ddr3
+  ARTIFACT/bl31-uboot.fip := mt7981-bl31-uboot nradio_c8-660
+endef
+TARGET_DEVICES += nradio_c8-660
+
+define Device/nradio_c8-660-256m
+  DEVICE_VENDOR := NRadio
+  DEVICE_MODEL := C8-660
+  DEVICE_VARIANT := 256MiB SPI-NAND
+  DEVICE_DTS := mt7981b-nradio-c8-660-256m
+  DEVICE_DTS_DIR := ../dts
+  BOARD_NAME := nradio_c8-660
+  SUPPORTED_DEVICES += nradio,c8-660
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-serial-option \
+    kmod-usb-net-cdc-ncm kmod-usb-net-cdc-ether \
+    kmod-usb-net-cdc-mbim kmod-usb-net-rndis kmod-usb-net-qmi-wwan \
+    uqmi umbim rg200u luci-app-rg200u luci luci-i18n-base-zh-cn
+  DEVICE_PACKAGES += autocore bash block-mount coremark curl ds-lite htop \
+    kmod-tcp-bbr libgcc libustream-mbedtls nano opkg resolveip swconfig \
+    wget-ssl zram-swap openssh-sftp-server \
+    luci-app-crontab-wizard luci-app-fan luci-app-footstrap-files \
+    luci-app-quickactions luci-app-upnp luci-compat luci-lib-fs luci-lib-ipkg \
+    luci-app-vantage luci-theme-vantage vantage \
+    -dnsmasq dnsmasq-full
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 256512k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += nradio_c8-660-256m
+
+define Device/dinstar_ds100-256m
+  DEVICE_VENDOR := Dinstar
+  DEVICE_MODEL := DS100 V9
+  DEVICE_VARIANT := 256MiB SPI-NAND
+  DEVICE_DTS := mt7981b-dinstar-ds100-256m
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+    kmod-usb3 kmod-usb-net-cdc-ether kmod-usb-net-rndis \
+    kmod-usb-net-cdc-ncm kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan \
+    kmod-usb-serial-option kmod-usb-serial-qualcomm \
+    uqmi umbim usb-modeswitch \
+    luci luci-i18n-base-zh-cn luci-app-5gmodem luci-i18n-5gmodem-zh-cn ds100
+  DEVICE_PACKAGES += kmod-usb-storage kmod-usb-storage-uas kmod-usb-storage-extras \
+    kmod-usb-hid kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 \
+    kmod-usb-serial-ch341 kmod-usb-serial-ch348 kmod-usb-serial-cp210x \
+    kmod-usb-serial-ftdi kmod-usb-serial-pl2303 kmod-usb-serial-simple \
+    kmod-usb-serial-belkin kmod-usb-serial-sierrawireless kmod-usb-serial-wwan \
+    kmod-usb-net-asix kmod-usb-net-asix-ax88179 kmod-usb-net-rtl8150 \
+    kmod-usb-net-rtl8152 kmod-usb-net-aqc111 kmod-usb-net-cdc-eem \
+    kmod-usb-net-cdc-subset kmod-usb-net-lan78xx kmod-usb-net-mcs7830 \
+    kmod-usb-net-pegasus kmod-usb-net-smsc75xx kmod-usb-net-smsc95xx \
+    kmod-usb-net-dm9601-ether kmod-usb-net-ipheth kmod-usb-net-hso \
+    kmod-usb-net-sierrawireless kmod-usb-net-sr9700 usbutils
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 256512k
+  KERNEL_IN_UBI := 1
+  UBOOTENV_IN_UBI := 1
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size
+endef
+TARGET_DEVICES += dinstar_ds100-256m
