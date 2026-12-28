@@ -26,6 +26,7 @@ define Package/wifi-scripts
 endef
 
 define Package/wifi-scripts/config
+	select NETIFD_UCODE
 	source "$(SOURCE)/Config.in"
 endef
 
