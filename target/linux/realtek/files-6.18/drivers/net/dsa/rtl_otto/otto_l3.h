@@ -13,19 +13,17 @@
 
 #include "otto_dsa.h"
 #include "otto_l3pie.h"
+#include "otto_l3tbl.h"
 
 struct neigh_table;
 struct seq_file;
 struct socket;
 
-#define MAX_SMACS 64
 #define FIB_GUARD_V4	BIT(0)
 #define FIB_GUARD_V6	BIT(1)
 #define FIB_GUARD_BOTH	(FIB_GUARD_V4 | FIB_GUARD_V6)
 
 #define MAX_DMACS 2048
-#define MAX_ROUTER_MACS 64
-#define MAX_HOST_ROUTES		1536
 #define MAX_ROUTES		512
 
 /* Route entry types */
@@ -50,41 +48,9 @@ static inline u8 otto_l3_guard_bit(u8 type)
  */
 #define FIRST_PREFIX_ROW	1
 
-#define HASH_PICK(val, lsb, len) ((val & (((1 << len) - 1) << lsb)) >> lsb)
-
-/* An entry in the RTL93XX SoC's ROUTER_MAC tables setting up a termination point
- * for the L3 routing system. Packets arriving and matching an entry in this table
- * will be considered for routing.
- * Mask fields state whether the corresponding data fields matter for matching
- */
-struct otto_l3_router_mac {
-	bool valid;	/* Valid or not */
-	bool p_type;	/* Individual (0) or trunk (1) port */
-	bool p_mask;	/* Whether the port type is used */
-	u8 p_id;
-	u8 p_id_mask;	/* Mask for the port */
-	u8 action;	/* Routing action performed: 0: FORWARD, 1: DROP, 2: TRAP2CPU */
-			/*   3: COPY2CPU, 4: TRAP2MASTERCPU, 5: COPY2MASTERCPU, 6: HARDDROP */
-	u16 vid;
-	u16 vid_mask;
-	u64 mac;	/* MAC address used as source MAC in the routed packet */
-	u64 mac_mask;
-};
-
-struct otto_l3_intf {
-	u16 vid;
-	u8 smac_idx;
-	u8 ip4_mtu_id;
-	u8 ip6_mtu_id;
-	u16 ip4_mtu;
-	u16 ip6_mtu;
-	u8 ttl_scope;
-	u8 hl_scope;
-	u8 ip4_icmp_redirect;
-	u8 ip6_icmp_redirect;
-	u8 ip4_pbr_icmp_redirect;
-	u8 ip6_pbr_icmp_redirect;
-};
+/* Route kinds */
+#define ROUTE_PREFIX		0
+#define ROUTE_HOST		1
 
 struct otto_l3_route_attr {
 	bool valid;
@@ -329,6 +295,17 @@ int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 int otto_l3_mask6_len(const struct in6_addr *mask);
 struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl);
 
+/* Common helpers used by the table backend. */
+bool otto_l3_route_offloaded(struct otto_l3_ctrl *ctrl);
+int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+int otto_l3_dmac_get(struct otto_l3_ctrl *ctrl, const struct otto_l3_dmac *dmac);
+void otto_l3_dmac_put(struct otto_l3_ctrl *ctrl, int idx);
+void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+			     u64 mac);
+void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
+					  const struct in6_addr *gw, int kind);
+
 int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv);
 void otto_l3_remove(struct otto_dsa_priv *priv);
 void otto_l3_fast_aged(struct otto_dsa_priv *priv);
@@ -338,9 +315,5 @@ void otto_l3_bridge_changed(struct otto_dsa_priv *priv);
 int otto_l3_devlink_register(struct otto_dsa_priv *priv);
 int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
 int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
-/* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
-int otto_l3_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-			     u64 smac, u64 dmac, u16 vlan, int port);
-void otto_l3_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 
 #endif /* _OTTO_L3_H */
