@@ -12,19 +12,43 @@
 #include <net/inet_dscp.h>
 
 #include "otto_dsa.h"
+#include "otto_l3pie.h"
 
+struct neigh_table;
 struct seq_file;
 struct socket;
 
 #define MAX_SMACS 64
+#define FIB_GUARD_V4	BIT(0)
+#define FIB_GUARD_V6	BIT(1)
+#define FIB_GUARD_BOTH	(FIB_GUARD_V4 | FIB_GUARD_V6)
+
 #define MAX_DMACS 2048
 #define MAX_ROUTER_MACS 64
-#define MAX_SWITCH_MACS 16
-/* What an unused switch MAC entry holds (Realtek GPL SDK, dal_cypress_l3_init()) */
-#define SWITCH_MAC_FREE 0xfffffffffffeULL
 #define MAX_HOST_ROUTES		1536
 #define MAX_ROUTES		512
-#define OTTO_L3_GATE_RULES	256	/* the most PIE entries a family keeps for the tag gate */
+
+/* Route entry types */
+#define ROUTE_TYPE_IP4UC	0
+#define ROUTE_TYPE_IP4MC	1
+#define ROUTE_TYPE_IP6UC	2
+#define ROUTE_TYPE_IP6MC	3
+
+static inline u8 otto_l3_guard_bit(u8 type)
+{
+	return type == ROUTE_TYPE_IP6UC ? FIB_GUARD_V6 : FIB_GUARD_V4;
+}
+
+/* Route actions */
+#define ROUTE_ACT_FORWARD	0
+#define ROUTE_ACT_TRAP2CPU	1
+#define ROUTE_ACT_COPY2CPU	2
+#define ROUTE_ACT_DROP		3
+
+/* Row zero is unusable on RTL930x. On RTL83xx its two PIE rules
+ * precede every prefix, even when the table is full.
+ */
+#define FIRST_PREFIX_ROW	1
 
 #define HASH_PICK(val, lsb, len) ((val & (((1 << len) - 1) << lsb)) >> lsb)
 
@@ -212,13 +236,6 @@ struct otto_l3_config {
 	int (*cpu_nh_setup)(struct otto_l3_ctrl *ctrl);
 };
 
-/* A VID the tag gate lets through from some ports, only tagged or all frames */
-struct otto_l3_gate_rule {
-	u64 ports;
-	u16 vid;
-	bool tagged;
-};
-
 struct otto_l3_ctrl {
 	const struct otto_l3_config *cfg;
 	struct device *dev;
@@ -293,12 +310,31 @@ struct otto_l3_ctrl {
 	struct mutex *lock; /* protect register access */
 };
 
+/* Common routing helpers. */
+void otto_l3_resync_request(struct otto_l3_ctrl *ctrl, unsigned long delay);
+void otto_l3_mark_stale(struct otto_l3_ctrl *ctrl);
+void otto_l3_fib4_flags_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+			    bool offload, bool trap, bool failed);
+void otto_l3_fib4_trap_report(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+bool otto_l3_row_frozen(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+int otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+int otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+int otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+bool otto_l3_dmac_equal(const struct otto_l3_dmac *a, const struct otto_l3_dmac *b);
+bool otto_l3_route_has_gw(const struct otto_l3_route *r);
+int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+			    struct net_device *dev, struct neigh_table *tbl,
+			    const struct in6_addr *gw);
+int otto_l3_mask6_len(const struct in6_addr *mask);
+struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl);
+
 int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv);
 void otto_l3_remove(struct otto_dsa_priv *priv);
 void otto_l3_fast_aged(struct otto_dsa_priv *priv);
 void otto_l3_port_changed(struct otto_dsa_priv *priv, int port);
-void otto_l3_bridge_changed(struct otto_dsa_priv *priv);
 void otto_l3_isolation_changed(struct otto_dsa_priv *priv);
+void otto_l3_bridge_changed(struct otto_dsa_priv *priv);
 int otto_l3_devlink_register(struct otto_dsa_priv *priv);
 int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
 int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_param_gset_ctx *ctx);
