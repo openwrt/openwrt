@@ -1,0 +1,28 @@
+From 01b99e9d0d6260846e4256abb0d500d7985a8215 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 11 Oct 2026 01:51:14 +0100
+Subject: [PATCH] net: sfp: add quirk for TP-LINK SM410U
+
+The TP-LINK SM410U is a 2.5G copper module which is based on RealTek
+RTL8221B, but doesn't seem to offer any way to access the PHY over I2C.
+Add a quirk to disable in-band which isn't supported by the PHY.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+Reviewed-by: Andrew Lunn <andrew@lunn.ch>
+Link: https://patch.msgid.link/172a4fed74d35b1be51f4e8aba2222aa33845b08.1791679663.git.daniel@makrotopia.org
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/phy/sfp.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/phy/sfp.c
++++ b/drivers/net/phy/sfp.c
+@@ -631,6 +631,8 @@ static const struct sfp_quirk sfp_quirks
+ 	// match the part as a prefix.
+ 	SFP_QUIRK_F_PREFIX("OEM", "XGSPONST2001", sfp_fixup_potron),
+ 
++	SFP_QUIRK_S("TP-LINK", "TL-SM410U", sfp_quirk_oem_2_5g),
++
+ 	SFP_QUIRK_F("Turris", "RTSFP-2.5G", sfp_fixup_rollball),
+ 	SFP_QUIRK_F("Turris", "RTSFP-10", sfp_fixup_rollball),
+ 	SFP_QUIRK_F("Turris", "RTSFP-10G", sfp_fixup_rollball),

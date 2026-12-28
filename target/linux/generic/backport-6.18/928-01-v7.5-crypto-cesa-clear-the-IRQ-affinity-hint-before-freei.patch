@@ -1,6 +1,6 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 58f14623d2a6a093e561c5da3e25425550578bce Mon Sep 17 00:00:00 2001
 From: Rosen Penev <rosenp@gmail.com>
-Date: Fri, 27 Nov 2026 20:40:43 -0800
+Date: Wed, 2 Dec 2026 18:07:26 -0800
 Subject: [PATCH] crypto: cesa - clear the IRQ affinity hint before freeing the
  IRQ
 
@@ -19,6 +19,7 @@ which is what the deprecated irq_set_affinity_hint() wraps.
 Fixes: 8dc981ba2fad ("crypto: cesa - remove irq_set_affinity_hint")
 Cc: stable@vger.kernel.org
 Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
 ---
  drivers/crypto/marvell/cesa/cesa.c | 18 +++++++++++++++++-
  1 file changed, 17 insertions(+), 1 deletion(-)

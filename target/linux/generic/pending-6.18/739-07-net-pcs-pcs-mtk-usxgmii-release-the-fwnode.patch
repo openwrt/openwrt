@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 7 Dec 2026 09:20:00 +0100
+Subject: [PATCH] net: pcs: pcs-mtk-usxgmii: release the fwnode
+
+mtk_usxgmii_probe() takes a reference on the device's fwnode before the
+clock, the XFI T-PHY, the reset control and the PCS provider, each of
+which can fail, and the driver has no remove callback. A probe that
+defers for the T-PHY, any other failed probe and an unbind leave the
+reference behind.
+
+Put the fwnode through a devm action registered right after it is taken.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/pcs/pcs-mtk-usxgmii.c
++++ b/drivers/net/pcs/pcs-mtk-usxgmii.c
+@@ -413,11 +413,17 @@ static const struct phylink_pcs_ops mtk_
+ 	.pcs_disable = mtk_usxgmii_pcs_disable,
+ };
+ 
++static void mtk_usxgmii_fwnode_put(void *fwnode)
++{
++	fwnode_handle_put(fwnode);
++}
++
+ static int mtk_usxgmii_probe(struct platform_device *pdev)
+ {
+ 	struct fwnode_pcs_provider *provider;
+ 	struct device *dev = &pdev->dev;
+ 	struct mtk_usxgmii_pcs *mpcs;
++	int ret;
+ 
+ 	mpcs = devm_kzalloc(dev, sizeof(*mpcs), GFP_KERNEL);
+ 	if (!mpcs)
+@@ -433,6 +439,9 @@ static int mtk_usxgmii_probe(struct plat
+ 	mpcs->interface = PHY_INTERFACE_MODE_NA;
+ 	mpcs->neg_mode = -1;
+ 	mpcs->fwnode = fwnode_handle_get(dev_fwnode(dev));
++	ret = devm_add_action_or_reset(dev, mtk_usxgmii_fwnode_put, mpcs->fwnode);
++	if (ret)
++		return ret;
+ 
+ 	__set_bit(PHY_INTERFACE_MODE_5GBASER, mpcs->pcs.supported_interfaces);
+ 	__set_bit(PHY_INTERFACE_MODE_10GBASER, mpcs->pcs.supported_interfaces);
