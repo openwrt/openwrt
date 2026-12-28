@@ -1140,6 +1140,11 @@ static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 	u8 types = otto_tc_flow_types(flow);
 	int err = -ENOSPC;
 
+	/* The templates for the rule have no room for SPM: match that in a second entry */
+	if (first == -EOPNOTSUPP && flow->rule.spm_m && flow->rule.n_rows == 1) {
+		flow->rule.n_rows = 2;
+		return otto_tc_flow_place(priv, flow, extack);
+	}
 	if (first < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "no PIE block has a template for this rule");
 		return first;
@@ -1245,8 +1250,18 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_remove;
 
+	/* The driver finds the rules of a port by spn. In a LAG it is the same for all members */
 	flow->rule.spn = ingress_port;
-	flow->rule.spn_m = 0x7f;
+	if (priv->pie->spm_tells_lag_members) {
+		flow->rule.spm = BIT_ULL(ingress_port);
+		flow->rule.spm_m = BIT_ULL(ingress_port);
+	} else if (priv->lagmembers & BIT_ULL(ingress_port)) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "a rule cannot tell LAG members apart");
+		err = -EOPNOTSUPP;
+		goto out_remove;
+	} else {
+		flow->rule.spn_m = 0x7f;
+	}
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
 	 * counter is implied by the rule: otto_tc_flow_install() sets it. That range

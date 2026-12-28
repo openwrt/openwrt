@@ -133,11 +133,23 @@ bool otto_pie_rule_needs_pair(const struct pie_rule *pr)
  * other matches, the actions and the counter. The companion takes the destination
  * address, the protocol, ports and ICMP type, and has no action. @pr stays as it is, for
  * the statistics and debugfs.
+ * A pair without two IPv6 addresses is a rule whose templates have no room for SPM. Its
+ * companion matches only that.
  */
 static void otto_pie_rule_split(const struct pie_rule *pr, struct pie_rule *head,
 				struct pie_rule *tail)
 {
 	*head = *pr;
+	head->cond_and1 = true;
+	head->cond_and2 = false;
+
+	if (!otto_pie_rule_needs_pair(pr)) {
+		head->spm = 0;
+		head->spm_m = 0;
+		*tail = (struct pie_rule){ .phase = pr->phase, .spm = pr->spm, .spm_m = pr->spm_m };
+		return;
+	}
+
 	memset(&head->dip6, 0, sizeof(head->dip6));
 	memset(&head->dip6_m, 0, sizeof(head->dip6_m));
 	head->sport = 0;
@@ -150,8 +162,6 @@ static void otto_pie_rule_split(const struct pie_rule *pr, struct pie_rule *head
 	head->tcp_info_m = 0;
 	head->icmp_igmp = 0;
 	head->icmp_igmp_m = 0;
-	head->cond_and1 = true;
-	head->cond_and2 = false;
 
 	*tail = (struct pie_rule){
 		.is_ipv6 = true,
@@ -201,7 +211,7 @@ bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, i
 	int block = idx / PIE_BLOCK_SIZE;
 	struct pie_rule head, tail;
 
-	if (!otto_pie_rule_needs_pair(pr))
+	if (otto_pie_rule_rows(pr) == 1)
 		return priv->pie->rule_template(priv, pr, block) >= 0;
 
 	if (idx % 2)
@@ -219,7 +229,7 @@ bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, i
  */
 int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx)
 {
-	bool pair = otto_pie_rule_needs_pair(pr);
+	bool pair = otto_pie_rule_rows(pr) == 2;
 	struct pie_rule head = *pr, tail;
 	int err;
 
@@ -1405,6 +1415,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
+	.spm_tells_lag_members = true,
 	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,

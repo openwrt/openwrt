@@ -444,6 +444,7 @@ int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 	if (!otto_lag_83xx_can_offload(ds, lag.dev, info))
 		return -EOPNOTSUPP;
 
+	mutex_lock(&priv->tc_flow_lock);
 	mutex_lock(&priv->reg_mutex);
 
 	if (port >= priv->r->cpu_port) {
@@ -452,6 +453,13 @@ int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 	}
 
 	group = lag.id - 1;
+
+	if (priv->ports[port].pie_rules && !priv->pie->spm_tells_lag_members) {
+		NL_SET_ERR_MSG_MOD(extack, "a flower rule cannot tell LAG members apart");
+		/* In software only as a whole: do not add it to members in hardware */
+		err = priv->lags_port_members[group] ? -EBUSY : -EOPNOTSUPP;
+		goto out;
+	}
 
 	pr_info("port_lag_join: group %d, port %d\n", group, port);
 
@@ -470,6 +478,7 @@ int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 
 out:
 	mutex_unlock(&priv->reg_mutex);
+	mutex_unlock(&priv->tc_flow_lock);
 
 	/* A new member may not transmit yet, so it is blocked in the CIST and
 	 * every MSTI from the start, see otto_stp_port_slot_state_set()
@@ -486,6 +495,7 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 	struct dsa_port *dp = dsa_to_port(ds, port);
 	struct otto_dsa_priv *priv = ds->priv;
 
+	mutex_lock(&priv->tc_flow_lock);
 	mutex_lock(&priv->reg_mutex);
 
 	group = lag.id - 1;
@@ -529,6 +539,7 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 
 out:
 	mutex_unlock(&priv->reg_mutex);
+	mutex_unlock(&priv->tc_flow_lock);
 
 	/* DSA puts a bridged port back to BR_STATE_FORWARDING before it clears
 	 * dp->lag, so otto_stp_port_state_set() turned that into BLOCKING again

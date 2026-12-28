@@ -49,6 +49,7 @@ struct otto_pie_cfg {
 	int flow_first;		/* first entry flow offload can reserve, 0 for none */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
+	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
 	int (*init)(struct otto_dsa_priv *priv);
 	/* The template of a block that covers a row, and writing a row */
 	int (*rule_template)(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block);
