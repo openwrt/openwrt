@@ -45,6 +45,7 @@ struct otto_pie_tc_status {
 struct otto_pie_cfg {
 	int n_blocks;
 	int tc_blocks;	/* blocks searched for tc rules, from block 0 */
+	int group_blocks;	/* blocks that form a logical block */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	int (*init)(struct otto_dsa_priv *priv);

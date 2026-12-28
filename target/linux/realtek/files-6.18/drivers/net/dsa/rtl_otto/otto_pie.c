@@ -60,6 +60,8 @@
 #define RTL930X_PIE_BLK_PHASE_CTRL		(0xA5A4)
 #define RTL931X_PIE_BLK_PHASE_CTRL		(0x4184)
 
+#define RTL930X_PIE_BLK_GROUP_CTRL(block)	(0xA5E4 + ((block) << 2))
+
 #define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
 #define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
 
@@ -1397,8 +1399,8 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 			return err;
 	}
 
-	/* Group each pair of physical blocks together to a logical block */
-	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
+	/* A set bit joins a block with the next one: the four of tc, and the others in pairs */
+	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010111);
 }
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
@@ -1406,6 +1408,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.group_blocks = RTL838X_GATE_FIRST,
 	.n_blocks = 12,
 	.tc_blocks = RTL838X_GATE_FIRST,
 
@@ -2320,6 +2323,7 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.gate_rules = PIE_BLOCK_SIZE,
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.group_blocks = 1,
 	.n_blocks = 18,
 	.tc_blocks = RTL839X_HOLD_FIRST - 1,
 
@@ -3026,6 +3030,13 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
 	regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
 
+	/* Blocks with the same group ID form a logical block: the eight of tc */
+	for (int i = 0; i < otto_pie_930x_cfg.tc_blocks; i++) {
+		err = regmap_write(priv->map, RTL930X_PIE_BLK_GROUP_CTRL(i), 0);
+		if (err)
+			return err;
+	}
+
 	/* Enable predefined templates 0, 1 for first quarter of all blocks */
 	template_selectors = 0 | (1 << 4);
 	for (int i = 0; i < priv->pie->n_blocks / 4; i++)
@@ -3079,6 +3090,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.cls_flower = true,
+	.group_blocks = 8,
 	.n_blocks = 16,
 	.rule_id_is_log_counter = true,
 	.tc_blocks = 8,
@@ -3677,6 +3689,7 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 }
 
 const struct otto_pie_cfg otto_pie_931x_cfg = {
+	.group_blocks = 1,
 	.n_blocks = 16,
 	.tc_blocks = 8,
 
