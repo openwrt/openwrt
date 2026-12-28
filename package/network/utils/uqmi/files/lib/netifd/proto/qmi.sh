@@ -130,10 +130,35 @@ proto_qmi_setup() {
 	done
 
 	# Check if UIM application is stuck in illegal state
+	local uim_state uim_rc card_application_state
 	local uim_state_timeout=0
 	while true; do
-		json_load "$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state)"
+		[ -e "$device" ] || return 1
+
+		uim_rc=0
+		uim_state="$(uqmi -s -d "$device" -t 2000 --uim-get-sim-state 2>&1)" || uim_rc=$?
+
+		case "$uim_state" in
+			*'"Not supported"'*|*'"Invalid QMI command"'*)
+				break
+				;;
+		esac
+
+		if [ "$uim_rc" -ne 0 ] || ! json_load "$uim_state" 2>/dev/null; then
+			echo "Failed to query UIM SIM state: ${uim_state:-no response}"
+			if [ "$uim_state_timeout" -lt "$timeout" ] || [ "$timeout" = "0" ]; then
+				let uim_state_timeout++
+				sleep 2
+				continue
+			fi
+
+			proto_notify_error "$interface" SIM_NOT_INITIALIZED
+			return 1
+		fi
+
+		card_application_state=""
 		json_get_var card_application_state card_application_state
+		json_cleanup
 
 		# SIM card is either completely absent or state is labeled as illegal
 		# Try to power-cycle the SIM card to recover from this state
