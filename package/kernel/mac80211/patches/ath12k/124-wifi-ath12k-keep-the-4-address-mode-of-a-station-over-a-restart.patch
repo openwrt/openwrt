@@ -1,0 +1,69 @@
+From ee76e58887ba085b44af4390d25858b596c8a53b Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:55:51 +0100
+Subject: [PATCH] wifi: ath12k: keep the 4-address mode of a station over a
+ restart
+
+mac80211 tells the driver once that a station uses the 4-address format,
+when the station joins a 4-address AP VLAN or when our own 4-address
+interface associates. After a firmware restart it adds the station again
+without repeating this, and ath12k clears its copy when the station is
+added. The new peer is left in 3-address mode.
+
+Keep the setting when the station is added again and send it for the new
+peer. The private data of a new station is zeroed by mac80211, so the
+setting survives only for a station that had it.
+
+Fixes: 2f57f737dbf3 ("wifi: ath12k: Add support for 4-address mode")
+Link: https://lore.kernel.org/linux-wireless/ee76e58887ba085b44af4390d25858b596c8a53b.1798033252.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.h |    5 +++--
+ drivers/net/wireless/ath/ath12k/mac.c  |    8 +++++++-
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -533,6 +533,9 @@ struct ath12k_link_sta {
+ };
+ 
+ struct ath12k_sta {
++	/* mac80211 does not repeat it after a restart, must be first */
++	bool enable_4addr;
++
+ 	struct ath12k_vif *ahvif;
+ 	enum hal_pn_type pn_type;
+ 	struct ath12k_link_sta deflink;
+@@ -544,8 +547,6 @@ struct ath12k_sta {
+ 	u16 free_logical_link_idx_map;
+ 
+ 	enum ieee80211_sta_state state;
+-
+-	bool enable_4addr;
+ };
+ 
+ #define ATH12K_HALF_20MHZ_BW	10
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -7800,7 +7800,7 @@ int ath12k_mac_op_sta_state(struct ieee8
+ 	 */
+ 	if (old_state == IEEE80211_STA_NOTEXIST &&
+ 	    new_state == IEEE80211_STA_NONE) {
+-		memset(ahsta, 0, sizeof(*ahsta));
++		memset_after(ahsta, 0, enable_4addr);
+ 		ahsta->free_logical_link_idx_map = U16_MAX;
+ 
+ 		arsta = &ahsta->deflink;
+@@ -7951,6 +7951,12 @@ int ath12k_mac_op_sta_state(struct ieee8
+ 			prev_ab = ab;
+ 		}
+ 	}
++
++	/* The station had it before a restart, mac80211 does not repeat it */
++	if (old_state == IEEE80211_STA_AUTH &&
++	    new_state == IEEE80211_STA_ASSOC && ahsta->enable_4addr)
++		ath12k_mac_sta_set_4addr(hw->wiphy, ahsta);
++
+ 	/* IEEE80211_STA_NONE -> IEEE80211_STA_NOTEXIST:
+ 	 * Remove the station from driver (handle ML sta here since that
+ 	 * needs special handling. Normal sta will be handled in generic

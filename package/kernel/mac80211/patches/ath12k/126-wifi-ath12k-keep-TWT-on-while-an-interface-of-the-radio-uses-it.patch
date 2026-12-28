@@ -1,0 +1,65 @@
+From 37213171514894ab53cda5000858f8fb41ac54fe Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 21:30:44 +0100
+Subject: [PATCH] wifi: ath12k: keep TWT on while an interface of the radio
+ uses it
+
+The firmware switches TWT per radio, but the driver sets it from the
+interface that changed last. mac80211 raises BSS_CHANGED_TWT for every
+AP that starts. An AP without 11ax that starts beside an 11ax AP, or a
+station interface that joins an AP without TWT, therefore turns TWT off
+for the whole radio. The 11ax AP still announces that it is a TWT
+responder, but its stations can no longer use TWT.
+
+Leave TWT on as long as one interface of the radio uses it.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Link: https://lore.kernel.org/linux-wireless/37213171514894ab53cda5000858f8fb41ac54fe.1798033252.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/mac.c |   27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -3927,6 +3927,25 @@ static int ath12k_mac_set_sta_txpwr(stru
+ 	return ret;
+ }
+ 
++static void ath12k_mac_update_twt(struct ath12k *ar)
++{
++	struct ieee80211_bss_conf *info;
++	struct ath12k_link_vif *arvif;
++
++	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
++
++	list_for_each_entry(arvif, &ar->arvifs, list) {
++		info = ath12k_mac_get_link_bss_conf(arvif);
++
++		if (info && (info->twt_requester || info->twt_responder)) {
++			ath12k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id);
++			return;
++		}
++	}
++
++	ath12k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
++}
++
+ static void ath12k_bss_assoc(struct ath12k *ar,
+ 			     struct ath12k_link_vif *arvif,
+ 			     struct ieee80211_bss_conf *bss_conf)
+@@ -5084,12 +5103,8 @@ skip_vdev_up:
+ 	    !ath12k_mac_vif_link_chan(vif, arvif->link_id, &def))
+ 		ath12k_recalculate_mgmt_rate(ar, arvif, &def);
+ 
+-	if (changed & BSS_CHANGED_TWT) {
+-		if (info->twt_requester || info->twt_responder)
+-			ath12k_wmi_send_twt_enable_cmd(ar, ar->pdev->pdev_id);
+-		else
+-			ath12k_wmi_send_twt_disable_cmd(ar, ar->pdev->pdev_id);
+-	}
++	if (changed & BSS_CHANGED_TWT)
++		ath12k_mac_update_twt(ar);
+ 
+ 	if (changed & BSS_CHANGED_HE_OBSS_PD) {
+ 		if (vif->type == NL80211_IFTYPE_AP)

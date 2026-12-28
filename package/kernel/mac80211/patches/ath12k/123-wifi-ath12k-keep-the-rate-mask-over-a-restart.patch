@@ -1,0 +1,74 @@
+From c3ce4ce4fd0ec81761172135c45b337735831741 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:55:24 +0100
+Subject: [PATCH] wifi: ath12k: keep the rate mask over a restart
+
+User space can restrict the TX rates of an interface ("iw dev <dev> set
+bitrates ..."). mac80211 passes the mask on once, when it is set. After
+a firmware restart it adds the interface again and does not repeat the
+mask, and ath12k resets its own copy to all rates when the interface is
+added. The restriction is gone, while mac80211 still holds the mask.
+
+Keep the mask in the interface data and apply it again once the
+interfaces and their stations are back.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Link: https://lore.kernel.org/linux-wireless/c3ce4ce4fd0ec81761172135c45b337735831741.1798033252.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/core.h |    7 +++++++
+ drivers/net/wireless/ath/ath12k/mac.c  |   13 ++++++++++++-
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -362,6 +362,13 @@ struct ath12k_link_vif {
+ };
+ 
+ struct ath12k_vif {
++	/*
++	 * Set by user space and not repeated by mac80211 after a restart, must
++	 * be first.
++	 */
++	struct cfg80211_bitrate_mask user_bitrate_mask;
++	bool has_user_bitrate_mask;
++
+ 	struct ath12k_dp_vif dp_vif;
+ 
+ 	enum wmi_vdev_type vdev_type;
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -10864,7 +10864,10 @@ int ath12k_mac_op_add_interface(struct i
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
+-	memset(ahvif, 0, sizeof(*ahvif));
++	if (ah->state == ATH12K_HW_STATE_RESTARTED)
++		memset_after(ahvif, 0, has_user_bitrate_mask);
++	else
++		memset(ahvif, 0, sizeof(*ahvif));
+ 
+ 	ahvif->ah = ah;
+ 	ahvif->vif = vif;
+@@ -13528,6 +13531,9 @@ ath12k_mac_op_set_bitrate_mask(struct ie
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to set rate params on vdev %i: %d\n",
+ 			    arvif->vdev_id, ret);
++	} else {
++		ahvif->user_bitrate_mask = *mask;
++		ahvif->has_user_bitrate_mask = true;
+ 	}
+ 
+ out:
+@@ -13601,6 +13607,11 @@ ath12k_mac_op_reconfig_complete(struct i
+ 
+ 		list_for_each_entry(arvif, &ar->arvifs, list) {
+ 			ahvif = arvif->ahvif;
++
++			if (arvif == &ahvif->deflink && ahvif->has_user_bitrate_mask)
++				ath12k_mac_op_set_bitrate_mask(hw, ahvif->vif,
++							       &ahvif->user_bitrate_mask);
++
+ 			ath12k_dbg(ab, ATH12K_DBG_BOOT,
+ 				   "reconfig cipher %d up %d vdev type %d\n",
+ 				   ahvif->dp_vif.key_cipher,

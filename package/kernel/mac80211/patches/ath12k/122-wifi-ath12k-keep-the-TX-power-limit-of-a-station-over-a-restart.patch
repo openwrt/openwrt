@@ -1,0 +1,130 @@
+From 583ffac84287569a251475d4e737bb217ad7a3fb Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:53:20 +0100
+Subject: [PATCH] wifi: ath12k: keep the TX power limit of a station over a
+ restart
+
+User space can limit the TX power towards a station ("iw dev <dev> station
+set <mac> txpwr limit <dBm>"). mac80211 passes the limit on once, when it
+is set, and ath12k sends it to the firmware as a parameter of the peer.
+After a firmware restart mac80211 adds the station again, but does not
+repeat the limit. The new peer is served without it.
+
+The limit is still in the station data of mac80211. Send it again when the
+station associates.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Link: https://lore.kernel.org/linux-wireless/583ffac84287569a251475d4e737bb217ad7a3fb.1798033252.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/mac.c |   67 ++++++++++++++++++---------------
+ 1 file changed, 37 insertions(+), 30 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -3900,6 +3900,33 @@ static int ath12k_mac_peer_assoc(struct
+ 	return 0;
+ }
+ 
++static int ath12k_mac_set_sta_txpwr(struct ath12k *ar, struct ath12k_link_vif *arvif,
++				    struct ath12k_link_sta *arsta,
++				    const struct ieee80211_sta_txpwr *limit)
++{
++	s16 txpwr = 0;
++	int ret;
++
++	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
++
++	if (limit->type != NL80211_TX_POWER_AUTOMATIC) {
++		txpwr = limit->power;
++		if (!txpwr)
++			return -EINVAL;
++	}
++
++	if (txpwr > ATH12K_TX_POWER_MAX_VAL || txpwr < ATH12K_TX_POWER_MIN_VAL)
++		return -EINVAL;
++
++	ret = ath12k_wmi_set_peer_param(ar, arsta->addr, arvif->vdev_id,
++					WMI_PEER_USE_FIXED_PWR, txpwr);
++	if (ret)
++		ath12k_warn(ar->ab, "failed to set tx power for station ret: %d\n",
++			    ret);
++
++	return ret;
++}
++
+ static void ath12k_bss_assoc(struct ath12k *ar,
+ 			     struct ath12k_link_vif *arvif,
+ 			     struct ieee80211_bss_conf *bss_conf)
+@@ -3985,6 +4012,10 @@ static void ath12k_bss_assoc(struct ath1
+ 	if (ret)
+ 		return;
+ 
++	/* mac80211 does not repeat the limit after a firmware restart */
++	if (link_sta->txpwr.type != NL80211_TX_POWER_AUTOMATIC)
++		ath12k_mac_set_sta_txpwr(ar, arvif, arsta, &link_sta->txpwr);
++
+ 	ret = ath12k_setup_peer_smps(ar, arvif, bss_conf->bssid,
+ 				     &link_sta->ht_cap, &link_sta->he_6ghz_capa);
+ 	if (ret) {
+@@ -6580,6 +6611,10 @@ static int ath12k_mac_station_assoc(stru
+ 	if (reassoc)
+ 		return 0;
+ 
++	/* mac80211 does not repeat the limit after a firmware restart */
++	if (link_sta->txpwr.type != NL80211_TX_POWER_AUTOMATIC)
++		ath12k_mac_set_sta_txpwr(ar, arvif, arsta, &link_sta->txpwr);
++
+ 	ret = ath12k_setup_peer_smps(ar, arvif, arsta->addr,
+ 				     &link_sta->ht_cap, &link_sta->he_6ghz_capa);
+ 	if (ret) {
+@@ -7951,13 +7986,10 @@ int ath12k_mac_op_sta_set_txpwr(struct i
+ 				struct ieee80211_sta *sta)
+ {
+ 	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
+-	struct ath12k *ar;
+ 	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
+ 	struct ath12k_link_vif *arvif;
+ 	struct ath12k_link_sta *arsta;
+ 	u8 link_id;
+-	int ret;
+-	s16 txpwr;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
+@@ -7967,33 +7999,8 @@ int ath12k_mac_op_sta_set_txpwr(struct i
+ 	arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
+ 	arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
+ 
+-	if (sta->deflink.txpwr.type == NL80211_TX_POWER_AUTOMATIC) {
+-		txpwr = 0;
+-	} else {
+-		txpwr = sta->deflink.txpwr.power;
+-		if (!txpwr) {
+-			ret = -EINVAL;
+-			goto out;
+-		}
+-	}
+-
+-	if (txpwr > ATH12K_TX_POWER_MAX_VAL || txpwr < ATH12K_TX_POWER_MIN_VAL) {
+-		ret = -EINVAL;
+-		goto out;
+-	}
+-
+-	ar = arvif->ar;
+-
+-	ret = ath12k_wmi_set_peer_param(ar, arsta->addr, arvif->vdev_id,
+-					WMI_PEER_USE_FIXED_PWR, txpwr);
+-	if (ret) {
+-		ath12k_warn(ar->ab, "failed to set tx power for station ret: %d\n",
+-			    ret);
+-		goto out;
+-	}
+-
+-out:
+-	return ret;
++	return ath12k_mac_set_sta_txpwr(arvif->ar, arvif, arsta,
++					&sta->deflink.txpwr);
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_sta_set_txpwr);
+ 
