@@ -15,7 +15,6 @@
 #include "otto_l3pie.h"
 #include "otto_l3tbl.h"
 
-struct neigh_table;
 struct seq_file;
 struct socket;
 
@@ -288,10 +287,8 @@ int otto_l3_route_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3_route_trap(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 bool otto_l3_dmac_equal(const struct otto_l3_dmac *a, const struct otto_l3_dmac *b);
-bool otto_l3_route_has_gw(const struct otto_l3_route *r);
-int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
-			    struct net_device *dev, struct neigh_table *tbl,
-			    const struct in6_addr *gw);
+bool otto_l3_route_has_gateway(const struct otto_l3_route *r);
+void otto_l3_route_refresh_gateway(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3_mask6_len(const struct in6_addr *mask);
 struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl);
 

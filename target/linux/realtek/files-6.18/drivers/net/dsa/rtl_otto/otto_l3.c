@@ -934,13 +934,80 @@ void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 		fib6_info_hw_flags_set(&init_net, r->f6i, false, false, true);
 }
 
-/* Whether a route goes through a gateway; an IPv4 one is kept v4-mapped */
-bool otto_l3_route_has_gw(const struct otto_l3_route *r)
+/* An IPv4 gateway is stored as a v4-mapped address, so even 0.0.0.0
+ * has a nonzero prefix. For IPv6 all 128 bits count.
+ */
+static bool otto_l3_gateway_present(u8 type, const struct in6_addr *gw)
 {
-	if (r->attr.type == ROUTE_TYPE_IP4UC)
-		return r->gw_ip.s6_addr32[3];
+	if (type == ROUTE_TYPE_IP4UC)
+		return gw->s6_addr32[3] != 0;
 
-	return !ipv6_addr_any(&r->gw_ip);
+	return !ipv6_addr_any(gw);
+}
+
+/* Whether a route goes through a gateway; an IPv4 one is kept v4-mapped */
+bool otto_l3_route_has_gateway(const struct otto_l3_route *r)
+{
+	return otto_l3_gateway_present(r->attr.type, &r->gw_ip);
+}
+
+static void otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+				    struct net_device *dev)
+{
+	const struct in6_addr *gw = &r->gw_ip;
+	struct neigh_table *tbl;
+	struct neighbour *n;
+	const void *key;
+	u64 mac;
+
+	if (r->attr.type == ROUTE_TYPE_IP4UC) {
+		/* ARP uses only the last word of the v4-mapped address. */
+		tbl = &arp_tbl;
+		key = &gw->s6_addr32[3];
+	} else {
+		if (!IS_REACHABLE(CONFIG_IPV6))
+			return;
+		tbl = &nd_tbl;
+		key = gw;
+	}
+
+	n = neigh_lookup(tbl, key, dev);
+	if (!n) {
+		n = neigh_create(tbl, key, dev);
+		if (IS_ERR(n))
+			return;
+	}
+
+	/* If the neigh is already resolved, then go ahead and
+	 * install the entry, otherwise start the resolution.
+	 */
+	if (n->nud_state & NUD_VALID) {
+		read_lock_bh(&n->lock);
+		mac = ether_addr_to_u64(n->ha);
+		read_unlock_bh(&n->lock);
+		dev_dbg(ctrl->dev, "resolved mac: %016llx\n", mac);
+		otto_l3_route_update_hw(ctrl, r, mac);
+		otto_l3_fib6_flags_report(ctrl, r);
+	} else {
+		dev_dbg(ctrl->dev, "need to wait\n");
+	}
+
+	/* Also a resolved one: if it is stale already, this has it probed */
+	neigh_event_send(n, NULL);
+	neigh_release(n);
+}
+
+/* Resolve an existing route again with RTNL and resource_lock held. */
+void otto_l3_route_refresh_gateway(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	struct net_device *dev;
+
+	if (!otto_l3_route_has_gateway(r))
+		return;
+
+	dev = __dev_get_by_index(&init_net, r->gw_ifindex);
+	if (dev)
+		otto_l3_port_gw_resolve(ctrl, r, dev);
 }
 
 static u32 otto_l3_gw_hash(u8 type, int ifindex, const struct in6_addr *gw)
@@ -979,7 +1046,7 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	 * gateway of no route, and must not turn the row of one that traps
 	 * into a row forwarding to its MAC.
 	 */
-	if (type == ROUTE_TYPE_IP4UC ? !gw->s6_addr32[3] : ipv6_addr_any(gw))
+	if (!otto_l3_gateway_present(type, gw))
 		return -ENOENT;
 
 	hash_for_each_possible(ctrl->gw_routes, r, gw_node, hash) {
@@ -1175,7 +1242,9 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 			continue;
 		}
 
-		/* A row that only traps has no next hop to move */
+		/* An on-link IPv4 prefix still follows VID changes. Its
+		 * v4-mapped 0.0.0.0 is distinct from the IPv6 address ::.
+		 */
 		if (!r->gw_ifindex || ipv6_addr_any(&r->gw_ip))
 			continue;
 
@@ -1193,14 +1262,10 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 			continue;
 
 		if (vid >= 0 && (vid == r->nh.rvid || !ctrl->cfg->use_l3_tables)) {
-			struct neigh_table *tbl = &arp_tbl;
-
-			if (r->attr.type == ROUTE_TYPE_IP6UC)
-				tbl = &nd_tbl;
 			r->vid_lost = false;
 			r->nh.rvid = vid;
 			/* Its gateway may have changed while the route kept to the CPU */
-			otto_l3_port_gw_resolve(ctrl, r, dev, tbl, &r->gw_ip);
+			otto_l3_port_gw_resolve(ctrl, r, dev);
 		} else if (vid >= 0 && (r->fi || r->f6i)) {
 			otto_l3_route_offer_collect(ctrl, r, &offers);
 		}
@@ -1233,45 +1298,6 @@ void otto_l3_bridge_changed(struct otto_dsa_priv *priv)
 
 	if (ctrl)
 		queue_work(priv->wq, &ctrl->bridge_work);
-}
-
-int otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
-			    struct net_device *dev, struct neigh_table *tbl,
-			    const struct in6_addr *gw)
-{
-	/* An ARP neighbour is keyed on four bytes, which in a v4-mapped
-	 * address are the last word of it.
-	 */
-	const void *key = tbl == &arp_tbl ? (const void *)&gw->s6_addr32[3] : gw;
-	struct neighbour *n = neigh_lookup(tbl, key, dev);
-	int err = 0;
-	u64 mac;
-
-	if (!n) {
-		n = neigh_create(tbl, key, dev);
-		if (IS_ERR(n))
-			return PTR_ERR(n);
-	}
-
-	/* If the neigh is already resolved, then go ahead and
-	 * install the entry, otherwise start the resolution.
-	 */
-	if (n->nud_state & NUD_VALID) {
-		read_lock_bh(&n->lock);
-		mac = ether_addr_to_u64(n->ha);
-		read_unlock_bh(&n->lock);
-		dev_dbg(ctrl->dev, "resolved mac: %016llx\n", mac);
-		otto_l3_route_update_hw(ctrl, r, mac);
-		otto_l3_fib6_flags_report(ctrl, r);
-	} else {
-		dev_dbg(ctrl->dev, "need to wait\n");
-	}
-
-	/* Also a resolved one: if it is stale already, this has it probed */
-	neigh_event_send(n, NULL);
-	neigh_release(n);
-
-	return err;
 }
 
 static struct otto_l3_route *otto_l3_route_find(struct otto_l3_ctrl *ctrl, u32 tb_id, u8 type,
@@ -1852,8 +1878,8 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 		otto_l3_route_hash_gw(ctrl, route);
 	}
 
-	if (route->gw_ip.s6_addr32[3])
-		otto_l3_port_gw_resolve(ctrl, route, ndev, &arp_tbl, &route->gw_ip);
+	if (otto_l3_route_has_gateway(route))
+		otto_l3_port_gw_resolve(ctrl, route, ndev);
 
 	return 0;
 
@@ -1895,7 +1921,7 @@ static bool otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl,
 	 */
 	route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst, NULL,
 				   info->dst_len);
-	if (route && !route->gw_ip.s6_addr32[3]) {
+	if (route && !otto_l3_route_has_gateway(route)) {
 		otto_l3_route_teardown(ctrl, route);
 		return true;
 	}
@@ -2029,7 +2055,7 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 	 */
 	route = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
-	if (route && ipv6_addr_any(&route->gw_ip)) {
+	if (route && !otto_l3_route_has_gateway(route)) {
 		route->members = members;
 		goto router_mac;
 	}
@@ -2105,7 +2131,7 @@ static void otto_l3_trap6_report(struct otto_l3_ctrl *ctrl, struct fib6_info *rt
 
 	r = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 			       0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
-	if (!r || !ipv6_addr_any(&r->gw_ip))
+	if (!r || otto_l3_route_has_gateway(r))
 		return;
 
 	one = r->members == 1 && !otto_l3_route_has_srcs(r);
@@ -2190,7 +2216,7 @@ static int otto_l3_fib_add_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *r
 	 */
 	route = otto_l3_route_find(ctrl, rt->fib6_table->tb6_id, ROUTE_TYPE_IP6UC,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
-	if (route && !ipv6_addr_any(&route->gw_ip)) {
+	if (route && otto_l3_route_has_gateway(route)) {
 		dev_info(ctrl->dev, "route %pI6c/%d is no longer offloaded\n",
 			 &rt->fib6_dst.addr, rt->fib6_dst.plen);
 		otto_l3_route_teardown(ctrl, route);
@@ -2244,7 +2270,7 @@ static bool otto_l3_fib_del_v6_src(struct otto_l3_ctrl *ctrl, struct fib6_info *
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
 	if (!route)
 		return rt->fib6_type != RTN_MULTICAST && (ctrl->prefix_full & FIB_GUARD_V6);
-	if (!ipv6_addr_any(&route->gw_ip))
+	if (otto_l3_route_has_gateway(route))
 		return false;
 
 	s = otto_l3_route_src_find(route, &rt->fib6_src);
@@ -2300,7 +2326,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 		return 0;
 	}
 	if (route) {
-		dropped = !ipv6_addr_any(&route->gw_ip);
+		dropped = otto_l3_route_has_gateway(route);
 		otto_l3_route_teardown(ctrl, route);
 	}
 
@@ -2364,7 +2390,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->f6i = rt;
 	fib6_info_hold(rt);
 	fib6_info_hw_flags_set(&init_net, rt, false, true, false);
-	otto_l3_port_gw_resolve(ctrl, route, ndev, &nd_tbl, gw);
+	otto_l3_port_gw_resolve(ctrl, route, ndev);
 
 	return 0;
 
@@ -2435,7 +2461,7 @@ static bool otto_l3_fib_del_v6(struct otto_l3_ctrl *ctrl,
 	 * delete names only the members that leave. The row stays while it
 	 * also stands for source-specific routes.
 	 */
-	if (ipv6_addr_any(&route->gw_ip)) {
+	if (!otto_l3_route_has_gateway(route)) {
 		if (route->members > members) {
 			route->members -= members;
 			return false;
@@ -2626,9 +2652,7 @@ static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 {
 	u8 type = family == AF_INET6 ? ROUTE_TYPE_IP6UC : ROUTE_TYPE_IP4UC;
 	bool *off = family == AF_INET6 ? &ctrl->v6_fwd_off : &ctrl->v4_fwd_off;
-	struct neigh_table *tbl = &arp_tbl;
 	struct otto_l3_route *r;
-	struct net_device *dev;
 	bool want;
 
 	if (family == AF_INET6)
@@ -2640,11 +2664,8 @@ static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 
 	*off = want;
 
-	if (family == AF_INET6) {
-		if (!IS_REACHABLE(CONFIG_IPV6))
-			return;
-		tbl = &nd_tbl;
-	}
+	if (family == AF_INET6 && !IS_REACHABLE(CONFIG_IPV6))
+		return;
 	if (ctrl->fwd_reported)
 		otto_l3_fwd_report(ctrl, family);
 
@@ -2666,12 +2687,7 @@ static void otto_l3_fwd_apply(struct otto_l3_ctrl *ctrl, int family)
 		/* Back to forwarding the way a neighbour update brings a route
 		 * back: through the gateway, if it still answers
 		 */
-		if (ipv6_addr_any(&r->gw_ip) ||
-		    (type == ROUTE_TYPE_IP4UC && !r->gw_ip.s6_addr32[3]))
-			continue;
-		dev = __dev_get_by_index(&init_net, r->gw_ifindex);
-		if (dev)
-			otto_l3_port_gw_resolve(ctrl, r, dev, tbl, &r->gw_ip);
+		otto_l3_route_refresh_gateway(ctrl, r);
 	}
 }
 
@@ -2972,10 +2988,8 @@ static int otto_l3_inet6addr_notifier(struct notifier_block *nb, unsigned long e
  */
 static void otto_l3_local_prefix_check(struct otto_l3_ctrl *ctrl, struct fib_notifier_info *info)
 {
-	struct neigh_table *tbl = &arp_tbl;
 	struct fib_entry_notifier_info *fen;
 	struct otto_l3_route *r;
-	struct net_device *dev;
 	struct fib6_info *rt;
 	int len, host = 32;
 	u32 tb_id;
@@ -2991,20 +3005,14 @@ static void otto_l3_local_prefix_check(struct otto_l3_ctrl *ctrl, struct fib_not
 		tb_id = rt->fib6_table->tb6_id;
 		len = rt->fib6_dst.plen;
 		host = 128;
-		tbl = &nd_tbl;
 	}
 
 	if (tb_id != RT_TABLE_LOCAL || len >= host)
 		return;
 
-	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (!otto_l3_route_inside(r, info) || ipv6_addr_any(&r->gw_ip) ||
-		    (r->attr.type == ROUTE_TYPE_IP4UC && !r->gw_ip.s6_addr32[3]))
-			continue;
-		dev = __dev_get_by_index(&init_net, r->gw_ifindex);
-		if (dev)
-			otto_l3_port_gw_resolve(ctrl, r, dev, tbl, &r->gw_ip);
-	}
+	list_for_each_entry(r, &ctrl->routes_list, list)
+		if (otto_l3_route_inside(r, info))
+			otto_l3_route_refresh_gateway(ctrl, r);
 }
 
 /* A delete in either family can free a shared row. A delete in the

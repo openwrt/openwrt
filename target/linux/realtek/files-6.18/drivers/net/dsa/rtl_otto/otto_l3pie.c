@@ -15,9 +15,7 @@
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
-#include <net/arp.h>
 #include <net/ipv6.h>
-#include <net/ndisc.h>
 #include <net/switchdev.h>
 
 #include "otto_dsa.h"
@@ -950,7 +948,7 @@ void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *de
 		if (old >= 0 && ctrl->switch_macs[old] == r->switch_mac)
 			continue;
 
-		if (otto_l3_route_has_gw(r)) {
+		if (otto_l3_route_has_gateway(r)) {
 			otto_l3_route_trap_sw(ctrl, r);
 			continue;
 		}
@@ -965,19 +963,9 @@ void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *de
 					      "routes out of %s stay in software\n", dev->name);
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		struct net_device *gw_dev = dev;
-
-		if (!otto_l3pie_switch_mac_follows(r, dev, was, mac) ||
-		    !otto_l3_route_has_gw(r) || r->attr.action != ROUTE_ACT_TRAP2CPU)
-			continue;
-
-		/* Under RTNL, which otto_l3_egress_sync() holds */
-		if (r->gw_ifindex != dev->ifindex)
-			gw_dev = __dev_get_by_index(&init_net, r->gw_ifindex);
-		if (gw_dev)
-			otto_l3_port_gw_resolve(ctrl, r, gw_dev, IS_REACHABLE(CONFIG_IPV6) &&
-						r->attr.type == ROUTE_TYPE_IP6UC ?
-						&nd_tbl : &arp_tbl, &r->gw_ip);
+		if (otto_l3pie_switch_mac_follows(r, dev, was, mac) &&
+		    r->attr.action == ROUTE_ACT_TRAP2CPU)
+			otto_l3_route_refresh_gateway(ctrl, r);
 	}
 }
 
