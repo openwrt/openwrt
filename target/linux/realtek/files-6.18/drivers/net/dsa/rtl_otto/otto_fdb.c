@@ -406,6 +406,7 @@ bool otto_fdb_nexthop_ready(struct otto_dsa_priv *priv, struct otto_fdb_nexthop 
 {
 	struct otto_l2_entry e = {};
 	struct otto_l2_hold *h;
+	unsigned int routes;
 
 	guard(mutex)(&priv->reg_mutex);
 
@@ -414,7 +415,12 @@ bool otto_fdb_nexthop_ready(struct otto_dsa_priv *priv, struct otto_fdb_nexthop 
 
 	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(nh->mac, nh->rvid));
 
-	return !otto_fdb_nexthop_taken(priv, &e, h, port, h ? h->routes : 0);
+	routes = h ? h->routes : 0;
+	/* A route that was refused may still hold it */
+	if (h && otto_fdb_nexthop_hold(priv, nh) == h)
+		routes--;
+
+	return !otto_fdb_nexthop_taken(priv, &e, h, port, routes);
 }
 
 void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)

@@ -770,14 +770,6 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	if (r->switch_mac_id > 0)
 		key.smac_id = r->switch_mac_id;
 
-	if (ctrl->cfg->set_dmac) {
-		dmac = otto_l3_dmac_get(ctrl, &key);
-		if (dmac < 0) {
-			dev_err(ctrl->dev, "no DMAC entry for %016llx: %d\n", mac, dmac);
-			goto undo_sa;
-		}
-	}
-
 	if (ctrl->cfg->smac_per_route && otto_l3pie_l2_entry_conflicts(ctrl, r, &key)) {
 		if (!r->l2_taken) {
 			if (r->attr.type == ROUTE_TYPE_IP4UC)
@@ -790,10 +782,21 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 					 otto_l3_route_dst(r, dst, sizeof(dst)));
 		}
 		r->l2_taken = true;
-		otto_l3_dmac_put(ctrl, dmac);
+		/* Nobody tells when the routes in its way are gone: wait, and try again */
+		r->nh.fdb.mac = mac;
+		r->l2_wait = true;
+		queue_delayed_work(priv->wq, &ctrl->l2_wait_work, OTTO_L3_L2_WAIT);
 		if (!otto_l3_route_trap_sw(ctrl, r))
 			otto_l3_fib4_trap_report(ctrl, r);
 		goto undo_sa;
+	}
+
+	if (ctrl->cfg->set_dmac) {
+		dmac = otto_l3_dmac_get(ctrl, &key);
+		if (dmac < 0) {
+			dev_err(ctrl->dev, "no DMAC entry for %016llx: %d\n", mac, dmac);
+			goto undo_sa;
+		}
 	}
 
 	r->l2_taken = false;
@@ -3775,7 +3778,8 @@ static void otto_l3_l2_wait_work_do(struct work_struct *work)
 		/* The routes of a gateway mostly follow each other: look once if it is missing */
 		if (otto_l3_row_frozen(ctrl, r) ||
 		    (miss && miss->nh.fdb.mac == r->nh.fdb.mac &&
-		     miss->nh.fdb.rvid == r->nh.fdb.rvid && miss->gw_port == r->gw_port)) {
+		     miss->nh.fdb.rvid == r->nh.fdb.rvid && miss->gw_port == r->gw_port &&
+		     miss->switch_mac == r->switch_mac)) {
 			waiting = true;
 			continue;
 		}
