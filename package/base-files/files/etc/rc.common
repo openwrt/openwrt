@@ -122,6 +122,9 @@ extra_command "enabled" "Check if service is started on boot"
 . "$initscript"
 
 [ -n "$USE_PROCD" ] && {
+	# procd.sh waits for the lock of the service. A yes needs none, a no is checked again with it
+	[ "$action" = enabled ] && enabled "$@" && exit
+
 	extra_command "running" "Check if service is running"
 	extra_command "status" "Service status"
 	extra_command "trace" "Start with syscall trace"
