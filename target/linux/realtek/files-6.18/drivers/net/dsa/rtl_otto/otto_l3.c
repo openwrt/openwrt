@@ -1265,7 +1265,7 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 			r->vid_lost = false;
 			r->nh.fdb.rvid = vid;
 			/* Its gateway may have changed while the route kept to the CPU */
-			otto_l3_port_gw_resolve(ctrl, r, dev);
+			otto_l3_route_refresh_gateway(ctrl, r);
 		} else if (vid >= 0 && (r->fi || r->f6i)) {
 			otto_l3_route_offer_collect(ctrl, r, &offers);
 		}
