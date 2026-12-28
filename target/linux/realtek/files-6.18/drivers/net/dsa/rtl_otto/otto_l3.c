@@ -708,6 +708,9 @@ int otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	return otto_l3_route_trap(ctrl, r);
 }
 
+/* Between two looks for the L2 entries that routes wait for */
+#define OTTO_L3_L2_WAIT		(2 * HZ)
+
 void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 			     u64 mac)
 {
@@ -831,14 +834,8 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	/* Nothing tells the driver when the switch learns the gateway, as after
 	 * its route moved to another VID: look for its entry again
 	 */
-	if (no_l2 && !r->l2_wait &&
-	    (!delayed_work_pending(&ctrl->l2_wait_work) ||
-	     time_after(ctrl->l2_wait_due, jiffies + HZ))) {
-		/* Bring the next look forward, never put it off */
-		ctrl->l2_wait_delay = HZ;
-		ctrl->l2_wait_due = jiffies + HZ;
-		mod_delayed_work(priv->wq, &ctrl->l2_wait_work, HZ);
-	}
+	if (no_l2)
+		queue_delayed_work(priv->wq, &ctrl->l2_wait_work, OTTO_L3_L2_WAIT);
 	r->l2_wait = no_l2;
 
 	attr = r->attr;
@@ -3754,16 +3751,15 @@ static void otto_l3_fast_age_work_do(struct work_struct *work)
 }
 
 /* Place the routes again whose gateway the switch has learnt, or whose entry is
- * free, since they had to trap for want of it. While any still wait, look again,
- * less often each time.
+ * free, since they had to trap for want of it. While any still wait, look again
+ * every two seconds.
  */
 static void otto_l3_l2_wait_work_do(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
 						  l2_wait_work);
-	struct otto_l3_route *r;
+	struct otto_l3_route *r, *miss = NULL;
 	bool waiting = false;
-	unsigned long delay;
 
 	guard(mutex)(&ctrl->resource_lock);
 
@@ -3776,22 +3772,26 @@ static void otto_l3_l2_wait_work_do(struct work_struct *work)
 			continue;
 		}
 
-		if (!otto_l3_row_frozen(ctrl, r) &&
-		    otto_fdb_nexthop_ready(ctrl->priv, &r->nh.fdb, r->gw_port)) {
+		/* The routes of a gateway mostly follow each other: look once if it is missing */
+		if (otto_l3_row_frozen(ctrl, r) ||
+		    (miss && miss->nh.fdb.mac == r->nh.fdb.mac &&
+		     miss->nh.fdb.rvid == r->nh.fdb.rvid && miss->gw_port == r->gw_port)) {
+			waiting = true;
+			continue;
+		}
+
+		if (otto_fdb_nexthop_ready(ctrl->priv, &r->nh.fdb, r->gw_port)) {
 			otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 			otto_l3_fib6_flags_report(ctrl, r);
 		}
-		waiting |= r->l2_wait;
-	}
-
-	if (waiting) {
-		delay = min(2 * ctrl->l2_wait_delay, 64UL * HZ);
-		/* Fails when a route that started to wait has just queued an earlier look */
-		if (queue_delayed_work(ctrl->priv->wq, &ctrl->l2_wait_work, delay)) {
-			ctrl->l2_wait_delay = delay;
-			ctrl->l2_wait_due = jiffies + delay;
+		if (r->l2_wait) {
+			miss = r;
+			waiting = true;
 		}
 	}
+
+	if (waiting)
+		queue_delayed_work(ctrl->priv->wq, &ctrl->l2_wait_work, OTTO_L3_L2_WAIT);
 }
 
 /* The switch has dropped learnt entries. DSA fast ages ports before

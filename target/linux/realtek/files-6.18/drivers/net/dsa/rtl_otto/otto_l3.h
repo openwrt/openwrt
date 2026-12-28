@@ -226,8 +226,6 @@ struct otto_l3_ctrl {
 	struct work_struct port_work;	/* places the routes of ports again */
 	struct work_struct bridge_work;	/* follows the VIDs of bridges */
 	struct delayed_work l2_wait_work;	/* looks for these entries */
-	unsigned long l2_wait_delay;
-	unsigned long l2_wait_due;	/* when it looks next */
 	atomic64_t ports_changed;
 	struct delayed_work isolation_work;	/* writes PIE routes again */
 	struct otto_l3pie_gate_rule gate_want[OTTO_L3_GATE_RULES]; /* for the tag gate */
