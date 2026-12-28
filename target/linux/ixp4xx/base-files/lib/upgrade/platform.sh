@@ -9,6 +9,7 @@ platform_check_image() {
 	netgear,wg302v1)
 		return 0
 		;;
+	compex,wp188|\
 	ligowave,lgo2agn)
 		# zImage magic at offset 0x24
 		[ "$( (get_image "$1" | dd bs=4 skip=9 count=1 | \
@@ -31,6 +32,7 @@ platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	compex,wp188|\
 	ligowave,lgo2agn)
 		# Kernel padded to the size of the kernel partition, then the rootfs
 		PART_NAME=kernel:rootfs

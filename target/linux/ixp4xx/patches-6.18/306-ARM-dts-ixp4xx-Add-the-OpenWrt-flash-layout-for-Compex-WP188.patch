@@ -1,0 +1,76 @@
+From f77c5630015c0630ea6edb43f25ff53425f4b451 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Mon, 28 Dec 2026 14:35:33 +0100
+Subject: [PATCH] ARM: dts: ixp4xx: Add the OpenWrt flash layout for Compex
+ WP188
+
+This out-of-tree patch joins the free space of the two flash chips of
+the Compex WP188 with the OpenWrt mtd-concat driver and splits it into
+a 4 MB kernel and a rootfs partition, as the FIS entries of the
+OpenWrt installation do.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ .../intel/ixp/intel-ixp42x-compex-wp188.dts   | 34 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
+index 3f6336c..9d63788 100644
+--- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
+@@ -35,6 +35,32 @@ aliases {
+ 		serial0 = &uart0;
+ 	};
+ 
++	/*
++	 * The free space of both flash chips as one device, as RedBoot sees
++	 * it at 0x50080000-0x50fe0000. The kernel and rootfs partitions
++	 * match the FIS entries the installation creates.
++	 */
++	virtual_flash {
++		compatible = "mtd-concat";
++		devices = <&fwconcat0 &fwconcat1>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "kernel";
++				reg = <0x000000 0x400000>;
++			};
++
++			partition@400000 {
++				label = "rootfs";
++				reg = <0x400000 0xb60000>;
++			};
++		};
++	};
++
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
+@@ -122,8 +148,8 @@ partition@0 {
+ 						read-only;
+ 					};
+ 
+-					partition@80000 {
+-						label = "firmware";
++					fwconcat0: partition@80000 {
++						label = "fwconcat0";
+ 						reg = <0x080000 0x780000>;
+ 					};
+ 				};
+@@ -141,8 +167,8 @@ partitions {
+ 					#address-cells = <1>;
+ 					#size-cells = <1>;
+ 
+-					partition@0 {
+-						label = "data";
++					fwconcat1: partition@0 {
++						label = "fwconcat1";
+ 						reg = <0x000000 0x7e0000>;
+ 					};
+ 

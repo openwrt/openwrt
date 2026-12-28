@@ -89,6 +89,25 @@ define Device/actiontec_mi424wr_d
 endef
 TARGET_DEVICES += actiontec_mi424wr_d
 
+define Device/compex_wp188
+	DEVICE_VENDOR := Compex
+	DEVICE_MODEL := WP188
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-rtc-ds1672 wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-compex-wp188
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15744k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50080000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += compex_wp188
+
 define Device/dlink_dsm_g600_a
 	DEVICE_VENDOR := D-Link
 	DEVICE_MODEL := DSM G600 A
