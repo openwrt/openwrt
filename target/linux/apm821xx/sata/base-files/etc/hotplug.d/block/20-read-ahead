@@ -1,0 +1,10 @@
+# The kernel reads 8 MiB ahead on hard disks, which is slower here than 4 MiB.
+
+[ "$ACTION" = add ] && [ "$DEVTYPE" = disk ] || exit 0
+
+queue="/sys/block/$DEVNAME/queue"
+
+[ "$(cat "$queue/rotational" 2>/dev/null)" = 1 ] || exit 0
+[ "$(cat "$queue/read_ahead_kb")" -gt 4096 ] || exit 0
+
+echo 4096 > "$queue/read_ahead_kb"
