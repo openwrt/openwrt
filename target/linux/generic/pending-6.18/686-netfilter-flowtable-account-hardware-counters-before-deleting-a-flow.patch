@@ -1,0 +1,60 @@
+From 43059a875a2e7aa34fea780f9b5d1b83eaf44533 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 27 Nov 2026 07:56:18 +0000
+Subject: [PATCH] netfilter: flowtable: account hardware counters before deleting a flow
+
+The counters of a hardware offloaded flow are only fetched when its
+timeout has run down by a tenth, i.e. every few seconds. When the flow
+is removed (connection closed, flowtable flushed), what the hardware
+counted since the last fetch is lost, so conntrack reports less than
+what went through, e.g. 95 % of a 10 s TCP transfer.
+
+Fetch the counters once more before the hardware flow is deleted when
+the flowtable has counters enabled.
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ net/netfilter/nf_flow_table_offload.c | 25 ++++++++++++++++---------
+ 1 file changed, 16 insertions(+), 9 deletions(-)
+
+--- a/net/netfilter/nf_flow_table_offload.c
++++ b/net/netfilter/nf_flow_table_offload.c
+@@ -987,15 +987,6 @@ out:
+ 	nf_flow_offload_destroy(flow_rule);
+ }
+ 
+-static void flow_offload_work_del(struct flow_offload_work *offload)
+-{
+-	clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
+-	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
+-	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
+-		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
+-	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
+-}
+-
+ static void flow_offload_tuple_stats(struct flow_offload_work *offload,
+ 				     enum flow_offload_tuple_dir dir,
+ 				     struct flow_stats *stats)
+@@ -1032,6 +1023,22 @@ static void flow_offload_work_stats(stru
+ 	}
+ }
+ 
++static void flow_offload_work_del(struct flow_offload_work *offload)
++{
++	/*
++	 * Counters are only fetched every few seconds: account what the
++	 * hardware counted since then before the flow is gone.
++	 */
++	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER)
++		flow_offload_work_stats(offload);
++
++	clear_bit(IPS_HW_OFFLOAD_BIT, &offload->flow->ct->status);
++	flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_ORIGINAL);
++	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
++		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
++	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
++}
++
+ static void flow_offload_work_handler(struct work_struct *work)
+ {
+ 	struct flow_offload_work *offload;
