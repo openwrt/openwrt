@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yoonji Park <koreapyj@dcmys.kr>
+Date: Mon, 14 Dec 2026 06:58:10 +0900
+Subject: [PATCH] uqmi: send the CTL Set Data Format request
+
+--set-data-format validates the mode and then returns QMI_CMD_DONE
+without filling in the request, so nothing is sent and success is
+always reported. Send the request.
+
+Modems without a WDA service can only be switched between 802.3 and
+raw-ip through CTL.
+
+Signed-off-by: Yoonji Park <koreapyj@dcmys.kr>
+---
+ uqmi/commands.c | 4 +++-
+ uqmi/uqmi.c     | 1 +
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+--- a/uqmi/commands.c
++++ b/uqmi/commands.c
+@@ -161,8 +161,10 @@ cmd_ctl_set_data_format_prepare(struct q
+ 		return QMI_CMD_EXIT;
+ 	}
+ 
++	qmi_set(&sreq, format, QMI_CTL_DATA_FORMAT_QOS_FLOW_HEADER_ABSENT);
++	qmi_set(&sreq, protocol, mode);
+ 	qmi_set_ctl_set_data_format_request(msg, &sreq);
+-	return QMI_CMD_DONE;
++	return QMI_CMD_REQUEST;
+ }
+ 
+ #include "commands-wds.c"
+--- a/uqmi/uqmi.c
++++ b/uqmi/uqmi.c
+@@ -69,6 +69,7 @@ static int usage(const char *progname)
+ 		"  --get-client-id <name>:           Connect and get Client ID for service <name>\n"
+ 		"                                    (implies --keep-client-id)\n"
+ 		"  --sync:                           Release all Client IDs\n"
++		"  --set-data-format <type>:         Set data format (type: 802.3|raw-ip)\n"
+ 		wds_helptext
+ 		dms_helptext
+ 		uim_helptext

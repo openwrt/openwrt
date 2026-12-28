@@ -1,6 +1,6 @@
 PKG_DRIVERS += \
 	ath ath5k ath6kl ath6kl-sdio ath6kl-usb ath9k ath9k-common ath9k-htc ath10k ath10k-smallbuffers \
-	ath11k ath11k-ahb ath11k-pci ath12k carl9170 owl-loader ar5523 wil6210 qcom-qmi-helpers
+	ath11k ath11k-ahb ath11k-pci ath12k wcn36xx carl9170 owl-loader ar5523 wil6210 qcom-qmi-helpers
 
 PKG_CONFIG_DEPENDS += \
 	CONFIG_PACKAGE_ATH_DEBUG \
@@ -69,6 +69,7 @@ config-$(call config_package,ath11k) += ATH11K
 config-$(call config_package,ath11k-ahb) += ATH11K_AHB
 config-$(call config_package,ath11k-pci) += ATH11K_PCI
 config-$(call config_package,ath12k) += ATH12K
+config-$(call config_package,wcn36xx) += WCN36XX
 
 config-$(call config_package,ath5k) += ATH5K ATH5K_PCI
 
@@ -135,6 +136,8 @@ define KernelPackage/qcom-qmi-helpers
   $(call KernelPackage/mac80211/Default)
   TITLE:=Qualcomm QMI backports helpers
   HIDDEN:=1
+  # built into the qualcommsd kernel, selected by QCOM_SYSMON
+  DEPENDS+= @!TARGET_qualcommsd
   FILES:=$(PKG_BUILD_DIR)/drivers/soc/qcom/qmi_helpers.ko
   AUTOLOAD:=$(call AutoProbe,qmi_helpers)
 endef
@@ -362,6 +365,20 @@ endef
 define KernelPackage/ath11k-pci/description
 This module adds support for Qualcomm Technologies 802.11ax family of
 chipsets with PCI bus.
+endef
+
+define KernelPackage/wcn36xx
+  $(call KernelPackage/mac80211/Default)
+  TITLE:=Qualcomm Atheros WCN3620/WCN3660/WCN3680 support
+  URL:=https://wireless.wiki.kernel.org/en/users/drivers/wcn36xx
+  DEPENDS+= @TARGET_qualcommsd +kmod-ath
+  FILES:=$(PKG_BUILD_DIR)/drivers/net/wireless/ath/wcn36xx/wcn36xx.ko
+  AUTOLOAD:=$(call AutoProbe,wcn36xx)
+endef
+
+define KernelPackage/wcn36xx/description
+This module adds support for wireless adapters based on the Qualcomm Atheros
+WCN3620, WCN3660 and WCN3680 mobile chipsets.
 endef
 
 define KernelPackage/ath12k

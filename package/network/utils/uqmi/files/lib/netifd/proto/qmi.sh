@@ -22,6 +22,8 @@ proto_qmi_init_config() {
 	proto_config_add_int profile
 	proto_config_add_int v6profile
 	proto_config_add_string devpath
+	proto_config_add_string netdev
+	proto_config_add_string dataport
 	proto_config_add_boolean dhcp
 	proto_config_add_boolean dhcpv6
 	proto_config_add_boolean sourcefilter
@@ -47,8 +49,8 @@ proto_qmi_setup() {
 	local apn auth delay device modes password pdptype pincode username v6apn
 	json_get_vars apn auth delay device modes password pdptype pincode username v6apn
 
-	local profile v6profile devpath dhcp dhcpv6 autoconnect plmn timeout
-	json_get_vars profile v6profile devpath dhcp dhcpv6 autoconnect plmn timeout
+	local profile v6profile devpath netdev dataport dhcp dhcpv6 autoconnect plmn timeout
+	json_get_vars profile v6profile devpath netdev dataport dhcp dhcpv6 autoconnect plmn timeout
 
 	[ "$timeout" = "" ] && timeout="10"
 
@@ -98,14 +100,41 @@ proto_qmi_setup() {
 	}
 
 	devname="$(basename "$device")"
-	devpath="$(readlink -f /sys/class/usbmisc/$devname/device/)"
-	ifname="$( ls "$devpath"/net )"
+	if [ -n "$netdev" ]; then
+		[ -e "/sys/class/net/$netdev" ] && ifname="$netdev"
+	elif [ -e "/sys/class/wwan/$devname" ]; then
+		# the netdevs are siblings of the WWAN control port, prefer
+		# the one of data channel 0
+		local wwanparent net first
+		wwanparent="$(readlink -f "/sys/class/wwan/$devname/../device")"
+		[ -n "$wwanparent" ] && for net in /sys/class/net/*; do
+			case "$(readlink -f "$net/device" 2>/dev/null)/" in
+			"$wwanparent"/*)
+				[ "$(cat "$net/dev_port" 2>/dev/null)" = "0" ] && {
+					ifname="${net##*/}"
+					break
+				}
+				: "${first:=${net##*/}}"
+				;;
+			esac
+		done
+		: "${ifname:=$first}"
+	else
+		devpath="$(readlink -f /sys/class/usbmisc/$devname/device/)"
+		ifname="$( ls "$devpath"/net )"
+	fi
 	[ -n "$ifname" ] || {
 		echo "The interface could not be found."
 		proto_notify_error "$interface" NO_IFACE
 		proto_set_available "$interface" 0
 		return 1
 	}
+
+	# BAM-DMUX: bind the WDS clients to the SIO port of the channel
+	[ -z "$dataport" ] &&
+	[ "$(basename "$(readlink -f "/sys/class/net/$ifname/device/driver")")" = "bam-dmux" ] &&
+	[ -r "/sys/class/net/$ifname/dev_port" ] &&
+		dataport="a2-mux-rmnet$(cat "/sys/class/net/$ifname/dev_port")"
 
 	[ -n "$mtu" ] && {
 		echo "Setting MTU to $mtu"
@@ -255,10 +284,17 @@ proto_qmi_setup() {
 	uqmi -s -d "$device" -t 1000 --set-device-operating-mode online > /dev/null 2>&1
 
 	# Set IP format
-	uqmi -s -d "$device" -t 1000 --set-data-format 802.3 > /dev/null 2>&1
-	uqmi -s -d "$device" -t 1000 --wda-set-data-format 802.3 > /dev/null 2>&1
-	json_load "$(uqmi -s -d "$device" -t 1000 --wda-get-data-format)"
-	json_get_var dataformat link-layer-protocol
+	if [ "$(cat "/sys/class/net/$ifname/type" 2>/dev/null)" = 519 ] &&
+	   [ ! -d "/sys/class/net/$ifname/qmi" ]; then
+		# raw-ip netdev without qmi_wwan, e.g. BAM-DMUX
+		uqmi -s -d "$device" -t 1000 --set-data-format raw-ip > /dev/null 2>&1
+		uqmi -s -d "$device" -t 1000 --wda-set-data-format raw-ip > /dev/null 2>&1
+		dataformat=
+	else
+		uqmi -s -d "$device" -t 1000 --wda-set-data-format 802.3 > /dev/null 2>&1
+		json_load "$(uqmi -s -d "$device" -t 1000 --wda-get-data-format)"
+		json_get_var dataformat link-layer-protocol
+	fi
 
 	if [ "$dataformat" = "raw-ip" ]; then
 
@@ -354,6 +390,12 @@ proto_qmi_setup() {
 			return 1
 		fi
 
+		qmi_wds_bind "$cid_4" || {
+			qmi_wds_cleanup
+			proto_notify_error "$interface" BIND_FAILED
+			return 1
+		}
+
 		uqmi -s -d "$device" -t 1000 --set-client-id wds,"$cid_4" --set-ip-family ipv4 > /dev/null 2>&1
 
 		pdh_4=$(uqmi -s -d "$device" -t 5000 --set-client-id wds,"$cid_4" \
@@ -390,6 +432,12 @@ proto_qmi_setup() {
 			proto_notify_error "$interface" NO_CID
 			return 1
 		fi
+
+		qmi_wds_bind "$cid_6" || {
+			qmi_wds_cleanup
+			proto_notify_error "$interface" BIND_FAILED
+			return 1
+		}
 
 		uqmi -s -d "$device" -t 1000 --set-client-id wds,"$cid_6" --set-ip-family ipv6 > /dev/null 2>&1
 
@@ -517,6 +565,23 @@ proto_qmi_setup() {
 			ubus call network add_dynamic "$(json_dump)"
 		fi
 	}
+}
+
+qmi_wds_bind() {
+	local cid="$1"
+
+	[ -n "$dataport" ] || return 0
+
+	uqmi -s -d "$device" -t 1000 --set-client-id wds,"$cid" \
+		--bind-data-port "$dataport" > /dev/null 2>&1 && return 0
+
+	echo "Unable to bind data port $dataport"
+	return 1
+}
+
+qmi_wds_cleanup() {
+	qmi_wds_stop "$cid_4" "$pdh_4"
+	qmi_wds_stop "$cid_6" "$pdh_6"
 }
 
 qmi_wds_stop() {

@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=wwan
 PKG_VERSION:=2019.04.29
-PKG_RELEASE=7
+PKG_RELEASE:=8
 
 PKG_LICENSE:=GPL-2.0
 PKG_LICENSE_FILES:=
@@ -28,6 +28,10 @@ define Package/wwan/install
 	$(INSTALL_BIN) ./files/wwan.usb $(1)/etc/hotplug.d/usb/00_wwan.sh
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/usbmisc
 	$(INSTALL_BIN) ./files/wwan.usbmisc $(1)/etc/hotplug.d/usbmisc/00_wwan.sh
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/wwan
+	$(INSTALL_BIN) ./files/wwan.wwan $(1)/etc/hotplug.d/wwan/00_wwan.sh
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/net
+	$(INSTALL_BIN) ./files/wwan.net $(1)/etc/hotplug.d/net/00_wwan.sh
 	$(INSTALL_DIR) $(1)/lib/network/wwan/
 	$(INSTALL_DATA) ./files/data/* $(1)/lib/network/wwan/
 	#in order to keep the Lede GIT repo free of filenames with colons,
