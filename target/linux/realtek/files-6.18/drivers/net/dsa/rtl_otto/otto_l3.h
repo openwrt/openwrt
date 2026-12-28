@@ -145,8 +145,8 @@ struct otto_l3_config {
 	 */
 	int n_switch_macs;
 	int (*find_slot)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt, bool must_exist);
-	void (*get_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_intf *intf);
-	int (*set_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_intf *intf);
+	void (*get_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3tbl_intf *intf);
+	int (*set_egress_intf)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3tbl_intf *intf);
 	/* Source MAC entries by their index: on RTL839x those of
 	 * ROUTING_SA_CTRL, on RTL930x the source MAC rows of the egress MAC
 	 * table
@@ -158,8 +158,8 @@ struct otto_l3_config {
 	/* DMAC entries the next hop field of an L2 entry can name, at most MAX_DMACS */
 	int n_dmacs;
 	int (*host_route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
-	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3_router_mac *m);
-	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3_router_mac *m);
+	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
+	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
 	void (*get_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 *dmac_id, u16 *interface);
 	int (*set_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 dmac_id, u16 interface);
 	int (*route_lookup_hw)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
@@ -184,7 +184,7 @@ struct otto_l3_config {
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
-	/* What otto_l3_mode_set() needs to turn ordinary hardware routing off
+	/* What otto_l3tbl_mode_set() needs to turn ordinary hardware routing off
 	 * and on. A family without them always routes in hardware.
 	 *
 	 * offload_suspend() sends every packet that would be routed to the CPU,
@@ -246,7 +246,7 @@ struct otto_l3_ctrl {
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
 	DECLARE_BITMAP(host_route_use_bm, MAX_HOST_ROUTES);
-	struct otto_l3_intf interfaces[MAX_SMACS];
+	struct otto_l3tbl_intf interfaces[MAX_SMACS];
 	unsigned int intf_refs[MAX_SMACS];	/* routes holding each */
 	struct otto_l3_dmac *dmacs;		/* what each DMAC entry holds */
 	unsigned int *dmac_refs;		/* routes holding each */

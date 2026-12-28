@@ -126,7 +126,7 @@ bool otto_l3_route_offloaded(struct otto_l3_ctrl *ctrl)
 }
 
 /* Whether packets of this route may either trap or still forward in hardware,
- * see otto_l3_mode_set(). A route that traps by itself does so in any case.
+ * see otto_l3tbl_mode_set(). A route that traps by itself does so in any case.
  */
 static bool otto_l3_route_unknown(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
 {
@@ -868,7 +868,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 		return;
 	}
 
-	shadowed = otto_l3_host_shadowed(ctrl, r);
+	shadowed = otto_l3tbl_host_shadowed(ctrl, r);
 	otto_l3_fib4_flags_set(ctrl, r, !trap && !shadowed, trap || shadowed, false);
 	r->hw_forward = otto_l3_route_offloaded(ctrl) && !trap && !shadowed;
 	return;
@@ -1527,7 +1527,7 @@ void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 
 		otto_l3pie_counter_put(ctrl, r);
 
-		otto_l3_route_put_intf(ctrl, r);
+		otto_l3tbl_route_intf_put(ctrl, r);
 		otto_l3_dmac_put(ctrl, r->nh.dmac_id);
 		otto_l3pie_switch_mac_put(ctrl, r->switch_mac_id);
 	}
@@ -1858,7 +1858,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	return 0;
 
 out_free_rt:
-	otto_l3_route_put_intf(ctrl, route);
+	otto_l3tbl_route_intf_put(ctrl, route);
 	otto_l3pie_switch_mac_put(ctrl, route->switch_mac_id);
 	otto_l3_route_free(ctrl, route);
 	otto_l3_fib4_info_failed(ctrl, info);
@@ -2084,7 +2084,7 @@ router_mac:
 	 */
 	if (ctrl->cfg->set_router_mac && ndev && !rt->fib6_nh->fib_nh_gw_family &&
 	    otto_l3_port_dev_lower_find(ndev, ctrl) >= 0 &&
-	    otto_l3_router_mac_get(ctrl, ndev))
+	    otto_l3tbl_router_mac_get(ctrl, ndev))
 		dev_warn(ctrl->dev, "no router MAC for %s, the switch does not route what arrives on it\n",
 			 ndev->name);
 
@@ -3414,33 +3414,33 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 const struct otto_l3_config otto_l3_930x_cfg = {
 	.use_l3_tables = true,
 	.fib_replay = true,
-	.find_slot = otto_l3_930x_find_slot,
-	.get_egress_intf = otto_l3_930x_get_egress_intf,
-	.get_smac = otto_l3_930x_get_smac,
-	.set_smac = otto_l3_930x_set_smac,
-	.get_dmac = otto_l3_930x_get_dmac,
-	.set_dmac = otto_l3_930x_set_dmac,
+	.find_slot = otto_l3tbl_930x_find_host_slot,
+	.get_egress_intf = otto_l3tbl_930x_get_egress_intf,
+	.get_smac = otto_l3tbl_930x_get_smac,
+	.set_smac = otto_l3tbl_930x_set_smac,
+	.get_dmac = otto_l3tbl_930x_get_dmac,
+	.set_dmac = otto_l3tbl_930x_set_dmac,
 	.n_dmacs = MAX_DMACS,
-	.set_egress_intf = otto_l3_930x_set_egress_intf,
-	.host_route_write = otto_l3_930x_host_route_write,
-	.get_router_mac = otto_l3_930x_get_router_mac,
-	.set_router_mac = otto_l3_930x_set_router_mac,
-	.get_nexthop = otto_l3_930x_get_nexthop,
-	.set_nexthop = otto_l3_930x_set_nexthop,
-	.route_lookup_hw = otto_l3_930x_route_lookup_hw,
-	.route_rows_move = otto_l3_930x_route_rows_move,
-	.v6_slot_to_row = otto_l3_930x_v6_slot_to_row,
-	.v6_row_to_slot = otto_l3_930x_v6_row_to_slot,
-	.route_matches = otto_l3_930x_route_matches,
-	.route_write = otto_l3_930x_route_write,
+	.set_egress_intf = otto_l3tbl_930x_set_egress_intf,
+	.host_route_write = otto_l3tbl_930x_host_route_write,
+	.get_router_mac = otto_l3tbl_930x_get_router_mac,
+	.set_router_mac = otto_l3tbl_930x_set_router_mac,
+	.get_nexthop = otto_l3tbl_930x_get_nexthop,
+	.set_nexthop = otto_l3tbl_930x_set_nexthop,
+	.route_lookup_hw = otto_l3tbl_930x_route_lookup_hw,
+	.route_rows_move = otto_l3tbl_930x_route_rows_move,
+	.v6_slot_to_row = otto_l3tbl_930x_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3tbl_930x_v6_row_to_slot,
+	.route_matches = otto_l3tbl_930x_route_matches,
+	.route_write = otto_l3tbl_930x_route_write,
 	.prefix_rows = MAX_ROUTES,
-	.setup = otto_l3_930x_setup,
-	.dbgfs_init = otto_l3_930x_dbgfs_init,
-	.router_mac_dump = otto_l3_930x_router_mac_dump,
-	.offload_suspend = otto_l3_930x_offload_suspend,
-	.offload_resume = otto_l3_930x_offload_resume,
-	.routes_clear = otto_l3_930x_routes_clear,
-	.cpu_nh_setup = otto_l3_930x_cpu_nh_setup,
+	.setup = otto_l3tbl_930x_setup,
+	.dbgfs_init = otto_l3tbl_930x_dbgfs_init,
+	.router_mac_dump = otto_l3tbl_930x_router_mac_dump,
+	.offload_suspend = otto_l3tbl_930x_offload_suspend,
+	.offload_resume = otto_l3tbl_930x_offload_resume,
+	.routes_clear = otto_l3tbl_930x_routes_clear,
+	.cpu_nh_setup = otto_l3tbl_930x_cpu_nh_setup,
 };
 
 const struct otto_l3_config otto_l3_931x_cfg = {
@@ -3465,7 +3465,7 @@ static const struct devlink_param otto_l3_devlink_params[] = {
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 };
 
-/* What a parameter of otto_l3_mode_set() reads. Only the first two can be
+/* What a parameter of otto_l3tbl_mode_set() reads. Only the first two can be
  * written. The others are what a failed change leaves behind until a later one
  * succeeds. They differ from both values that can be written, as iproute2 does
  * not send a value that it has just read.
@@ -3513,7 +3513,7 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 		if (ctx->val.vu8 > OTTO_L3_OFFLOAD_ENABLED)
 			err = -EINVAL;
 		else
-			err = otto_l3_mode_set(ctrl, ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
+			err = otto_l3tbl_mode_set(ctrl, ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
 		break;
 	default:
 		err = -EOPNOTSUPP;
