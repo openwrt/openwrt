@@ -267,6 +267,25 @@ static int otto_fdb_nexthop_find(struct otto_dsa_priv *priv, const struct otto_f
 	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx) ? idx : -ENOENT;
 }
 
+/* Whether somebody else needs the entry @e of a gateway behind @port. It is one per
+ * address and VID, not per port. A standalone route must not take over an entry held
+ * by the bridge, a VLAN upper, or @routes others, or learnt on another port. A bridge
+ * or LAG route must not reuse an entry pointing at a standalone port.
+ */
+static bool otto_fdb_nexthop_taken(struct otto_dsa_priv *priv, const struct otto_l2_entry *e,
+				   const struct otto_l2_hold *h, int port, unsigned int routes)
+{
+	if (!e->valid)
+		return false;
+
+	if (!otto_fdb_port_alone(priv, port))
+		return !e->is_trunk && otto_fdb_port_alone(priv, e->port);
+
+	return (e->is_trunk || e->port != port) &&
+	       (routes || (h && (h->fdb || h->vlan_mac_vid)) ||
+		(!e->is_static && (e->is_trunk || e->port != priv->r->port_ignore)));
+}
+
 /* Add an L2 nexthop entry for the L3 routing system / PIE forwarding in the SoC
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
@@ -325,16 +344,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh
 		nh->l2_hold = h->gen;
 	}
 
-	/* The entry is one per address and VID, not per port. A standalone
-	 * route must not take over an entry held by the bridge, a VLAN upper,
-	 * or another route, or learnt on another port. A bridge or LAG route
-	 * must not reuse an entry pointing at a standalone port.
-	 */
-	if (e.valid &&
-	    ((alone && (e.is_trunk || e.port != port) &&
-	      (h->fdb || h->vlan_mac_vid || h->routes > 1 ||
-	       (!e.is_static && (e.is_trunk || e.port != priv->r->port_ignore)))) ||
-	     (!alone && !e.is_trunk && otto_fdb_port_alone(priv, e.port)))) {
+	if (otto_fdb_nexthop_taken(priv, &e, h, port, h->routes - 1)) {
 		otto_fdb_nexthop_release(priv, nh);
 		return -EBUSY;
 	}
