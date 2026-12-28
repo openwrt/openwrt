@@ -169,7 +169,7 @@ struct otto_l3_walk_data {
 void otto_l3_mark_stale(struct otto_l3_ctrl *ctrl)
 {
 	ctrl->prefix_rows_stale = true;
-	otto_l3_guard_set(ctrl, FIB_GUARD_BOTH);
+	otto_l3pie_guard_set(ctrl, FIB_GUARD_BOTH);
 }
 
 /* Probe holds the work disabled through the first replay attempt, and a
@@ -502,7 +502,7 @@ static void otto_l3_fib4_info_failed(struct otto_l3_ctrl *ctrl,
 		.offload_failed = true,
 	};
 
-	otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP4UC);
+	otto_l3pie_fib_failed(ctrl, ROUTE_TYPE_IP4UC);
 	fib_alias_hw_flags_set(&init_net, &fri);
 }
 
@@ -587,7 +587,7 @@ static int otto_l3_route_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 		r->row_reserved = r->row >= FIRST_PREFIX_ROW;
 	}
 	if (r->row < 0) {
-		otto_l3_fib_failed(ctrl, r->attr.type);
+		otto_l3pie_fib_failed(ctrl, r->attr.type);
 		dev_err_ratelimited(ctrl->dev, "no row for prefix route %s\n",
 				    otto_l3_route_dst(r, dst, sizeof(dst)));
 		return -ENOSPC;
@@ -752,7 +752,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	 */
 	if (ctrl->cfg->smac_per_route &&
 	    (r->switch_mac_id < 0 || ctrl->switch_macs[r->switch_mac_id] != r->switch_mac)) {
-		sa = otto_l3_switch_mac_get(ctrl, r->switch_mac);
+		sa = otto_l3pie_switch_mac_get(ctrl, r->switch_mac);
 		if (sa < 0) {
 			if (!otto_l3_route_trap_sw(ctrl, r))
 				otto_l3_fib4_trap_report(ctrl, r);
@@ -775,7 +775,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 		}
 	}
 
-	if (ctrl->cfg->smac_per_route && otto_l3_l2_entry_taken(ctrl, r, &key)) {
+	if (ctrl->cfg->smac_per_route && otto_l3pie_l2_entry_conflicts(ctrl, r, &key)) {
 		if (!r->l2_taken) {
 			if (r->attr.type == ROUTE_TYPE_IP4UC)
 				dev_info(ctrl->dev, "gateway %pI4 also reached from another MAC on VLAN %d, routing %s in software\n",
@@ -807,7 +807,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	 * the old row gave up the switch MAC entry it named
 	 */
 	otto_l3_dmac_put(ctrl, old_dmac);
-	otto_l3_switch_mac_put(ctrl, old_sa);
+	otto_l3pie_switch_mac_put(ctrl, old_sa);
 
 	/* A next hop with no port delivers the frame twice, so where the
 	 * route entry can trap, let the CPU route it alone until an update
@@ -875,7 +875,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 
 undo_sa:
 	if (new_sa) {
-		otto_l3_switch_mac_put(ctrl, r->switch_mac_id);
+		otto_l3pie_switch_mac_put(ctrl, r->switch_mac_id);
 		r->switch_mac_id = old_sa;
 	}
 }
@@ -1132,7 +1132,7 @@ static void otto_l3_offers_add(struct otto_l3_ctrl *ctrl, struct list_head *offe
 			struct fib6_entry_notifier_info info = { .rt = o->f6i };
 
 			if (otto_l3_fib_add_v6(ctrl, &info, 1))
-				otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
+				otto_l3pie_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
 			fib6_info_release(o->f6i);
 		} else {
 			otto_l3_fib_add_v4(ctrl, &o->v4);
@@ -1352,7 +1352,7 @@ static void otto_l3_egress_sync(struct work_struct *work)
 	mac = ether_addr_to_u64(dev->dev_addr);
 
 	if (ctrl->cfg->smac_per_route)
-		otto_l3_switch_mac_sync(ctrl, dev, mac);
+		otto_l3pie_switch_mac_sync(ctrl, dev, mac);
 	else
 		otto_l3tbl_egress_sync(ctrl, dev, mac);
 
@@ -1529,7 +1529,7 @@ void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 
 		otto_l3_route_put_intf(ctrl, r);
 		otto_l3_dmac_put(ctrl, r->nh.dmac_id);
-		otto_l3_switch_mac_put(ctrl, r->switch_mac_id);
+		otto_l3pie_switch_mac_put(ctrl, r->switch_mac_id);
 	}
 
 	otto_l3_route_free(ctrl, r);
@@ -1821,7 +1821,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	otto_l3_route_hash_gw(ctrl, route);
 
 	if (ctrl->cfg->smac_per_route)
-		otto_l3_route_mac_get(ctrl, route, ndev);
+		otto_l3pie_route_mac_get(ctrl, route, ndev);
 
 	if (ctrl->cfg->set_router_mac) {
 		dev_dbg(ctrl->dev, "Local route and router MAC %pM\n", ndev->dev_addr);
@@ -1859,7 +1859,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 
 out_free_rt:
 	otto_l3_route_put_intf(ctrl, route);
-	otto_l3_switch_mac_put(ctrl, route->switch_mac_id);
+	otto_l3pie_switch_mac_put(ctrl, route->switch_mac_id);
 	otto_l3_route_free(ctrl, route);
 	otto_l3_fib4_info_failed(ctrl, info);
 	return 0;
@@ -2059,7 +2059,7 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 	if (ctrl->cfg->smac_per_route && ndev && !rt->fib6_nh->fib_nh_gw_family &&
 	    otto_l3_port_dev_lower_find(ndev, ctrl) >= 0) {
 		route->gw_ifindex = ndev->ifindex;
-		otto_l3_route_mac_get(ctrl, route, ndev);
+		otto_l3pie_route_mac_get(ctrl, route, ndev);
 	}
 
 	/* The next hop index stays zero, which is what the hardware reads as
@@ -2340,7 +2340,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	otto_l3_route_hash_gw(ctrl, route);
 
 	if (ctrl->cfg->smac_per_route)
-		otto_l3_route_mac_get(ctrl, route, ndev);
+		otto_l3pie_route_mac_get(ctrl, route, ndev);
 
 	if (ctrl->cfg->set_router_mac && otto_l3tbl_route_intf_get(ctrl, route, ndev, vlan))
 		goto out_trap;
@@ -3079,7 +3079,7 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_rule_put(rule);
 		break;
 	}
-	otto_l3_lookup_finish(ctrl, &fib_work->ipv6);
+	otto_l3pie_lookup_finish(ctrl, &fib_work->ipv6);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 	kfree(fib_work);
@@ -3109,11 +3109,11 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		break;
 	}
 	if (err) {
-		otto_l3_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
+		otto_l3pie_fib_failed(ctrl, ROUTE_TYPE_IP6UC);
 		dev_err_ratelimited(ctrl->dev, "FIB6 event %ld failed: %d\n",
 				    fib_work->event, err);
 	}
-	otto_l3_lookup_finish(ctrl, &fib_work->ipv6);
+	otto_l3pie_lookup_finish(ctrl, &fib_work->ipv6);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 
@@ -3152,7 +3152,7 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 
 	fib_work = kzalloc(sizeof(*fib_work), GFP_ATOMIC);
 	if (!fib_work) {
-		otto_l3_lookup_lost(ctrl, info->family == AF_INET6);
+		otto_l3pie_lookup_lost(ctrl, info->family == AF_INET6);
 		otto_l3_resync_request(ctrl, 0);
 		return NOTIFY_BAD;
 	}
@@ -3228,7 +3228,7 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 	}
 
 	fib_work->ipv6 = info->family == AF_INET6;
-	otto_l3_lookup_hold(ctrl, fib_work->ipv6);
+	otto_l3pie_lookup_hold(ctrl, fib_work->ipv6);
 	queue_work(priv->wq, &fib_work->work);
 
 	return NOTIFY_DONE;
@@ -3303,7 +3303,7 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 
 		net_work = kzalloc(sizeof(*net_work), GFP_ATOMIC);
 		if (!net_work) {
-			otto_l3_lookup_lost(ctrl, otto_l3_is_nd_tbl(n->tbl));
+			otto_l3pie_lookup_lost(ctrl, otto_l3_is_nd_tbl(n->tbl));
 			otto_l3_resync_request(ctrl, 0);
 			return NOTIFY_BAD;
 		}
@@ -3372,43 +3372,43 @@ struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl)
 const struct otto_l3_config otto_l3_838x_cfg = {
 	.fib_lookup = otto_pie_838x_l3_lookup,
 	.fib_replay = true,
-	.fib_guard = otto_l3_83xx_fib_guard,
+	.fib_guard = otto_l3pie_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = 1,
-	.get_dmac = otto_l3_838x_get_dmac,
-	.set_dmac = otto_l3_838x_set_dmac,
+	.get_dmac = otto_l3pie_838x_get_dmac,
+	.set_dmac = otto_l3pie_838x_set_dmac,
 	.n_dmacs = 512,
-	.route_rows_move = otto_l3_83xx_route_rows_move,
-	.v6_slot_to_row = otto_l3_83xx_v6_slot_to_row,
-	.v6_row_to_slot = otto_l3_83xx_v6_row_to_slot,
-	.route_matches = otto_l3_83xx_route_matches,
-	.route_write = otto_l3_83xx_route_write,
+	.route_rows_move = otto_l3pie_route_rows_move,
+	.v6_slot_to_row = otto_l3pie_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3pie_v6_row_to_slot,
+	.route_matches = otto_l3pie_route_matches,
+	.route_write = otto_l3pie_route_write,
 	.prefix_rows = PIE_ROUTE_ROWS,
 	.excpt_ctrl = RTL838X_ROUTING_EXCPT_CTRL,
-	.setup = otto_l3_83xx_setup,
-	.dbgfs_init = otto_l3_83xx_dbgfs_init,
+	.setup = otto_l3pie_setup,
+	.dbgfs_init = otto_l3pie_dbgfs_init,
 };
 
 const struct otto_l3_config otto_l3_839x_cfg = {
 	.fib_lookup = otto_pie_839x_l3_lookup,
 	.fib_replay = true,
-	.fib_guard = otto_l3_83xx_fib_guard,
+	.fib_guard = otto_l3pie_fib_guard,
 	.smac_per_route = true,
 	.n_switch_macs = MAX_SWITCH_MACS,
-	.get_dmac = otto_l3_839x_get_dmac,
-	.set_dmac = otto_l3_839x_set_dmac,
+	.get_dmac = otto_l3pie_839x_get_dmac,
+	.set_dmac = otto_l3pie_839x_set_dmac,
 	.n_dmacs = MAX_DMACS,
-	.get_smac = otto_l3_839x_get_smac,
-	.set_smac = otto_l3_839x_set_smac,
-	.route_rows_move = otto_l3_83xx_route_rows_move,
-	.v6_slot_to_row = otto_l3_83xx_v6_slot_to_row,
-	.v6_row_to_slot = otto_l3_83xx_v6_row_to_slot,
-	.route_matches = otto_l3_83xx_route_matches,
-	.route_write = otto_l3_83xx_route_write,
+	.get_smac = otto_l3pie_839x_get_smac,
+	.set_smac = otto_l3pie_839x_set_smac,
+	.route_rows_move = otto_l3pie_route_rows_move,
+	.v6_slot_to_row = otto_l3pie_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3pie_v6_row_to_slot,
+	.route_matches = otto_l3pie_route_matches,
+	.route_write = otto_l3pie_route_write,
 	.prefix_rows = PIE_ROUTE_ROWS,
 	.excpt_ctrl = RTL839X_ROUTING_EXCPT_CTRL,
-	.setup = otto_l3_83xx_setup,
-	.dbgfs_init = otto_l3_83xx_dbgfs_init,
+	.setup = otto_l3pie_setup,
+	.dbgfs_init = otto_l3pie_dbgfs_init,
 };
 
 const struct otto_l3_config otto_l3_930x_cfg = {
@@ -3610,7 +3610,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	mutex_lock(&ctrl->resource_lock);
 	list_for_each_entry_safe(r, tmp, &ctrl->routes_list, list)
 		otto_l3_route_free(ctrl, r);
-	otto_l3_guard_set(ctrl, 0);
+	otto_l3pie_guard_set(ctrl, 0);
 	otto_l3tbl_router_mac_cleanup(ctrl);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -3633,7 +3633,7 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 		if (r->tb_id)
 			otto_l3_route_teardown(fw->ctrl, r);
 
-	otto_l3_lookup_reset(ctrl);
+	otto_l3pie_lookup_reset(ctrl);
 
 	/* Only the next dump counts. A stale row stays pinned separately. */
 	ctrl->replay_failed = 0;
@@ -3687,7 +3687,7 @@ static void otto_l3_resync_work_do(struct work_struct *work)
 	int err;
 
 	WRITE_ONCE(ctrl->resync_wanted, false);
-	err = otto_l3_replay_begin(ctrl);
+	err = otto_l3pie_replay_begin(ctrl);
 	if (err)
 		goto retry;
 
@@ -3704,7 +3704,7 @@ static void otto_l3_resync_work_do(struct work_struct *work)
 		goto retry;
 	}
 
-	err = otto_l3_replay_end(ctrl);
+	err = otto_l3pie_replay_end(ctrl);
 	if (!err) {
 		ctrl->resync_delay = 0;
 		return;
@@ -3812,7 +3812,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	ctrl->lock = &priv->reg_mutex;
 	mutex_init(&ctrl->resource_lock);
 	/* Until the FIB notifier is in place there is nothing to replay */
-	otto_l3_guard_work_init(ctrl);
+	otto_l3pie_guard_work_init(ctrl);
 	INIT_DELAYED_WORK(&ctrl->resync_work, otto_l3_resync_work_do);
 	disable_delayed_work(&ctrl->resync_work);
 	/* Nor any route a fast age or a port left alone could leave behind */
@@ -3935,14 +3935,14 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	 * Register Forwarding Information Base notifier to offload routes where possible. Only
 	 * FIBs pointing to our own netdevs are programmed into the device.
 	 */
-	err = otto_l3_replay_begin(ctrl);
+	err = otto_l3pie_replay_begin(ctrl);
 	if (!err) {
 		err = otto_l3_fib_register(ctrl);
 		if (err) {
 			otto_l3_remove(priv);
 			return dev_err_probe(dev, err, "Failed to register fib event notifier\n");
 		}
-		err = otto_l3_replay_end(ctrl);
+		err = otto_l3pie_replay_end(ctrl);
 	}
 	queue_work(priv->wq, &ctrl->fwd_report_work);
 	if (err)

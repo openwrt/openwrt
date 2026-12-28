@@ -236,8 +236,8 @@ struct otto_l3_ctrl {
 	unsigned long l2_wait_due;	/* when it looks next */
 	atomic64_t ports_changed;
 	struct delayed_work isolation_work;	/* writes PIE routes again */
-	struct otto_l3_gate_rule gate_want[OTTO_L3_GATE_RULES];	/* for the tag gate */
-	struct otto_l3_gate_rule gate_have[OTTO_L3_GATE_RULES];	/* what it lets through now */
+	struct otto_l3pie_gate_rule gate_want[OTTO_L3_GATE_RULES]; /* for the tag gate */
+	struct otto_l3pie_gate_rule gate_have[OTTO_L3_GATE_RULES]; /* what it lets through now */
 	int gate_rules;		/* how many, or -1 when unknown */
 	u64 gate_tag_ports;	/* ports it traps the other tagged frames of */
 	u64 gate_any_ports;	/* ports it traps the other frames of */

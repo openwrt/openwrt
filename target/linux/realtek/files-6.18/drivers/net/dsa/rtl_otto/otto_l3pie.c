@@ -32,7 +32,7 @@
  * Trap the affected family before returning from the notifier. Updating a
  * PIE table would sleep here, so probe installs the two rules in advance.
  */
-static void otto_l3_lookup_sync(struct otto_l3_ctrl *ctrl)
+static void otto_l3pie_lookup_sync(struct otto_l3_ctrl *ctrl)
 {
 	u8 want = ctrl->lookup_blocked | ctrl->lookup_lost;
 	int err;
@@ -58,30 +58,30 @@ static void otto_l3_lookup_sync(struct otto_l3_ctrl *ctrl)
 	queue_delayed_work(ctrl->priv->wq, &ctrl->guard_work, HZ);
 }
 
-void otto_l3_lookup_hold(struct otto_l3_ctrl *ctrl, bool ipv6)
+void otto_l3pie_lookup_hold(struct otto_l3_ctrl *ctrl, bool ipv6)
 {
 	if (!ctrl->cfg->fib_lookup)
 		return;
 
 	guard(spinlock_irqsave)(&ctrl->lookup_lock);
 	ctrl->fib_pending[ipv6]++;
-	otto_l3_lookup_sync(ctrl);
+	otto_l3pie_lookup_sync(ctrl);
 }
 
-void otto_l3_lookup_lost(struct otto_l3_ctrl *ctrl, bool ipv6)
+void otto_l3pie_lookup_lost(struct otto_l3_ctrl *ctrl, bool ipv6)
 {
 	if (!ctrl->cfg->fib_lookup)
 		return;
 
 	guard(spinlock_irqsave)(&ctrl->lookup_lock);
 	ctrl->lookup_lost |= ipv6 ? FIB_GUARD_V6 : FIB_GUARD_V4;
-	otto_l3_lookup_sync(ctrl);
+	otto_l3pie_lookup_sync(ctrl);
 }
 
 /* A failed permanent guard must stay covered even after the last queued
  * event. Only the worker holding resource_lock can mirror guard_dirty.
  */
-void otto_l3_lookup_finish(struct otto_l3_ctrl *ctrl, const bool *done_ipv6)
+void otto_l3pie_lookup_finish(struct otto_l3_ctrl *ctrl, const bool *done_ipv6)
 {
 	if (!ctrl->cfg->fib_lookup)
 		return;
@@ -91,14 +91,14 @@ void otto_l3_lookup_finish(struct otto_l3_ctrl *ctrl, const bool *done_ipv6)
 	if (done_ipv6)
 		ctrl->fib_pending[*done_ipv6]--;
 	ctrl->lookup_blocked = ctrl->guard_dirty;
-	otto_l3_lookup_sync(ctrl);
+	otto_l3pie_lookup_sync(ctrl);
 }
 
 /* A failed write may have reached the switch. Retry even if the desired
  * state changes back before the next attempt. Do not claim a trap until
  * the read-back has confirmed it.
  */
-int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
+int otto_l3pie_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 {
 	struct otto_l3_route *r;
 	u8 changed, bit;
@@ -136,7 +136,7 @@ int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 			otto_l3_fib6_flags_report(ctrl, r);
 	}
 
-	otto_l3_lookup_finish(ctrl, NULL);
+	otto_l3pie_lookup_finish(ctrl, NULL);
 	if (!ctrl->guard_dirty)
 		return 0;
 
@@ -147,7 +147,7 @@ int otto_l3_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 /* A hole can send packets down a shorter prefix. Hold the affected
  * family on the CPU until a complete replay proves the hole is gone.
  */
-void otto_l3_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
+void otto_l3pie_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
 {
 	u8 bit = otto_l3_guard_bit(type);
 
@@ -160,25 +160,25 @@ void otto_l3_fib_failed(struct otto_l3_ctrl *ctrl, u8 type)
 	}
 
 	if (!(ctrl->guard_want & bit))
-		otto_l3_guard_set(ctrl, ctrl->guard_want | bit);
+		otto_l3pie_guard_set(ctrl, ctrl->guard_want | bit);
 	if (!(ctrl->prefix_full & bit))
 		otto_l3_resync_request(ctrl, HZ);
 }
 
-static void otto_l3_guard_work_do(struct work_struct *work)
+static void otto_l3pie_guard_work_do(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
 						 guard_work);
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
-	otto_l3_guard_set(ctrl, ctrl->guard_want);
-	otto_l3_lookup_finish(ctrl, NULL);
+	otto_l3pie_guard_set(ctrl, ctrl->guard_want);
+	otto_l3pie_lookup_finish(ctrl, NULL);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
 
-void otto_l3_lookup_reset(struct otto_l3_ctrl *ctrl)
+void otto_l3pie_lookup_reset(struct otto_l3_ctrl *ctrl)
 {
 	/* The notifier is detached. Only verified guards can take over
 	 * events lost before this dump, including a missed deletion.
@@ -187,7 +187,7 @@ void otto_l3_lookup_reset(struct otto_l3_ctrl *ctrl)
 	    ctrl->guard_want == FIB_GUARD_BOTH && !ctrl->guard_dirty) {
 		guard(spinlock_irqsave)(&ctrl->lookup_lock);
 		ctrl->lookup_lost = 0;
-		otto_l3_lookup_sync(ctrl);
+		otto_l3pie_lookup_sync(ctrl);
 	}
 }
 
@@ -195,7 +195,7 @@ void otto_l3_lookup_reset(struct otto_l3_ctrl *ctrl)
  * Arm both guards before even the first dump, and before unregistering a
  * live notifier. The ordered workqueue must be able to take both locks.
  */
-int otto_l3_replay_begin(struct otto_l3_ctrl *ctrl)
+int otto_l3pie_replay_begin(struct otto_l3_ctrl *ctrl)
 {
 	int err;
 
@@ -204,7 +204,7 @@ int otto_l3_replay_begin(struct otto_l3_ctrl *ctrl)
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
-	err = otto_l3_guard_set(ctrl, FIB_GUARD_BOTH);
+	err = otto_l3pie_guard_set(ctrl, FIB_GUARD_BOTH);
 	ctrl->replaying = !err;
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -215,7 +215,7 @@ int otto_l3_replay_begin(struct otto_l3_ctrl *ctrl)
 /* Registration only queued the dump. Wait outside RTNL for all its writes,
  * including any that failed after the notifier returned success.
  */
-int otto_l3_replay_end(struct otto_l3_ctrl *ctrl)
+int otto_l3pie_replay_end(struct otto_l3_ctrl *ctrl)
 {
 	int err = 0;
 
@@ -229,7 +229,7 @@ int otto_l3_replay_end(struct otto_l3_ctrl *ctrl)
 	if (!ctrl->prefix_rows_stale) {
 		if (READ_ONCE(ctrl->resync_wanted))
 			ctrl->replay_failed = FIB_GUARD_BOTH;
-		otto_l3_guard_set(ctrl, ctrl->replay_failed);
+		otto_l3pie_guard_set(ctrl, ctrl->replay_failed);
 		/* A new dump cannot make room in a full table. Keep its
 		 * guards, but wait for a deletion before trying again.
 		 */
@@ -244,10 +244,10 @@ int otto_l3_replay_end(struct otto_l3_ctrl *ctrl)
 	return err;
 }
 
-void otto_l3_guard_work_init(struct otto_l3_ctrl *ctrl)
+void otto_l3pie_guard_work_init(struct otto_l3_ctrl *ctrl)
 {
 	spin_lock_init(&ctrl->lookup_lock);
-	INIT_DELAYED_WORK(&ctrl->guard_work, otto_l3_guard_work_do);
+	INIT_DELAYED_WORK(&ctrl->guard_work, otto_l3pie_guard_work_do);
 }
 
 #define RTL839X_ROUTING_SA_CTRL			0x6afc
@@ -258,8 +258,8 @@ void otto_l3_guard_work_init(struct otto_l3_ctrl *ctrl)
 /* An RTL838x ROUTING row holds only the gateway's MAC: all routes go out with the one
  * switch MAC
  */
-int otto_l3_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
-			  struct otto_l3_dmac *dmac)
+int otto_l3pie_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+			     struct otto_l3_dmac *dmac)
 {
 	u32 data[2];
 	int err;
@@ -271,8 +271,8 @@ int otto_l3_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
 	return err;
 }
 
-int otto_l3_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
-			  const struct otto_l3_dmac *dmac)
+int otto_l3pie_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+			     const struct otto_l3_dmac *dmac)
 {
 	u32 data[2] = { dmac->mac >> 32, dmac->mac };
 
@@ -284,8 +284,8 @@ int otto_l3_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
  * the way RTL930x routes share a DMAC entry: the L2 entry of the gateway names
  * one row, whichever route claimed it.
  */
-int otto_l3_839x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
-			  struct otto_l3_dmac *dmac)
+int otto_l3pie_839x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+			     struct otto_l3_dmac *dmac)
 {
 	u32 data[2];
 	u64 v;
@@ -299,8 +299,8 @@ int otto_l3_839x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
 	return err;
 }
 
-int otto_l3_839x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
-			  const struct otto_l3_dmac *dmac)
+int otto_l3pie_839x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+			     const struct otto_l3_dmac *dmac)
 {
 	u32 data[2] = { dmac->mac >> 16, dmac->mac << 16 | (dmac->smac_id & 0xf) << 12 };
 
@@ -310,7 +310,7 @@ int otto_l3_839x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
 /* An entry of the switch's own MACs: SA_47_32 in the low half of the first
  * word, SA_31_0 in the second (Realtek GPL SDK, rtk_cypress_regField_list.c)
  */
-int otto_l3_839x_get_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 *mac)
+int otto_l3pie_839x_get_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 *mac)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	u32 hi = 0, lo = 0;
@@ -328,7 +328,7 @@ int otto_l3_839x_get_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 *mac)
 	return 0;
 }
 
-int otto_l3_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
+int otto_l3pie_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	int err;
@@ -343,8 +343,8 @@ int otto_l3_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 /* Take only routed frames of this family. Traffic bridged to another
  * station must pass both guards, including while rebuilding both tables.
  */
-static int otto_l3_83xx_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable,
-				    bool temporary)
+static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable,
+				      bool temporary)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	u8 frame_type = ipv6 ? 3 : 2;
@@ -398,13 +398,13 @@ static int otto_l3_83xx_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool e
 	return 0;
 }
 
-int otto_l3_83xx_fib_guard(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable)
+int otto_l3pie_fib_guard(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable)
 {
-	return otto_l3_83xx_guard_write(ctrl, ipv6, enable, false);
+	return otto_l3pie_fib_guard_write(ctrl, ipv6, enable, false);
 }
 
 /* Whether the destination of @inner lies inside the prefix of @outer */
-static bool otto_l3_83xx_dst_within(const struct pie_rule *outer, const struct pie_rule *inner)
+static bool otto_l3pie_prefix_contains(const struct pie_rule *outer, const struct pie_rule *inner)
 {
 	if (outer->frame_type != inner->frame_type)
 		return false;
@@ -427,9 +427,9 @@ static bool otto_l3_83xx_dst_within(const struct pie_rule *outer, const struct p
  * rule's prefix, no port the first rule leaves out, and no destination MAC
  * the first rule does not take.
  */
-static bool otto_l3_83xx_rule_shadows(const struct pie_rule *first, const struct pie_rule *second)
+static bool otto_l3pie_rule_shadows(const struct pie_rule *first, const struct pie_rule *second)
 {
-	return first->valid && !first->spm_m && otto_l3_83xx_dst_within(first, second) &&
+	return first->valid && !first->spm_m && otto_l3pie_prefix_contains(first, second) &&
 	       !(first->dmac_hit_sw_m && first->dmac_hit_sw &&
 		 !(second->dmac_hit_sw_m && second->dmac_hit_sw));
 }
@@ -442,22 +442,22 @@ static bool otto_l3_83xx_rule_shadows(const struct pie_rule *first, const struct
  * that traps all of the prefix, or its frames go on to a shorter
  * prefix further down.
  */
-static bool otto_l3_83xx_row_safe(struct otto_dsa_priv *priv, int idx,
-				  const struct pie_rule *first, const struct pie_rule *want,
-				  struct pie_rule *second)
+static bool otto_l3pie_row_is_safe(struct otto_dsa_priv *priv, int idx,
+				   const struct pie_rule *first, const struct pie_rule *want,
+				   struct pie_rule *second)
 {
 	if (otto_pie_83xx_l3_rule_read(priv, 2 * idx + 1, second))
 		return false;
 
 	if (first)
-		return !second->valid || otto_l3_83xx_rule_shadows(first, second);
+		return !second->valid || otto_l3pie_rule_shadows(first, second);
 
 	if (!want->valid)
 		return !second->valid;
 
 	return second->valid && second->fwd_sel && second->fwd_act == PIE_ACT_REDIRECT_TO_PORT &&
 	       second->fwd_data == priv->r->cpu_port && !second->spm_m &&
-	       otto_l3_83xx_dst_within(second, want);
+	       otto_l3pie_prefix_contains(second, want);
 }
 
 /* The prefix rows of an RTL838x or RTL839x are pairs of the PIE rules L3
@@ -470,7 +470,7 @@ static bool otto_l3_83xx_row_safe(struct otto_dsa_priv *priv, int idx,
  * traps what the first left out, so that it reaches the CPU instead of a
  * shorter prefix in a later row. Without a route, both are cleared.
  */
-int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
+int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct pie_rule pr = {}, trap = {}, all = {};
@@ -565,7 +565,7 @@ int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_
 	 * to a shorter one. Otherwise the rows no longer route as the
 	 * list says. trap is written and done with, and takes the second rule.
 	 */
-	if (failed && !otto_l3_83xx_row_safe(priv, idx, first, &pr, &trap)) {
+	if (failed && !otto_l3pie_row_is_safe(priv, idx, first, &pr, &trap)) {
 		otto_l3_mark_stale(ctrl);
 		dev_err(ctrl->dev,
 			"L3 row %d not left in a state it can route with, no prefix route will be placed again\n",
@@ -574,7 +574,7 @@ int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_
 	}
 
 	if (err && rt && rt->attr.valid)
-		otto_l3_fib_failed(ctrl, rt->attr.type);
+		otto_l3pie_fib_failed(ctrl, rt->attr.type);
 
 	/* After a failed write, a mask no ports give: the next change of
 	 * isolation writes the row again
@@ -592,7 +592,7 @@ int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_
  * was not written may be half written, so a failed write leaves the block
  * half shifted wherever it happens.
  */
-int otto_l3_83xx_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
+int otto_l3pie_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
 {
 	for (int n = 0; n < count; n++) {
 		int i = dst > src ? count - 1 - n : n;
@@ -605,7 +605,7 @@ int otto_l3_83xx_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, in
 			}
 		}
 
-		if (otto_l3_83xx_route_write(ctrl, dst + i, at))
+		if (otto_l3pie_route_write(ctrl, dst + i, at))
 			return -EIO;
 	}
 
@@ -613,18 +613,18 @@ int otto_l3_83xx_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, in
 }
 
 /* A PIE rule matches a whole IPv6 destination, in any row */
-int otto_l3_83xx_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot)
+int otto_l3pie_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot)
 {
 	return PIE_ROUTE_ROWS - 1 - slot;
 }
 
-int otto_l3_83xx_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row)
+int otto_l3pie_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row)
 {
 	return PIE_ROUTE_ROWS - 1 - row;
 }
 
 /* Whether a rule read back matches the destination and mask of the route */
-static bool otto_l3_83xx_rule_has_dst(const struct pie_rule *pr, const struct otto_l3_route *rt)
+static bool otto_l3pie_rule_matches_dst(const struct pie_rule *pr, const struct otto_l3_route *rt)
 {
 	if (rt->attr.type == ROUTE_TYPE_IP6UC) {
 		struct in6_addr ones, mask;
@@ -639,12 +639,12 @@ static bool otto_l3_83xx_rule_has_dst(const struct pie_rule *pr, const struct ot
 	       pr->dip_m == inet_make_mask(rt->prefix_len);
 }
 
-/* The rules otto_l3_83xx_route_write() wrote for the route, read back: the
+/* The rules otto_l3pie_route_write() wrote for the route, read back: the
  * destination and mask of the first, where it sends the frame, and the trap
  * rule behind it when it leaves out ports, or when a failed write emptied it
  */
-int otto_l3_83xx_route_matches(struct otto_l3_ctrl *ctrl, int row,
-			       struct otto_l3_route *rt)
+int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,
+			     struct otto_l3_route *rt)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	bool fwd = rt->attr.action == ROUTE_ACT_FORWARD;
@@ -656,7 +656,7 @@ int otto_l3_83xx_route_matches(struct otto_l3_ctrl *ctrl, int row,
 		return err;
 
 	if (pr.valid) {
-		if (!pr.fwd_sel || !otto_l3_83xx_rule_has_dst(&pr, rt))
+		if (!pr.fwd_sel || !otto_l3pie_rule_matches_dst(&pr, rt))
 			return 0;
 
 		/* A forwarding route whose write failed traps the prefix on all ports */
@@ -677,10 +677,10 @@ int otto_l3_83xx_route_matches(struct otto_l3_ctrl *ctrl, int row,
 
 	return trap.valid && trap.fwd_sel && trap.fwd_act == PIE_ACT_REDIRECT_TO_PORT &&
 	       trap.fwd_data == priv->r->cpu_port && !trap.spm_m &&
-	       otto_l3_83xx_rule_has_dst(&trap, rt);
+	       otto_l3pie_rule_matches_dst(&trap, rt);
 }
 
-static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
+static int otto_l3pie_switch_macs_init(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct net_device *dev;
@@ -693,7 +693,7 @@ static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
 	mac = ether_addr_to_u64(dev->dev_addr);
 
 	/* Entry 0 is the switch's own MAC, the others wait for a device with a
-	 * MAC of its own (otto_l3_switch_mac_get()). On RTL838x it is the only
+	 * MAC of its own (otto_l3pie_switch_mac_get()). On RTL838x it is the only
 	 * one, and the ethernet driver writes it.
 	 */
 	ctrl->switch_macs[0] = mac;
@@ -708,14 +708,14 @@ static int otto_l3_setup_port_macs(struct otto_l3_ctrl *ctrl)
 }
 
 /* ROUTING_EXCPT_CTRL has the same fields on RTL838x and RTL839x */
-int otto_l3_83xx_setup(struct otto_l3_ctrl *ctrl)
+int otto_l3pie_setup(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	u32 reg = ctrl->cfg->excpt_ctrl;
 	int err;
 
 	if (ctrl->cfg->smac_per_route) {
-		err = otto_l3_setup_port_macs(ctrl);
+		err = otto_l3pie_switch_macs_init(ctrl);
 		if (err)
 			return err;
 	}
@@ -757,8 +757,8 @@ int otto_l3_83xx_setup(struct otto_l3_ctrl *ctrl)
  * With entries to spare that means they ran out; on RTL838x, which routes
  * with its one switch MAC only, it is how routing out of such a device works.
  */
-static __printf(3, 4) void otto_l3_switch_mac_missing(struct otto_l3_ctrl *ctrl, const u8 *mac,
-					       const char *fmt, ...)
+static __printf(3, 4) void otto_l3pie_report_missing_mac(struct otto_l3_ctrl *ctrl, const u8 *mac,
+						  const char *fmt, ...)
 {
 	struct va_format vaf;
 	va_list args;
@@ -781,7 +781,7 @@ static __printf(3, 4) void otto_l3_switch_mac_missing(struct otto_l3_ctrl *ctrl,
  * share its entry. An entry no route holds any more goes back to the unused
  * value, after the ROUTING rows that named it, which the routes held too.
  */
-int otto_l3_switch_mac_get(struct otto_l3_ctrl *ctrl, u64 mac)
+int otto_l3pie_switch_mac_get(struct otto_l3_ctrl *ctrl, u64 mac)
 {
 	int i, unused = -1, err;
 
@@ -819,25 +819,25 @@ int otto_l3_switch_mac_get(struct otto_l3_ctrl *ctrl, u64 mac)
 	return i;
 }
 
-void otto_l3_route_mac_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+void otto_l3pie_route_mac_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 			      const struct net_device *dev)
 {
 	r->switch_mac = ether_addr_to_u64(dev->dev_addr);
-	r->switch_mac_id = otto_l3_switch_mac_get(ctrl, r->switch_mac);
+	r->switch_mac_id = otto_l3pie_switch_mac_get(ctrl, r->switch_mac);
 	if (r->switch_mac_id >= 0)
 		return;
 
 	if (r->attr.type == ROUTE_TYPE_IP4UC)
-		otto_l3_switch_mac_missing(ctrl, dev->dev_addr,
+		otto_l3pie_report_missing_mac(ctrl, dev->dev_addr,
 					      "%pI4/%d stays in software\n",
 					      &r->dst_ip, r->prefix_len);
 	else
-		otto_l3_switch_mac_missing(ctrl, dev->dev_addr,
+		otto_l3pie_report_missing_mac(ctrl, dev->dev_addr,
 					      "%pI6c/%d stays in software\n",
 					      &r->dst_ip6, r->prefix_len);
 }
 
-void otto_l3_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx)
+void otto_l3pie_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx)
 {
 	if (idx <= 0)
 		return;
@@ -854,8 +854,8 @@ void otto_l3_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx)
  * gateway through the same L2 entry, but each with a row of its own: the
  * routes forwarding through the entry keep it.
  */
-bool otto_l3_l2_entry_taken(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
-			    const struct otto_l3_dmac *key)
+bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+				   const struct otto_l3_dmac *key)
 {
 	struct otto_l3_route *q;
 
@@ -869,7 +869,7 @@ bool otto_l3_l2_entry_taken(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 }
 
 /* Whether an entry other than @skip holds @mac */
-static bool otto_l3_switch_mac_held(struct otto_l3_ctrl *ctrl, u64 mac, int skip)
+static bool otto_l3pie_switch_mac_held(struct otto_l3_ctrl *ctrl, u64 mac, int skip)
 {
 	if (mac == ctrl->switch_macs[0])
 		return true;
@@ -884,8 +884,8 @@ static bool otto_l3_switch_mac_held(struct otto_l3_ctrl *ctrl, u64 mac, int skip
 /* Whether a route follows a new MAC of @dev: one out of @dev, and where the
  * switch MAC itself went from @was to @mac, one out of a device with either
  */
-static bool otto_l3_switch_mac_follows(const struct otto_l3_route *r, const struct net_device *dev,
-				       u64 was, u64 mac)
+static bool otto_l3pie_switch_mac_follows(const struct otto_l3_route *r,
+					  const struct net_device *dev, u64 was, u64 mac)
 {
 	if (r->gw_ifindex == dev->ifindex)
 		return true;
@@ -902,7 +902,7 @@ static bool otto_l3_switch_mac_follows(const struct otto_l3_route *r, const stru
  * writes the conduit's MAC as the one switch MAC: entry 0 follows it, and
  * routes out of any device with the old or the new MAC move as well.
  */
-void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac)
+void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct otto_l3_route *r;
@@ -928,7 +928,8 @@ void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, 
 			if (r->gw_ifindex == dev->ifindex && r->switch_mac_id == k)
 				n++;
 
-		if (n && n == ctrl->switch_mac_refs[k] && !otto_l3_switch_mac_held(ctrl, mac, k)) {
+		if (n && n == ctrl->switch_mac_refs[k] &&
+		    !otto_l3pie_switch_mac_held(ctrl, mac, k)) {
 			/* One not rewritten keeps the old MAC, and the
 			 * routes below move off it
 			 */
@@ -940,7 +941,7 @@ void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, 
 	}
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (!otto_l3_switch_mac_follows(r, dev, was, mac))
+		if (!otto_l3pie_switch_mac_follows(r, dev, was, mac))
 			continue;
 
 		if (r->gw_ifindex == dev->ifindex)
@@ -954,20 +955,20 @@ void otto_l3_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, 
 			continue;
 		}
 
-		otto_l3_switch_mac_put(ctrl, old);
-		r->switch_mac_id = otto_l3_switch_mac_get(ctrl, r->switch_mac);
+		otto_l3pie_switch_mac_put(ctrl, old);
+		r->switch_mac_id = otto_l3pie_switch_mac_get(ctrl, r->switch_mac);
 		none |= r->switch_mac_id < 0 && r->gw_ifindex == dev->ifindex;
 	}
 
 	if (none)
-		otto_l3_switch_mac_missing(ctrl, dev->dev_addr,
-					   "routes out of %s stay in software\n", dev->name);
+		otto_l3pie_report_missing_mac(ctrl, dev->dev_addr,
+					      "routes out of %s stay in software\n", dev->name);
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		struct net_device *gw_dev = dev;
 
-		if (!otto_l3_switch_mac_follows(r, dev, was, mac) || !otto_l3_route_has_gw(r) ||
-		    r->attr.action != ROUTE_ACT_TRAP2CPU)
+		if (!otto_l3pie_switch_mac_follows(r, dev, was, mac) ||
+		    !otto_l3_route_has_gw(r) || r->attr.action != ROUTE_ACT_TRAP2CPU)
 			continue;
 
 		/* Under RTNL, which otto_l3_egress_sync() holds */
@@ -1007,8 +1008,8 @@ void otto_l3pie_counter_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
  * from @ports, only tagged ones (a tag with a VID, not a priority tag) where
  * @tagged
  */
-static void otto_l3_gate_rule_init(struct otto_l3_ctrl *ctrl, struct pie_rule *pr,
-				   u64 ports, bool tagged)
+static void otto_l3pie_gate_rule_init(struct otto_l3_ctrl *ctrl, struct pie_rule *pr,
+				      u64 ports, bool tagged)
 {
 	memset(pr, 0, sizeof(*pr));
 	pr->valid = true;
@@ -1027,18 +1028,18 @@ static void otto_l3_gate_rule_init(struct otto_l3_ctrl *ctrl, struct pie_rule *p
 }
 
 /* The gate's trap of the frames from @ports to the CPU */
-static void otto_l3_gate_trap_init(struct otto_l3_ctrl *ctrl, struct pie_rule *pr,
-				   u64 ports, bool tagged)
+static void otto_l3pie_gate_trap_init(struct otto_l3_ctrl *ctrl, struct pie_rule *pr,
+				      u64 ports, bool tagged)
 {
-	otto_l3_gate_rule_init(ctrl, pr, ports, tagged);
+	otto_l3pie_gate_rule_init(ctrl, pr, ports, tagged);
 	pr->fwd_sel = true;
 	pr->fwd_act = PIE_ACT_REDIRECT_TO_PORT;
 	pr->fwd_data = ctrl->priv->r->cpu_port;
 }
 
 /* Let @vid through from @ports, one rule for each VID and kind of frame */
-static int otto_l3_gate_allow(struct otto_l3_ctrl *ctrl, int n, int max, int port, u16 vid,
-			      bool tagged)
+static int otto_l3pie_gate_allow(struct otto_l3_ctrl *ctrl, int n, int max, int port, u16 vid,
+				 bool tagged)
 {
 	for (int i = 0; i < n; i++) {
 		if (ctrl->gate_want[i].vid == vid && ctrl->gate_want[i].tagged == tagged) {
@@ -1064,7 +1065,7 @@ static int otto_l3_gate_allow(struct otto_l3_ctrl *ctrl, int n, int max, int por
  * bridge itself is a member, and they come out on its upper for @vid where
  * they leave tagged to it, or on the bridge itself, where untagged
  */
-static bool otto_l3_bridge_takes_vid(const struct net_device *br, u16 vid, bool upper)
+static bool otto_l3pie_bridge_accepts_vid(const struct net_device *br, u16 vid, bool upper)
 {
 	struct bridge_vlan_info info;
 
@@ -1089,8 +1090,8 @@ static bool otto_l3_bridge_takes_vid(const struct net_device *br, u16 vid, bool 
  * untagged on it. Their ingress VID is the tag's, or the port's PVID for an
  * untagged frame, which the rule's ITAG field holds.
  */
-static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_ports,
-				u64 *any_ports)
+static int otto_l3pie_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_ports,
+				   u64 *any_ports)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct dsa_port *dp;
@@ -1116,8 +1117,8 @@ static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_por
 			*any_ports |= BIT_ULL(dp->index);
 			tagged = false;
 			if (!br_vlan_get_pvid_rcu(dev, &pvid) && pvid &&
-			    otto_l3_bridge_takes_vid(dev, pvid, false))
-				n = otto_l3_gate_allow(ctrl, n, max, dp->index, pvid, false);
+			    otto_l3pie_bridge_accepts_vid(dev, pvid, false))
+				n = otto_l3pie_gate_allow(ctrl, n, max, dp->index, pvid, false);
 		} else {
 			*tag_ports |= BIT_ULL(dp->index);
 			upper = netdev_master_upper_dev_get_rcu(dev);
@@ -1133,8 +1134,8 @@ static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_por
 				continue;
 
 			vid = vlan_dev_vlan_id(upper);
-			if (tagged || otto_l3_bridge_takes_vid(dev, vid, true))
-				n = otto_l3_gate_allow(ctrl, n, max, dp->index, vid, tagged);
+			if (tagged || otto_l3pie_bridge_accepts_vid(dev, vid, true))
+				n = otto_l3pie_gate_allow(ctrl, n, max, dp->index, vid, tagged);
 		}
 	}
 	rcu_read_unlock();
@@ -1142,7 +1143,8 @@ static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_por
 	return n;
 }
 
-static bool otto_l3_gate_same(struct otto_l3_ctrl *ctrl, int n, u64 tag_ports, u64 any_ports)
+static bool otto_l3pie_gate_unchanged(struct otto_l3_ctrl *ctrl, int n,
+				      u64 tag_ports, u64 any_ports)
 {
 	if (n != ctrl->gate_rules || tag_ports != ctrl->gate_tag_ports ||
 	    any_ports != ctrl->gate_any_ports)
@@ -1166,7 +1168,7 @@ static bool otto_l3_gate_same(struct otto_l3_ctrl *ctrl, int n, u64 tag_ports, u
  * rows decide, and after them traps the other frames from those ports to the
  * CPU, which routes or drops them as Linux does.
  */
-static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
+static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	int size = min(priv->pie->gate_rules, OTTO_L3_GATE_RULES);
@@ -1179,8 +1181,8 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 	if (!size)
 		return 0;
 
-	n = otto_l3_gate_collect(ctrl, size - 2, &tag_ports, &any_ports);
-	if (otto_l3_gate_same(ctrl, n, tag_ports, any_ports))
+	n = otto_l3pie_gate_collect(ctrl, size - 2, &tag_ports, &any_ports);
+	if (otto_l3pie_gate_unchanged(ctrl, n, tag_ports, any_ports))
 		return 0;
 	traps = !!tag_ports + !!any_ports;
 
@@ -1190,21 +1192,21 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 	 * first are written, and the first rule replaces it last
 	 */
 	if (traps) {
-		otto_l3_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
+		otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
 		err = otto_pie_83xx_gate_rule_write(priv, 0, &pr);
 	}
 	if (!err && any_ports) {
-		otto_l3_gate_trap_init(ctrl, &pr, any_ports, false);
+		otto_l3pie_gate_trap_init(ctrl, &pr, any_ports, false);
 		err = otto_pie_83xx_gate_rule_write(priv, n + !!tag_ports, &pr);
 	}
 	if (!err && tag_ports) {
-		otto_l3_gate_trap_init(ctrl, &pr, tag_ports, true);
+		otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports, true);
 		err = otto_pie_83xx_gate_rule_write(priv, n, &pr);
 	}
 
 	for (i = n - 1; i >= 0 && !err; i--) {
-		otto_l3_gate_rule_init(ctrl, &pr, ctrl->gate_want[i].ports,
-				       ctrl->gate_want[i].tagged);
+		otto_l3pie_gate_rule_init(ctrl, &pr, ctrl->gate_want[i].ports,
+					  ctrl->gate_want[i].tagged);
 		pr.itag = ctrl->gate_want[i].vid;
 		pr.itag_m = VLAN_VID_MASK;
 		err = otto_pie_83xx_gate_rule_write(priv, i, &pr);
@@ -1223,7 +1225,7 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 		 */
 		ctrl->gate_rules = -1;
 		if (traps) {
-			otto_l3_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
+			otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
 			trapped = !otto_pie_83xx_gate_rule_write(priv, 0, &pr);
 		}
 		if (trapped)
@@ -1245,7 +1247,7 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 /* A forwarding PIE rule leaves out the ports that cannot reach every port its
  * gateway may be on; write those whose set has changed again, and the tag gate.
  */
-static void otto_l3_isolation_work_do(struct work_struct *work)
+static void otto_l3pie_isolation_work(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
 						 isolation_work);
@@ -1257,7 +1259,7 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 	 */
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
-	err = otto_l3_83xx_gate_sync(ctrl);
+	err = otto_l3pie_gate_sync(ctrl);
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		if (r->is_host_route || r->row < FIRST_PREFIX_ROW || !r->attr.valid ||
 		    r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))
@@ -1288,7 +1290,7 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 
 void otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl)
 {
-	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
+	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3pie_isolation_work);
 	disable_delayed_work(&ctrl->isolation_work);
 }
 
@@ -1296,8 +1298,8 @@ void otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl)
  * gate lets through. DSA passes on none of their flag changes, such as a new
  * PVID. The notifier comes before the change is complete, the work after.
  */
-static int otto_l3_switchdev_blocking_notifier(struct notifier_block *nb, unsigned long event,
-					       void *ptr)
+static int otto_l3pie_switchdev_notifier(struct notifier_block *nb, unsigned long event,
+					 void *ptr)
 {
 	struct otto_l3_ctrl *ctrl = container_of(nb, struct otto_l3_ctrl, sw_nb);
 	struct switchdev_notifier_port_obj_info *info = ptr;
@@ -1317,7 +1319,7 @@ int otto_l3pie_register_notifier(struct otto_l3_ctrl *ctrl)
 	if (!ctrl->priv->pie || !ctrl->priv->pie->gate_rules)
 		return 0;
 
-	ctrl->sw_nb.notifier_call = otto_l3_switchdev_blocking_notifier;
+	ctrl->sw_nb.notifier_call = otto_l3pie_switchdev_notifier;
 	err = register_switchdev_blocking_notifier(&ctrl->sw_nb);
 	if (err)
 		ctrl->sw_nb.notifier_call = NULL;
@@ -1345,7 +1347,7 @@ int otto_l3pie_guards_init(struct otto_l3_ctrl *ctrl)
 	if (err)
 		return dev_err_probe(dev, err, "failed to reset FIB holds\n");
 	for (int i = 0; i < 2; i++) {
-		err = otto_l3_83xx_guard_write(ctrl, i, true, true);
+		err = otto_l3pie_fib_guard_write(ctrl, i, true, true);
 		if (err)
 			return dev_err_probe(dev, err, "failed to stage FIB hold %d\n", i);
 	}
@@ -1361,7 +1363,7 @@ int otto_l3pie_guards_init(struct otto_l3_ctrl *ctrl)
  * ROUTING table row holding the gateway MAC. A rule that traps redirects to the
  * CPU port instead.
  */
-static int otto_l3_83xx_route_show(struct seq_file *m, void *v)
+static int otto_l3pie_route_show(struct seq_file *m, void *v)
 {
 	struct otto_l3_ctrl *ctrl = m->private;
 	struct otto_dsa_priv *priv = ctrl->priv;
@@ -1426,12 +1428,12 @@ packets:
 
 	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(otto_l3_83xx_route);
+DEFINE_SHOW_ATTRIBUTE(otto_l3pie_route);
 
-void otto_l3_83xx_dbgfs_init(struct otto_l3_ctrl *ctrl)
+void otto_l3pie_dbgfs_init(struct otto_l3_ctrl *ctrl)
 {
 	struct dentry *root = otto_l3_dbgfs_root(ctrl);
 
 	if (root)
-		debugfs_create_file("routes", 0400, root, ctrl, &otto_l3_83xx_route_fops);
+		debugfs_create_file("routes", 0400, root, ctrl, &otto_l3pie_route_fops);
 }
