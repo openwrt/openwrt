@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:10:00 -0800
+Subject: [PATCH] mwlwifi: add Cisco Aironet 2702i 88W8864 PCI ID
+
+Add PCI device ID 11ab:b150 (Marvell 88W8864 5 GHz radio used on the
+Cisco Aironet 2702i) to pcie_id_tbl[].
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -51,6 +51,7 @@ static unsigned int feature = 0x0;
+ static struct pci_device_id pcie_id_tbl[] = {
+ 	{ PCI_VDEVICE(MARVELL, 0x2a55),     .driver_data = MWL8864, },
+ 	{ PCI_VDEVICE(MARVELL, 0xb050),     .driver_data = MWL8864, },
++	{ PCI_VDEVICE(MARVELL, 0xb150),     .driver_data = MWL8864, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b38),     .driver_data = MWL8897, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b40),     .driver_data = MWL8964, },
+ 	{ PCI_VDEVICE(MARVELL_EXT, 0x2b42), .driver_data = MWL8997, },

@@ -9,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fman-ucode
 PKG_VERSION:=6.18.2.1.0.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/nxp-qoriq/qoriq-fm-ucode
@@ -29,6 +29,19 @@ define Package/layerscape-fman
   HIDDEN:=1
 endef
 
+define Package/fman-ucode-p1023
+  SECTION:=firmware
+  CATEGORY:=Firmware
+  TITLE:=NXP QorIQ P1023 FMan v2 microcode
+  DEPENDS:=@TARGET_mpc85xx_p1020
+endef
+
+define Package/fman-ucode-p1023/description
+  Freescale/NXP QorIQ P1023 Frame Manager (FMan v2) RISC microcode
+  (version 160.0.18 for P1023 r1.1) installed to /lib/firmware for
+  dynamic loading by the P1023 FMan driver.
+endef
+
 define Build/Compile
 endef
 
@@ -42,4 +55,11 @@ define Build/InstallDev
 		$(STAGING_DIR_IMAGE)/fsl_t4240-rdb-fman.bin
 endef
 
+define Package/fman-ucode-p1023/install
+	$(INSTALL_DIR) $(1)/lib/firmware
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/fsl_fman_ucode_p1023_r1.1_160_0_18.bin \
+		$(1)/lib/firmware/fsl_fman_ucode_p1023.bin
+endef
+
 $(eval $(call BuildPackage,layerscape-fman))
+$(eval $(call BuildPackage,fman-ucode-p1023))
