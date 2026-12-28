@@ -1,0 +1,38 @@
+From 24e6d32b0a24c0504cc3356f4e2fc56fa2a5082a Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Mon, 28 Dec 2026 12:58:25 +0100
+Subject: [PATCH] ARM: dts: ixp4xx: Add OpenWrt LED aliases for Compex WP188
+
+This out-of-tree patch adds the OpenWrt LED aliases to the Compex
+WP188 DTS file. The status element of the dual status/power LED
+becomes the status LED.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
+index b403c8e..3f6336c 100644
+--- a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-compex-wp188.dts
+@@ -28,6 +28,10 @@ chosen {
+ 	};
+ 
+ 	aliases {
++		led-boot = &led_status;
++		led-failsafe = &led_status;
++		led-running = &led_status;
++		led-upgrade = &led_status;
+ 		serial0 = &uart0;
+ 	};
+ 
+@@ -67,7 +71,7 @@ led-4 {
+ 		};
+ 
+ 		/* The two elements of the dual status/power LED */
+-		led-6 {
++		led_status: led-6 {
+ 			function = LED_FUNCTION_STATUS;
+ 			color = <LED_COLOR_ID_GREEN>;
+ 			gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>;
