@@ -498,6 +498,13 @@ static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 prot
 	return -EINVAL;
 }
 
+/* Queue a recheck for the old port before FDB replaces the entry. */
+void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port)
+				__must_hold(&priv->reg_mutex)
+{
+	otto_l3_port_changed(priv, old_port);
+}
+
 /* Queue the update after clearing the member bits and before reselecting
  * the primary port. The caller still holds reg_mutex.
  */

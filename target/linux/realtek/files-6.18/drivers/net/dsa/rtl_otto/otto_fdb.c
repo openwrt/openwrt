@@ -17,7 +17,6 @@
 
 #include "otto_fdb.h"
 #include "otto_l2.h"
-#include "otto_l3.h"
 #include "otto_lag.h"
 #include "otto_dsa.h"
 
@@ -574,7 +573,7 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	 */
 	if (e.valid && e.next_hop && h->routes && !e.is_trunk &&
 	    e.port != port && otto_fdb_is_user_port(priv, e.port))
-		otto_l3_port_changed(priv, e.port);
+		otto_dsa_fdb_port_changed(priv, e.port);
 
 	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
 	if (use_trunk)

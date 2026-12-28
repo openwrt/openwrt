@@ -495,6 +495,7 @@ struct fdb_update_work {
 	u64 macs[];
 };
 
+void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port);
 void otto_dsa_lag_member_removed(struct otto_dsa_priv *priv, int port);
 int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 void rtldsa_port_fast_age(struct dsa_switch *ds, int port);
