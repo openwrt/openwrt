@@ -1,0 +1,26 @@
+#!/bin/sh
+# Compex WP188: the indicator LED of a mini-PCI slot shows the activity
+# of the wireless card in it. Slot n is PCI device n (IDSEL n), its LED
+# is green:indicator-n. The throughput trigger is used where the driver
+# has one (ath9k), else the transmit trigger (ath5k). LEDs set up in
+# /etc/config/system are left alone.
+
+[ "$ACTION" = "add" ] || exit 0
+
+. /lib/functions.sh
+
+[ "$(board_name)" = "compex,wp188" ] || exit 0
+
+dev=$(readlink -f "/sys$DEVPATH/device")
+case "${dev##*/}" in
+0000:00:0[1-4].0) slot=${dev##*/0000:00:0}; slot=${slot%.0} ;;
+*) exit 0 ;;
+esac
+
+led="green:indicator-$slot"
+[ -d "/sys/class/leds/$led" ] || exit 0
+uci -q show system | grep -q "\.sysfs='$led'$" && exit 0
+
+trigger="${DEVICENAME}tpt"
+grep -qw "$trigger" "/sys/class/leds/$led/trigger" || trigger="${DEVICENAME}tx"
+echo "$trigger" > "/sys/class/leds/$led/trigger"
