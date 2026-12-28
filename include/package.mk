@@ -371,6 +371,10 @@ endif
     endif
   )
 
+  $(if $(filter-out restart reload nothing,$(ON_UPGRADE)),
+    $$(error Package/$(1) has an unknown ON_UPGRADE: $(ON_UPGRADE))
+  )
+
   $(if $(DUMP), \
     $(if $(CHECK),,$(Dumpinfo/Package)), \
     $(foreach target, \

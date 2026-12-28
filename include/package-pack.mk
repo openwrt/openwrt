@@ -561,6 +561,7 @@ else
 	( \
 		echo "#!/bin/sh"; \
 		echo 'export PKG_UPGRADE=1'; \
+		[ "$(ON_UPGRADE)" = restart ] || echo 'export ON_UPGRADE=$(ON_UPGRADE)'; \
 		[ ! -f $$(ADIR_$(1))/post-install ] || sed '/^\s*#!/d' "$$(ADIR_$(1))/post-install"; \
 	) > $$(ADIR_$(1))/post-upgrade;
 
