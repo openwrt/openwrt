@@ -7,7 +7,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nftables
 PKG_VERSION:=1.1.7
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=https://netfilter.org/projects/$(PKG_NAME)/files
@@ -82,3 +82,27 @@ Package/nftables-json/install = $(Package/nftables/install/Default)
 
 $(eval $(call BuildPackage,nftables-nojson))
 $(eval $(call BuildPackage,nftables-json))
+
+define Package/nftables-autoload
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Firewall
+  TITLE:=Boot-time nftables ruleset loader
+  DEPENDS:=+nftables
+  CONFLICTS:=firewall firewall4
+  PKGARCH:=all
+endef
+
+define Package/nftables-autoload/description
+ Boot-time init script for loading a precompiled /etc/nftables.ruleset
+ without firewall3 or firewall4.
+endef
+
+define Package/nftables-autoload/install
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/nftables.init $(1)/etc/init.d/nftables
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
+	$(INSTALL_DATA) ./files/nftables-autoload.upgrade $(1)/lib/upgrade/keep.d/nftables-autoload
+endef
+
+$(eval $(call BuildPackage,nftables-autoload))
