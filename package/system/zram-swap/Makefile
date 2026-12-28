@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=zram-swap
-PKG_RELEASE:=33
+PKG_RELEASE:=34
 
 PKG_BUILD_DIR := $(BUILD_DIR)/$(PKG_NAME)
 
@@ -23,6 +23,7 @@ define Package/zram-swap
 	+@KERNEL_SWAP \
 	+kmod-zram
   TITLE:=ZRAM swap scripts
+  ON_UPGRADE:=nothing
   PKGARCH:=all
 endef
 
