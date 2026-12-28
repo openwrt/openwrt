@@ -112,12 +112,19 @@ static int rb4xx_cpld_gpio_set_8(struct rb4xx_cpld *cpld, u8 value)
 	return rb4xx_cpld_cmd(cpld, &cmd, 1);
 }
 
+/*
+ * FIX (RB435G): .name must match platform_driver.driver.name in
+ * gpio-rb4xx.c ("rb4xx-gpio") and nand_rb4xx.c ("rb4xx-nand").
+ * Neither child driver defines .of_match_table or .id_table, so
+ * platform_match() falls back to strcmp(pdev->name, drv->name) and
+ * "mikrotik,rb4xx-*" leaves both child devices silently unbound.
+ */
 static const struct mfd_cell rb4xx_cpld_cells[] = {
 	{
-		.name = "mikrotik,rb4xx-gpio",
+		.name = "rb4xx-gpio",
 		.of_compatible = "mikrotik,rb4xx-gpio",
 	}, {
-		.name = "mikrotik,rb4xx-nand",
+		.name = "rb4xx-nand",
 		.of_compatible = "mikrotik,rb4xx-nand",
 	},
 };

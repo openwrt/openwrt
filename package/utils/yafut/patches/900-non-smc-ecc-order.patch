@@ -1,0 +1,51 @@
+--- a/src/ydriver_ioctl.c
++++ b/src/ydriver_ioctl.c
+@@ -134,6 +134,17 @@
+ 	ydriver_debug_hexdump(data, data_len, "data");
+ 	ydriver_debug_hexdump(oob, oob_len, "oob");
+ 
++	if (ret >= 0 && !is_yaffs2 && oob && oob_len == 16) {
++		u8 tmp;
++
++		tmp = oob[8];
++		oob[8] = oob[9];
++		oob[9] = tmp;
++		tmp = oob[13];
++		oob[13] = oob[14];
++		oob[14] = tmp;
++	}
++
+ 	ret = ydriver_ioctl_get_ecc_result(ret, &ecc_result);
+ 
+ 	if (ecc_result_out) {
+@@ -148,15 +159,29 @@
+ 			      int oob_len) {
+ 	long long offset = ydriver_get_data_offset(ydriver_data, chunk);
+ 	bool is_yaffs2 = ydriver_data->is_yaffs2;
++	u8 oob_buf[16];
++	const u8 *write_oob = oob;
+ 	int err = 0;
+ 	int ret;
+ 
++	if (!is_yaffs2 && oob && oob_len == 16) {
++		int i;
++
++		for (i = 0; i < 16; i++)
++			oob_buf[i] = oob[i];
++		oob_buf[8] = oob[9];
++		oob_buf[9] = oob[8];
++		oob_buf[13] = oob[14];
++		oob_buf[14] = oob[13];
++		write_oob = oob_buf;
++	}
++
+ 	struct mtd_write_req req = {
+ 		.start = offset,
+ 		.len = data_len,
+ 		.ooblen = oob_len,
+ 		.usr_data = (uintptr_t)data,
+-		.usr_oob = (uintptr_t)oob,
++		.usr_oob = (uintptr_t)write_oob,
+ 		.mode = is_yaffs2 ? MTD_OPS_AUTO_OOB : MTD_OPS_RAW,
+ 	};
+ 
