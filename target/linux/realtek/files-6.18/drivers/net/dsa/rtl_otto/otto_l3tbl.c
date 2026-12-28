@@ -1531,7 +1531,7 @@ int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexth
 		err = nh->dmac_id;
 		goto release;
 	}
-	err = otto_fdb_nexthop_add(priv, nh, port);
+	err = otto_fdb_nexthop_add(priv, nh, port, nh->dmac_id);
 	if (err)
 		goto release;
 

@@ -257,10 +257,11 @@ static bool otto_fdb_port_alone(struct otto_dsa_priv *priv, int port)
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
  * @port is the port the gateway's device stands for, negative if it has none
- * Called from the L3 layer
+ * @route_id is the DMAC index or route ID stored in the L2 entry.
  * Its L2 index is filled into nh->l2_id
  */
-int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, int port)
+int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+			 int port, int route_id)
 {
 	struct otto_l2_entry e = {};
 	u64 seed = priv->l2->hash_seed(nh->mac, nh->rvid);
@@ -343,14 +344,14 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 	 * hop, or, on RTL839x, the row of the device's old MAC.
 	 */
 	if (e.next_hop) {
-		if (e.nh_route_id == nh->dmac_id)
+		if (e.nh_route_id == route_id)
 			return 0;
-		e.nh_route_id = nh->dmac_id;
+		e.nh_route_id = route_id;
 		otto_l2_write(priv, idx, &e);
 		return 0;
 	}
 	e.next_hop = true;
-	e.nh_route_id = nh->dmac_id;		/* DMAC entry or route ID takes place of VID */
+	e.nh_route_id = route_id;		/* DMAC entry or route ID takes place of VID */
 	e.nh_vlan_target = false;
 
 	otto_l2_write(priv, idx, &e);

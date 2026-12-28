@@ -801,7 +801,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	r->nh.dmac_id = dmac;
 
 	/* Update ROUTING table: map gateway-mac and switch-mac id to route id */
-	no_l2 = otto_fdb_nexthop_add(priv, &r->nh, r->gw_port);
+	no_l2 = otto_fdb_nexthop_add(priv, &r->nh, r->gw_port, r->nh.dmac_id);
 
 	/* The route names its gateway's entry now, through its L2 entry, and
 	 * the old row gave up the switch MAC entry it named
