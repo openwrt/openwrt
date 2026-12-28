@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Device Tree Source for Cisco Aironet 3602i (AIR-CAP3602I / AIR-SAP3602I)
+ * Platform: Cisco AP3G2 ("Tide" Board)
+ */
+
+#include "cisco-ap3g2.dtsi"
+
+/ {
+	model = "Cisco Aironet 3602i (AIR-CAP3602I)";
+	compatible = "cisco,air-cap3602i", "cisco,ap3g2", "fsl,P1023";
+
+	memory@0 {
+		reg = <0x0 0x0 0x0 0x10000000>; /* 256 MiB DDR3 */
+	};
+};
+
+&lbc {
+	ranges = <0x0 0x0 0x0 0xe8000000 0x02000000>; /* 32 MiB NOR window */
+};
+
+&flash {
+	reg = <0x0 0x0 0x02000000>; /* 32 MiB Macronix NOR Flash */
+
+	/delete-node/ partitions;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "flashfs";
+			reg = <0x00000000 0x02000000>;
+			read-only;
+		};
+	};
+};

@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leif Davisson <leifdavisson@gmail.com>
+Date: Thu, 17 Dec 2026 06:10:00 -0800
+Subject: [PATCH] mwl8k: add Cisco Aironet 2702i 88W8764 PCI ID
+
+Add PCI device ID 11ab:b124 (Marvell 88W8764 2.4 GHz radio used on the
+Cisco Aironet 2702i) to mwl8k_pci_id_table[] with driver_data MWL8764.
+
+Signed-off-by: Leif Davisson <leifdavisson@gmail.com>
+---
+--- a/drivers/net/wireless/marvell/mwl8k.c
++++ b/drivers/net/wireless/marvell/mwl8k.c
+@@ -5809,6 +5809,7 @@ static const struct pci_device_id mwl8k_
+ 	{ PCI_VDEVICE(MARVELL, 0x2a43), .driver_data = MWL8366, },
+ 	{ PCI_VDEVICE(MARVELL, 0x2b36), .driver_data = MWL8764, },
+ 	{ PCI_VDEVICE(MARVELL, 0xb024), .driver_data = MWL8764, },
++	{ PCI_VDEVICE(MARVELL, 0xb124), .driver_data = MWL8764, },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(pci, mwl8k_pci_id_table);
