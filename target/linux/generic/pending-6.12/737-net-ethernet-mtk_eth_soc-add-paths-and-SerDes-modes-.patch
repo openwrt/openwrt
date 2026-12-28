@@ -466,7 +466,7 @@ Signed-off-by: Daniel Golle <daniel@makrotopia.org>
 +				    tx_pause, rx_pause);
 +
 +	/* Repeat pextp setup to tune link */
-+	if (mac->pextp)
++	if (mac->pextp && mtk_interface_mode_is_xgmii(interface))
 +		phy_set_mode_ext(mac->pextp, PHY_MODE_ETHERNET, interface);
 +}
 +
