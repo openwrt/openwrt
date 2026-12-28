@@ -189,6 +189,8 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	otto_led_init(priv);
 
+	otto_qos_setup(ds);
+
 	return 0;
 }
 
@@ -1161,8 +1163,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	otto_l2_get_ageing_time(priv);
 
-	if (priv->qos->init)
-		priv->qos->init(priv);
+	otto_qos_init(priv);
 
 	/* Clear all destination ports for mirror groups */
 	for (int i = 0; i < 4; i++)

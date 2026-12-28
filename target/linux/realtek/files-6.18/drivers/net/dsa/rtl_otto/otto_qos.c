@@ -638,7 +638,7 @@ void otto_qos_queue_sched_reset(struct otto_dsa_priv *priv, int port)
 					   false);
 }
 
-static void otto_qos_930x_set_scheduling_queue_weights(struct otto_dsa_priv *priv)
+static void otto_qos_set_scheduling_queue_weights(struct otto_dsa_priv *priv)
 {
 	struct dsa_port *dp;
 
@@ -845,7 +845,7 @@ static void otto_qos_930x_init(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL930X_PRI_SEL_TBL_CTRL(group),
 			     otto_qos_93xx_trust_weights(&otto_qos_93xx_trust[group]));
 
-	otto_qos_930x_set_scheduling_queue_weights(priv);
+	otto_qos_set_scheduling_queue_weights(priv);
 	otto_qos_930x_set_fc_thresholds(priv);
 }
 
@@ -942,14 +942,6 @@ static int otto_qos_931x_red_set(struct otto_dsa_priv *priv, int port,
 	return otto_qos_red_set(priv, port, p, &otto_qos_931x_red_ops);
 }
 
-static void otto_qos_931x_set_scheduling_queue_weights(struct otto_dsa_priv *priv)
-{
-	struct dsa_port *dp;
-
-	dsa_switch_for_each_user_port(dp, priv->ds)
-		otto_qos_queue_sched_reset(priv, dp->index);
-}
-
 static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 {
 	otto_qos_931x_prio2queue_matrix(priv, otto_qos_max_available_queue);
@@ -962,7 +954,7 @@ static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(group), 0);
 	}
 
-	otto_qos_931x_set_scheduling_queue_weights(priv);
+	otto_qos_set_scheduling_queue_weights(priv);
 }
 
 const struct otto_qos_cfg otto_qos_931x_cfg = {
@@ -998,7 +990,9 @@ static void otto_qos_port_set_group(struct otto_dsa_priv *priv, int port, int gr
 			   group << RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port));
 }
 
-/* The user ports exist before qos_init(): DSA reads the DSCP map and apptrust can be set */
+/* Set defaults during switch setup. DSA can read the DSCP map and
+ * configure apptrust before otto_qos_init() runs.
+ */
 void otto_qos_setup(struct dsa_switch *ds)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -1018,6 +1012,13 @@ void otto_qos_setup(struct dsa_switch *ds)
 		otto_qos_prio_set(priv, priv->qos->pri_sel_remap_dscp, dscp, dscp >> 3);
 
 	ds->dscp_prio_mapping_is_global = true;
+}
+
+/* Apply chip-specific hardware defaults after dsa_register_switch(). */
+void otto_qos_init(struct otto_dsa_priv *priv)
+{
+	if (priv->qos->init)
+		priv->qos->init(priv);
 }
 
 int otto_qos_port_get_default_prio(struct dsa_switch *ds, int port)

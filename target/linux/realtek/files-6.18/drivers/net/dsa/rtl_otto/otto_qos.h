@@ -35,6 +35,7 @@ int otto_qos_839x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate
 void otto_qos_queue_sched_reset(struct otto_dsa_priv *priv, int port);
 
 void otto_qos_setup(struct dsa_switch *ds);
+void otto_qos_init(struct otto_dsa_priv *priv);
 int otto_qos_port_get_default_prio(struct dsa_switch *ds, int port);
 int otto_qos_port_set_default_prio(struct dsa_switch *ds, int port, u8 prio);
 int otto_qos_port_get_dscp_prio(struct dsa_switch *ds, int port, u8 dscp);
