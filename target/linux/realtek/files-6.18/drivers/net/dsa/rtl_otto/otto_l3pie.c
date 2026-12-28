@@ -513,9 +513,9 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 
 		if (rt->attr.action == ROUTE_ACT_FORWARD) {
 			pr.fwd_act = PIE_ACT_ROUTE_UC;
-			pr.fwd_data = rt->nh.l2_id;
+			pr.fwd_data = rt->nh.fdb.l2_id;
 			/* An SPM of 0 under the mask: the ingress port is not one of them */
-			pr.spm_m = otto_iso_83xx_ingress_blocked(priv, rt->nh.port);
+			pr.spm_m = otto_iso_83xx_ingress_blocked(priv, rt->nh.fdb.port);
 			if (!pr.spm_m)
 				trap = (struct pie_rule){};
 		} else {
@@ -662,7 +662,7 @@ int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,
 		    pr.fwd_data == priv->r->cpu_port && !pr.spm_m)
 			return 1;
 
-		if (!fwd || pr.fwd_act != PIE_ACT_ROUTE_UC || pr.fwd_data != rt->nh.l2_id)
+		if (!fwd || pr.fwd_act != PIE_ACT_ROUTE_UC || pr.fwd_data != rt->nh.fdb.l2_id)
 			return 0;
 
 		if (!pr.spm_m)
@@ -858,8 +858,8 @@ bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 	struct otto_l3_route *q;
 
 	list_for_each_entry(q, &ctrl->routes_list, list)
-		if (q != r && q->attr.action == ROUTE_ACT_FORWARD && q->nh.mac == key->mac &&
-		    q->nh.rvid == r->nh.rvid && q->nh.dmac_id >= 0 &&
+		if (q != r && q->attr.action == ROUTE_ACT_FORWARD && q->nh.fdb.mac == key->mac &&
+		    q->nh.fdb.rvid == r->nh.fdb.rvid && q->nh.dmac_id >= 0 &&
 		    !otto_l3_dmac_equal(&ctrl->dmacs[q->nh.dmac_id], key))
 			return true;
 
@@ -1265,7 +1265,7 @@ static void otto_l3pie_isolation_work(struct work_struct *work)
 		}
 
 		if (r->ingress_blocked !=
-		    otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.port))
+		    otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port))
 			err = otto_l3_route_rewrite(ctrl, r) ?: err;
 	}
 	mutex_unlock(&ctrl->resource_lock);

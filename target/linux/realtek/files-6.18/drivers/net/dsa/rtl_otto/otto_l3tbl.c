@@ -1468,7 +1468,7 @@ static void otto_l3tbl_flow_nexthop_release(struct otto_l3_ctrl *ctrl,
 	if (err)
 		dev_warn(ctrl->dev, "unused flow next hop %u not reset: %d\n", nh->id, err);
 
-	otto_fdb_nexthop_del(ctrl->priv, nh);
+	otto_fdb_nexthop_del(ctrl->priv, &nh->fdb);
 	otto_l3tbl_intf_put(ctrl, nh->if_id);
 	otto_l3_dmac_put(ctrl, nh->dmac_id);
 	clear_bit(nh->id - MAX_ROUTES, ctrl->host_route_use_bm);
@@ -1519,8 +1519,8 @@ int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexth
 		goto unlock;
 	}
 	nh->id = MAX_ROUTES + idx;
-	nh->mac = nh->gw = dmac;
-	nh->rvid = vlan;
+	nh->fdb.mac = nh->gw = dmac;
+	nh->fdb.rvid = vlan;
 	nh->if_id = otto_l3tbl_alloc_egress_intf(ctrl, smac, vlan, FLOW_MTU_ID);
 	if (nh->if_id < 0) {
 		err = nh->if_id;
@@ -1531,7 +1531,7 @@ int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexth
 		err = nh->dmac_id;
 		goto release;
 	}
-	err = otto_fdb_nexthop_add(priv, nh, port, nh->dmac_id);
+	err = otto_fdb_nexthop_add(priv, &nh->fdb, port, nh->dmac_id);
 	if (err)
 		goto release;
 
@@ -1539,11 +1539,11 @@ int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexth
 	 * on exactly the physical port selected by the flowtable.
 	 */
 	mutex_lock(ctrl->lock);
-	if (!otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) || !e.next_hop ||
+	if (!otto_l2_holds(priv, nh->fdb.l2_id, nh->fdb.l2_seed, &e) || !e.next_hop ||
 	    e.port != port || e.is_trunk || e.stack_dev || e.block_da || e.suspended) {
 		err = -EAGAIN;
 	} else {
-		err = ctrl->cfg->set_nexthop(ctrl, nh->id, nh->l2_id, nh->if_id);
+		err = ctrl->cfg->set_nexthop(ctrl, nh->id, nh->fdb.l2_id, nh->if_id);
 	}
 	mutex_unlock(ctrl->lock);
 	if (err)
@@ -1633,7 +1633,7 @@ void otto_l3tbl_egress_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u
 			continue;
 		}
 
-		if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, r->nh.rvid,
+		if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, r->nh.fdb.rvid,
 					       ctrl->interfaces[old].ip4_mtu_id);
 		if (if_id < 0) {
 			kept = true;
@@ -1642,7 +1642,7 @@ void otto_l3tbl_egress_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u
 
 		r->nh.if_id = if_id;
 		if (if_id != old && r->nh.gw && ctrl->cfg->set_nexthop)
-			ctrl->cfg->set_nexthop(ctrl, r->nh.id, r->nh.l2_id, r->nh.if_id);
+			ctrl->cfg->set_nexthop(ctrl, r->nh.id, r->nh.fdb.l2_id, r->nh.if_id);
 		otto_l3tbl_intf_put(ctrl, old);
 	}
 
@@ -2396,8 +2396,8 @@ static int otto_l3tbl_mode_rebuild(struct otto_l3_ctrl *ctrl)
 		return 0;
 	list_for_each_entry(r, &ctrl->routes_list, list)
 		if (r->attr.action == ROUTE_ACT_FORWARD &&
-		    !otto_fdb_nexthop_current(ctrl->priv, &r->nh))
-			otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+		    !otto_fdb_nexthop_current(ctrl->priv, &r->nh.fdb))
+			otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 
 	return 0;
 }

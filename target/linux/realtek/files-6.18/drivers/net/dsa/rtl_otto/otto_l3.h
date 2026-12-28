@@ -12,6 +12,7 @@
 #include <net/inet_dscp.h>
 
 #include "otto_dsa.h"
+#include "otto_fdb.h"
 #include "otto_l3pie.h"
 #include "otto_l3tbl.h"
 
@@ -64,18 +65,12 @@ struct otto_l3_route_attr {
 };
 
 struct otto_l3_nexthop {
-	u16 id;		/* ID: L3_NEXT_HOP table-index or route-index */
-	u32 dev_id;
-	u16 port;
-	u16 rvid;	/* Relay VID/FID for the L2 table entry */
-	u64 mac;	/* The MAC address of the entry in the L2_NEXT_HOP table */
+	struct otto_fdb_nexthop fdb;
+	u64 gw;		/* Gateway MAC address */
+	int if_id;	/* Interface index in L3_EGR_INTF_IDX */
+	int dmac_id;	/* DMAC entry or route ID */
+	u16 id;		/* L3_NEXT_HOP index or route index */
 	u16 mac_id;
-	u16 l2_id;	/* L2 index of this next hop forwarding entry */
-	u64 l2_seed;	/* Seed the entry at l2_id was claimed on */
-	u64 gw;		/* The gateway MAC address packets are forwarded to */
-	int if_id;	/* Interface (into L3_EGR_INTF_IDX) */
-	int dmac_id;	/* Gateway MAC entry the L2 entry names, or route id */
-	u64 l2_hold;	/* Hold on the entry at l2_id, 0 for none */
 };
 
 struct otto_l3_route {

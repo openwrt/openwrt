@@ -163,7 +163,7 @@ static void otto_fdb_hold_put(struct otto_dsa_priv *priv,
 
 /* The record a next hop holds its entry by, while that hold still counts */
 static struct otto_l2_hold *otto_fdb_nexthop_hold(struct otto_dsa_priv *priv,
-						  struct otto_l3_nexthop *nh)
+						  struct otto_fdb_nexthop *nh)
 {
 	struct otto_l2_hold *h;
 
@@ -181,7 +181,7 @@ static struct otto_l2_hold *otto_fdb_nexthop_hold(struct otto_dsa_priv *priv,
  * through it any more
  */
 static void otto_fdb_nexthop_release(struct otto_dsa_priv *priv,
-				     struct otto_l3_nexthop *nh)
+				     struct otto_fdb_nexthop *nh)
 {
 	struct otto_l2_hold *h = otto_fdb_nexthop_hold(priv, nh);
 	struct otto_l2_entry e = {};
@@ -260,7 +260,7 @@ static bool otto_fdb_port_alone(struct otto_dsa_priv *priv, int port)
  * @route_id is the DMAC index or route ID stored in the L2 entry.
  * Its L2 index is filled into nh->l2_id
  */
-int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh,
 			 int port, int route_id)
 {
 	struct otto_l2_entry e = {};
@@ -362,7 +362,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 /* Whether the row of @nh still holds the entry it took, as a next hop on the
  * same port
  */
-bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
 
@@ -376,7 +376,7 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 /* Whether the switch has learnt the gateway @nh names in its VID, in an entry a
  * next hop can name, so that a route waiting for it can take it now
  */
-bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)
 {
 	struct otto_l2_entry e = {};
 	int idx;
@@ -388,7 +388,7 @@ bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop 
 	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx);
 }
 
-void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh)
 {
 	guard(mutex)(&priv->reg_mutex);
 

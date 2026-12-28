@@ -5,7 +5,17 @@
 #include <net/dsa.h>
 
 struct otto_dsa_priv;
-struct otto_l3_nexthop;
+
+/* Per-nexthop state for a route or flow holding an L2 entry. */
+struct otto_fdb_nexthop {
+	u64 mac;
+	u64 l2_seed;	/* Seed used to claim the entry at l2_id */
+	u64 l2_hold;	/* Generation of the hold, zero if none */
+	u32 dev_id;	/* Stack device */
+	u16 port;
+	u16 rvid;	/* Relay VID/FID for the L2 entry */
+	u16 l2_id;	/* L2 table index */
+};
 
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
@@ -29,11 +39,11 @@ void otto_fdb_vlan_macs_changed(struct otto_dsa_priv *priv);
 
 int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv);
 
-int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh,
 			 int port, int route_id);
-void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
-bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
-bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
+void otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
+bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
+bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh);
 void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port);
 
 void otto_fdb_dbgfs_init(struct otto_dsa_priv *priv);

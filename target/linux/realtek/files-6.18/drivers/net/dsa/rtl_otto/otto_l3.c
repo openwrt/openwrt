@@ -717,14 +717,14 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	struct otto_l3_route_attr attr;
 	int old_dmac = r->nh.dmac_id;
 	struct otto_l3_dmac key = { .mac = mac };
-	bool first = !r->nh.mac;
+	bool first = !r->nh.fdb.mac;
 	bool no_port, no_l2, trap, shadowed;
 	int old_sa = -1, sa;
 	bool new_sa = false;
 	int dmac = r->id;
 
 	/* Stop waiting for the old address, also when the new one does not get in */
-	if (mac != r->nh.mac)
+	if (mac != r->nh.fdb.mac)
 		r->l2_wait = false;
 
 	/* Its VID is gone: it keeps to the CPU until the bridge has one again */
@@ -741,7 +741,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	 * next hop moves over, or it would forward through the L2 entry
 	 * otto_fdb_nexthop_add() releases. One that cannot keeps its next hop.
 	 */
-	if (!first && mac != r->nh.mac && r->attr.action == ROUTE_ACT_FORWARD &&
+	if (!first && mac != r->nh.fdb.mac && r->attr.action == ROUTE_ACT_FORWARD &&
 	    otto_l3_route_trap(ctrl, r))
 		return;
 
@@ -779,11 +779,11 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 		if (!r->l2_taken) {
 			if (r->attr.type == ROUTE_TYPE_IP4UC)
 				dev_info(ctrl->dev, "gateway %pI4 also reached from another MAC on VLAN %d, routing %s in software\n",
-					 &r->gw_ip.s6_addr32[3], r->nh.rvid,
+					 &r->gw_ip.s6_addr32[3], r->nh.fdb.rvid,
 					 otto_l3_route_dst(r, dst, sizeof(dst)));
 			else
 				dev_info(ctrl->dev, "gateway %pI6c also reached from another MAC on VLAN %d, routing %s in software\n",
-					 &r->gw_ip, r->nh.rvid,
+					 &r->gw_ip, r->nh.fdb.rvid,
 					 otto_l3_route_dst(r, dst, sizeof(dst)));
 		}
 		r->l2_taken = true;
@@ -795,13 +795,13 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 
 	r->l2_taken = false;
 	r->hw_forward = false;
-	r->nh.mac = r->nh.gw = mac;
-	r->nh.port = priv->r->port_ignore;
+	r->nh.fdb.mac = r->nh.gw = mac;
+	r->nh.fdb.port = priv->r->port_ignore;
 	r->nh.id = r->id;
 	r->nh.dmac_id = dmac;
 
 	/* Update ROUTING table: map gateway-mac and switch-mac id to route id */
-	no_l2 = otto_fdb_nexthop_add(priv, &r->nh, r->gw_port, r->nh.dmac_id);
+	no_l2 = otto_fdb_nexthop_add(priv, &r->nh.fdb, r->gw_port, r->nh.dmac_id);
 
 	/* The route names its gateway's entry now, through its L2 entry, and
 	 * the old row gave up the switch MAC entry it named
@@ -815,7 +815,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	 * rule it had.
 	 */
 	no_port = ctrl->cfg->use_l3_tables &&
-		  r->nh.port == priv->r->port_ignore;
+		  r->nh.fdb.port == priv->r->port_ignore;
 	if ((no_port || no_l2) && (first || !trapped)) {
 		if (r->attr.type == ROUTE_TYPE_IP4UC)
 			dev_dbg(ctrl->dev, "no port for %pI4, routing %s in software\n",
@@ -856,7 +856,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 
 	/* The next hop is in place before the entry that points at it */
 	if (ctrl->cfg->set_nexthop)
-		ctrl->cfg->set_nexthop(ctrl, r->nh.id, r->nh.l2_id, r->nh.if_id);
+		ctrl->cfg->set_nexthop(ctrl, r->nh.id, r->nh.fdb.l2_id, r->nh.if_id);
 
 	if (!ctrl->cfg->use_l3_tables)
 		otto_l3pie_counter_get(ctrl, r);
@@ -1055,8 +1055,8 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 
 		known = true;
 
-		if (valid && r->hw_forward && r->nh.mac == mac &&
-		    otto_fdb_nexthop_current(ctrl->priv, &r->nh))
+		if (valid && r->hw_forward && r->nh.fdb.mac == mac &&
+		    otto_fdb_nexthop_current(ctrl->priv, &r->nh.fdb))
 			continue;
 
 		if (valid)
@@ -1100,12 +1100,12 @@ static void otto_l3_port_work_do(struct work_struct *work)
 	mutex_lock(&ctrl->resource_lock);
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		bool hit = (r->gw_port >= 0 && (ports & BIT_ULL(r->gw_port))) ||
-			   (r->nh.port < n_ports && (ports & BIT_ULL(r->nh.port)));
+			   (r->nh.fdb.port < n_ports && (ports & BIT_ULL(r->nh.fdb.port)));
 
 		if (!hit || !r->attr.valid || r->attr.action != ROUTE_ACT_FORWARD)
 			continue;
 
-		otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+		otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 		if (r->attr.type == ROUTE_TYPE_IP6UC)
 			otto_l3_fib6_flags_report(ctrl, r);
 	}
@@ -1253,7 +1253,7 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 			continue;
 
 		vid = otto_vlan_l3_vid(ctrl->priv, dev);
-		if (vid == r->nh.rvid && !r->vid_lost)
+		if (vid == r->nh.fdb.rvid && !r->vid_lost)
 			continue;
 
 		/* Nothing places it in the old VID again, also when the trap fails */
@@ -1261,9 +1261,9 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 		if (r->attr.action == ROUTE_ACT_FORWARD && otto_l3_route_trap(ctrl, r))
 			continue;
 
-		if (vid >= 0 && (vid == r->nh.rvid || !ctrl->cfg->use_l3_tables)) {
+		if (vid >= 0 && (vid == r->nh.fdb.rvid || !ctrl->cfg->use_l3_tables)) {
 			r->vid_lost = false;
-			r->nh.rvid = vid;
+			r->nh.fdb.rvid = vid;
 			/* Its gateway may have changed while the route kept to the CPU */
 			otto_l3_port_gw_resolve(ctrl, r, dev);
 		} else if (vid >= 0 && (r->fi || r->f6i)) {
@@ -1549,7 +1549,7 @@ void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	 * otto_l3_route_free() keeps its id.
 	 */
 	if (r->is_host_route || !ctrl->prefix_rows_stale) {
-		otto_fdb_nexthop_del(priv, &r->nh);
+		otto_fdb_nexthop_del(priv, &r->nh.fdb);
 
 		otto_l3pie_counter_put(ctrl, r);
 
@@ -1841,7 +1841,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	fib_info_hold(route->fi);
 	route->dscp = info->dscp;
 	route->fib_type = info->type;
-	route->nh.rvid = vlan;
+	route->nh.fdb.rvid = vlan;
 	route->gw_ifindex = ndev->ifindex;
 	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 	otto_l3_route_hash_gw(ctrl, route);
@@ -2360,7 +2360,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->prefix_len = rt->fib6_dst.plen;
 	route->tb_id = rt->fib6_table->tb6_id;
 	route->attr.type = ROUTE_TYPE_IP6UC;
-	route->nh.rvid = vlan;
+	route->nh.fdb.rvid = vlan;
 	route->gw_ifindex = ndev->ifindex;
 	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 	otto_l3_route_hash_gw(ctrl, route);
@@ -3745,10 +3745,10 @@ static void otto_l3_fast_age_work_do(struct work_struct *work)
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		/* Without hw_forward its trap was not written, see otto_l3_route_trap() */
 		if (r->attr.action != ROUTE_ACT_FORWARD || !r->hw_forward ||
-		    otto_fdb_nexthop_current(ctrl->priv, &r->nh))
+		    otto_fdb_nexthop_current(ctrl->priv, &r->nh.fdb))
 			continue;
 
-		otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+		otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 		otto_l3_fib6_flags_report(ctrl, r);
 	}
 }
@@ -3776,8 +3776,9 @@ static void otto_l3_l2_wait_work_do(struct work_struct *work)
 			continue;
 		}
 
-		if (!otto_l3_row_frozen(ctrl, r) && otto_fdb_nexthop_learnt(ctrl->priv, &r->nh)) {
-			otto_l3_route_update_hw(ctrl, r, r->nh.mac);
+		if (!otto_l3_row_frozen(ctrl, r) &&
+		    otto_fdb_nexthop_learnt(ctrl->priv, &r->nh.fdb)) {
+			otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
 			otto_l3_fib6_flags_report(ctrl, r);
 		}
 		waiting |= r->l2_wait;
