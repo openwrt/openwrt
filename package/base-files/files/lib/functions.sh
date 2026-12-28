@@ -408,6 +408,10 @@ default_postinst() {
 		else
 			if [ "$PKG_UPGRADE" != "1" ]; then
 				"$i" enable
+			elif grep -qsx "$PPID" /var/run/apk-restart-services; then
+				# The commit hook restarts it when apk is done.
+				echo "${ON_UPGRADE:-restart}:$i" >> /var/run/apk-restart-services
+				continue
 			elif ! "$i" enabled; then
 				continue
 			fi
