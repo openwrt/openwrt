@@ -8,7 +8,6 @@
 
 #include "otto_dsa.h"
 #include "otto_fdb.h"
-#include "otto_l3.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
 
@@ -1174,9 +1173,6 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 
 	/* Do we need to do something to the CPU-Port, too? */
 	mutex_unlock(&priv->reg_mutex);
-	otto_l3_bridge_changed(priv);
-	otto_l3_isolation_changed(priv);
-	otto_fdb_vlan_macs_changed(priv);
 
 	return 0;
 }
