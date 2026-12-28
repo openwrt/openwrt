@@ -22,10 +22,11 @@ opt_dryrun = False
 def parseVer_1234(match, filepath):
     progname = match.group(1)
     progversion = (
-        (int(match.group(2)) << 64)
-        | (int(match.group(3)) << 48)
-        | (int(match.group(4)) << 32)
-        | (int(match.group(5)) << 16)
+        int(match.group(2)),
+        int(match.group(3)),
+        int(match.group(4)),
+        int(match.group(5)),
+        0,
     )
     return (progname, progversion)
 
@@ -41,10 +42,11 @@ def parseVer_123(match, filepath):
     else:
         patchlevel = 0
     progversion = (
-        (int(match.group(2)) << 64)
-        | (int(match.group(3)) << 48)
-        | (int(match.group(4)) << 32)
-        | patchlevel
+        int(match.group(2)),
+        int(match.group(3)),
+        int(match.group(4)),
+        0,
+        patchlevel,
     )
     return (progname, progversion)
 
@@ -59,40 +61,32 @@ def parseVer_12(match, filepath):
         patchlevel = ord(patchlevel[0])
     else:
         patchlevel = 0
-    progversion = (int(match.group(2)) << 64) | (int(match.group(3)) << 48) | patchlevel
+    progversion = (int(match.group(2)), int(match.group(3)), 0, 0, patchlevel)
     return (progname, progversion)
 
 
 def parseVer_r(match, filepath):
     progname = match.group(1)
-    progversion = int(match.group(2)) << 64
+    progversion = (int(match.group(2)), 0, 0, 0, 0)
     return (progname, progversion)
 
 
 def parseVer_ymd_GIT_SHASUM(match, filepath):
     progname = match.group(1)
-    progversion = (
-        (int(match.group(2)) << 64)
-        | (int(match.group(3)) << 48)
-        | (int(match.group(4)) << 32)
-    )
+    progversion = (int(match.group(2)), int(match.group(3)), int(match.group(4)), 0, 0)
     return (progname, progversion)
 
 
 def parseVer_ymd(match, filepath):
     progname = match.group(1)
-    progversion = (
-        (int(match.group(2)) << 64)
-        | (int(match.group(3)) << 48)
-        | (int(match.group(4)) << 32)
-    )
+    progversion = (int(match.group(2)), int(match.group(3)), int(match.group(4)), 0, 0)
     return (progname, progversion)
 
 
 def parseVer_GIT(match, filepath):
     progname = match.group(1)
     st = os.stat(filepath)
-    progversion = int(st.st_mtime) << 64
+    progversion = (int(st.st_mtime), 0, 0, 0, 0)
     return (progname, progversion)
 
 
