@@ -409,6 +409,8 @@ define Device/netgear_r7500
 	NETGEAR_HW_ID := 29764841+0+128+256+3x3+4x4
 	BLOCKSIZE := 128k
 	PAGESIZE := 2048
+	# Stock TFTP recovery strips the 128-byte DNI header before writing up to 26 MiB.
+	IMAGE/factory.img += | check-size 26m+128
 	BOARD_NAME := r7500
 	SUPPORTED_DEVICES += r7500
 	DEVICE_PACKAGES := ath10k-firmware-qca988x-ct
