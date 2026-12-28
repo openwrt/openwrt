@@ -94,7 +94,6 @@ mediatek_setup_interfaces()
 	nradio,c8-660)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		;;
-	dinstar,ds100-128m|\
 	dinstar,ds100-256m)
 		# The vendor silkscreen has four RJ45 ports all labelled LAN, but
 		# the first port is the upstream port.  DTS labels it "wan" and
@@ -410,7 +409,6 @@ mediatek_setup_macs()
 		wan_mac=$(macaddr_add "$lan_mac" 1)
 		label_mac=$lan_mac
 		;;
-	dinstar,ds100-128m|\
 	dinstar,ds100-256m)
 		# Prefer the MAC stored in bdinfo (offset 0xde00, Cudy-style
 		# layout).  If bdinfo is empty or invalid, fall back to the
