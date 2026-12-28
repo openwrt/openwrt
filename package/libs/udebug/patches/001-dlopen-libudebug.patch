@@ -1,0 +1,130 @@
+From c5a9696f92e04f5943a0f6a4df6fe2097e597316 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Lutz=20M=C3=BCller?= <github@topfrose.de>
+Date: Fri, 1 Jan 2027 16:14:55 +0100
+Subject: [PATCH] udebug.h: load libudebug.so dynamically via dlopen
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Resolve libudebug.so symbols lazily via dlopen() on the first call to
+any udebug wrapper and fall back to no-ops when libudebug.so is not
+installed. This allows daemons such as netifd, procd, logd, and
+hostapd/wpad to use udebug support without a hard DT_NEEDED dependency
+on libudebug.so, letting flash-constrained targets omit libudebug
+without building separate nonshared package variants.
+
+Upstream-status: Submitted [https://github.com/openwrt/udebug/pull/4]
+Signed-off-by: Lutz Müller <github@topfrose.de>
+---
+ CMakeLists.txt |  1 +
+ udebug.h       | 79 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 80 insertions(+)
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -16,6 +16,7 @@ IF(APPLE)
+ ENDIF()
+ 
+ ADD_LIBRARY(udebug SHARED lib.c lib-pcap.c)
++TARGET_COMPILE_DEFINITIONS(udebug PRIVATE UDEBUG_IMPL)
+ IF(ABIVERSION)
+   SET_TARGET_PROPERTIES(udebug PROPERTIES VERSION ${ABIVERSION})
+ ENDIF()
+--- a/udebug.h
++++ b/udebug.h
+@@ -1,5 +1,11 @@
++#ifndef __UDEBUG_H
++#define __UDEBUG_H
++
+ #include <libubox/udebug.h>
+ #include <libubus.h>
++#ifndef UDEBUG_IMPL
++#include <dlfcn.h>
++#endif
+ 
+ struct udebug_ubus;
+ typedef void (*udebug_config_cb)(struct udebug_ubus *ctx, struct blob_attr *data, bool enabled);
+@@ -19,6 +25,8 @@ struct udebug_ubus {
+ 	udebug_config_cb cb;
+ };
+ 
++#ifdef UDEBUG_IMPL
++
+ void udebug_netlink_msg(struct udebug_buf *buf, uint16_t proto, const void *data, size_t len);
+ 
+ void udebug_ubus_init(struct udebug_ubus *ctx, struct ubus_context *ubus,
+@@ -27,3 +35,74 @@ void udebug_ubus_ring_init(struct udebug
+ void udebug_ubus_apply_config(struct udebug *ud, struct udebug_ubus_ring *rings, int n,
+ 			      struct blob_attr *data, bool enabled);
+ void udebug_ubus_free(struct udebug_ubus *ctx);
++
++#else
++
++struct udebug_ops {
++	void (*netlink_msg)(struct udebug_buf *buf, uint16_t proto, const void *data, size_t len);
++	void (*ubus_init)(struct udebug_ubus *ctx, struct ubus_context *ubus,
++			  const char *service, udebug_config_cb cb);
++	void (*ubus_ring_init)(struct udebug *ud, struct udebug_ubus_ring *ring);
++	void (*ubus_apply_config)(struct udebug *ud, struct udebug_ubus_ring *rings, int n,
++				  struct blob_attr *data, bool enabled);
++	void (*ubus_free)(struct udebug_ubus *ctx);
++};
++
++static inline struct udebug_ops *__udebug_ops(void)
++{
++	static struct udebug_ops ops;
++	static bool tried;
++
++	if (!tried) {
++		void *h = dlopen("libudebug.so", RTLD_LAZY | RTLD_LOCAL);
++		tried = true;
++		if (h) {
++			ops.netlink_msg = dlsym(h, "udebug_netlink_msg");
++			ops.ubus_init = dlsym(h, "udebug_ubus_init");
++			ops.ubus_ring_init = dlsym(h, "udebug_ubus_ring_init");
++			ops.ubus_apply_config = dlsym(h, "udebug_ubus_apply_config");
++			ops.ubus_free = dlsym(h, "udebug_ubus_free");
++		}
++	}
++	return &ops;
++}
++
++static inline void udebug_netlink_msg(struct udebug_buf *buf, uint16_t proto, const void *data, size_t len)
++{
++	struct udebug_ops *ops = __udebug_ops();
++	if (ops->netlink_msg)
++		ops->netlink_msg(buf, proto, data, len);
++}
++
++static inline void udebug_ubus_init(struct udebug_ubus *ctx, struct ubus_context *ubus,
++				    const char *service, udebug_config_cb cb)
++{
++	struct udebug_ops *ops = __udebug_ops();
++	if (ops->ubus_init)
++		ops->ubus_init(ctx, ubus, service, cb);
++}
++
++static inline void udebug_ubus_ring_init(struct udebug *ud, struct udebug_ubus_ring *ring)
++{
++	struct udebug_ops *ops = __udebug_ops();
++	if (ops->ubus_ring_init)
++		ops->ubus_ring_init(ud, ring);
++}
++
++static inline void udebug_ubus_apply_config(struct udebug *ud, struct udebug_ubus_ring *rings, int n,
++					    struct blob_attr *data, bool enabled)
++{
++	struct udebug_ops *ops = __udebug_ops();
++	if (ops->ubus_apply_config)
++		ops->ubus_apply_config(ud, rings, n, data, enabled);
++}
++
++static inline void udebug_ubus_free(struct udebug_ubus *ctx)
++{
++	struct udebug_ops *ops = __udebug_ops();
++	if (ops->ubus_free)
++		ops->ubus_free(ctx);
++}
++
++#endif
++#endif

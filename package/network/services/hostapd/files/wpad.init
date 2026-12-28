@@ -16,6 +16,7 @@ start_service() {
 		procd_set_param limits core="unlimited"
 		[ -x /sbin/ujail -a -e /etc/capabilities/wpad.json ] && {
 			procd_add_jail hostapd
+			[ -e /usr/lib/libudebug.so ] && procd_add_jail_mount /usr/lib/libudebug.so
 			procd_set_param capabilities /etc/capabilities/wpad.json
 			procd_set_param user network
 			procd_set_param group network
@@ -33,6 +34,7 @@ start_service() {
 		procd_set_param limits core="unlimited"
 		[ -x /sbin/ujail -a -e /etc/capabilities/wpad.json ] && {
 			procd_add_jail wpa_supplicant
+			[ -e /usr/lib/libudebug.so ] && procd_add_jail_mount /usr/lib/libudebug.so
 			procd_set_param capabilities /etc/capabilities/wpad.json
 			procd_set_param user network
 			procd_set_param group network
