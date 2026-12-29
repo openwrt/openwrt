@@ -1,0 +1,39 @@
+From a0051cfe699bf5a047bc1c4faef65f80f7987366 Mon Sep 17 00:00:00 2001
+From: Jakub Zelenka <jakub.zelenka@openssl.foundation>
+Date: Wed, 4 Nov 2026 19:36:16 +0100
+Subject: [PATCH] crypto/ec/ec_key.c: Reject invalid group order during key
+ generation
+
+An EC group with order 1 provides no valid private key value.  Passing
+this empty range to BN_priv_rand_range_ex() causes key generation
+to loop indefinitely.
+
+Reject the invalid effective order in the EC key-generation path,
+preserving EC_GROUP_set_generator() compatibility.  Add a regression
+test covering this boundary.
+
+Fixes: CVE-2026-107496
+Resolves: https://github.com/openssl/openssl/issues/33497
+Assisted-by: Codex:gpt-5.6-cyber
+Reviewed-by: Tomas Mraz <tomas@openssl.foundation>
+Reviewed-by: Dmitry Belyavskiy <beldmit@gmail.com>
+Reviewed-by: Viktor Dukhovni <viktor@openssl.org>
+Reviewed-by: Eugene Syromiatnikov <esyr@openssl.org>
+Merge-date: Sat Nov  7 15:58:07 2026
+Merged-from: https://github.com/openssl/openssl/pull/33554
+(cherry picked from commit a957a4bfc0b9691b20c9036b6ecc110f89f8d15c)
+---
+--- a/crypto/ec/ec_key.c
++++ b/crypto/ec/ec_key.c
+@@ -298,6 +298,11 @@
+             goto err;
+     }
+ 
++    if (BN_cmp(order, BN_value_one()) <= 0) {
++        ERR_raise(ERR_LIB_EC, EC_R_INVALID_GROUP_ORDER);
++        goto err;
++    }
++
+     do
+         if (!BN_priv_rand_range_ex(priv_key, order, 0, ctx))
+             goto err;

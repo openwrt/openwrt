@@ -1,0 +1,65 @@
+From c8f6d04f8e6d40b1bf83334e4a2ec9daf5943a3d Mon Sep 17 00:00:00 2001
+From: Viktor Dukhovni <viktor@openssl.org>
+Date: Thu, 12 Nov 2026 01:26:06 +1100
+Subject: [PATCH] Fix PEM_X509_INFO_read_bio_ex() failure with a
+ caller-supplied stack
+
+When the caller passes in an existing stack and reading fails part
+way, the error path freed every entry in that stack, including
+the ones the caller already had, but left them in the stack.
+Freeing the stack afterwards then freed those entries a second
+time.
+
+On failure, remove and free only the entries added by this call.
+The caller's original entries are left untouched.
+
+Add tests for a failing append, a failing append after some entries
+were added, and a successful append.
+
+Fixes: CVE-2026-107493
+Co-authored-by: Pocs Norbert <norbertpocs0@gmail.com>
+Assisted-by: Claude Code:claude-sonnet-5-5
+Reviewed-by: Norbert Pocs <norbertp@openssl.org>
+Reviewed-by: Eugene Syromiatnikov <esyr@openssl.org>
+Reviewed-by: Andrew Dinh <andrewd@openssl.org>
+Reviewed-by: Bob Beck <beck@openssl.org>
+Merge-date: Sat Nov 14 04:08:43 2026
+Merged-from: https://github.com/openssl/openssl/pull/33662
+(cherry picked from commit 7174737196dfc563c14719f51f7187dfda90dbe3)
+---
+--- a/crypto/pem/pem_info.c
++++ b/crypto/pem/pem_info.c
+@@ -60,7 +60,7 @@
+     unsigned char *data = NULL;
+     const unsigned char *p;
+     long len, error = 0;
+-    int ok = 0;
++    int ok = 0, preserve_cnt = 0;
+     STACK_OF(X509_INFO) *ret = NULL;
+     unsigned int i, raw, ptype;
+     d2i_of_void *d2i = 0;
+@@ -70,8 +70,10 @@
+             ERR_raise(ERR_LIB_PEM, ERR_R_MALLOC_FAILURE);
+             goto err;
+         }
+-    } else
++    } else {
+         ret = sk;
++        preserve_cnt = sk_X509_INFO_num(sk);
++    }
+ 
+     if ((xi = X509_INFO_new()) == NULL)
+         goto err;
+@@ -199,10 +201,8 @@
+ err:
+     X509_INFO_free(xi);
+     if (!ok) {
+-        for (i = 0; ((int)i) < sk_X509_INFO_num(ret); i++) {
+-            xi = sk_X509_INFO_value(ret, i);
+-            X509_INFO_free(xi);
+-        }
++        while (sk_X509_INFO_num(ret) > preserve_cnt)
++            X509_INFO_free(sk_X509_INFO_pop(ret));
+         if (ret != sk)
+             sk_X509_INFO_free(ret);
+         ret = NULL;

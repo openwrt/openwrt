@@ -1,0 +1,72 @@
+From 1ad851363d5b8588b0d40edcc045fd633e93f0c2 Mon Sep 17 00:00:00 2001
+From: Viktor Dukhovni <viktor@openssl.org>
+Date: Tue, 27 Oct 2026 15:26:04 +1100
+Subject: [PATCH] Avoid unlikely DANE "2 1 0" check NPE.
+
+A null pointer exception may happen in a DANE-enabled TLS client when the
+loaded TLSA RRset includes both:
+
+* A TLSA RR with usage PKIX-TA(0) or PKIX-EE(1).
+* A DANE-TA(2) SPKI(1) Full(0) record specifying a TA public key in full.
+
+and the server's EE certificate is self-signed and present in the validator's
+trust store (the server claims a trust anchor cert as its own certficate).
+
+This requires that the client application actually supports both the PKIX-??
+and DANE-?? TLSA usages.
+
+Fixes CVE-2026-84786
+
+Reviewed-by: Norbert Pocs <norbertp@openssl.org>
+Reviewed-by: Eugene Syromiatnikov <esyr@openssl.org>
+Reviewed-by: Bob Beck <beck@openssl.org>
+Merge-date: Tue Nov 24 08:05:33 2026
+Merged-from: https://github.com/openssl/openssl/pull/33634
+---
+--- a/crypto/x509/x509_vfy.c
++++ b/crypto/x509/x509_vfy.c
+@@ -3042,14 +3042,26 @@
+     return X509_TRUST_UNTRUSTED;
+ }
+ 
++/*
++ * As a last resort, check whether the last untrusted certificate is signed by
++ * an explicit DANE-TA(2) SPKI(1) Full(0) public key in the TLSA RRset.
++ */
+ static int check_dane_pkeys(X509_STORE_CTX *ctx)
+ {
+     SSL_DANE *dane = ctx->dane;
+     danetls_record *t;
+-    int num = ctx->num_untrusted;
+-    X509 *cert = sk_X509_value(ctx->chain, num - 1);
++    X509 *cert;
+     int recnum = sk_danetls_record_num(dane->trecs);
+-    int i;
++    int ix, i;
++
++    /*
++     * When a self-signed leaf was replaced by its trust store copy,
++     * num_untrusted is 0 and the leaf itself is checked against the keys.
++     */
++    ix = ctx->num_untrusted > 0 ? ctx->num_untrusted - 1 : 0;
++    cert = sk_X509_value(ctx->chain, ix);
++    if (!ossl_assert(cert != NULL))
++        return X509_TRUST_UNTRUSTED;
+ 
+     for (i = 0; i < recnum; ++i) {
+         t = sk_danetls_record_value(dane->trecs, i);
+@@ -3062,12 +3074,11 @@
+ 
+         /* Record match via a bare TA public key */
+         ctx->bare_ta_signed = 1;
+-        dane->mdpth = num - 1;
++        dane->mdpth = ix;
+         dane->mtlsa = t;
+ 
+         /* Prune any excess chain certificates */
+-        num = sk_X509_num(ctx->chain);
+-        for (; num > ctx->num_untrusted; --num)
++        for (i = sk_X509_num(ctx->chain) - 1; i > ix; --i)
+             X509_free(sk_X509_pop(ctx->chain));
+ 
+         return X509_TRUST_TRUSTED;
