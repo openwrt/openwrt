@@ -301,6 +301,9 @@ static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struc
 /* The number of the first of the templates of a block that covers a row */
 static int otto_pie_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block)
 {
+	if (priv->pie_failed_blocks & BIT(block))
+		return -EBUSY;
+
 	for (int i = 0; i < priv->pie->block_n_templates; i++)
 		if (otto_pie_verify_template(priv->pie, pr, priv->pie_templates[block][i]))
 			return i;
@@ -591,11 +594,36 @@ static int otto_pie_row_read(struct otto_dsa_priv *priv, int idx, struct pie_rul
 	return cfg->read_action(r, pr);
 }
 
+/* TC forgets a rule that could not be cleared, so nobody withdraws it later.
+ * Keep the whole block disabled until reprobe: a delayed write must not become
+ * active when another rule enables lookup.
+ */
+static void otto_pie_block_disable(struct otto_dsa_priv *priv, int block)
+{
+	u32 reg = priv->pie->blk_lookup_ctrl;
+	u32 lookup;
+	int err;
+
+	lockdep_assert_held(&priv->pie_mutex);
+
+	priv->pie_failed_blocks |= BIT(block);
+	bitmap_set(priv->pie_use_bm, block * PIE_BLOCK_SIZE, PIE_BLOCK_SIZE);
+	err = regmap_write_bits(priv->map, reg, BIT(block), 0);
+	if (!err)
+		err = regmap_read(priv->map, reg, &lookup);
+	if (err || (lookup & BIT(block)))
+		dev_crit(priv->dev, "PIE block %d could not be disabled after failed rollback; reset required\n",
+			 block);
+	else
+		dev_err(priv->dev, "PIE block %d disabled after failed rollback; its TC rules are inactive until reprobe\n",
+			block);
+}
+
 /* Free the rows of a rule by writing empty ones. Unlike the clear command, for which
  * RTL838x turns off the lookup of the block, this leaves the other rules in use. The head
  * of a pair goes last: joined with an empty row it matches nothing. A failed write may or
  * may not have reached the table and is repeated once. A row that still cannot be cleared
- * stays marked as used.
+ * stays marked as used, and its block goes out of service.
  */
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
 {
@@ -614,8 +642,7 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
 		}
 
 		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", i, err);
-		if (priv->pie->block_disable)
-			priv->pie->block_disable(priv, i / PIE_BLOCK_SIZE);
+		otto_pie_block_disable(priv, i / PIE_BLOCK_SIZE);
 		ret = err;
 	}
 
@@ -1686,30 +1713,6 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	return 0;
 }
 
-/* TC forgets a rule that could not be cleared, so nobody withdraws it later.
- * Keep the whole block disabled until reprobe: a delayed write must not become
- * active when another rule enables lookup.
- */
-static void otto_pie_930x_block_disable(struct otto_dsa_priv *priv, int block)
-{
-	u32 lookup;
-	int err;
-
-	lockdep_assert_held(&priv->pie_mutex);
-
-	priv->pie_failed_blocks |= BIT(block);
-	bitmap_set(priv->pie_use_bm, block * PIE_BLOCK_SIZE, PIE_BLOCK_SIZE);
-	err = regmap_write_bits(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, BIT(block), 0);
-	if (!err)
-		err = regmap_read(priv->map, RTL930X_PIE_BLK_LOOKUP_CTRL, &lookup);
-	if (err || (lookup & BIT(block)))
-		dev_crit(priv->dev, "PIE block %d could not be disabled after failed rollback; reset required\n",
-			 block);
-	else
-		dev_err(priv->dev, "PIE block %d disabled after failed rollback; its TC rules are inactive until reprobe\n",
-			block);
-}
-
 static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
 {
 	return READ_ONCE(priv->flow_pie_reserved) &&
@@ -1739,7 +1742,7 @@ static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
 static int otto_pie_930x_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr,
 				       int block)
 {
-	if (otto_pie_930x_block_reserved(priv, block) || (priv->pie_failed_blocks & BIT(block)))
+	if (otto_pie_930x_block_reserved(priv, block))
 		return -EBUSY;
 
 	return otto_pie_rule_template(priv, pr, block);
@@ -1876,7 +1879,6 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.clr_ctrl = RTL930X_PIE_CLR_CTRL,
 	.clr_to_shift = 12,
 
-	.block_disable = otto_pie_930x_block_disable,
 	.init = otto_pie_930x_init,
 	.rule_template = otto_pie_930x_rule_template,
 	.write_action = otto_pie_930x_write_action,

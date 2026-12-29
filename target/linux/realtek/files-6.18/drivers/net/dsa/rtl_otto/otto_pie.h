@@ -64,8 +64,6 @@ struct otto_pie_cfg {
 	int (*init)(struct otto_dsa_priv *priv);
 	/* The template of a block that covers a row */
 	int (*rule_template)(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block);
-	/* For a row that could not be cleared: take its block out of service */
-	void (*block_disable)(struct otto_dsa_priv *priv, int block);
 	/* Fills in all but the used rows and the failed state. A family without
 	 * it has no TC debugfs.
 	 */
