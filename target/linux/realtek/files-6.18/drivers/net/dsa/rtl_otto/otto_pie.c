@@ -123,6 +123,53 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
 	return ret;
 }
 
+/* Delete a range of Packet Inspection Engine rules */
+static int otto_pie_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	u32 blocks = 0, v;
+	int err;
+
+	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
+	lockdep_assert_held(&priv->pie_mutex);
+
+	if (cfg->clr_lookup_off) {
+		/* Remember currently active blocks */
+		err = regmap_read(priv->map, cfg->blk_lookup_ctrl, &blocks);
+		if (err)
+			goto out;
+
+		/* Leave other blocks under the control of the atomic notifier. */
+		blocks &= GENMASK(index_to / PIE_BLOCK_SIZE, index_from / PIE_BLOCK_SIZE);
+		err = regmap_clear_bits(priv->map, cfg->blk_lookup_ctrl, blocks);
+		if (err)
+			goto out;
+	}
+
+	/* Write from-to and execute bit into control register */
+	v = (index_from << 1) | (index_to << cfg->clr_to_shift) | BIT(0);
+	err = regmap_write(priv->map, cfg->clr_ctrl, v);
+	if (err)
+		goto out;
+
+	err = regmap_read_poll_timeout(priv->map, cfg->clr_ctrl, v, !(v & BIT(0)), 10, 100000);
+	if (err)
+		goto out;
+
+	/* Re-enable the blocks that were on */
+	if (cfg->clr_lookup_off)
+		err = regmap_set_bits(priv->map, cfg->blk_lookup_ctrl, blocks);
+
+out:
+	if (err) {
+		/* The command may still be pending: do not reuse any affected ID. */
+		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
+		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
+	}
+
+	return err;
+}
+
 bool otto_pie_rule_needs_pair(const struct pie_rule *pr)
 {
 	return pr->is_ipv6 && !ipv6_addr_any(&pr->sip6_m) && !ipv6_addr_any(&pr->dip6_m);
@@ -768,48 +815,6 @@ static void otto_pie_838x_lookup_enable(struct otto_dsa_priv *priv, int index)
 	regmap_set_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, BIT(index / PIE_BLOCK_SIZE));
 }
 
-static int otto_pie_838x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
-{
-	int block_from = index_from / PIE_BLOCK_SIZE;
-	int block_to = index_to / PIE_BLOCK_SIZE;
-	u32 v = (index_from << 1) | (index_to << 12) | BIT(0);
-	u32 block_state;
-	int err;
-
-	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
-	lockdep_assert_held(&priv->pie_mutex);
-
-	/* Remember currently active blocks */
-	err = regmap_read(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, &block_state);
-	if (err)
-		goto out;
-
-	/* Leave other blocks under the control of the atomic notifier. */
-	block_state &= GENMASK(block_to, block_from);
-	err = regmap_clear_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, block_state);
-	if (err)
-		goto out;
-
-	/* Write from-to and execute bit into control register */
-	err = regmap_write(priv->map, RTL838X_ACL_CLR_CTRL, v);
-	if (err)
-		goto out;
-
-	err = regmap_read_poll_timeout(priv->map, RTL838X_ACL_CLR_CTRL, v,
-				       !(v & BIT(0)), 10, 100000);
-	if (err)
-		goto out;
-
-	err = regmap_set_bits(priv->map, RTL838X_ACL_BLK_LOOKUP_CTRL, block_state);
-out:
-	if (err) {
-		/* The command may still be pending: do not reuse any affected ID. */
-		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
-		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
-	}
-	return err;
-}
-
 static void otto_pie_838x_read_fixed_fields(u32 r[], struct pie_rule *pr)
 {
 	pr->spmmask_fix = (r[6] >> 22) & 0x3;
@@ -1250,7 +1255,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL838X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	err = otto_pie_838x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
 	if (err)
 		return err;
 
@@ -1306,6 +1311,10 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.entry_words = 18,
 	.data_bit = 384,
 	.mask_bit = 160,
+	.blk_lookup_ctrl = RTL838X_ACL_BLK_LOOKUP_CTRL,
+	.clr_ctrl = RTL838X_ACL_CLR_CTRL,
+	.clr_to_shift = 12,
+	.clr_lookup_off = true,
 
 	.init = otto_pie_838x_init,
 	.rule_install = otto_pie_838x_rule_install,
@@ -1373,33 +1382,6 @@ static void otto_pie_839x_lookup_enable(struct otto_dsa_priv *priv, int index)
 	int block = index / PIE_BLOCK_SIZE;
 
 	regmap_write_bits(priv->map, RTL839X_ACL_BLK_LOOKUP_CTRL, BIT(block), BIT(block));
-}
-
-/* Delete a range of Packet Inspection Engine rules */
-static int otto_pie_839x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
-{
-	u32 v = (index_from << 1) | (index_to << 13) | BIT(0);
-	int err;
-
-	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
-	lockdep_assert_held(&priv->pie_mutex);
-
-	/* Write from-to and execute bit into control register */
-	err = regmap_write(priv->map, RTL839X_ACL_CLR_CTRL, v);
-	if (err)
-		goto out;
-
-	err = regmap_read_poll_timeout(priv->map, RTL839X_ACL_CLR_CTRL, v,
-				       !(v & BIT(0)), 10, 100000);
-
-out:
-	if (err) {
-		/* The command may still be pending: do not reuse any affected ID. */
-		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
-		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
-	}
-
-	return err;
 }
 
 static void otto_pie_839x_read_fixed_fields(u32 r[], struct pie_rule *pr)
@@ -1701,7 +1683,7 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
 
 	/* Delete all present rules */
-	err = otto_pie_839x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
 	if (err)
 		return err;
 
@@ -1767,6 +1749,8 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.data_bit = 352,
 	.mask_bit = 136,
 	.icmp_swab = true,
+	.clr_ctrl = RTL839X_ACL_CLR_CTRL,
+	.clr_to_shift = 13,
 
 	.init = otto_pie_839x_init,
 	.rule_install = otto_pie_839x_rule_install,
@@ -2112,32 +2096,6 @@ void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
 	WRITE_ONCE(priv->flow_pie_reserved, false);
 }
 
-/* Delete a range of Packet Inspection Engine rules */
-static int otto_pie_930x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
-{
-	u32 v = (index_from << 1) | (index_to << 12) | BIT(0);
-	int err;
-
-	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
-	lockdep_assert_held(&priv->pie_mutex);
-
-	/* Write from-to and execute bit into control register */
-	err = regmap_write(priv->map, RTL930X_PIE_CLR_CTRL, v);
-	if (err)
-		goto out;
-
-	err = regmap_read_poll_timeout(priv->map, RTL930X_PIE_CLR_CTRL, v,
-				       !(v & BIT(0)), 10, 100000);
-
-out:
-	if (err) {
-		/* The command may still be pending: do not reuse any affected ID. */
-		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
-		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
-	}
-	return err;
-}
-
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
@@ -2156,7 +2114,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL930X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	err = otto_pie_930x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
 	if (err)
 		return err;
 
@@ -2236,6 +2194,8 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.entry_words = 19,
 	.data_bit = 416,
 	.mask_bit = 200,
+	.clr_ctrl = RTL930X_PIE_CLR_CTRL,
+	.clr_to_shift = 12,
 
 	.block_disable = otto_pie_930x_block_disable,
 	.init = otto_pie_930x_init,
@@ -2442,33 +2402,6 @@ static int otto_pie_931x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	return otto_pie_931x_rule_write(priv, idx, pr);
 }
 
-/* Delete a range of Packet Inspection Engine rules */
-static int otto_pie_931x_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
-{
-	u32 v = (index_from << 1) | (index_to << 13) | BIT(0);
-	int err;
-
-	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
-	lockdep_assert_held(&priv->pie_mutex);
-
-	/* Write from-to and execute bit into control register */
-	err = regmap_write(priv->map, RTL931X_PIE_CLR_CTRL, v);
-	if (err)
-		goto out;
-
-	err = regmap_read_poll_timeout(priv->map, RTL931X_PIE_CLR_CTRL, v,
-				       !(v & BIT(0)), 10, 100000);
-
-out:
-	if (err) {
-		/* The command may still be pending: do not reuse any affected ID. */
-		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
-		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
-	}
-
-	return err;
-}
-
 static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
@@ -2487,7 +2420,7 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL931X_METER_GLB_CTRL, 1, 1);
 
 	/* Delete all present rules, block size is 128 on all SoC families */
-	err = otto_pie_931x_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
 	if (err)
 		return err;
 
@@ -2543,6 +2476,8 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.entry_words = RTL931X_PIE_ENTRY_WORDS,
 	.data_bit = 480,
 	.mask_bit = 240,
+	.clr_ctrl = RTL931X_PIE_CLR_CTRL,
+	.clr_to_shift = 13,
 
 	.init = otto_pie_931x_init,
 	.rule_install = otto_pie_931x_rule_install,
