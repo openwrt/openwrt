@@ -69,6 +69,10 @@ struct otto_pie_cfg {
 	u32 blk_tmplte_ctrl;	/* register of block 0 that selects its templates */
 	int block_n_templates;	/* templates a block selects */
 	int tmplte_bits;	/* bits per template in that register */
+	int entry_words;	/* 32 bit words of a row */
+	int data_bit;		/* bit of the row where the value of field 0 starts, 16 bits each */
+	int mask_bit;		/* the same for the masks, not at the start of a word everywhere */
+	bool icmp_swab;		/* ICMP type and code are swapped */
 
 	/* RTL83xx L3 and tag gate */
 	int l3_first;	/* first of the entries kept for L3 routes */
