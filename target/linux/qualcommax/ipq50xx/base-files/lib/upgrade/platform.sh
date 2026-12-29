@@ -173,6 +173,16 @@ linksys_mx_pre_upgrade() {
 }
 
 platform_check_image() {
+	case "$(board_name)" in
+	tplink,archer-ax72-v1)
+		# only in-place upgrades of slot 0 are supported (see below)
+		grep -qE '(^| )ubi\.mtd=rootfs( |$)' /proc/cmdline || {
+			echo "Not running from slot 0 (rootfs), refusing to upgrade."
+			return 1
+		}
+		;;
+	esac
+
 	return 0;
 }
 
@@ -318,6 +328,15 @@ platform_do_upgrade() {
 		remove_oem_ubi_volume tp_data
 		nand_do_upgrade "$1"
 		;;
+	tplink,archer-ax72-v1|\
+	zte,t5400)
+		# Archer AX72: always upgrade "rootfs" (slot 0) in place. The
+		# stock firmware stays in "rootfs_1" (read-only) as a fallback
+		# that U-Boot boots if slot 0 fails to load, and tp_boot_idx is
+		# left unchanged.
+		CI_UBIPART="rootfs"
+		nand_do_upgrade "$1"
+		;;
 	ubnt,unifi-6-pro)
 		# OpenWrt boots from slot 1, slot 0 (0:HLOS) keeps the
 		# signed stock image
@@ -360,10 +379,6 @@ platform_do_upgrade() {
 		remove_oem_ubi_volume ubi_rootfs
 		remove_oem_ubi_volume bt_fw
 		remove_oem_ubi_volume wifi_fw
-		nand_do_upgrade "$1"
-		;;
-	zte,t5400)
-		CI_UBIPART="rootfs"
 		nand_do_upgrade "$1"
 		;;
 	*)
