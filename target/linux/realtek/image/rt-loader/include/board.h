@@ -14,6 +14,8 @@ enum soc_family {
 	SOC_RTL931X,
 };
 
+struct gpio_chip;
+const struct gpio_chip *board_get_gpio(void);
 void board_detect_soc(void);
 enum soc_family board_get_soc(void);
 unsigned int board_get_memory(void);

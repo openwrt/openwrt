@@ -5,6 +5,7 @@
 
 #include "board.h"
 #include "globals.h"
+#include "gpio.h"
 #include "memory.h"
 #include "nanoprintf.h"
 
@@ -131,5 +132,22 @@ void board_panic(void)
 {
 	printf("halt system\n");
 	while (1) {
+	}
+}
+
+/* Resolve the descriptor in the current copy of the position-independent loader. */
+const struct gpio_chip *board_get_gpio(void)
+{
+	/* RTL838x peripheral selection is outside the GPIO controller. */
+	static const struct gpio_chip rtl838x_gpio = {
+		.base = 0xb8003500U,
+		.ngpios = 24,
+	};
+
+	switch (board_get_soc()) {
+	case SOC_RTL838X:
+		return &rtl838x_gpio;
+	default:
+		return NULL;
 	}
 }
