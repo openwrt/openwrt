@@ -19,14 +19,6 @@ struct otto_l3_dmac;
 struct otto_l3_route;
 
 #define MAX_SWITCH_MACS 16
-#define OTTO_L3_GATE_RULES	256	/* the most PIE entries a family keeps for the tag gate */
-
-/* A VID the tag gate lets through from some ports, only tagged or all frames */
-struct otto_l3pie_gate_rule {
-	u64 ports;
-	u16 vid;
-	bool tagged;
-};
 
 /* Each prefix row is a pair of the PIE rules L3 keeps for itself */
 #define PIE_ROUTE_ROWS		(PIE_L3_RULES / 2)
@@ -59,7 +51,7 @@ void otto_l3pie_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx);
 void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
 bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 				   const struct otto_l3_dmac *key);
-void otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl);
+int otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_guards_init(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_register_notifier(struct otto_l3_ctrl *ctrl);
 void otto_l3pie_unregister_notifier(struct otto_l3_ctrl *ctrl);

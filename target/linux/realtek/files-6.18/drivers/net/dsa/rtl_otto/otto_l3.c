@@ -3838,7 +3838,9 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_work(&ctrl->bridge_work);
 	INIT_DELAYED_WORK(&ctrl->l2_wait_work, otto_l3_l2_wait_work_do);
 	disable_delayed_work(&ctrl->l2_wait_work);
-	otto_l3pie_isolation_init(ctrl);
+	err = otto_l3pie_isolation_init(ctrl);
+	if (err)
+		return err;
 	INIT_WORK(&ctrl->fwd_report_work, otto_l3_fwd_report_work_do);
 	INIT_WORK(&ctrl->fwd_work, otto_l3_fwd_work_do);
 	disable_work(&ctrl->fwd_work);

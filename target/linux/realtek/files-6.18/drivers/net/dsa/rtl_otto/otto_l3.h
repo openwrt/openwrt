@@ -228,11 +228,9 @@ struct otto_l3_ctrl {
 	struct delayed_work l2_wait_work;	/* looks for these entries */
 	atomic64_t ports_changed;
 	struct delayed_work isolation_work;	/* writes PIE routes again */
-	struct otto_l3pie_gate_rule gate_want[OTTO_L3_GATE_RULES]; /* for the tag gate */
-	struct otto_l3pie_gate_rule gate_have[OTTO_L3_GATE_RULES]; /* what it lets through now */
-	int gate_rules;		/* how many, or -1 when unknown */
-	u64 gate_tag_ports;	/* ports it traps the other tagged frames of */
-	u64 gate_any_ports;	/* ports it traps the other frames of */
+	struct otto_pie_set gate;	/* VLANs that Linux routes, see otto_l3pie_gate_sync() */
+	struct otto_pie_set gate_traps;	/* of the other frames */
+	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
 	struct list_head routes_list;
 	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */

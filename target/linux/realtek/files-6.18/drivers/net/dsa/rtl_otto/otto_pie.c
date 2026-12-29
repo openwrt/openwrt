@@ -840,6 +840,162 @@ int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region regio
 	return otto_pie_row_write(priv, idx, NULL) ?: err;
 }
 
+int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
+		      enum otto_pie_region region,
+		      void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
+				   struct pie_rule *pr))
+{
+	int max = priv->pie->regions[region].n;
+
+	set->have = devm_kcalloc(priv->dev, 2 * max, sizeof(*set->have), GFP_KERNEL);
+	if (!set->have)
+		return -ENOMEM;
+
+	set->want = set->have + max;
+	set->region = region;
+	set->fill = fill;
+	set->max = max;
+
+	return 0;
+}
+
+static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u32 key)
+{
+	for (int i = 0; i < set->n; i++)
+		if (set->want[i].key == key)
+			return &set->want[i];
+
+	return NULL;
+}
+
+/* Have the rule for @key in the set, for @ports and those it is wanted for already */
+int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports)
+{
+	struct otto_pie_set_rule *w = otto_pie_set_find(set, key);
+
+	/* No ports, no rule: it must not take a row */
+	if (!ports)
+		return 0;
+
+	if (!w) {
+		if (set->n == set->max)
+			return -ENOSPC;
+		w = &set->want[set->n++];
+		*w = (struct otto_pie_set_rule){ .key = key };
+	}
+	w->val = val;
+	w->ports |= ports;
+
+	return 0;
+}
+
+/* Have row @have do what @r says, for @ports */
+static int otto_pie_set_put(struct otto_dsa_priv *priv, struct otto_pie_set *set,
+			    struct otto_pie_set_rule *have, const struct otto_pie_set_rule *r,
+			    u64 ports)
+{
+	struct pie_rule pr = {};
+	int err;
+
+	if (have->ports == ports && (!ports || (have->key == r->key && have->val == r->val)))
+		return 0;
+
+	/* A row that cannot be cleared keeps its key, so there are never two for the same one */
+	if (ports) {
+		have->key = r->key;
+		have->val = r->val;
+		pr.valid = true;
+		/* An SPM of 0 under the mask: the ingress port is none of the others */
+		pr.spm_m = GENMASK_ULL(priv->r->cpu_port, 0) & ~ports;
+		set->fill(priv, have, &pr);
+	}
+	err = otto_pie_region_write(priv, set->region, have - set->have, &pr);
+	have->ports = err ? U64_MAX : ports;
+
+	return err;
+}
+
+/* Give the rules that are wanted and have no row yet a free one, or with @old that of an old rule */
+static int otto_pie_set_place(struct otto_dsa_priv *priv, struct otto_pie_set *set, bool old)
+{
+	struct otto_pie_set_rule *end = set->have + set->max, *w, *row;
+	int err, ret = 0;
+
+	for (w = set->want; w < set->want + set->n; w++) {
+		if (w->match)
+			continue;
+
+		for (row = set->have; row < end; row++)
+			if (!row->match && (old || !row->ports))
+				break;
+		if (row == end)
+			return ret ?: -ENOSPC;
+
+		w->match = row;
+		row->match = w;
+		err = otto_pie_set_put(priv, set, row, w, w->ports);
+		ret = ret ?: err;
+	}
+
+	return ret;
+}
+
+/* First half of otto_pie_set_sync(), for a caller with something to do before the other one: all
+ * rules that are wanted are there, for the ports they had as well, and so are the old ones. A
+ * rule stays in its row, so that no other one coming or going lets a frame of it pass. Without
+ * enough rows for the old and the new ones it returns -ENOSPC, the other half writes the rest.
+ */
+int otto_pie_set_grow(struct otto_dsa_priv *priv, struct otto_pie_set *set)
+{
+	struct otto_pie_set_rule *end = set->have + set->max, *have, *w;
+	int err, ret = 0;
+
+	for (w = set->want; w < set->want + set->n; w++)
+		w->match = NULL;
+
+	for (have = set->have; have < end; have++) {
+		w = have->ports ? otto_pie_set_find(set, have->key) : NULL;
+		have->match = w;
+		if (!w)
+			continue;
+
+		w->match = have;
+		err = otto_pie_set_put(priv, set, have, w, have->ports == U64_MAX ? w->ports :
+				       w->ports | have->ports);
+		ret = ret ?: err;
+	}
+
+	err = otto_pie_set_place(priv, set, false);
+
+	return ret ?: err;
+}
+
+/* The other half: take away the old rules, and from the others the ports they had */
+int otto_pie_set_shrink(struct otto_dsa_priv *priv, struct otto_pie_set *set)
+{
+	int err, ret = otto_pie_set_place(priv, set, true);
+	static const struct otto_pie_set_rule none;
+	const struct otto_pie_set_rule *w;
+
+	for (int i = 0; i < set->max; i++) {
+		w = set->have[i].match ?: &none;
+		err = otto_pie_set_put(priv, set, &set->have[i], w, w->ports);
+		ret = ret ?: err;
+	}
+
+	return ret;
+}
+
+/* Write what has changed. Each write leaves a frame treated as before or after, unless it fails.
+ * That is written again with the next call, or by the second half already.
+ */
+int otto_pie_set_sync(struct otto_dsa_priv *priv, struct otto_pie_set *set)
+{
+	otto_pie_set_grow(priv, set);
+
+	return otto_pie_set_shrink(priv, set);
+}
+
 static int otto_pie_83xx_lookup_update(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 want)
 {
 	u32 val;
@@ -1252,7 +1408,9 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
 	.regions = {
-		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 2 * PIE_BLOCK_SIZE },
+		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 1 },
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 1), 253 },
+		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL838X_GATE_FIRST, 254), 2 },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL838X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL838X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},
@@ -1533,7 +1691,9 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
 	.l4_type_from_l4 = true,
 	.regions = {
-		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 0), PIE_BLOCK_SIZE },
+		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL839X_GATE_FIRST, 0), 1 },
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 1), 125 },
+		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL839X_GATE_FIRST, 126), 2 },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL839X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL839X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},

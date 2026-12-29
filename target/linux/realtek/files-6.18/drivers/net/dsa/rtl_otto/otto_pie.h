@@ -47,7 +47,9 @@ struct otto_pie_tc_status {
 
 /* What the rows are for that tc does not get */
 enum otto_pie_region {
-	OTTO_PIE_GATE,		/* tag gate: VLANs that Linux routes go on to the routes */
+	OTTO_PIE_GATE_SHUT,	/* tag gate: all to the CPU while one of its rules is missing */
+	OTTO_PIE_GATE,		/* VLANs that Linux routes go on to the routes */
+	OTTO_PIE_GATE_TRAP,	/* and the others to the CPU */
 	OTTO_PIE_HOLD,		/* temporary traps, a block for each IP family */
 	OTTO_PIE_ROUTE,
 	OTTO_PIE_REGIONS
@@ -100,6 +102,28 @@ struct otto_pie_cfg {
 	} regions[OTTO_PIE_REGIONS];
 };
 
+/* What happens to the frames of @key, say a VLAN, that come in on @ports */
+struct otto_pie_set_rule {
+	u64 ports;	/* none: no rule, all bits: after an error nobody knows */
+	u32 key;	/* a set has one rule for each */
+	u16 val;
+	struct otto_pie_set_rule *match;	/* the one wanted in this row, or its row */
+};
+
+/* Rules that keep a region as it is wanted, see otto_pie_set_sync(). No frame may need the
+ * order of two of them. The caller locks.
+ */
+struct otto_pie_set {
+	enum otto_pie_region region;
+	int max;		/* rows */
+	/* Adds to @pr, which has the ports, what else it matches and what it does */
+	void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
+		     struct pie_rule *pr);
+	struct otto_pie_set_rule *have;	/* by row */
+	struct otto_pie_set_rule *want;	/* from otto_pie_set_want() */
+	int n;			/* of them, 0 to begin anew */
+};
+
 extern const struct otto_pie_cfg otto_pie_838x_cfg;
 extern const struct otto_pie_cfg otto_pie_839x_cfg;
 extern const struct otto_pie_cfg otto_pie_930x_cfg;
@@ -110,6 +134,14 @@ int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region
 			 struct pie_rule *pr);
 int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
 			  struct pie_rule *pr);
+int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
+		      enum otto_pie_region region,
+		      void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
+				   struct pie_rule *pr));
+int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports);
+int otto_pie_set_grow(struct otto_dsa_priv *priv, struct otto_pie_set *set);
+int otto_pie_set_shrink(struct otto_dsa_priv *priv, struct otto_pie_set *set);
+int otto_pie_set_sync(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 
 int otto_pie_rule_rows(const struct pie_rule *pr);
 bool otto_pie_rule_needs_pair(const struct pie_rule *pr);
