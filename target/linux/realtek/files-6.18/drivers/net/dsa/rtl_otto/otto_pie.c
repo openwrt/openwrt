@@ -1286,6 +1286,9 @@ static bool otto_pie_838x_verify_template(const struct pie_rule *pr, int t)
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_DMAC0))
 		return false;
 
+	if (pr->ethertype_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ETHERTYPE))
+		return false;
+
 	if (pr->itag_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ITAG))
 		return false;
 
@@ -2188,6 +2191,9 @@ static bool otto_pie_839x_verify_template(const struct pie_rule *pr, int t)
 		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_DMAC0))
+		return false;
+
+	if (pr->ethertype_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ETHERTYPE))
 		return false;
 
 	if (pr->itag_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ITAG))
@@ -3563,6 +3569,9 @@ static bool otto_pie_931x_verify_template(const struct pie_rule *pr, int t)
 		return false;
 
 	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_DMAC0))
+		return false;
+
+	if (pr->ethertype_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_ETHERTYPE))
 		return false;
 
 	if (pr->itag_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_VLAN))
