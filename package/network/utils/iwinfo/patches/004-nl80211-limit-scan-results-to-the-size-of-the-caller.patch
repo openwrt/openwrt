@@ -1,0 +1,70 @@
+From b6c917f9f065e709eefa0a14cffb94ae2e3881ad Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Tue, 15 Dec 2026 23:41:18 +0100
+Subject: nl80211: limit scan results to the size of the caller's buffer
+
+nl80211_get_scanlist_cb() writes one struct iwinfo_scanlist_entry per
+BSS of the NL80211_CMD_GET_SCAN dump into the caller's buffer, but it
+does not know the size of that buffer. Callers pass IWINFO_BUFSIZE
+(24 KiB), which holds 323 entries of 76 bytes, so a dump with 324 or
+more BSS entries writes past the end of the buffer. In rpcd the buffer
+is on the stack of rpc_iwinfo_scan(), which turns this into a stack
+buffer overflow in a process running as root. The returned length then
+also makes rpcd read past the buffer.
+
+cfg80211 keeps up to 1000 BSS entries per wiphy and accepts any BSSID,
+so anyone in radio range can push the count over the limit by sending
+beacons with distinct BSSIDs. The scan is triggered by the LuCI Channel
+Analysis page, which repeats it every 5 seconds, and by the Scan button
+on the Wireless page.
+
+Store the number of entries that fit into the buffer in struct
+nl80211_scanlist and skip further BSS entries once it is reached, like
+the wext backend already does. Return NL_SKIP instead of NL_STOP so the
+remaining messages of the dump are still read from the netlink socket.
+If the dump contains more BSS entries than fit, the scan list is now
+truncated instead of overflowing the buffer.
+
+Reported-by: solodecode
+Link: https://github.com/openwrt/openwrt/security/advisories/GHSA-43f3-wqwg-9588
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/iwinfo/pull/55
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ iwinfo_nl80211.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+--- a/iwinfo_nl80211.c
++++ b/iwinfo_nl80211.c
+@@ -2554,6 +2554,7 @@ static void nl80211_get_scancrypto(char
+ struct nl80211_scanlist {
+ 	struct iwinfo_scanlist_entry *e;
+ 	int len;
++	int max;
+ };
+ 
+ 
+@@ -2640,6 +2641,11 @@ static int nl80211_get_scanlist_cb(struc
+ 		return NL_SKIP;
+ 	}
+ 
++	/* The caller's buffer holds at most sl->max entries. Skip instead of
++	 * stopping, so the rest of the dump is still consumed from the socket. */
++	if (sl->len >= sl->max)
++		return NL_SKIP;
++
+ 	if (bss[NL80211_BSS_CAPABILITY])
+ 		caps = nla_get_u16(bss[NL80211_BSS_CAPABILITY]);
+ 	else
+@@ -2698,7 +2704,10 @@ static int nl80211_get_scanlist_cb(struc
+ 
+ static int nl80211_get_scanlist_nl(const char *ifname, char *buf, int *len)
+ {
+-	struct nl80211_scanlist sl = { .e = (struct iwinfo_scanlist_entry *)buf };
++	struct nl80211_scanlist sl = {
++		.e = (struct iwinfo_scanlist_entry *)buf,
++		.max = IWINFO_BUFSIZE / sizeof(struct iwinfo_scanlist_entry),
++	};
+ 
+ 	if (nl80211_request(ifname, NL80211_CMD_TRIGGER_SCAN, 0, NULL, NULL))
+ 		goto out;
