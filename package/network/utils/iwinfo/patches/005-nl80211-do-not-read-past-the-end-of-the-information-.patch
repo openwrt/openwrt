@@ -1,0 +1,45 @@
+From 6d503d8f9b753d7bbf9cc389574efb613b4566de Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Wed, 16 Dec 2026 00:09:46 +0100
+Subject: nl80211: do not read past the end of the information elements
+
+The loops walking the information elements in nl80211_get_scanlist_ie()
+and nl80211_get_ssid_bssid_cb() only check that the remaining length is
+at least the element length, but each element also has a 2 byte header.
+If the last element claims more data than is left, the parsers read up
+to 2 bytes past the end of the attribute, for example when copying the
+SSID or parsing the RSN element.
+
+The information elements come from beacons and probe responses, so any
+device in radio range can send such a malformed element.
+
+Only parse an element if the remaining length covers its header and
+its data.
+
+Assisted-by: Claude:claude-opus-5-5
+Link: https://github.com/openwrt/iwinfo/pull/55
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ iwinfo_nl80211.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/iwinfo_nl80211.c
++++ b/iwinfo_nl80211.c
+@@ -1277,7 +1277,7 @@ static int nl80211_get_ssid_bssid_cb(str
+ 			ie = nla_data(bss[NL80211_BSS_INFORMATION_ELEMENTS]);
+ 			ielen = nla_len(bss[NL80211_BSS_INFORMATION_ELEMENTS]);
+ 
+-			while (ielen >= 2 && ielen >= ie[1])
++			while (ielen >= 2 && ielen >= ie[1] + 2)
+ 			{
+ 				if (ie[0] == 0)
+ 				{
+@@ -2566,7 +2566,7 @@ static void nl80211_get_scanlist_ie(stru
+ 	static unsigned char ms_oui[3] = { 0x00, 0x50, 0xf2 };
+ 	int len;
+ 
+-	while (ielen >= 2 && ielen >= ie[1])
++	while (ielen >= 2 && ielen >= ie[1] + 2)
+ 	{
+ 		switch (ie[0])
+ 		{
