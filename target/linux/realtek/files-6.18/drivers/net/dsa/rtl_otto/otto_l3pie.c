@@ -489,9 +489,9 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 		pr.frame_type_m = 0x3;
 		pr.fwd_sel = true;
 
-		if (rt->pr.packet_cntr >= 0) {
+		if (rt->packet_cntr >= 0) {
 			pr.log_sel = true;
-			pr.log_data = rt->pr.packet_cntr;
+			pr.log_data = rt->packet_cntr;
 		}
 
 		/* The same match, counted on the same counter */
@@ -967,20 +967,20 @@ void otto_l3pie_counter_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	/* A PIE rule counts the packets of its route while a counter is free,
 	 * from zero: the counter may still hold the count of its last user.
 	 */
-	if (r->pr.packet_cntr < 0) {
-		r->pr.packet_cntr = otto_stats_packet_cntr_alloc(priv);
-		if (r->pr.packet_cntr >= 0) {
-			dev_dbg(ctrl->dev, "Using packet counter %d\n", r->pr.packet_cntr);
+	if (r->packet_cntr < 0) {
+		r->packet_cntr = otto_stats_packet_cntr_alloc(priv);
+		if (r->packet_cntr >= 0) {
+			dev_dbg(ctrl->dev, "Using packet counter %d\n", r->packet_cntr);
 			scoped_guard(mutex, &priv->reg_mutex)
-				priv->stats->packet_cntr_clear(priv, r->pr.packet_cntr);
+				priv->stats->packet_cntr_clear(priv, r->packet_cntr);
 		}
 	}
 }
 
 void otto_l3pie_counter_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
-	dev_dbg(ctrl->dev, "releasing packet counter %d\n", r->pr.packet_cntr);
-	otto_stats_packet_cntr_free(ctrl->priv, r->pr.packet_cntr);
+	dev_dbg(ctrl->dev, "releasing packet counter %d\n", r->packet_cntr);
+	otto_stats_packet_cntr_free(ctrl->priv, r->packet_cntr);
 }
 
 /* A rule of the tag gate: IPv4 and IPv6 frames to one of the switch's MACs

@@ -1593,7 +1593,7 @@ struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 	r->id = host ? idx + MAX_ROUTES : idx;
 	r->row = -1;	/* no row until placed; a host route never has one */
 	r->gw_ip = *gw;
-	r->pr.packet_cntr = -1;
+	r->packet_cntr = -1;
 	r->nh.if_id = -1;
 	r->nh.dmac_id = -1;
 	r->switch_mac_id = -1;

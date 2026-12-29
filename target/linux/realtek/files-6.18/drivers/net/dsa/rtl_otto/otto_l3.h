@@ -97,7 +97,7 @@ struct otto_l3_route {
 	bool l2_taken;			/* its gateway's L2 entry names another row */
 	u64 ingress_blocked;		/* ports its PIE rule leaves to the CPU, RTL83xx */
 	struct otto_l3_nexthop nh;
-	struct pie_rule pr;
+	int packet_cntr;		/* its PIE rules count in, RTL83xx, or -1 */
 	struct fib_info *fi;
 	bool hw_forward;
 	bool vid_lost;			/* its device has no VID to route in any more */
