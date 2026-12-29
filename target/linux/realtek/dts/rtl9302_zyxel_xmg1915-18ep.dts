@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+
+#include "rtl9302_zyxel_xmg1915.dtsi"
+
+/ {
+	compatible = "zyxel,xmg1915-18ep", "realtek,rtl9302c-soc";
+	model = "Zyxel XMG1915-18EP Switch";
+};
+
+/*
+ * Serial LED chain of 80 bits, in mac order: macs 0-23 carry 3 bits each,
+ * then mac 24 with 4 bits and the SFP+ ports (macs 25 and 27) with 2 bits
+ * each. The force mask of the 10E/10EP covers mac 23, which is lan16 here.
+ */
+&led_set {
+	/delete-property/ realtek,led-set1-force-port-mask;
+
+	/*
+	 * Used only for its size: a force mask gives each forced mac
+	 * as many LEDs as the named set has (mac 24 below). The mac
+	 * itself stays on set 0 and never has a link.
+	 */
+	led_set2 = <RTL93XX_LED_SET_NONE RTL93XX_LED_SET_NONE
+		    RTL93XX_LED_SET_NONE RTL93XX_LED_SET_NONE>;
+
+	/*
+	 * LEDs on macs that are not switch ports must be counted, or
+	 * every LED behind them in the chain is shifted:
+	 * - the PoE LEDs of lan1-lan8 sit on the unused macs 4-7 and
+	 *   12-15, 3 bits each (led0 blue, led1 green, led2 red);
+	 * - mac 24 carries 4 bits: led0 the CLOUD LED (green), led1
+	 *   nothing visible, led2/led3 the PoE system LED (green/red).
+	 * None of them is driven yet.
+	 */
+	realtek,led-set0-force-port-mask = <0x0000f0f0>;
+	realtek,led-set2-force-port-mask = <0x01000000>;
+};
+
+/* PHYs of lan1-lan8 are the same as on the 10E/10EP */
+
+&mdio_bus2 {
+	/* External RTL8224 PHY #2, ports 9-12 */
+	phy16: ethernet-phy@8 {
+		reg = <8>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <0>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy17: ethernet-phy@9 {
+		reg = <9>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <0>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy18: ethernet-phy@10 {
+		reg = <10>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <1>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy19: ethernet-phy@11 {
+		reg = <11>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <1>;
+		enet-phy-pair-polarity = <0>;
+	};
+};
+
+&mdio_bus3 {
+	/* External RTL8224 PHY #3, ports 13-16 */
+	phy20: ethernet-phy@12 {
+		reg = <12>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <0>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy21: ethernet-phy@13 {
+		reg = <13>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <0>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy22: ethernet-phy@14 {
+		reg = <14>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <1>;
+		enet-phy-pair-polarity = <0>;
+	};
+	phy23: ethernet-phy@15 {
+		reg = <15>;
+		compatible = "ethernet-phy-ieee802.3-c45";
+		enet-phy-pair-order = <1>;
+		enet-phy-pair-polarity = <0>;
+	};
+};
+
+&uart1 {
+	status = "okay";
+
+	pse: ethernet-pse {
+		compatible = "zyxel,xmg1915-18ep-pse", "realtek,pse-mcu-gen2";
+		current-speed = <115200>;
+
+		reset-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+
+		pse-pis {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			PSE_PI(0)
+			PSE_PI(1)
+			PSE_PI(2)
+			PSE_PI(3)
+			PSE_PI(4)
+			PSE_PI(5)
+			PSE_PI(6)
+			PSE_PI(7)
+		};
+	};
+};
+
+/*
+ * PoE on lan1-lan8 (macs 0-3, 8-11), mapped as on the 10EP; power
+ * delivery verified on lan7 and lan8.
+ */
+&phy0 { pses = <&pse_pi0>; };
+&phy1 { pses = <&pse_pi1>; };
+&phy2 { pses = <&pse_pi2>; };
+&phy3 { pses = <&pse_pi3>; };
+&phy8 { pses = <&pse_pi4>; };
+&phy9 { pses = <&pse_pi5>; };
+&phy10 { pses = <&pse_pi6>; };
+&phy11 { pses = <&pse_pi7>; };
+
+&switch0 {
+	ethernet-ports {
+		/* Copper ports, in addition to lan1-lan8 */
+		SWITCH_PORT_LED(16, 9, 4, 0, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(17, 10, 4, 1, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(18, 11, 4, 2, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(19, 12, 4, 3, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(20, 13, 5, 0, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(21, 14, 5, 1, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(22, 15, 5, 2, 0, 10g-qxgmii)
+		SWITCH_PORT_LED(23, 16, 5, 3, 0, 10g-qxgmii)
+	};
+};
+
+/* SFP cages */
+&port25 { label = "lan17"; };
+&port27 { label = "lan18"; };
