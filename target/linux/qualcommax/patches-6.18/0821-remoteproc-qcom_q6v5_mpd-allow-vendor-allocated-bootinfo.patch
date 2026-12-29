@@ -1,0 +1,52 @@
+From: Naitik M <mauryanishok449@gmail.com>
+Subject: [PATCH] remoteproc: qcom_q6v5_mpd: allow vendor-allocated bootinfo SMEM item
+
+Some QSDK bootloaders (seen on the Airtel/Nokia AAP321NK IPQ5018)
+pre-allocate SMEM item 507 with a smaller reported payload size for the
+Q6 user PD bootinfo instead of the 4096 bytes qcom_q6v5_mpd expects.
+qcom_smem_get() returns a valid pointer but the driver currently treats
+the size mismatch as fatal, which prevents the Q6 remote processor from
+booting.
+
+The vendor bootloader reserves the full 4096-byte region for item 507
+but accounts most of it as padding_data, so qcom_smem_get() reports only
+the 8-byte payload while the underlying storage remains 4096 bytes.
+Stock firmware writes the complete boot info into this item and the Q6
+comes up, so keep failing only on an invalid pointer and proceed with a
+notice on the size mismatch.
+
+Signed-off-by: Naitik M <mauryanishok449@gmail.com>
+---
+--- a/drivers/remoteproc/qcom_q6v5_mpd.c
++++ b/drivers/remoteproc/qcom_q6v5_mpd.c
+@@ -333,13 +333,29 @@ static int share_upd_bootinfo_to_q6(stru
+ 	}
+ 
+ 	ptr = qcom_smem_get(REMOTE_PID, UPD_BOOT_INFO_SMEM_ID, &size);
+-	if (IS_ERR(ptr) || size != UPD_BOOT_INFO_SMEM_SIZE) {
++	if (IS_ERR(ptr)) {
+ 		dev_err(wcss->dev,
+ 			"Unable to acquire smp2p item(%d) ret:%ld\n",
+ 			UPD_BOOT_INFO_SMEM_ID, PTR_ERR(ptr));
+ 		return PTR_ERR(ptr);
+ 	}
+ 
++	if (size != UPD_BOOT_INFO_SMEM_SIZE) {
++		/*
++		 * The vendor bootloader pre-allocates item 507 as a full
++		 * 4096-byte SMEM region but reports only an 8-byte payload
++		 * (the rest is accounted as padding_data), so qcom_smem_get()
++		 * returns size 8 while the backing region is still
++		 * UPD_BOOT_INFO_SMEM_SIZE bytes. Stock firmware writes the
++		 * complete bootinfo into this region and the Q6 boots, so keep
++		 * using the vendor-allocated item instead of rejecting the
++		 * size mismatch.
++		 */
++		dev_info(wcss->dev,
++			 "bootinfo smem(%d) size %zu != %d, proceeding (vendor-allocated)\n",
++			 UPD_BOOT_INFO_SMEM_ID, size, UPD_BOOT_INFO_SMEM_SIZE);
++	}
++
+ 	/*Version*/
+ 	version = (wcss->desc->bootargs_version) ? wcss->desc->bootargs_version : VERSION2;
+ 	memcpy_toio(ptr, &version, sizeof(version));
