@@ -294,6 +294,7 @@ platform_do_upgrade() {
 		nand_do_upgrade_success
 		;;
 	tplink,archer-ax55-v1|\
+	tplink,deco-xe75-v3|\
 	tplink,eap650-outdoor-v1|\
 	tplink,re700x)
 		# Dual boot: install into the inactive rootfs/rootfs_1 slot,
@@ -302,21 +303,25 @@ platform_do_upgrade() {
 		# TP-Link's U-Boot boots the other slot on its own (only on
 		# load failure though: there is no boot counter, a kernel
 		# that boots and then crashes is not detected).
+		# tp_boot_idx only changes once the new slot is fully
+		# written, so an interrupted upgrade boots the old slot.
 		local idx=1
 		CI_UBIPART="rootfs_1"
 		if grep -q 'ubi.mtd=rootfs_1' /proc/cmdline; then
 			idx=0
 			CI_UBIPART="rootfs"
 		fi
-		fw_setenv tp_boot_idx $idx || {
-			echo "failed to set tp_boot_idx $idx"
-			return 1
-		}
 		# a slot last written by TP-Link firmware carries extra
 		# volumes that would leave no room for ours
 		remove_oem_ubi_volume ubi_rootfs
 		remove_oem_ubi_volume tp_data
-		nand_do_upgrade "$1"
+		sync
+		nand_do_flash_file "$1" || nand_do_upgrade_failed
+		fw_setenv tp_boot_idx $idx || {
+			echo "failed to set tp_boot_idx $idx"
+			nand_do_upgrade_failed
+		}
+		nand_do_upgrade_success
 		;;
 	ubnt,unifi-6-pro)
 		# OpenWrt boots from slot 1, slot 0 (0:HLOS) keeps the
