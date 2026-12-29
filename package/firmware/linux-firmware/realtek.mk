@@ -92,6 +92,13 @@ define Package/rtl8261c-firmware/install
 endef
 $(eval $(call BuildPackage,rtl8261c-firmware))
 
+Package/rtl8261d-firmware = $(call Package/firmware-default,RealTek RTL8261D PHY firmware)
+define Package/rtl8261d-firmware/install
+	$(INSTALL_DIR) $(1)/lib/firmware/rtl_nic
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/rtl_nic/rtl8261d.bin $(1)/lib/firmware/rtl_nic
+endef
+$(eval $(call BuildPackage,rtl8261d-firmware))
+
 Package/rtl8723au-firmware = $(call Package/firmware-default,RealTek RTL8723AU firmware)
 define Package/rtl8723au-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/rtlwifi
