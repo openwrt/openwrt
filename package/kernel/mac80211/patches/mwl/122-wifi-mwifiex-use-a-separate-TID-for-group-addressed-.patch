@@ -1,0 +1,116 @@
+From ccfbfe0bac84dda7983c10b6a6dd5e65b52e8f23 Mon Sep 17 00:00:00 2001
+From: Georgi Valkov <gvalkov@gmail.com>
+Date: Mon, 28 Dec 2026 19:32:30 +0200
+Subject: [PATCH] wifi: mwifiex: use a separate TID for group-addressed
+ frames in AP mode
+
+In AP mode on the 88W8887, group-addressed frames go on air as QoS data
+on TID 0, with sequence numbers taken from the TID 0 counter of one of the
+associated stations.
+
+An ESP32 station applies these frames to the reorder window of its own
+TID 0 block ack agreement. When the borrowed sequence number is ahead of
+that window, the window jumps forward and the station drops all unicast
+frames as old until the AP's counter for it catches up. It stays
+associated but is unreachable, in our tests for minutes at a time.
+
+A capture shows the station's BlockAck window moving to end exactly at the
+sequence number of a preceding broadcast frame. Sending broadcasts at a
+high rate reproduces the problem within minutes.
+
+For comparison, the same ESP32 stays connected to an mwlwifi AP (radio1,
+88W8964) on the same router (WRT3200ACM). There mac80211 sends
+group-addressed frames as non-QoS data with a separate sequence counter.
+
+Send group-addressed frames with TID 3, which belongs to the same access
+category as TID 0 (best effort), and do not set up TX block ack agreements
+on TID 3. Unicast traffic with user priority 3 is no longer aggregated.
+
+Tested on an 88W8887 (SDIO) with firmware 15.68.7.p189. A capture shows
+broadcasts going out on TID 3 and the ESP32 station answering broadcast
+ARP requests. In an overnight run with concurrent broadcast ARP requests,
+24000 of 24001 pings to the station were answered.
+
+A six minute broadcast flood was also captured. Of 9757 group-addressed
+frames, all on TID 3, 4720 were numbered ahead of the station's TID 0
+sequence. Its BlockAck window stayed in step and all 382 pings were
+answered.
+
+The host MLME path (uap_cmd.c) has not been tested.
+
+The analysis and the patch were developed with the help of Claude, an AI
+assistant. Reproduction and hardware testing were done by the author.
+
+Signed-off-by: Georgi Valkov <gvalkov@gmail.com>
+---
+ drivers/net/wireless/marvell/mwifiex/main.h      |  2 ++
+ drivers/net/wireless/marvell/mwifiex/uap_cmd.c   |  2 +-
+ drivers/net/wireless/marvell/mwifiex/uap_event.c |  2 +-
+ drivers/net/wireless/marvell/mwifiex/uap_txrx.c  | 14 +++++++++++++-
+ 4 files changed, 17 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/marvell/mwifiex/main.h
++++ b/drivers/net/wireless/marvell/mwifiex/main.h
+@@ -307,6 +307,8 @@ struct mwifiex_tid_tbl {
+ #define WMM_HIGHEST_PRIORITY		7
+ #define HIGH_PRIO_TID				7
+ #define LOW_PRIO_TID				0
++/* TID for group-addressed frames in AP mode, never used for TX block ack */
++#define MWIFIEX_UAP_GROUP_TID			3
+ #define NO_PKT_PRIO_TID				-1
+ #define MWIFIEX_WMM_DRV_DELAY_MAX 510
+ 
+--- a/drivers/net/wireless/marvell/mwifiex/uap_cmd.c
++++ b/drivers/net/wireless/marvell/mwifiex/uap_cmd.c
+@@ -910,7 +910,7 @@ static int mwifiex_cmd_uap_add_station(s
+ 	}
+ 
+ 	for (i = 0; i < MAX_NUM_TID; i++) {
+-		if (sta_ptr->is_11n_enabled)
++		if (sta_ptr->is_11n_enabled && i != MWIFIEX_UAP_GROUP_TID)
+ 			sta_ptr->ampdu_sta[i] =
+ 				      priv->aggr_prio_tbl[i].ampdu_user;
+ 		else
+--- a/drivers/net/wireless/marvell/mwifiex/uap_event.c
++++ b/drivers/net/wireless/marvell/mwifiex/uap_event.c
+@@ -170,7 +170,7 @@ int mwifiex_process_uap_event(struct mwi
+ 				       sinfo->assoc_req_ies_len, node);
+ 
+ 		for (i = 0; i < MAX_NUM_TID; i++) {
+-			if (node->is_11n_enabled)
++			if (node->is_11n_enabled && i != MWIFIEX_UAP_GROUP_TID)
+ 				node->ampdu_sta[i] =
+ 					      priv->aggr_prio_tbl[i].ampdu_user;
+ 			else
+--- a/drivers/net/wireless/marvell/mwifiex/uap_txrx.c
++++ b/drivers/net/wireless/marvell/mwifiex/uap_txrx.c
+@@ -479,8 +479,11 @@ void mwifiex_process_uap_txpd(struct mwi
+ 	int pad;
+ 	u16 pkt_type, pkt_offset;
+ 	int hroom = adapter->intf_hdr_len;
++	bool group;
+ 
+ 	pkt_type = mwifiex_is_skb_mgmt_frame(skb) ? PKT_TYPE_MGMT : 0;
++	group = pkt_type != PKT_TYPE_MGMT &&
++		is_multicast_ether_addr(((struct ethhdr *)skb->data)->h_dest);
+ 
+ 	pad = ((uintptr_t)skb->data - (sizeof(*txpd) + hroom)) &
+ 	       (MWIFIEX_DMA_ALIGN_SZ - 1);
+@@ -493,7 +496,16 @@ void mwifiex_process_uap_txpd(struct mwi
+ 	txpd->bss_type = priv->bss_type;
+ 	txpd->tx_pkt_length = cpu_to_le16((u16)(skb->len - (sizeof(*txpd) +
+ 						pad)));
+-	txpd->priority = (u8)skb->priority;
++	/*
++	 * The firmware sends group-addressed frames as QoS data, numbered from
++	 * the sequence counter of one of the stations. Some stations apply them
++	 * to the block ack window of the same TID and then drop unicast frames
++	 * as old. Use a TID that never has a block ack agreement.
++	 */
++	if (group)
++		txpd->priority = MWIFIEX_UAP_GROUP_TID;
++	else
++		txpd->priority = (u8)skb->priority;
+ 
+ 	txpd->pkt_delay_2ms = mwifiex_wmm_compute_drv_pkt_delay(priv, skb);
+ 
