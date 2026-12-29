@@ -3,6 +3,7 @@
  * (c) 2025 Markus Stockhausen
  */
 
+#include "board.h"
 #include "globals.h"
 #include "memory.h"
 #include "nanoprintf.h"
@@ -57,35 +58,54 @@ unsigned int board_get_memory(void)
 	return 1 << bits;
 }
 
-/*
- * board_get_system() generates a readable system name that will be printed during startup.
- * Formatting can be whatever is helpful.
- */
+/* Only scalar state survives relocation without pointer fixups. */
+static struct {
+	enum soc_family family;
+	unsigned int minfo;
+	unsigned int cinfo;
+} soc;
 
-void board_get_system(char *buffer, int len)
+enum soc_family board_get_soc(void)
 {
-	unsigned int chip_id, model_id, model_version, chip_version;
-	unsigned int reg, act, minfo, cinfo;
+	return soc.family;
+}
+
+void board_detect_soc(void)
+{
+	unsigned int reg, act, minfo;
 
 	act = RTL93XX_CHIP_INFO_EN;
 	reg = RTL93XX_MODEL_NAME_INFO_REG;
 	minfo = ioread32(reg);
 
-	if ((minfo & 0xffec0000) == 0x93000000)
+	if ((minfo & 0xffec0000) == 0x93000000) {
+		soc.family = (minfo & 0x00100000) ? SOC_RTL931X : SOC_RTL930X;
 		goto found;
+	}
 
 	act = RTL83XX_CHIP_INFO_EN;
 	reg = RTL839X_MODEL_NAME_INFO_REG;
 	minfo = ioread32(reg);
-	if ((minfo & 0xfff80000) == 0x83900000)
+	if ((minfo & 0xfff80000) == 0x83900000) {
+		soc.family = SOC_RTL839X;
 		goto found;
+	}
 
-	iowrite32(0x3, RTL838X_INT_RW_CTRL_REG);
+	iowrite32(RTL838X_ENABLE_RW_MASK, RTL838X_INT_RW_CTRL_REG);
 	reg = RTL838X_MODEL_NAME_INFO_REG;
 	minfo = ioread32(reg);
+	/* The fallback probe alone does not establish an RTL838x match. */
+	soc.family = (minfo & 0xfff00000) == 0x83800000 ? SOC_RTL838X : SOC_UNKNOWN;
 found:
 	iowrite32(act, reg + 4);
-	cinfo = ioread32(reg + 4);
+	soc.minfo = minfo;
+	soc.cinfo = ioread32(reg + 4);
+}
+
+void board_get_system(char *buffer, int len)
+{
+	unsigned int chip_id, model_id, model_version, chip_version;
+	unsigned int minfo = soc.minfo, cinfo = soc.cinfo;
 
 	model_id = minfo >> 16;
 	model_version = (minfo >> 11) & 0x1f;

@@ -6,6 +6,16 @@
 #ifndef _BOARD_H_
 #define _BOARD_H_
 
+enum soc_family {
+	SOC_UNKNOWN,
+	SOC_RTL838X,
+	SOC_RTL839X,
+	SOC_RTL930X,
+	SOC_RTL931X,
+};
+
+void board_detect_soc(void);
+enum soc_family board_get_soc(void);
 unsigned int board_get_memory(void);
 void board_get_system(char *buffer, int len);
 void board_panic(void);
