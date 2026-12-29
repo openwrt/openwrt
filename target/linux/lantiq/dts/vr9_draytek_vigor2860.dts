@@ -108,12 +108,21 @@
 		reg = <0x0 0x8000000>;
 	};
 
-	usb_vbus: regulator-usb-vbus {
+	usb0_vbus: regulator-usb0-vbus {
 		compatible = "regulator-fixed";
-		regulator-name = "USB_VBUS";
+		regulator-name = "USB0_VBUS";
 		regulator-min-microvolt = <5000000>;
 		regulator-max-microvolt = <5000000>;
 		gpio = <&gpio 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	usb1_vbus: regulator-usb1-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "USB1_VBUS";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&gpio 47 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
 };
@@ -512,12 +521,12 @@
 
 &usb0 {
 	status = "okay";
-	vbus-supply = <&usb_vbus>;
+	vbus-supply = <&usb0_vbus>;
 };
 
 &usb1 {
 	status = "okay";
-	vbus-supply = <&usb_vbus>;
+	vbus-supply = <&usb1_vbus>;
 };
 
 &usb_phy0 {
