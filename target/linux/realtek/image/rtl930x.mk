@@ -226,6 +226,13 @@ define Device/horaco_zx-sw82ts-l2p-v103
 endef
 TARGET_DEVICES += horaco_zx-sw82ts-l2p-v103
 
+define Device/horaco_zx-sw82ts-l2p-v104
+  $(Device/horaco_zx-sw82ts-l2p-common)
+  DEVICE_VARIANT := v1.04
+  DEVICE_ALT0_VARIANT := v1.04
+endef
+TARGET_DEVICES += horaco_zx-sw82ts-l2p-v104
+
 define Device/horaco_zx-swtgw2c8f
   SOC := rtl9303
   UIMAGE_MAGIC := 0x83800000
