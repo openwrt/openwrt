@@ -5,6 +5,10 @@ FEATURES+=fpu low_mem small_flash source-only
 CPU_TYPE:=24kc
 CPU_SUBTYPE:=24kf
 
+DEFAULT_PACKAGES += \
+	kmod-sfa28-wifi \
+	wpad-basic-mbedtls
+
 KERNELNAME:=vmlinux
 
 define Target/Description
