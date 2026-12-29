@@ -138,7 +138,8 @@ static void __init sf19a2890_periphclk_init(struct device_node *node)
 		init.ops = &sf19a28_periphclk_ops;
 		init.parent_names = &parent;
 		init.num_parents = 1;
-		init.flags = (critical_gates & BIT(idx)) ? CLK_IS_CRITICAL : 0;
+		init.flags = CLK_SET_RATE_PARENT |
+			     ((critical_gates & BIT(idx)) ? CLK_IS_CRITICAL : 0);
 		priv->gates[i].hw.init = &init;
 
 		ret = clk_hw_register(NULL, &priv->gates[i].hw);
