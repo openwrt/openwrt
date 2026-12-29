@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
+
+/*
+ * TP-Link Archer BE550 v2
+ *
+ * IPQ5332 SoC with a QCN9224 for 5 and 6 GHz, 1 GiB DDR and 128 MiB
+ * SPI-NAND. The console, the SPI-NAND (read-only), the buttons, Ethernet,
+ * the 5 and 6 GHz Wi-Fi on the QCN9224, the LED bar and USB are described
+ * so far. The 2.4 GHz radio inside the SoC needs the TP-Link Q6 firmware.
+ *
+ * Ethernet: PPE port 1 goes to the RTL8221B 2.5G WAN PHY and PPE port 2
+ * goes to the RTL8372 switch with the four LAN jacks.
+ */
+
+/dts-v1/;
+
+#include <arm64/qcom/ipq5332.dtsi>
+
+#include <dt-bindings/clock/qcom,ipq5332-nsscc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "TP-Link Archer BE550 v2";
+	compatible = "tplink,archer-be550-v2", "qcom,ipq5332";
+
+	aliases {
+		serial0 = &blsp1_uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * TP-Link's U-Boot adds "ubi.mtd=<slot> root=mtd:ubi_rootfs
+		 * rootfstype=squashfs" for the selected slot. The last root=
+		 * wins, so boot the OpenWrt "rootfs" volume through ubiblock
+		 * instead. It is the UBI device 0 of either slot.
+		 */
+		bootargs-append = " root=/dev/ubiblock0_1";
+	};
+
+	/* Stock gpio-led "usb_enabled" on GPIO50, off by default */
+	usb_vbus_5v: regulator-usb-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb_vbus_5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	/*
+	 * The SoC dtsi already reserves the bootloader, sbl, tz, smem and
+	 * wcss regions at the same addresses as the stock firmware. The rest
+	 * of the map below is the stock one. q6_region is made smaller at the
+	 * bottom of this file.
+	 */
+	reserved-memory {
+		/* TZ application region, as on stock */
+		tzapp: tzapp@49b00000 {
+			reg = <0x0 0x49b00000 0x0 0x00600000>;
+			no-map;
+		};
+
+		/*
+		 * Host DDR for the Q6 user PD and its board data. It overlaps
+		 * the tail of q6_region on purpose. The Q6 images end below
+		 * 0x4b500000, and stock states the same address as qcom,bdf-addr.
+		 * The kernel logs "OVERLAP DETECTED" for it and carries on.
+		 */
+		q6_host_ddr: host-ddr@4b500000 {
+			reg = <0x0 0x4b500000 0x0 0x01700000>;
+			no-map;
+		};
+
+		m3_dump: m3-dump@4cc00000 {
+			reg = <0x0 0x4cc00000 0x0 0x00100000>;
+			no-map;
+		};
+
+		q6_etr: q6-etr-dump@4cd00000 {
+			reg = <0x0 0x4cd00000 0x0 0x00100000>;
+			no-map;
+		};
+
+		q6_caldb: q6-caldb@4ce00000 {
+			reg = <0x0 0x4ce00000 0x0 0x00500000>;
+			no-map;
+		};
+
+		mlo_mem: mlo-global-mem@4db00000 {
+			reg = <0x0 0x4db00000 0x0 0x01200000>;
+			no-map;
+		};
+
+		/* Host DDR for the QCN9224 on PCIe, same address as stock */
+		qcn9224_host_ddr: qcn9224-host-ddr@51f00000 {
+			reg = <0x0 0x51f00000 0x0 0x03200000>;
+			no-map;
+		};
+	};
+
+	/* Same as stock: polled every 20 ms, active low, no pinctrl needed. */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+		};
+
+		button-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
+		};
+
+		button-wifi {
+			label = "wifi";
+			linux,code = <KEY_RFKILL>;
+			gpios = <&tlmm 36 GPIO_ACTIVE_LOW>;
+		};
+
+		button-led {
+			label = "ledswitch";
+			linux,code = <KEY_LIGHTS_TOGGLE>;
+			gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/*
+ * The stock firmware uses QUP3 (0x78b7000) as I2C on GPIO33/34 for the
+ * front panel LED microcontroller. The dtsi describes it as SPI.
+ */
+/delete-node/ &blsp1_spi2;
+
+/ {
+	soc@0 {
+		blsp1_i2c3: i2c@78b7000 {
+			compatible = "qcom,i2c-qup-v2.2.1";
+			reg = <0x078b7000 0x600>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <GIC_SPI 294 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GCC_BLSP1_QUP3_I2C_APPS_CLK>,
+				 <&gcc GCC_BLSP1_AHB_CLK>;
+			clock-names = "core", "iface";
+			dmas = <&blsp_dma 8>, <&blsp_dma 9>;
+			dma-names = "tx", "rx";
+			pinctrl-0 = <&i2c_pins>;
+			pinctrl-names = "default";
+			clock-frequency = <400000>;
+			status = "okay";
+
+			led-controller@50 {
+				compatible = "tplink,be550-ledbar";
+				reg = <0x50>;
+			};
+		};
+	};
+};
+
+&blsp1_uart0 {
+	pinctrl-0 = <&serial_0_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&tlmm {
+	/* Same pin configuration as stock */
+	i2c_pins: i2c-state {
+		pins = "gpio33", "gpio34";
+		function = "blsp2_i2c1";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	mdio1_pins: mdio1-state {
+		mdc-pins {
+			pins = "gpio27";
+			function = "mdc1";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		mdio-pins {
+			pins = "gpio28";
+			function = "mdio1";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+
+	qspi_nand_pins: qspi-nand-state {
+		clock-pins {
+			pins = "gpio13";
+			function = "qspi_clk";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+
+		cs-pins {
+			pins = "gpio12";
+			function = "qspi_cs";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		data-pins {
+			pins = "gpio8", "gpio9", "gpio10", "gpio11";
+			function = "qspi_data";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	pcie1_default: pcie1-default-state {
+		clkreq-n-pins {
+			pins = "gpio46";
+			function = "pcie1_clk";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		perst-n-pins {
+			pins = "gpio47";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-up;
+			output-low;
+		};
+
+		wake-n-pins {
+			pins = "gpio48";
+			function = "pcie1_wake";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+};
+
+&qpic_bam {
+	status = "okay";
+};
+
+&qpic_nand {
+	pinctrl-0 = <&qspi_nand_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		nand-ecc-engine = <&qpic_nand>;
+		/* 4-bit ECC per 512 B, as in the stock DT */
+		nand-ecc-strength = <4>;
+		nand-ecc-step-size = <512>;
+
+		/*
+		 * Winbond W25N01GWZEIG, 128 MiB. The layout is the stock MIBIB
+		 * table and covers the whole flash. Only 0:APPSBLENV (the boot
+		 * slot flag) and the two firmware slots rootfs and rootfs_1 are
+		 * writable. Everything else is read-only, because a wrong write
+		 * to SBL1, QSEE, APPSBL or ART can brick the device.
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "0:SBL1";
+				reg = <0x0000000 0x0180000>;
+				read-only;
+			};
+
+			partition@180000 {
+				label = "0:MIBIB";
+				reg = <0x0180000 0x0100000>;
+				read-only;
+			};
+
+			partition@280000 {
+				label = "0:BOOTCONFIG";
+				reg = <0x0280000 0x0080000>;
+				read-only;
+			};
+
+			partition@300000 {
+				label = "0:BOOTCONFIG1";
+				reg = <0x0300000 0x0080000>;
+				read-only;
+			};
+
+			partition@380000 {
+				label = "0:QSEE";
+				reg = <0x0380000 0x0240000>;
+				read-only;
+			};
+
+			partition@5c0000 {
+				label = "0:DEVCFG";
+				reg = <0x05c0000 0x0080000>;
+				read-only;
+			};
+
+			partition@640000 {
+				label = "0:TME";
+				reg = <0x0640000 0x0080000>;
+				read-only;
+			};
+
+			partition@6c0000 {
+				label = "0:CDT";
+				reg = <0x06c0000 0x0080000>;
+				read-only;
+			};
+
+			partition@740000 {
+				label = "0:APPSBLENV";
+				reg = <0x0740000 0x0080000>;
+			};
+
+			partition@7c0000 {
+				label = "0:APPSBL";
+				reg = <0x07c0000 0x0140000>;
+				read-only;
+			};
+
+			/* Calibration data. The data area starts at offset 0x1000. */
+			partition@900000 {
+				label = "0:ART";
+				reg = <0x0900000 0x0200000>;
+				read-only;
+			};
+
+			partition@b00000 {
+				label = "secure-binary";
+				reg = <0x0b00000 0x0080000>;
+				read-only;
+			};
+
+			/* Slot 0: UBI with the kernel and rootfs volumes. */
+			partition@b80000 {
+				label = "rootfs";
+				reg = <0x0b80000 0x34c0000>;
+			};
+
+			/* Slot 1: UBI with the kernel and rootfs volumes. */
+			partition@4040000 {
+				label = "rootfs_1";
+				reg = <0x4040000 0x34c0000>;
+			};
+
+			/* UBI/UBIFS with the real MACs and device info. */
+			partition@7500000 {
+				label = "tp_data";
+				reg = <0x7500000 0x0a00000>;
+				read-only;
+			};
+
+			partition@7f00000 {
+				label = "data";
+				reg = <0x7f00000 0x0080000>;
+				read-only;
+			};
+
+			/* sic: TP-Link's spelling of the stock partition name. */
+			partition@7f80000 {
+				label = "reserverd_data";
+				reg = <0x7f80000 0x0080000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&mdio {
+	pinctrl-0 = <&mdio1_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	/*
+	 * RTL8221B 2.5G WAN PHY. It answers at address 7 and, as an alias,
+	 * at address 0. Address 1 reads 0xffff. The reset line is GPIO39.
+	 * U-Boot resets the PHY only when it uses the network, so a boot
+	 * from flash starts with an unreset PHY and the kernel must do it.
+	 */
+	phy: ethernet-phy@7 {
+		compatible = "ethernet-phy-id001c.c849";
+		reg = <7>;
+		reset-gpios = <&tlmm 39 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <50000>;
+	};
+
+	/*
+	 * RTL8372 switch with the four 2.5G LAN jacks and a 10G SerDes link
+	 * to PPE port 2. The reset line is GPIO30. The driver pulses it as
+	 * high, low, high, so it is described as active high here. U-Boot
+	 * resets the switch only when it uses the network, so a boot from
+	 * flash needs the kernel to do it.
+	 *
+	 * No SerDes swap flags. Setting all four brings the 10G link up
+	 * here, but no traffic crosses it. Without them everything works.
+	 */
+	rtl837x: ethernet-switch@29 {
+		compatible = "realtek,rtl837x";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg = <29>;
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+		rtl837x,sds0mode = "10g-kr";
+		gpio-controller;
+		#gpio-cells = <2>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@3 {
+				reg = <3>;
+				label = "cpu";
+				ethernet = <&xgmac2>;
+				phy-mode = "10gbase-r";
+
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+				};
+			};
+
+			/*
+			 * Jack to switch port mapping, checked by moving one
+			 * cable through all four jacks.
+			 */
+			port@4 {
+				reg = <4>;
+				label = "lan2";
+				phy-mode = "internal";
+			};
+
+			port@5 {
+				reg = <5>;
+				label = "lan1";
+				phy-mode = "internal";
+			};
+
+			port@6 {
+				reg = <6>;
+				label = "lan3";
+				phy-mode = "internal";
+			};
+
+			port@7 {
+				reg = <7>;
+				label = "lan4";
+				phy-mode = "internal";
+			};
+		};
+	};
+};
+
+&qcom_ppe {
+	status = "okay";
+
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* WAN, RTL8221B at 2.5G */
+		xgmac1: port@1 {
+			reg = <1>;
+			phy-mode = "2500base-x";
+			label = "wan";
+			pcs-handle = <&pcs0_ch0>;
+			phy-handle = <&phy>;
+			clocks = <&nsscc NSS_CC_PORT1_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT1_RX_CLK>,
+				 <&nsscc NSS_CC_PORT1_TX_CLK>;
+			clock-names = "mac",
+				      "rx",
+				      "tx";
+			resets = <&nsscc NSS_CC_PORT1_MAC_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT1_RX_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT1_TX_CLK_ARES>;
+			reset-names = "mac",
+				      "rx",
+				      "tx";
+		};
+
+		/* 10G uplink to the RTL8372 switch */
+		xgmac2: port@2 {
+			reg = <2>;
+			phy-mode = "10gbase-r";
+			label = "lan";
+			pcs-handle = <&pcs1_ch0>;
+			clocks = <&nsscc NSS_CC_PORT2_MAC_CLK>,
+				 <&nsscc NSS_CC_PORT2_RX_CLK>,
+				 <&nsscc NSS_CC_PORT2_TX_CLK>;
+			clock-names = "mac",
+				      "rx",
+				      "tx";
+			resets = <&nsscc NSS_CC_PORT2_MAC_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT2_RX_CLK_ARES>,
+				 <&nsscc NSS_CC_PORT2_TX_CLK_ARES>;
+			reset-names = "mac",
+				      "rx",
+				      "tx";
+
+			fixed-link {
+				speed = <10000>;
+				full-duplex;
+				pause;
+			};
+		};
+	};
+};
+
+&pcs0 {
+	status = "okay";
+};
+
+&pcs1 {
+	status = "okay";
+};
+
+&pcie1_phy {
+	status = "okay";
+};
+
+&pcie1 {
+	pinctrl-0 = <&pcie1_default>;
+	pinctrl-names = "default";
+	perst-gpios = <&tlmm 47 GPIO_ACTIVE_LOW>;
+	wake-gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	pcie@0 {
+		/*
+		 * QCN9224 in dual-MAC mode, MAC0 for 5 GHz and MAC1 for
+		 * 6 GHz. The board id in the OTP is unset (0xff), so name the
+		 * board data variant and the split PHY here.
+		 */
+		wifi1: pcie@0 {
+			compatible = "pci17cb,1109";
+			reg = <0x00010000 0 0 0 0>;
+			memory-region = <&qcn9224_host_ddr>, <&mlo_mem>;
+			memory-region-names = "host-ddr-mem", "mlo-global-mem";
+			qcom,ath12k-fw-memory-mode = <1>;
+			qcom,calibration-variant = "TP-Link-Archer-BE550-v2";
+			qcom,split-phy;
+		};
+	};
+};
+
+/*
+ * The bootstrap pins select the XO frequency. Stock uses a 24 MHz xo, so
+ * these dividers give 48 MHz at xo_clk and 24 MHz at xo_board.
+ */
+&ref_48mhz_clk {
+	clock-div = <1>;
+	clock-mult = <1>;
+};
+
+&sleep_clk {
+	clock-frequency = <32000>;
+};
+
+&xo_board {
+	clock-div = <2>;
+	clock-mult = <1>;
+};
+
+&xo_clk {
+	clock-frequency = <48000000>;
+};
+
+&usb {
+	status = "okay";
+};
+
+&usbphy0 {
+	status = "okay";
+};

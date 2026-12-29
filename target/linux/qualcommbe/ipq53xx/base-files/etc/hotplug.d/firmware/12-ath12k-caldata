@@ -1,0 +1,19 @@
+[ -e /lib/firmware/$FIRMWARE ] && exit 0
+
+. /lib/functions/caldata.sh
+
+board=$(board_name)
+
+case "$FIRMWARE" in
+"ath12k/QCN9274/hw2.0/cal-pci-0001:01:00.0.bin")
+	case "$board" in
+	tplink,archer-be550-v2)
+		# dual-MAC cal block, 0x27800 long, 16-bit word XOR is 0xffff
+		caldata_extract "0:ART" 0x58800 0x27800
+		;;
+	esac
+	;;
+*)
+	exit 1
+	;;
+esac

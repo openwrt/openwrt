@@ -1,0 +1,25 @@
+[ "$ACTION" = "add" ] || exit 0
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+board=$(board_name)
+
+case "$board" in
+tplink,archer-be550-v2)
+	# The chip reports a placeholder address from the calibration data.
+	# The stock firmware sends its Wi-Fi addresses right after the WAN
+	# one, and uses the factory MAC plus 3 for 5 GHz. Use the same for
+	# the phy. wifi-scripts derive the address of the second radio of a
+	# phy (6 GHz) from the address of the phy, so that one is unique but
+	# not the one stock uses.
+	label_mac=$(get_mac_binary "/tmp/tp_data/default-mac" 0)
+	[ -n "$label_mac" ] || exit 0
+
+	case "$(readlink -f /sys${DEVPATH}/device)" in
+	*/0001:01:00.0)
+		macaddr_add "$label_mac" 3 > /sys${DEVPATH}/macaddress
+		;;
+	esac
+	;;
+esac

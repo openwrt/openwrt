@@ -21,3 +21,27 @@ define Build/fit-inline-rootfs
 	[ "$$(( $$rootfs_offset % 4096 ))" -eq 0 ] || { echo "SquashFS is misaligned in $@"; exit 1; }; \
 	rm -f $@.dtb $@.kernel
 endef
+
+define Device/tplink_archer-be550-v2
+	$(call Device/FitImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := TP-Link
+	DEVICE_MODEL := Archer BE550
+	DEVICE_VARIANT := v2
+	# When booting from flash, stock U-Boot selects the FIT configuration
+	# named in its environment (config_name=config@BE550_2_0_0). A RAM boot
+	# with bootm uses the default configuration of the FIT instead.
+	DEVICE_DTS_CONFIG := config@BE550_2_0_0
+	SOC := ipq5332
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	# Each firmware slot is 52.75 MiB, leave room for UBI overhead.
+	IMAGE_SIZE := 50m
+	# No factory image yet.
+	IMAGES := sysupgrade.bin
+	DEVICE_PACKAGES := kmod-ath12k ath12k-firmware-qcn9274 \
+		ipq-wifi-tplink_archer-be550-v2 tplink-ledbar \
+		kmod-usb-core kmod-usb2 kmod-usb-xhci-hcd kmod-scsi-core \
+		kmod-usb-storage kmod-usb-storage-uas usbutils
+endef
+TARGET_DEVICES += tplink_archer-be550-v2
