@@ -391,6 +391,24 @@ define Device/tplink_eap650-outdoor-v1
 endef
 TARGET_DEVICES += tplink_eap650-outdoor-v1
 
+define Device/tplink_festa-f65-wall-v1
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := TP-Link
+	DEVICE_MODEL := Festa F65-Wall
+	DEVICE_VARIANT := v1
+	DEVICE_DTS_CONFIG := config@Festa_F65-Wall_1_0_0
+	SOC := ipq5018
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 36352k
+	NAND_SIZE := 128m
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		ipq-wifi-tplink_festa-f65-wall-v1 \
+		kmod-dsa-rtl8365mb
+endef
+TARGET_DEVICES += tplink_festa-f65-wall-v1
+
 define Device/tplink_re700x
 	$(call Device/FitImage)
 	$(call Device/UbiFit)
