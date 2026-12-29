@@ -285,9 +285,6 @@ static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struc
 {
 	u64 need = 0;
 
-	if (t >= cfg->n_templates)
-		return false;
-
 	if (pr->is_ipv6) {
 		if (!ipv6_addr_any(&pr->sip6_m))
 			need |= BIT_ULL(PIE_FIELD_SIP2);
@@ -336,21 +333,18 @@ static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struc
 /* The number of the first of the templates of a block that covers a row */
 static int otto_pie_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block)
 {
-	const struct otto_pie_cfg *cfg = priv->pie;
-	u32 t_select;
-	int err;
-
-	err = regmap_read(priv->map, cfg->blk_tmplte_ctrl + 4 * block, &t_select);
-	if (err)
-		return err;
-
-	for (int i = 0; i < cfg->block_n_templates; i++) {
-		if (otto_pie_verify_template(cfg, pr, t_select & GENMASK(cfg->tmplte_bits - 1, 0)))
+	for (int i = 0; i < priv->pie->block_n_templates; i++)
+		if (otto_pie_verify_template(priv->pie, pr, priv->pie_templates[block][i]))
 			return i;
-		t_select >>= cfg->tmplte_bits;
-	}
 
 	return -EOPNOTSUPP;
+}
+
+/* The fields of the template that a row uses */
+static const u8 *otto_pie_row_fields(struct otto_dsa_priv *priv, int idx, int tid)
+{
+	return priv->pie->templates +
+	       priv->pie_templates[idx / PIE_BLOCK_SIZE][tid] * priv->pie->n_fields;
 }
 
 /* The 16 bits that a rule has for a field of a template, and their mask */
@@ -666,24 +660,33 @@ static int otto_pie_user_template_check(struct otto_dsa_priv *priv, u32 reg, con
 	return 0;
 }
 
-static int otto_pie_block_templates_write(struct otto_dsa_priv *priv)
+/* Select the templates of a block, and note them for its rules */
+static int otto_pie_block_templates_write(struct otto_dsa_priv *priv, int block, const u8 *t)
 {
 	const struct otto_pie_cfg *cfg = priv->pie;
-	const u8 *t = cfg->block_templates;
+	u32 v = 0;
+	int err;
 
-	for (int i = 0; i < cfg->n_blocks; i++) {
-		u32 v = 0;
-		int err;
+	for (int i = 0; i < cfg->block_n_templates; i++)
+		v |= t[i] << (i * cfg->tmplte_bits);
 
-		for (int j = 0; j < cfg->block_n_templates; j++)
-			v |= *t++ << (j * cfg->tmplte_bits);
+	err = regmap_write(priv->map, cfg->blk_tmplte_ctrl + 4 * block, v);
+	if (!err)
+		memcpy(priv->pie_templates[block], t, cfg->block_n_templates);
 
-		err = regmap_write(priv->map, cfg->blk_tmplte_ctrl + 4 * i, v);
-		if (err)
-			return err;
-	}
+	return err;
+}
 
-	return 0;
+static int otto_pie_block_templates_init(struct otto_dsa_priv *priv)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	int err = 0;
+
+	for (int i = 0; i < cfg->n_blocks && !err; i++)
+		err = otto_pie_block_templates_write(priv, i, cfg->block_templates +
+						     i * cfg->block_n_templates);
+
+	return err;
 }
 
 /* Keep the rows of the regions from tc */
@@ -1126,8 +1129,8 @@ static void otto_pie_838x_rule_dump_raw(u32 r[])
 
 static int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
-	int tbl, err, block = idx / PIE_BLOCK_SIZE;
-	u32 r[18], t_select;
+	u32 r[18];
+	int tbl, err;
 
 	memset(pr, 0, sizeof(*pr));
 
@@ -1135,9 +1138,7 @@ static int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  
 	if (tbl < 0)
 		return tbl;
 
-	err = regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
-	if (!err)
-		err = __otto_table_read(tbl, idx, &r);
+	err = __otto_table_read(tbl, idx, &r);
 	otto_table_release(tbl);
 	if (err)
 		return err;
@@ -1145,12 +1146,12 @@ static int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  
 	otto_pie_838x_read_fixed_fields(r, pr);
 	if (!pr->valid)
 		return 0;
+	if (pr->tid >= priv->pie->block_n_templates)
+		return -EIO;
 
-	pr_debug("%s: template_selectors %08x, tid: %d\n", __func__, t_select, pr->tid);
 	otto_pie_838x_rule_dump_raw(r);
 
-	otto_pie_read_templated(priv->pie, r, pr,
-				rtl838x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_read_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
 	/* Templates 3 and 5 hold IPv4 and IPv6 rules alike */
 	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
 
@@ -1162,12 +1163,6 @@ static int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
 	u32 r[18];
 	int err;
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
-
-	regmap_read(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
-
-	pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 
 	for (int i = 0; i < 18; i++)
 		r[i] = 0;
@@ -1180,9 +1175,7 @@ static int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 
 	otto_pie_838x_write_fixed_fields(r, pr);
 
-	pr_debug("%s: template %d\n", __func__, (t_select >> (pr->tid * 3)) & 0x7);
-	otto_pie_write_templated(priv->pie, r, pr,
-				 rtl838x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
 
 	err = otto_pie_838x_write_action(r, pr);
 	if (err) {
@@ -1279,7 +1272,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 	otto_pie_regions_reserve(priv);
 
-	err = otto_pie_block_templates_write(priv);
+	err = otto_pie_block_templates_init(priv);
 	if (err)
 		return err;
 
@@ -1309,7 +1302,6 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.n_blocks = ARRAY_SIZE(rtl838x_block_templates),
 	.tc_blocks = RTL838X_GATE_FIRST,
 	.templates = rtl838x_templates[0],
-	.n_templates = ARRAY_SIZE(rtl838x_templates),
 	.n_fields = ARRAY_SIZE(rtl838x_templates[0]),
 	.blk_tmplte_ctrl = RTL838X_ACL_BLK_TMPLTE_CTRL(0),
 	.block_templates = rtl838x_block_templates[0],
@@ -1561,8 +1553,8 @@ void otto_pie_839x_rule_dump(struct  pie_rule *pr)
 
 static int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
 {
-	int tbl, err, block = idx / PIE_BLOCK_SIZE;
-	u32 r[17], t_select, tmpl;
+	u32 r[17];
+	int tbl, err;
 
 	memset(pr, 0, sizeof(*pr));
 
@@ -1570,9 +1562,7 @@ static int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  
 	if (tbl < 0)
 		return tbl;
 
-	err = regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
-	if (!err)
-		err = __otto_table_read(tbl, idx, &r);
+	err = __otto_table_read(tbl, idx, &r);
 	otto_table_release(tbl);
 	if (err)
 		return err;
@@ -1580,15 +1570,12 @@ static int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  
 	otto_pie_839x_read_fixed_fields(r, pr);
 	if (!pr->valid)
 		return 0;
-
-	pr_debug("%s: template_selectors %08x, tid: %d\n", __func__, t_select, pr->tid);
-	otto_pie_839x_rule_dump_raw(r);
-
-	tmpl = (t_select >> (pr->tid * 3)) & 0x7;
-	if (tmpl >= ARRAY_SIZE(rtl839x_templates))
+	if (pr->tid >= priv->pie->block_n_templates)
 		return -EIO;
 
-	otto_pie_read_templated(priv->pie, r, pr, rtl839x_templates[tmpl]);
+	otto_pie_839x_rule_dump_raw(r);
+
+	otto_pie_read_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
 	/* User template 5 holds IPv4 and IPv6 destinations alike */
 	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
 
@@ -1599,16 +1586,10 @@ static int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 {
 	int tbl = otto_table_acquire(RTL8390_TBL_IACL);
 	u32 r[17];
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
 	int err;
-
-	regmap_read(priv->map, RTL839X_ACL_BLK_TMPLTE_CTRL(block), &t_select);
 
 	if (tbl < 0)
 		return tbl;
-
-	pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 
 	for (int i = 0; i < 17; i++)
 		r[i] = 0;
@@ -1620,9 +1601,7 @@ static int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	}
 	otto_pie_839x_write_fixed_fields(r, pr);
 
-	pr_debug("%s: template %d\n", __func__, (t_select >> (pr->tid * 3)) & 0x7);
-	otto_pie_write_templated(priv->pie, r, pr,
-				 rtl839x_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
 
 	otto_pie_839x_write_action(r, pr);
 
@@ -1705,7 +1684,7 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
 	otto_pie_regions_reserve(priv);
 
-	return otto_pie_block_templates_write(priv);
+	return otto_pie_block_templates_init(priv);
 }
 
 static const u8 rtl839x_block_templates[][2] = {
@@ -1730,7 +1709,6 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.n_blocks = ARRAY_SIZE(rtl839x_block_templates),
 	.tc_blocks = RTL839X_GATE_FIRST,
 	.templates = rtl839x_templates[0],
-	.n_templates = ARRAY_SIZE(rtl839x_templates),
 	.n_fields = ARRAY_SIZE(rtl839x_templates[0]),
 	.blk_tmplte_ctrl = RTL839X_ACL_BLK_TMPLTE_CTRL(0),
 	.block_templates = rtl839x_block_templates[0],
@@ -1932,25 +1910,15 @@ void otto_pie_930x_rule_dump_raw(u32 r[])
 static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	u32 r[19] = {};
-	int block = idx / PIE_BLOCK_SIZE;
-	int tbl, template, err;
-	u32 t_select;
+	int tbl, err;
 
 	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE || pr->tid > 1)
 		return -EINVAL;
 
-	/* Invalidating a row must not depend on reading its template selector. */
 	if (pr->valid) {
-		err = regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
-		if (err)
-			return err;
-		template = (t_select >> (pr->tid * 4)) & 0xf;
-		if (template >= ARRAY_SIZE(rtl930x_templates))
-			return -EOPNOTSUPP;
-
-		pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 		otto_pie_930x_write_fixed_fields(r, pr);
-		otto_pie_write_templated(priv->pie, r, pr, rtl930x_templates[template]);
+		otto_pie_write_templated(priv->pie, r, pr,
+					 otto_pie_row_fields(priv, idx, pr->tid));
 		otto_pie_930x_write_action(r, pr);
 	}
 
@@ -2118,7 +2086,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 			return err;
 	}
 
-	err = otto_pie_block_templates_write(priv);
+	err = otto_pie_block_templates_init(priv);
 	if (err)
 		return err;
 
@@ -2141,10 +2109,9 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	 * hold templates 0/1, 2/4 and 3/5. Templates 3 and 5 share a block, so
 	 * that rows for an IPv6 destination and an IPv6 source can be joined.
 	 */
-	err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(1), 2 | (4 << 4));
+	err = otto_pie_block_templates_write(priv, 1, (const u8[]){ 2, 4 });
 	if (!err)
-		err = regmap_write(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(2),
-				   3 | (PIE_USER_TEMPLATE << 4));
+		err = otto_pie_block_templates_write(priv, 2, (const u8[]){ 3, PIE_USER_TEMPLATE });
 	if (err)
 		dev_err(priv->dev, "PIE templates for blocks 1 and 2 not selected (%d)\n", err);
 
@@ -2166,7 +2133,6 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.rule_id_is_log_counter = true,
 	.tc_blocks = 8,
 	.templates = rtl930x_templates[0],
-	.n_templates = ARRAY_SIZE(rtl930x_templates),
 	.n_fields = ARRAY_SIZE(rtl930x_templates[0]),
 	.icmp_in_sport = true,
 	.blk_tmplte_ctrl = RTL930X_PIE_BLK_TMPLTE_CTRL(0),
@@ -2323,12 +2289,6 @@ static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 {
 	int tbl = otto_table_acquire(RTL9310_TBL_IACL);
 	u32 r[RTL931X_PIE_ENTRY_WORDS];
-	int block = idx / PIE_BLOCK_SIZE;
-	u32 t_select;
-
-	regmap_read(priv->map, RTL931X_PIE_BLK_TMPLTE_CTRL(block), &t_select);
-
-	pr_debug("%s: %d, t_select: %08x\n", __func__, idx, t_select);
 
 	for (int i = 0; i < RTL931X_PIE_ENTRY_WORDS; i++)
 		r[i] = 0;
@@ -2340,9 +2300,7 @@ static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	}
 	otto_pie_931x_write_fixed_fields(r, pr);
 
-	pr_debug("%s: template %d\n", __func__, (t_select >> (pr->tid * 4)) & 0xf);
-	otto_pie_write_templated(priv->pie, r, pr,
-				 rtl931x_fixed_templates[(t_select >> (pr->tid * 4)) & 0xf]);
+	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
 
 	otto_pie_931x_write_action(r, pr);
 
@@ -2420,7 +2378,7 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 			regmap_write_bits(priv->map, r, 0x7 << pos, 1 << pos);
 	}
 
-	return otto_pie_block_templates_write(priv);
+	return otto_pie_block_templates_init(priv);
 }
 
 static const u8 rtl931x_block_templates[][2] = {
@@ -2435,7 +2393,6 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.n_blocks = ARRAY_SIZE(rtl931x_block_templates),
 	.tc_blocks = 8,
 	.templates = rtl931x_fixed_templates[0],
-	.n_templates = ARRAY_SIZE(rtl931x_fixed_templates),
 	.n_fields = ARRAY_SIZE(rtl931x_fixed_templates[0]),
 	.icmp_in_sport = true,
 	.blk_tmplte_ctrl = RTL931X_PIE_BLK_TMPLTE_CTRL(0),

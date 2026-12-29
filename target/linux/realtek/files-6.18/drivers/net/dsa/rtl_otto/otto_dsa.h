@@ -380,6 +380,7 @@ struct otto_dsa_priv {
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
 	u32 pie_failed_blocks;		/* RTL930x blocks disabled after failed rollback */
+	u8 pie_templates[MAX_PIE_ENTRIES / PIE_BLOCK_SIZE][PIE_BLOCK_TEMPLATES];
 	int link_state_irq;
 	bool link_state_irq_requested;
 	int mirror_group_ports[4];
