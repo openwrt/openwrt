@@ -1709,6 +1709,10 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	r[17] |= ((u32)(pr->tagst_data) & 0xf) << 28;
 	r[17] |= ((u32)(pr->nopri_data) & 0x7) << 25;
 	r[17] |= pr->bypass_ibc_sc ? BIT(16) : 0;
+	if (pr->phase == PHASE_VACL) {
+		r[17] |= pr->bypass_igr_stp ? BIT(17) : 0;
+		r[17] |= pr->bypass_all ? BIT(18) : 0;	/* the ingress filter of the VLAN */
+	}
 
 	return 0;
 }
