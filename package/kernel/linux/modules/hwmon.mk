@@ -131,7 +131,7 @@ define KernelPackage/hwmon-dme1737
   FILES:= \
 	$(LINUX_DIR)/drivers/hwmon/dme1737.ko
   AUTOLOAD:=$(call AutoProbe,dme1737)
-  $(call AddDepends/hwmon,+kmod-i2c-core +kmod-hwmon-vid)
+  $(call AddDepends/hwmon,@TARGET_x86 +kmod-i2c-core +kmod-hwmon-vid)
 endef
 
 define KernelPackage/hwmon-dme1737/description
@@ -285,7 +285,7 @@ define KernelPackage/hwmon-it87
   KCONFIG:=CONFIG_SENSORS_IT87
   FILES:=$(LINUX_DIR)/drivers/hwmon/it87.ko
   AUTOLOAD:=$(call AutoProbe,it87)
-  $(call AddDepends/hwmon,+kmod-i2c-core +kmod-hwmon-vid +PACKAGE_kmod-thermal:kmod-thermal)
+  $(call AddDepends/hwmon,@TARGET_x86 +kmod-i2c-core +kmod-hwmon-vid +PACKAGE_kmod-thermal:kmod-thermal)
 endef
 
 define KernelPackage/hwmon-it87/description
@@ -612,7 +612,7 @@ define KernelPackage/hwmon-sch5627
 	$(LINUX_DIR)/drivers/hwmon/sch5627.ko \
 	$(LINUX_DIR)/drivers/hwmon/sch56xx-common.ko
   AUTOLOAD:=$(call AutoProbe,sch5627)
-  $(call AddDepends/hwmon,+kmod-i2c-core +kmod-regmap-core)
+  $(call AddDepends/hwmon,@TARGET_x86 +kmod-i2c-core +kmod-regmap-core)
 endef
 
 define KernelPackage/hwmon-sch5627/description
