@@ -256,6 +256,7 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 	struct otto_dsa_priv *priv = ds->priv;
 
 	pr_debug("%s: %x %d", __func__, (u32)priv, port);
+	guard(mutex)(&priv->reg_mutex);
 	priv->ports[port].enable = true;
 
 	otto_vlan_port_commit_tags(priv, port);
@@ -282,6 +283,7 @@ static void otto_dsa_port_disable(struct dsa_switch *ds, int port)
 	if (!dsa_is_user_port(ds, port))
 		return;
 
+	guard(mutex)(&priv->reg_mutex);
 	/* remove port from switch mask of CPU_PORT */
 	priv->iso->disable(priv, priv->r->cpu_port, port);
 
