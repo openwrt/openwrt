@@ -11,12 +11,14 @@ Since there is no public datasheet, unfortunately it remains some magic values
 Signed-off-by: Corentin Labbe <clabbe@baylibre.com>
 Acked-by: David Heidelberg <david@ixit.cz>
 Tested-by: Nicolas Frattaroli <frattaroli.nicolas@gmail.com>
+[serve the ports in turn, set ret when the termios buffer allocation fails]
+Signed-off-by: John Audia <therealgraysky@proton.me>
 Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 ---
  drivers/usb/serial/Kconfig  |   9 +
  drivers/usb/serial/Makefile |   1 +
- drivers/usb/serial/ch348.c  | 736 ++++++++++++++++++++++++++++++++++++
- 3 files changed, 746 insertions(+)
+ drivers/usb/serial/ch348.c  | 743 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 753 insertions(+)
  create mode 100644 drivers/usb/serial/ch348.c
 
 --- a/drivers/usb/serial/Kconfig
@@ -49,7 +51,7 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
  obj-$(CONFIG_USB_SERIAL_CYPRESS_M8)		+= cypress_m8.o
 --- /dev/null
 +++ b/drivers/usb/serial/ch348.c
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,743 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * USB serial driver for USB to Octal UARTs chip ch348.
@@ -182,6 +184,7 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 + * @txbuf_completion:	indicates that the TX buffer has been fully written out
 + * @tx_ep:		endpoint number for serial data transmit/write operation
 + * @config_ep:		endpoint number for configure operations
++ * @next_tx_port:	port the write worker looks at first on its next run
 + * @small_package:	indicates package size: small (CH348Q) or large (CH348L)
 + */
 +struct ch348 {
@@ -195,6 +198,7 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 +	int tx_ep;
 +	int config_ep;
 +
++	unsigned int next_tx_port;
 +	bool small_package;
 +};
 +
@@ -406,8 +410,10 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 +		return;
 +
 +	buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
-+	if (!buffer)
++	if (!buffer) {
++		ret = -ENOMEM;
 +		goto out;
++	}
 +
 +	/*
 +	 * The datasheet states that only baud rates in range of 1200..6000000
@@ -529,7 +535,7 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 +{
 +	struct ch348 *ch348 = container_of(work, struct ch348, write_work);
 +	struct usb_serial_port *port, *hw_tx_port;
-+	unsigned int i, max_bytes;
++	unsigned int i, portnum, max_bytes;
 +	struct ch348_txbuf *rxt;
 +	unsigned long flags;
 +	int ret, count;
@@ -540,9 +546,10 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 +	rxt = hw_tx_port->write_urbs[0]->transfer_buffer;
 +
 +	for (i = 0; i < CH348_MAXPORT; i++) {
-+		port = ch348->serial->port[i];
++		portnum = (ch348->next_tx_port + i) % CH348_MAXPORT;
++		port = ch348->serial->port[portnum];
 +
-+		if (ch348->ports[i].baudrate < 9600)
++		if (ch348->ports[portnum].baudrate < 9600)
 +			/*
 +			 * Writing larger buffers can take longer than the
 +			 * hardware allows before discarding the write buffer.
@@ -565,6 +572,8 @@ Link: https://lore.kernel.org/all/20250204135842.3703751-2-clabbe@baylibre.com/
 +
 +	if (!count)
 +		return;
++
++	ch348->next_tx_port = (portnum + 1) % CH348_MAXPORT;
 +
 +	spin_lock_irqsave(&port->lock, flags);
 +	port->tx_bytes += count;
