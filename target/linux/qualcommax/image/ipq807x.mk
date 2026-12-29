@@ -439,6 +439,22 @@ define Device/netgear_wax630
 endef
 TARGET_DEVICES += netgear_wax630
 
+define Device/oppo_ckb01
+	$(call Device/FitImage)
+	DEVICE_VENDOR := OPPO
+	DEVICE_MODEL := CKB01
+	DEVICE_ALT0_VENDOR := SoftBank
+	DEVICE_ALT0_MODEL := Air Terminal 5
+	DEVICE_DTS_CONFIG := config@hk09
+	SOC := ipq8072
+	IMAGES :=
+	DEVICE_PACKAGES := block-mount ckb01-modem ipq-wifi-oppo_ckb01 \
+		kmod-fs-vfat kmod-mhi-pci-generic kmod-mhi-net \
+		kmod-mhi-wwan-ctrl kmod-qrtr-mhi kmod-rmnet \
+		kmod-usb-storage uqmi
+endef
+TARGET_DEVICES += oppo_ckb01
+
 define Device/prpl_haze
 	$(call Device/FitImage)
 	$(call Device/EmmcImage)
