@@ -62,6 +62,14 @@ struct otto_pie_cfg {
 	void (*tc_block_status)(struct otto_dsa_priv *priv, int block,
 				struct otto_pie_tc_block *b);
 
+	const u8 *templates;	/* n_templates times n_fields of enum otto_pie_field */
+	int n_templates;
+	int n_fields;
+	bool icmp_in_sport;	/* ICMP type and code are in the field of the L4 source port */
+	u32 blk_tmplte_ctrl;	/* register of block 0 that selects its templates */
+	int block_n_templates;	/* templates a block selects */
+	int tmplte_bits;	/* bits per template in that register */
+
 	/* RTL83xx L3 and tag gate */
 	int l3_first;	/* first of the entries kept for L3 routes */
 	int hold_rules;	/* temporary per-family traps before the routes */

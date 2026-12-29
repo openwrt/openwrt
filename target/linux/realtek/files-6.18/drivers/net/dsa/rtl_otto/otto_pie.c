@@ -231,20 +231,76 @@ enum otto_pie_field {
 	PIE_FIELD_SLP,		/* Source logical port */
 };
 
-/* The number of the first of the n templates a block selects in reg that covers a row */
-static int otto_pie_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr, u32 reg,
-				  int n, int bits, bool (*verify)(const struct pie_rule *pr, int t))
+/* Whether template t has every field that the rule matches */
+static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struct pie_rule *pr,
+				     unsigned int t)
 {
+	u64 need = 0;
+
+	if (t >= cfg->n_templates)
+		return false;
+
+	if (pr->is_ipv6) {
+		if (!ipv6_addr_any(&pr->sip6_m))
+			need |= BIT_ULL(PIE_FIELD_SIP2);
+		if (!ipv6_addr_any(&pr->dip6_m))
+			need |= BIT_ULL(PIE_FIELD_DIP2);
+	} else {
+		if (pr->sip_m)
+			need |= BIT_ULL(PIE_FIELD_SIP0);
+		if (pr->dip_m)
+			need |= BIT_ULL(PIE_FIELD_DIP0);
+	}
+	if (!is_zero_ether_addr(pr->smac_m))
+		need |= BIT_ULL(PIE_FIELD_SMAC0);
+	if (!is_zero_ether_addr(pr->dmac_m))
+		need |= BIT_ULL(PIE_FIELD_DMAC0);
+	if (pr->ethertype_m)
+		need |= BIT_ULL(PIE_FIELD_ETHERTYPE);
+	if (pr->otag_m)
+		need |= BIT_ULL(PIE_FIELD_OTAG);
+	if (pr->itag_m)
+		need |= BIT_ULL(PIE_FIELD_ITAG);
+	if (pr->tos_proto_m)
+		need |= BIT_ULL(PIE_FIELD_IP_TOS_PROTO);
+	if (pr->tcp_info_m)
+		need |= BIT_ULL(PIE_FIELD_TCP_INFO);
+	if (pr->sport_m)
+		need |= BIT_ULL(PIE_FIELD_L4_SPORT);
+	if (pr->dport_m)
+		need |= BIT_ULL(PIE_FIELD_L4_DPORT);
+	if (pr->icmp_igmp_m)
+		need |= BIT_ULL(cfg->icmp_in_sport ? PIE_FIELD_L4_SPORT : PIE_FIELD_ICMP_IGMP);
+	if (pr->dsap_ssap_m)
+		need |= BIT_ULL(PIE_FIELD_DSAP_SSAP);
+	if (pr->field_range_check_m)
+		need |= BIT_ULL(PIE_FIELD_RANGE_CHK);
+	for (int i = 0; i < 4; i++)
+		if ((pr->spm_m >> (16 * i)) & 0xffff)
+			need |= BIT_ULL(PIE_FIELD_SPM0 + i);
+
+	for (int i = 0; i < cfg->n_fields; i++)
+		need &= ~BIT_ULL(cfg->templates[t * cfg->n_fields + i]);
+
+	return !need;
+}
+
+/* The number of the first of the templates of a block that covers a row */
+static int otto_pie_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
 	u32 t_select;
 	int err;
 
-	err = regmap_read(priv->map, reg, &t_select);
+	err = regmap_read(priv->map, cfg->blk_tmplte_ctrl + 4 * block, &t_select);
 	if (err)
 		return err;
 
-	for (int j = 0; j < n; j++)
-		if (verify(pr, (t_select >> (j * bits)) & GENMASK(bits - 1, 0)))
-			return j;
+	for (int i = 0; i < cfg->block_n_templates; i++) {
+		if (otto_pie_verify_template(cfg, pr, t_select & GENMASK(cfg->tmplte_bits - 1, 0)))
+			return i;
+		t_select >>= cfg->tmplte_bits;
+	}
 
 	return -EOPNOTSUPP;
 }
@@ -1234,77 +1290,6 @@ errout:
 	return err;
 }
 
-static bool otto_pie_838x_templ_has(int t, enum otto_pie_field field_type)
-{
-	enum otto_pie_field ft;
-
-	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		ft = rtl838x_templates[t][i];
-		if (field_type == ft)
-			return true;
-	}
-
-	return false;
-}
-
-static bool otto_pie_838x_verify_template(const struct pie_rule *pr, int t)
-{
-	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_838x_templ_has(t, PIE_FIELD_SIP0))
-		return false;
-
-	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_838x_templ_has(t, PIE_FIELD_DIP0))
-		return false;
-
-	if (pr->is_ipv6) {
-		if ((pr->sip6_m.s6_addr32[0] ||
-		     pr->sip6_m.s6_addr32[1] ||
-		     pr->sip6_m.s6_addr32[2] ||
-		     pr->sip6_m.s6_addr32[3]) &&
-		    !otto_pie_838x_templ_has(t, PIE_FIELD_SIP2))
-			return false;
-		if ((pr->dip6_m.s6_addr32[0] ||
-		     pr->dip6_m.s6_addr32[1] ||
-		     pr->dip6_m.s6_addr32[2] ||
-		     pr->dip6_m.s6_addr32[3]) &&
-		    !otto_pie_838x_templ_has(t, PIE_FIELD_DIP2))
-			return false;
-	}
-
-	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_838x_templ_has(t, PIE_FIELD_SMAC0))
-		return false;
-
-	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_838x_templ_has(t, PIE_FIELD_DMAC0))
-		return false;
-
-	if (pr->itag_m && !otto_pie_838x_templ_has(t, PIE_FIELD_ITAG))
-		return false;
-
-	if (pr->sport_m && !otto_pie_838x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	if (pr->dport_m && !otto_pie_838x_templ_has(t, PIE_FIELD_L4_DPORT))
-		return false;
-
-	if (pr->icmp_igmp_m && !otto_pie_838x_templ_has(t, PIE_FIELD_ICMP_IGMP))
-		return false;
-
-	for (int w = 0; w < 2; w++)
-		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
-		    !otto_pie_838x_templ_has(t, PIE_FIELD_SPM0 + w))
-			return false;
-
-	/* TODO: Check more */
-
-	return true;
-}
-
-static int otto_pie_838x_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr,
-				       int block)
-{
-	return otto_pie_rule_template(priv, pr, RTL838X_ACL_BLK_TMPLTE_CTRL(block), 3, 3,
-				      otto_pie_838x_verify_template);
-}
-
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
  * whatever comes of it, so that no other rule takes the entry. A failed write
  * empties the entry again.
@@ -1314,7 +1299,7 @@ static int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	int block = idx / PIE_BLOCK_SIZE;
 	int j, err;
 
-	j = otto_pie_838x_rule_template(priv, pr, block);
+	j = otto_pie_rule_template(priv, pr, block);
 	if (j < 0)
 		return j;
 
@@ -1409,11 +1394,17 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.group_blocks = RTL838X_GATE_FIRST,
 	.n_blocks = 12,
 	.tc_blocks = RTL838X_GATE_FIRST,
+	.templates = rtl838x_templates[0],
+	.n_templates = ARRAY_SIZE(rtl838x_templates),
+	.n_fields = ARRAY_SIZE(rtl838x_templates[0]),
+	.blk_tmplte_ctrl = RTL838X_ACL_BLK_TMPLTE_CTRL(0),
+	.block_n_templates = 3,
+	.tmplte_bits = 3,
 
 	.init = otto_pie_838x_init,
 	.rule_install = otto_pie_838x_rule_install,
 	.rule_read = otto_pie_838x_rule_read,
-	.rule_template = otto_pie_838x_rule_template,
+	.rule_template = otto_pie_rule_template,
 	.rule_write = otto_pie_838x_rule_write,
 };
 
@@ -2068,76 +2059,6 @@ static int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	return err;
 }
 
-static bool otto_pie_839x_templ_has(int t, enum otto_pie_field field_type)
-{
-	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		enum otto_pie_field ft = rtl839x_templates[t][i];
-
-		if (field_type == ft)
-			return true;
-	}
-
-	return false;
-}
-
-static bool otto_pie_839x_verify_template(const struct pie_rule *pr, int t)
-{
-	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_839x_templ_has(t, PIE_FIELD_SIP0))
-		return false;
-
-	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_839x_templ_has(t, PIE_FIELD_DIP0))
-		return false;
-
-	if (pr->is_ipv6) {
-		if ((pr->sip6_m.s6_addr32[0] ||
-		     pr->sip6_m.s6_addr32[1] ||
-		     pr->sip6_m.s6_addr32[2] ||
-		     pr->sip6_m.s6_addr32[3]) &&
-		    !otto_pie_839x_templ_has(t, PIE_FIELD_SIP2))
-			return false;
-		if ((pr->dip6_m.s6_addr32[0] ||
-		     pr->dip6_m.s6_addr32[1] ||
-		     pr->dip6_m.s6_addr32[2] ||
-		     pr->dip6_m.s6_addr32[3]) &&
-		    !otto_pie_839x_templ_has(t, PIE_FIELD_DIP2))
-			return false;
-	}
-
-	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_839x_templ_has(t, PIE_FIELD_SMAC0))
-		return false;
-
-	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_839x_templ_has(t, PIE_FIELD_DMAC0))
-		return false;
-
-	if (pr->itag_m && !otto_pie_839x_templ_has(t, PIE_FIELD_ITAG))
-		return false;
-
-	if (pr->sport_m && !otto_pie_839x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	if (pr->dport_m && !otto_pie_839x_templ_has(t, PIE_FIELD_L4_DPORT))
-		return false;
-
-	if (pr->icmp_igmp_m && !otto_pie_839x_templ_has(t, PIE_FIELD_ICMP_IGMP))
-		return false;
-
-	for (int w = 0; w < 4; w++)
-		if (((pr->spm_m >> (16 * w)) & 0xffff) &&
-		    !otto_pie_839x_templ_has(t, PIE_FIELD_SPM0 + w))
-			return false;
-
-	/* TODO: Check more */
-
-	return true;
-}
-
-static int otto_pie_839x_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr,
-				       int block)
-{
-	return otto_pie_rule_template(priv, pr, RTL839X_ACL_BLK_TMPLTE_CTRL(block), 2, 3,
-				      otto_pie_839x_verify_template);
-}
-
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
  * whatever comes of it, so that no other rule takes the entry. A failed write
  * empties the entry again.
@@ -2147,7 +2068,7 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	int block = idx / PIE_BLOCK_SIZE;
 	int j, err;
 
-	j = otto_pie_839x_rule_template(priv, pr, block);
+	j = otto_pie_rule_template(priv, pr, block);
 	if (j < 0)
 		return j;
 
@@ -2253,11 +2174,17 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.group_blocks = 1,
 	.n_blocks = 18,
 	.tc_blocks = RTL839X_HOLD_FIRST - 1,
+	.templates = rtl839x_templates[0],
+	.n_templates = ARRAY_SIZE(rtl839x_templates),
+	.n_fields = ARRAY_SIZE(rtl839x_templates[0]),
+	.blk_tmplte_ctrl = RTL839X_ACL_BLK_TMPLTE_CTRL(0),
+	.block_n_templates = 2,
+	.tmplte_bits = 3,
 
 	.init = otto_pie_839x_init,
 	.rule_install = otto_pie_839x_rule_install,
 	.rule_read = otto_pie_839x_rule_read,
-	.rule_template = otto_pie_839x_rule_template,
+	.rule_template = otto_pie_rule_template,
 	.rule_write = otto_pie_839x_rule_write,
 };
 
@@ -2667,80 +2594,6 @@ static void otto_pie_930x_block_disable(struct otto_dsa_priv *priv, int block)
 			block);
 }
 
-static bool otto_pie_930x_templ_has(int t, enum otto_pie_field field_type)
-{
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
-		return false;
-
-	for (int i = 0; i < N_FIXED_FIELDS; i++) {
-		enum otto_pie_field ft = rtl930x_templates[t][i];
-
-		if (field_type == ft)
-			return true;
-	}
-
-	return false;
-}
-
-/* Verify that a template t holds every field that the rule pr matches */
-static bool otto_pie_930x_verify_template(const struct pie_rule *pr, int t)
-{
-	if (t < 0 || t >= ARRAY_SIZE(rtl930x_templates))
-		return false;
-
-	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_930x_templ_has(t, PIE_FIELD_SIP0))
-		return false;
-
-	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_930x_templ_has(t, PIE_FIELD_DIP0))
-		return false;
-
-	if (pr->is_ipv6) {
-		if ((pr->sip6_m.s6_addr32[0] ||
-		     pr->sip6_m.s6_addr32[1] ||
-		     pr->sip6_m.s6_addr32[2] ||
-		     pr->sip6_m.s6_addr32[3]) &&
-		    !otto_pie_930x_templ_has(t, PIE_FIELD_SIP2))
-			return false;
-		if ((pr->dip6_m.s6_addr32[0] ||
-		     pr->dip6_m.s6_addr32[1] ||
-		     pr->dip6_m.s6_addr32[2] ||
-		     pr->dip6_m.s6_addr32[3]) &&
-		    !otto_pie_930x_templ_has(t, PIE_FIELD_DIP2))
-			return false;
-	}
-
-	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_930x_templ_has(t, PIE_FIELD_SMAC0))
-		return false;
-
-	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_930x_templ_has(t, PIE_FIELD_DMAC0))
-		return false;
-
-	if (pr->ethertype_m && !otto_pie_930x_templ_has(t, PIE_FIELD_ETHERTYPE))
-		return false;
-
-	if (pr->itag_m && !otto_pie_930x_templ_has(t, PIE_FIELD_ITAG))
-		return false;
-
-	if (pr->sport_m && !otto_pie_930x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	if (pr->dport_m && !otto_pie_930x_templ_has(t, PIE_FIELD_L4_DPORT))
-		return false;
-
-	if (pr->icmp_igmp_m && !otto_pie_930x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	if (pr->tos_proto_m && !otto_pie_930x_templ_has(t, PIE_FIELD_IP_TOS_PROTO))
-		return false;
-
-	if (pr->tcp_info_m && !otto_pie_930x_templ_has(t, PIE_FIELD_TCP_INFO))
-		return false;
-
-	/* TODO: Check more */
-
-	return true;
-}
-
 static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
 {
 	return READ_ONCE(priv->flow_pie_reserved) &&
@@ -2773,8 +2626,7 @@ static int otto_pie_930x_rule_template(struct otto_dsa_priv *priv, const struct 
 	if (otto_pie_930x_block_reserved(priv, block) || (priv->pie_failed_blocks & BIT(block)))
 		return -EBUSY;
 
-	return otto_pie_rule_template(priv, pr, RTL930X_PIE_BLK_TMPLTE_CTRL(block), 2, 4,
-				      otto_pie_930x_verify_template);
+	return otto_pie_rule_template(priv, pr, block);
 }
 
 /* See otto_pie_838x_rule_install(), but the caller empties the entry after an error */
@@ -2955,6 +2807,13 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.n_blocks = 16,
 	.rule_id_is_log_counter = true,
 	.tc_blocks = 8,
+	.templates = rtl930x_templates[0],
+	.n_templates = ARRAY_SIZE(rtl930x_templates),
+	.n_fields = ARRAY_SIZE(rtl930x_templates[0]),
+	.icmp_in_sport = true,
+	.blk_tmplte_ctrl = RTL930X_PIE_BLK_TMPLTE_CTRL(0),
+	.block_n_templates = 2,
+	.tmplte_bits = 4,
 
 	.block_disable = otto_pie_930x_block_disable,
 	.init = otto_pie_930x_init,
@@ -3305,65 +3164,6 @@ static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct 
 	return 0;
 }
 
-static bool otto_pie_931x_templ_has(int t, enum otto_pie_field field_type)
-{
-	for (int i = 0; i < N_FIXED_FIELDS_RTL931X; i++) {
-		enum otto_pie_field ft = rtl931x_fixed_templates[t][i];
-
-		if (field_type == ft)
-			return true;
-	}
-
-	return false;
-}
-
-/* Verify that the rule pr is compatible with a given template t in block */
-static bool otto_pie_931x_verify_template(const struct pie_rule *pr, int t)
-{
-	if (!pr->is_ipv6 && pr->sip_m && !otto_pie_931x_templ_has(t, PIE_FIELD_SIP0))
-		return false;
-
-	if (!pr->is_ipv6 && pr->dip_m && !otto_pie_931x_templ_has(t, PIE_FIELD_DIP0))
-		return false;
-
-	if (pr->is_ipv6) {
-		if ((pr->sip6_m.s6_addr32[0] ||
-		     pr->sip6_m.s6_addr32[1] ||
-		     pr->sip6_m.s6_addr32[2] ||
-		     pr->sip6_m.s6_addr32[3]) &&
-		    !otto_pie_931x_templ_has(t, PIE_FIELD_SIP2))
-			return false;
-		if ((pr->dip6_m.s6_addr32[0] ||
-		     pr->dip6_m.s6_addr32[1] ||
-		     pr->dip6_m.s6_addr32[2] ||
-		     pr->dip6_m.s6_addr32[3]) &&
-		    !otto_pie_931x_templ_has(t, PIE_FIELD_DIP2))
-			return false;
-	}
-
-	if (ether_addr_to_u64(pr->smac_m) && !otto_pie_931x_templ_has(t, PIE_FIELD_SMAC0))
-		return false;
-
-	if (ether_addr_to_u64(pr->dmac_m) && !otto_pie_931x_templ_has(t, PIE_FIELD_DMAC0))
-		return false;
-
-	if (pr->itag_m && !otto_pie_931x_templ_has(t, PIE_FIELD_ITAG))
-		return false;
-
-	if (pr->sport_m && !otto_pie_931x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	if (pr->dport_m && !otto_pie_931x_templ_has(t, PIE_FIELD_L4_DPORT))
-		return false;
-
-	if (pr->icmp_igmp_m && !otto_pie_931x_templ_has(t, PIE_FIELD_L4_SPORT))
-		return false;
-
-	/* TODO: Check more */
-
-	return true;
-}
-
 static int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr,
 				       int block)
 {
@@ -3371,8 +3171,7 @@ static int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, const struct 
 	if (pr->icmp_igmp_m && pr->spn_m)
 		return -EOPNOTSUPP;
 
-	return otto_pie_rule_template(priv, pr, RTL931X_PIE_BLK_TMPLTE_CTRL(block), 2, 4,
-				      otto_pie_931x_verify_template);
+	return otto_pie_rule_template(priv, pr, block);
 }
 
 /* See otto_pie_930x_rule_install() */
@@ -3486,6 +3285,13 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.group_blocks = 1,
 	.n_blocks = 16,
 	.tc_blocks = 8,
+	.templates = rtl931x_fixed_templates[0],
+	.n_templates = ARRAY_SIZE(rtl931x_fixed_templates),
+	.n_fields = ARRAY_SIZE(rtl931x_fixed_templates[0]),
+	.icmp_in_sport = true,
+	.blk_tmplte_ctrl = RTL931X_PIE_BLK_TMPLTE_CTRL(0),
+	.block_n_templates = 2,
+	.tmplte_bits = 4,
 
 	.init = otto_pie_931x_init,
 	.rule_install = otto_pie_931x_rule_install,
