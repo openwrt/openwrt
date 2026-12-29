@@ -686,42 +686,31 @@ static int otto_pie_block_templates_write(struct otto_dsa_priv *priv)
 	return 0;
 }
 
-int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
+/* Keep the rows of the regions from tc */
+static void otto_pie_regions_reserve(struct otto_dsa_priv *priv)
 {
-	if (row < 0 || row >= PIE_L3_RULES)
-		return -EINVAL;
+	const struct otto_pie_cfg *cfg = priv->pie;
 
-	return priv->pie->rule_read(priv, priv->pie->l3_first + row, pr);
+	for (int i = 0; i < OTTO_PIE_REGIONS; i++)
+		bitmap_set(priv->pie_use_bm, cfg->regions[i].first, cfg->regions[i].n);
 }
 
-/* L3 keeps its rules in an order of its own, the longest prefix first, so it writes each
- * one in place, in the entries from l3_first on that the family's init keeps for it.
- * A rule matches the IPv4 or IPv6 destination; one that is not valid empties its entry.
- */
-int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr)
+int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
+			 struct pie_rule *pr)
 {
-	int idx = priv->pie->l3_first + row;
-
-	if (row < 0 || row >= PIE_L3_RULES)
+	if (i < 0 || i >= priv->pie->regions[region].n)
 		return -EINVAL;
 
-	if (!pr->valid) {
-		guard(mutex)(&priv->pie_mutex);
-		return priv->pie->rule_write(priv, idx, pr);
-	}
-
-	return priv->pie->rule_install(priv, pr, idx);
+	return priv->pie->rule_read(priv, priv->pie->regions[region].first + i, pr);
 }
 
-/* The tag gate precedes any temporary traps and L3 routes, so that it comes
- * before any route rule. Its rules match the source port and the VID of the
- * tag (template 0), and one that is not valid empties its entry.
- */
-int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
+/* Write row @i of a region, a rule that is not valid empties it */
+int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
+			  struct pie_rule *pr)
 {
-	int idx = priv->pie->l3_first - priv->pie->hold_rules - priv->pie->gate_rules + i;
+	int idx = priv->pie->regions[region].first + i;
 
-	if (i < 0 || i >= priv->pie->gate_rules)
+	if (i < 0 || i >= priv->pie->regions[region].n)
 		return -EINVAL;
 
 	if (!pr->valid) {
@@ -776,7 +765,7 @@ static int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families, u32 
 
 /* RTL838X */
 
-/* Ingress tc uses 0..3, the tag gate 4..5 and the temporary traps 6..7. */
+/* Ingress tc uses 0..3, the rest is for the regions */
 #define RTL838X_GATE_FIRST	4
 #define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 2)
 #define RTL838X_PREFIX_FIRST	(RTL838X_HOLD_FIRST + 2)
@@ -1288,9 +1277,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 		return err;
 	}
 
-	/* Keep the gate, temporary traps and routes out of the tc allocator. */
-	bitmap_set(priv->pie_use_bm, RTL838X_GATE_FIRST * PIE_BLOCK_SIZE,
-		   (priv->pie->n_blocks - RTL838X_GATE_FIRST) * PIE_BLOCK_SIZE);
+	otto_pie_regions_reserve(priv);
 
 	err = otto_pie_block_templates_write(priv);
 	if (err)
@@ -1313,9 +1300,11 @@ static const u8 rtl838x_block_templates[][3] = {
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
-	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
-	.hold_rules = 2 * PIE_BLOCK_SIZE,
-	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.regions = {
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 2 * PIE_BLOCK_SIZE },
+		[OTTO_PIE_HOLD] = { PIE_ROW(RTL838X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
+		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL838X_PREFIX_FIRST, 0), PIE_L3_RULES },
+	},
 	.group_blocks = RTL838X_GATE_FIRST,
 	.n_blocks = ARRAY_SIZE(rtl838x_block_templates),
 	.tc_blocks = RTL838X_GATE_FIRST,
@@ -1349,6 +1338,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
  * The CPU tag decoder treats the traps as L3, just like the prefix rules.
  */
 #define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
+#define RTL839X_GATE_FIRST	(RTL839X_HOLD_FIRST - 1)
 #define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
 #define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
@@ -1712,18 +1702,16 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 		return err;
 	}
 
-	/* Never allocate the tag gate, temporary guards or prefix rows to tc. */
 	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
-	bitmap_set(priv->pie_use_bm, RTL839X_PIE_L3_FIRST - PIE_BLOCK_SIZE,
-		   PIE_L3_RULES + 3 * PIE_BLOCK_SIZE);
+	otto_pie_regions_reserve(priv);
 
 	return otto_pie_block_templates_write(priv);
 }
 
 static const u8 rtl839x_block_templates[][2] = {
 	/* tc, then the tag gate */
-	[0 ... RTL839X_HOLD_FIRST - 2] = { 2, 3 },
-	[RTL839X_HOLD_FIRST - 1] = { 0, 0 },
+	[0 ... RTL839X_GATE_FIRST - 1] = { 2, 3 },
+	[RTL839X_GATE_FIRST] = { 0, 0 },
 	/* The holds and the route rules use identical match fields. */
 	[RTL839X_HOLD_FIRST ... RTL839X_PIE_CUTLINE - 1] = { PIE_USER_TEMPLATE, PIE_USER_TEMPLATE },
 	/* Egress */
@@ -1733,12 +1721,14 @@ static const u8 rtl839x_block_templates[][2] = {
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
-	.gate_rules = PIE_BLOCK_SIZE,
-	.hold_rules = 2 * PIE_BLOCK_SIZE,
-	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
+	.regions = {
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 0), PIE_BLOCK_SIZE },
+		[OTTO_PIE_HOLD] = { PIE_ROW(RTL839X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
+		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL839X_PREFIX_FIRST, 0), PIE_L3_RULES },
+	},
 	.group_blocks = 1,
 	.n_blocks = ARRAY_SIZE(rtl839x_block_templates),
-	.tc_blocks = RTL839X_HOLD_FIRST - 1,
+	.tc_blocks = RTL839X_GATE_FIRST,
 	.templates = rtl839x_templates[0],
 	.n_templates = ARRAY_SIZE(rtl839x_templates),
 	.n_fields = ARRAY_SIZE(rtl839x_templates[0]),

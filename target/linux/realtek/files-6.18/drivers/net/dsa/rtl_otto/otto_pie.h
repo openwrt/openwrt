@@ -12,10 +12,11 @@
 #define PIE_ACT_VID_ASSIGN	0
 
 #define PIE_BLOCK_SIZE 128
+#define PIE_ROW(block, i)	((block) * PIE_BLOCK_SIZE + (i))
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
 
-/* The entries a family that routes through the PIE keeps for L3, from l3_first on */
+/* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
 /* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
@@ -40,6 +41,14 @@ struct otto_pie_tc_status {
 	struct otto_pie_tc_block blocks[MAX_PIE_ENTRIES / PIE_BLOCK_SIZE];
 	int n_blocks;
 	bool flow_reserved;
+};
+
+/* What the rows are for that tc does not get */
+enum otto_pie_region {
+	OTTO_PIE_GATE,		/* tag gate: VLANs that Linux routes go on to the routes */
+	OTTO_PIE_HOLD,		/* temporary traps, a block for each IP family */
+	OTTO_PIE_ROUTE,
+	OTTO_PIE_REGIONS
 };
 
 struct otto_pie_cfg {
@@ -79,10 +88,10 @@ struct otto_pie_cfg {
 	int clr_to_shift;	/* where the last row is in it */
 	bool clr_lookup_off;	/* the lookup of the blocks has to be off for that */
 
-	/* RTL83xx L3 and tag gate */
-	int l3_first;	/* first of the entries kept for L3 routes */
-	int hold_rules;	/* temporary per-family traps before the routes */
-	int gate_rules;	/* tag gate before the traps and routes */
+	struct {
+		u16 first;	/* row */
+		u16 n;		/* 0 without */
+	} regions[OTTO_PIE_REGIONS];
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 };
@@ -94,9 +103,10 @@ extern const struct otto_pie_cfg otto_pie_931x_cfg;
 
 int otto_pie_838x_l3_lookup(struct otto_dsa_priv *priv, u8 families);
 int otto_pie_839x_l3_lookup(struct otto_dsa_priv *priv, u8 families);
-int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
-int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
-int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
+int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
+			 struct pie_rule *pr);
+int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
+			  struct pie_rule *pr);
 
 int otto_pie_rule_rows(const struct pie_rule *pr);
 bool otto_pie_rule_needs_pair(const struct pie_rule *pr);

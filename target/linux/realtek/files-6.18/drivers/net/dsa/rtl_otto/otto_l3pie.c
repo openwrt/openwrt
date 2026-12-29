@@ -344,10 +344,12 @@ int otto_l3pie_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable,
 				      bool temporary)
 {
+	enum otto_pie_region region = temporary ? OTTO_PIE_HOLD : OTTO_PIE_ROUTE;
+	/* The FIB notifier turns the block of each temporary one on and off */
+	int idx = ipv6 ? (temporary ? PIE_BLOCK_SIZE : 1) : 0;
 	struct otto_dsa_priv *priv = ctrl->priv;
 	u8 frame_type = ipv6 ? 3 : 2;
 	struct pie_rule pr = {};
-	int idx = ipv6 ? 1 : 0;
 	int err;
 
 	if (enable) {
@@ -362,19 +364,8 @@ static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool
 		pr.fwd_data = priv->r->cpu_port;
 	}
 
-	if (temporary) {
-		idx = priv->pie->l3_first - priv->pie->hold_rules + idx * PIE_BLOCK_SIZE;
-		err = priv->pie->rule_install(priv, &pr, idx);
-	} else {
-		err = otto_pie_83xx_l3_rule_write(priv, idx, &pr);
-	}
-	if (err)
-		return err;
-
-	if (temporary)
-		err = priv->pie->rule_read(priv, idx, &pr);
-	else
-		err = otto_pie_83xx_l3_rule_read(priv, idx, &pr);
+	err = otto_pie_region_write(priv, region, idx, &pr) ?:
+	      otto_pie_region_read(priv, region, idx, &pr);
 	if (err)
 		return err;
 	if (!enable)
@@ -444,7 +435,7 @@ static bool otto_l3pie_row_is_safe(struct otto_dsa_priv *priv, int idx,
 				   const struct pie_rule *first, const struct pie_rule *want,
 				   struct pie_rule *second)
 {
-	if (otto_pie_83xx_l3_rule_read(priv, 2 * idx + 1, second))
+	if (otto_pie_region_read(priv, OTTO_PIE_ROUTE, 2 * idx + 1, second))
 		return false;
 
 	if (first)
@@ -531,12 +522,12 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 	 * checked below.
 	 */
 	if (trap.valid) {
-		err = otto_pie_83xx_l3_rule_write(priv, 2 * idx + 1, &trap) ?:
-		      otto_pie_83xx_l3_rule_write(priv, 2 * idx, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx + 1, &trap) ?:
+		      otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx, &pr);
 	} else {
-		err = otto_pie_83xx_l3_rule_write(priv, 2 * idx, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx, &pr);
 		if (!err)
-			ret = otto_pie_83xx_l3_rule_write(priv, 2 * idx + 1, &trap);
+			ret = otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx + 1, &trap);
 	}
 
 	/* After a failed write the first rule traps the prefix on all ports,
@@ -544,7 +535,7 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 	 */
 	failed = err || ret;
 	first = &pr;
-	if (err && all.valid && !otto_pie_83xx_l3_rule_write(priv, 2 * idx, &all)) {
+	if (err && all.valid && !otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx, &all)) {
 		first = &all;
 		/* A route that traps asked for just this rule */
 		if (rt->attr.action == ROUTE_ACT_FORWARD)
@@ -649,7 +640,7 @@ int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,
 	struct pie_rule pr, trap;
 	int err;
 
-	err = otto_pie_83xx_l3_rule_read(priv, 2 * row, &pr);
+	err = otto_pie_region_read(priv, OTTO_PIE_ROUTE, 2 * row, &pr);
 	if (err)
 		return err;
 
@@ -669,7 +660,7 @@ int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,
 			return 1;
 	}
 
-	err = otto_pie_83xx_l3_rule_read(priv, 2 * row + 1, &trap);
+	err = otto_pie_region_read(priv, OTTO_PIE_ROUTE, 2 * row + 1, &trap);
 	if (err)
 		return err;
 
@@ -1159,7 +1150,7 @@ static bool otto_l3pie_gate_unchanged(struct otto_l3_ctrl *ctrl, int n,
 static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
-	int size = min(priv->pie->gate_rules, OTTO_L3_GATE_RULES);
+	int size = min_t(int, priv->pie->regions[OTTO_PIE_GATE].n, OTTO_L3_GATE_RULES);
 	u64 tag_ports, any_ports;
 	int n, i, end, err = 0;
 	bool trapped = false;
@@ -1181,15 +1172,15 @@ static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 	 */
 	if (traps) {
 		otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
-		err = otto_pie_83xx_gate_rule_write(priv, 0, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_GATE, 0, &pr);
 	}
 	if (!err && any_ports) {
 		otto_l3pie_gate_trap_init(ctrl, &pr, any_ports, false);
-		err = otto_pie_83xx_gate_rule_write(priv, n + !!tag_ports, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_GATE, n + !!tag_ports, &pr);
 	}
 	if (!err && tag_ports) {
 		otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports, true);
-		err = otto_pie_83xx_gate_rule_write(priv, n, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_GATE, n, &pr);
 	}
 
 	for (i = n - 1; i >= 0 && !err; i--) {
@@ -1197,14 +1188,14 @@ static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 					  ctrl->gate_want[i].tagged);
 		pr.itag = ctrl->gate_want[i].vid;
 		pr.itag_m = VLAN_VID_MASK;
-		err = otto_pie_83xx_gate_rule_write(priv, i, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_GATE, i, &pr);
 	}
 
 	end = ctrl->gate_rules < 0 ? size :
 	      ctrl->gate_rules + !!ctrl->gate_tag_ports + !!ctrl->gate_any_ports;
 	memset(&pr, 0, sizeof(pr));
 	for (i = n + traps; i < end && !err; i++)
-		err = otto_pie_83xx_gate_rule_write(priv, i, &pr);
+		err = otto_pie_region_write(priv, OTTO_PIE_GATE, i, &pr);
 
 	if (err) {
 		/* A failed write empties its entry. Trap all frames from those
@@ -1214,7 +1205,7 @@ static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 		ctrl->gate_rules = -1;
 		if (traps) {
 			otto_l3pie_gate_trap_init(ctrl, &pr, tag_ports | any_ports, false);
-			trapped = !otto_pie_83xx_gate_rule_write(priv, 0, &pr);
+			trapped = !otto_pie_region_write(priv, OTTO_PIE_GATE, 0, &pr);
 		}
 		if (trapped)
 			dev_err(ctrl->dev, "tag gate not written, its ports route through the CPU: %d\n",
@@ -1304,7 +1295,7 @@ int otto_l3pie_register_notifier(struct otto_l3_ctrl *ctrl)
 {
 	int err;
 
-	if (!ctrl->priv->pie || !ctrl->priv->pie->gate_rules)
+	if (!ctrl->priv->pie->regions[OTTO_PIE_GATE].n)
 		return 0;
 
 	ctrl->sw_nb.notifier_call = otto_l3pie_switchdev_notifier;
@@ -1355,6 +1346,7 @@ static int otto_l3pie_route_show(struct seq_file *m, void *v)
 {
 	struct otto_l3_ctrl *ctrl = m->private;
 	struct otto_dsa_priv *priv = ctrl->priv;
+	int first = priv->pie->regions[OTTO_PIE_ROUTE].first;
 	int rows = PIE_L3_RULES;
 
 	seq_puts(m,
@@ -1371,7 +1363,7 @@ static int otto_l3pie_route_show(struct seq_file *m, void *v)
 		if (!(idx % 64))
 			cond_resched();
 
-		otto_pie_83xx_l3_rule_read(priv, idx, &pr);
+		otto_pie_region_read(priv, OTTO_PIE_ROUTE, idx, &pr);
 		if (!pr.valid || !pr.fwd_sel || (pr.fwd_act != PIE_ACT_ROUTE_UC &&
 						 pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT))
 			continue;
@@ -1383,12 +1375,12 @@ static int otto_l3pie_route_show(struct seq_file *m, void *v)
 			snprintf(dst, sizeof(dst), "%pI4/%d", &pr.dip, inet_mask_len(pr.dip_m));
 
 		if (pr.fwd_act == PIE_ACT_REDIRECT_TO_PORT) {
-			seq_printf(m, "%4d %-48s   trap", priv->pie->l3_first + idx, dst);
+			seq_printf(m, "%4d %-48s   trap", first + idx, dst);
 			seq_puts(m, " -  -    -                 -    -     -                 -      -");
 			goto packets;
 		}
 
-		seq_printf(m, "%4d %-48s %6d", priv->pie->l3_first + idx, dst, pr.fwd_data);
+		seq_printf(m, "%4d %-48s %6d", first + idx, dst, pr.fwd_data);
 
 		otto_l2_read(priv, pr.fwd_data, &e);
 		if (!e.valid) {
