@@ -90,6 +90,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 	struct flow_dissector *dissector = rule->match.dissector;
 	struct flow_match_control control;
 	u64 supported_keys;
+	u8 ip_proto = 0;
 
 	dev_dbg(priv->dev, "parsing flower match keys\n");
 	/* KEY_CONTROL and KEY_BASIC are needed for forming a meaningful key */
@@ -157,6 +158,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 				return -EOPNOTSUPP;
 			}
 			flow->rule.frame_type_l4_m = 7;
+			ip_proto = match.key->ip_proto;
 		}
 	}
 
@@ -253,6 +255,16 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			return -EOPNOTSUPP;
 		flow->rule.icmp_igmp = match.key->type << 8 | match.key->code;
 		flow->rule.icmp_igmp_m = match.mask->type << 8 | match.mask->code;
+	}
+
+	/* Linux takes the protocol from the IP header, which all fragments have. Without a
+	 * match on what only the first one has, do the same.
+	 */
+	if (priv->pie->l4_type_from_l4 && flow->rule.frame_type_l4_m &&
+	    !flow->rule.sport_m && !flow->rule.dport_m && !flow->rule.icmp_igmp_m) {
+		flow->rule.frame_type_l4_m = 0;
+		flow->rule.tos_proto |= ip_proto;
+		flow->rule.tos_proto_m |= 0xff;
 	}
 
 	return 0;
@@ -673,6 +685,8 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 				      r->is_ipv6 ? (void *)&r->sip6_m : &r->sip_m, r->is_ipv6);
 		otto_tc_debug_address(s, "dst", r->is_ipv6 ? (void *)&r->dip6 : &r->dip,
 				      r->is_ipv6 ? (void *)&r->dip6_m : &r->dip_m, r->is_ipv6);
+		if (r->tos_proto_m & 0xff)
+			seq_printf(s, " proto=%u", r->tos_proto & 0xff);
 		if (r->frame_type_l4_m)
 			seq_printf(s, " l4=%s", r->frame_type_l4 == 0 ? "udp" :
 				   r->frame_type_l4 == 1 ? "tcp" : r->frame_type_l4 == 2 ?

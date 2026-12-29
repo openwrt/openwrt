@@ -1531,6 +1531,7 @@ static const u8 rtl839x_block_templates[][2] = {
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
+	.l4_type_from_l4 = true,
 	.regions = {
 		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 0), PIE_BLOCK_SIZE },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL839X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
