@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//
+// ZNXT (兆能讯通) ZNHE602A — 中国电信 EPON SDN 网关，Realtek RTL9607C（ApolloPro）。
+// 以 rtl9607_alphion_asee-1447.dts 为模板，按本机 stock（ZNR1.0.1）实机侦察结果改写。
+//
+// 实际配置
+//  * 大端 MIPS interAptiv 2C/4T，256MB RAM，SPI-NAND 128MB（128K 块 / 2K 页 / 64B OOB，硬件 BCH）
+//  * LAN 4 口 = SoC 内置交换机（CPU 口 eth0 = GMAC0），面板 LAN1~4 对应内置 PHY 0~3
+//  * WiFi：PCIe0 = RTL8812FE（5G，10ec:f812，wlan0）、PCIe1 = RTL8192FE（2.4G，10ec:818c，wlan1），
+//    由 vendor rtl8192cd 驱动（/etc/init.d/rtl8192cd-wifi + /etc/config/znhe602a_wifi）管理，非 mac80211
+//  * 分区表与 stock 完全一致（裸分区，无 UBI）；slot0 = k0/r0 原厂，slot1 = k1/r1 给 OpenWrt，
+//    data 分区作 UBI overlay
+//  * USB2：两组 EHCI/OHCI 均在 rtl960x.dtsi（P1 0x18020000/0x18021000、P0 0x18020200/0x18021200）
+//  * LED：电源=硬件 LED 控制器 LED0（蓝），光纤=LED15（红）；宽带=GPIO 57（高有效），
+// * usb=GPIO 20（低有效）；无线=WiFi 芯片 LED（rtl8192cd 驱动，/proc/wlanX/led）
+
+/dts-v1/;
+
+#include "rtl9607c-va.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	compatible = "znxt,znhe602a", "realtek,rtl9607c-soc";
+
+	model = "ZNXT ZNHE602A";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		/* 内核配置为 MIPS_CMDLINE_FROM_DTB：这里写什么就用什么，不看 U-Boot 的 bootargs。
+		 * root 固定在 slot1 的 r1（按下面分区顺序 mtdblock7），与 U-Boot 的 sw_tryactive 试启动配合。 */
+		bootargs = "console=ttyS0,115200 earlycon root=/dev/mtdblock7 rootfstype=squashfs rootwait";
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		/* 原厂 board_01_pb_is_pushed：PB_RESET(0)=GPIO37，PB_WIFISW(3)=GPIO34（低有效） */
+		reset {
+			label = "reset";
+			gpios = <&gpio1 5 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+		};
+
+		wps {
+			label = "wps";
+			gpios = <&gpio1 2 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* 面板「宽带」灯：原厂 board_01_handle_set 里 LED_INTERNET_GREEN = GPIO 57（高有效） */
+		led_wan: led-wan {
+			label = "znhe602a:wan";
+			gpios = <&gpio1 25 GPIO_ACTIVE_HIGH>;
+		};
+
+		/* 面板「USB」灯：原厂 LED_USB_0 = GPIO 20（低有效；与硬件 LED 控制器 LED13 共用引脚） */
+		led_usb: led-usb {
+			label = "znhe602a:usb";
+			gpios = <&gpio0 20 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/* 硬件 LED 控制器（switch0 syscon 下的并行 LED 0..17）：面板「电源」= LED0，「光纤」= LED15。 */
+&switch0 {
+	leds {
+		compatible = "realtek,rtl9607c-led";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* LAN 口 UTP0..UTP4 的端口灯（原厂 board_01_led_init 配置：LED2/3/17/5/16） */
+		realtek,utp-leds = <2 3 17 5 16>;
+
+		led_power: led@0 {
+			reg = <0>;
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_POWER;
+			linux,default-trigger = "default-on";
+		};
+
+		led_fiber: led@15 {
+			reg = <15>;
+			color = <LED_COLOR_ID_RED>;
+			function = "fiber";
+		};
+	};
+};
+
+&ecc0 {
+	status = "okay";
+};
+
+&snand {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+
+		nand-ecc-engine = <&ecc0>;
+		nand-ecc-strength = <6>;
+		nand-ecc-step-size = <512>;
+		nand-ecc-algo = "bch";
+		nand-ecc-placement = "oob";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x0 0xc0000>;		/* U-Boot，stock 侧驱动保护不可读，永不触碰 */
+				read-only;
+			};
+
+			partition@c0000 {
+				compatible = "u-boot,env-redundant-count";
+				label = "u-boot-env";
+				reg = <0xc0000 0x20000>;
+			};
+
+			partition@e0000 {
+				compatible = "u-boot,env-redundant-count";
+				label = "u-boot-env2";
+				reg = <0xe0000 0x20000>;
+			};
+
+			partition@100000 {
+				label = "config";			/* stock yaffs2：硬件 MIB / lastgood.xml，保留原样 */
+				reg = <0x100000 0xa80000>;
+			};
+
+			partition@b80000 {
+				label = "k0";				/* slot0 内核（原厂） */
+				reg = <0xb80000 0x500000>;
+				read-only;
+			};
+
+			partition@1080000 {
+				label = "r0";				/* slot0 rootfs（原厂） */
+				reg = <0x1080000 0x1400000>;
+				read-only;
+			};
+
+			partition@2480000 {
+				label = "k1";				/* slot1 内核 → OpenWrt uImage(lzma) */
+				reg = <0x2480000 0x500000>;
+			};
+
+			partition@2980000 {
+				label = "r1";				/* slot1 rootfs → OpenWrt squashfs，即 root */
+				reg = <0x2980000 0xc00000>;		/* 只用 12M；尾部 8M 划给 data（overlay） */
+			};
+
+			partition@3580000 {
+				label = "data";				/* overlay：UBI 卷 rootfs_data（内核按名字 "data" 自动 ubiattach）；
+								 * 重写 r1 不会碰它，配置可保留。刷整片 r1(20M) 的原厂流程会清掉它。 */
+				reg = <0x3580000 0x800000>;
+			};
+
+			partition@3d80000 {
+				label = "framework1";		/* stock 保留分区，全空 */
+				reg = <0x3d80000 0x800000>;
+			};
+
+			partition@4580000 {
+				label = "framework2";
+				reg = <0x4580000 0x800000>;
+			};
+
+			partition@4d80000 {
+				label = "app";				/* 全空 */
+				reg = <0x4d80000 0x3000000>;
+			};
+		};
+	};
+};
+
+&mdio_ctrl {
+	PHY_C22(0, 0)
+	PHY_C22(1, 1)
+	PHY_C22(2, 2)
+	PHY_C22(3, 3)
+};
+
+&switch0 {
+	ethernet-ports {
+		/* 4 个内置 PHY 口，与 asee-1447 同写法（port N -> label lan<N+1>）。
+		 * stock 硬件 MIB PORT_REMAPPING=03,02,01,00（面板 LAN1~4 与物理口 3~0 的对应待实测后调 label）。 */
+		SWITCH_PORT(0, 1, internal)
+		SWITCH_PORT(1, 2, internal)
+		SWITCH_PORT(2, 3, internal)
+		SWITCH_PORT(3, 4, internal)
+	};
+};
+
+/* PCIe：pcie0(reset gpio1 8) 接 RTL8812FE 5G WiFi，pcie1(reset gpio1 7) 接 RTL8192FE 2.4G WiFi。 */
+&pcie0 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
