@@ -1425,16 +1425,16 @@ static int otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
 	r[14] |= pr->log_octets ? BIT(17) : 0;
 	r[14] |= ((u32)(pr->log_data & 0x7ff)) << 6;
 	r[14] |= (pr->mir_data & 0x3) << 3;
-	r[14] |= ((u32)(pr->meter_data >> 7)) & 0x7;
-	r[15] |= (u32)(pr->meter_data) << 26;
-	r[15] |= ((u32)(pr->ivid_act) << 23) & 0x3;
-	r[15] |= ((u32)(pr->ivid_data) << 9) & 0xfff;
-	r[15] |= ((u32)(pr->ovid_act) << 6) & 0x3;
-	r[15] |= ((u32)(pr->ovid_data) >> 4) & 0xff;
-	r[16] |= ((u32)(pr->ovid_data) & 0xf) << 28;
-	r[16] |= ((u32)(pr->nopri_data) & 0x7) << 20;
-	r[16] |= ((u32)(pr->mpls_act) & 0x7) << 20;
-	r[16] |= ((u32)(pr->mpls_lib_idx) & 0x7) << 20;
+	r[14] |= (pr->meter_data >> 6) & 0x7;
+	r[15] |= (u32)(pr->meter_data & 0x3f) << 26;
+	r[15] |= (u32)(pr->ivid_act & 0x3) << 23;
+	r[15] |= (u32)(pr->ivid_data & 0xfff) << 9;
+	r[15] |= (u32)(pr->ovid_act & 0x3) << 6;
+	r[15] |= (pr->ovid_data >> 8) & 0xf;
+	r[16] |= (u32)(pr->ovid_data & 0xff) << 24;
+	r[16] |= (u32)(pr->nopri_data & 0x7) << 20;
+	r[16] |= (u32)(pr->mpls_act & 0x1) << 19;
+	r[16] |= (u32)(pr->mpls_lib_idx & 0x1ff) << 10;
 	r[16] |= pr->bypass_all ? BIT(9) : 0;
 	r[16] |= pr->bypass_igr_stp ? BIT(8) : 0;
 	r[16] |= pr->bypass_ibc_sc ? BIT(7) : 0;
@@ -1697,14 +1697,14 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	r[14] |= pr->mir_sel ? BIT(29) : 0;
 	r[14] |= pr->log_sel ? BIT(28) : 0;
 
-	r[14] |= ((u32)(pr->fwd_data & 0x3fff)) << 3;
+	r[14] |= ((u32)(pr->fwd_data & 0x7ff)) << 3;
 	r[15] |= pr->log_octets ? BIT(31) : 0;
-	r[15] |= (u32)(pr->meter_data) << 23;
+	r[15] |= (u32)(pr->meter_data & 0xff) << 23;
 
 	r[15] |= ((u32)(pr->ivid_act) & 0x3) << 21;
 	r[15] |= ((u32)(pr->ivid_data) & 0xfff) << 9;
 	r[16] |= ((u32)(pr->ovid_act) & 0x3) << 30;
-	r[16] |= ((u32)(pr->ovid_data) & 0xfff) << 16;
+	r[16] |= ((u32)(pr->ovid_data) & 0xfff) << 18;
 	r[16] |= (pr->mir_data & 0x3) << 6;
 	r[17] |= ((u32)(pr->tagst_data) & 0xf) << 28;
 	r[17] |= ((u32)(pr->nopri_data) & 0x7) << 25;
