@@ -91,38 +91,6 @@ int otto_pie_rule_rows(const struct pie_rule *pr)
 	return pr->n_rows == 2 ? 2 : 1;
 }
 
-/* Free the rows of a rule by writing empty ones. Unlike the clear command, for which
- * RTL838x turns off the lookup of the block, this leaves the other rules in use. The head
- * of a pair goes last: joined with an empty row it matches nothing. A failed write may or
- * may not have reached the table and is repeated once. A row that still cannot be cleared
- * stays marked as used.
- */
-int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
-{
-	struct pie_rule none = {};
-	int ret = 0;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	for (int i = idx + rows - 1; i >= idx; i--) {
-		int err = priv->pie->rule_write(priv, i, &none);
-
-		if (err)
-			err = priv->pie->rule_write(priv, i, &none);
-		if (!err) {
-			clear_bit(i, priv->pie_use_bm);
-			continue;
-		}
-
-		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", i, err);
-		if (priv->pie->block_disable)
-			priv->pie->block_disable(priv, i / PIE_BLOCK_SIZE);
-		ret = err;
-	}
-
-	return ret;
-}
-
 /* Delete a range of Packet Inspection Engine rules */
 static int otto_pie_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
 {
@@ -562,6 +530,38 @@ static void otto_pie_read_templated(const struct otto_pie_cfg *cfg, const u32 r[
 		otto_pie_field_set(cfg, pr, fields[i],
 				   otto_pie_row_get(cfg, r, cfg->data_bit + 16 * i),
 				   otto_pie_row_get(cfg, r, cfg->mask_bit + 16 * i));
+}
+
+/* Free the rows of a rule by writing empty ones. Unlike the clear command, for which
+ * RTL838x turns off the lookup of the block, this leaves the other rules in use. The head
+ * of a pair goes last: joined with an empty row it matches nothing. A failed write may or
+ * may not have reached the table and is repeated once. A row that still cannot be cleared
+ * stays marked as used.
+ */
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
+{
+	struct pie_rule none = {};
+	int ret = 0;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	for (int i = idx + rows - 1; i >= idx; i--) {
+		int err = priv->pie->rule_write(priv, i, &none);
+
+		if (err)
+			err = priv->pie->rule_write(priv, i, &none);
+		if (!err) {
+			clear_bit(i, priv->pie_use_bm);
+			continue;
+		}
+
+		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", i, err);
+		if (priv->pie->block_disable)
+			priv->pie->block_disable(priv, i / PIE_BLOCK_SIZE);
+		ret = err;
+	}
+
+	return ret;
 }
 
 /* Whether the block of row idx has the templates for a rule, a pair starts at an even row */
