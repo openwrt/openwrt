@@ -30,6 +30,8 @@ For single patches, the following naming convention shall be used instead: `NNN-
 | SS    | Subset patch number.     |
 | vX.Y  | Upstream kernel version. |
 
+The `From <commit id>` line of a backport names the commit in Linus' tree. `scripts/backport-ids.py` checks this and corrects ids that changed before the merge.
+
 ### hack
 
 The `hack-*` subdirectories contain the downstream kernel patches that are less likely to be accepted upstream but are still needed in OpenWrt.
