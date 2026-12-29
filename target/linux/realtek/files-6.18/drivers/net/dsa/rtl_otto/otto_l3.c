@@ -751,16 +751,12 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	/* An RTL839x route routes with the switch MAC entry of its device's
 	 * MAC. One without, or whose device took another MAC, takes one here,
 	 * and gives the old one up only with the ROUTING row that names it.
-	 * With none free it keeps to the CPU, its next hop untouched.
 	 */
 	if (ctrl->cfg->smac_per_route &&
 	    (r->switch_mac_id < 0 || ctrl->switch_macs[r->switch_mac_id] != r->switch_mac)) {
 		sa = otto_l3pie_switch_mac_get(ctrl, r->switch_mac);
-		if (sa < 0) {
-			if (!otto_l3_route_trap_sw(ctrl, r))
-				otto_l3_fib4_trap_report(ctrl, r);
-			return;
-		}
+		if (sa < 0)
+			goto wait;
 		old_sa = r->switch_mac_id;
 		r->switch_mac_id = sa;
 		new_sa = true;
@@ -782,13 +778,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 					 otto_l3_route_dst(r, dst, sizeof(dst)));
 		}
 		r->l2_taken = true;
-		/* Nobody tells when the routes in its way are gone: wait, and try again */
-		r->nh.fdb.mac = mac;
-		r->l2_wait = true;
-		queue_delayed_work(priv->wq, &ctrl->l2_wait_work, OTTO_L3_L2_WAIT);
-		if (!otto_l3_route_trap_sw(ctrl, r))
-			otto_l3_fib4_trap_report(ctrl, r);
-		goto undo_sa;
+		goto wait;
 	}
 
 	if (ctrl->cfg->set_dmac) {
@@ -873,6 +863,17 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	r->hw_forward = otto_l3_route_offloaded(ctrl) && !trap && !shadowed;
 	return;
 
+wait:
+	/* Nobody tells when the routes in its way are gone: keep to the CPU, and try again.
+	 * RTL838x has only the switch's own MAC, no route can give up another.
+	 */
+	if (ctrl->cfg->n_switch_macs > 1) {
+		r->nh.fdb.mac = mac;
+		r->l2_wait = true;
+		queue_delayed_work(priv->wq, &ctrl->l2_wait_work, OTTO_L3_L2_WAIT);
+	}
+	if (!otto_l3_route_trap_sw(ctrl, r))
+		otto_l3_fib4_trap_report(ctrl, r);
 undo_sa:
 	if (new_sa) {
 		otto_l3pie_switch_mac_put(ctrl, r->switch_mac_id);

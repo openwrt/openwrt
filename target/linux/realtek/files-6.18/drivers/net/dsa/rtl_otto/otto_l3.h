@@ -102,7 +102,7 @@ struct otto_l3_route {
 	bool hw_forward;
 	bool vid_lost;			/* its device has no VID to route in any more */
 	bool waits_for_dev;	/* trapped until its device has a switch port and a VID */
-	bool l2_wait;		/* trapped for want of the L2 entry of its gateway */
+	bool l2_wait;		/* trapped for want of an L2 entry or a switch MAC */
 	dscp_t dscp;
 	u8 fib_type;
 	struct otto_l3_route_attr attr;
