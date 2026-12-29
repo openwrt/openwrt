@@ -1,0 +1,33 @@
+From 3b92b8f851e2e9414580790a99d9c5871786d2bb Mon Sep 17 00:00:00 2001
+From: Alexander Sverdlin <alexander.sverdlin@siemens.com>
+Date: Fri, 13 Nov 2026 21:19:30 +0100
+Subject: [PATCH] leds: trigger: netdev: Put netdev on activate error path
+
+When hw control is active, set_device_name() takes a reference on the
+netdev via dev_get_by_name(). The register_netdevice_notifier() failure
+path frees trigger_data without dropping it, leaking the netdev.
+
+Cc: stable@vger.kernel.org
+Closes: https://lore.kernel.org/all/20260914140045.B8F4C1F000FF@smtp.kernel.org/
+Fixes: 0316cc5629d1 ("leds: trigger: netdev: init mode if hw control already active")
+Signed-off-by: Alexander Sverdlin <alexander.sverdlin@siemens.com>
+Link: https://patch.msgid.link/20261113201936.2645736-2-alexander.sverdlin@siemens.com
+Signed-off-by: Lee Jones <lee@kernel.org>
+---
+ drivers/leds/trigger/ledtrig-netdev.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/drivers/leds/trigger/ledtrig-netdev.c
++++ b/drivers/leds/trigger/ledtrig-netdev.c
+@@ -798,8 +798,10 @@ static int netdev_trig_activate(struct l
+ 	led_set_trigger_data(led_cdev, trigger_data);
+ 
+ 	rc = register_netdevice_notifier(&trigger_data->notifier);
+-	if (rc)
++	if (rc) {
++		dev_put(trigger_data->net_dev);
+ 		kfree(trigger_data);
++	}
+ 
+ 	return rc;
+ }

@@ -23,6 +23,7 @@
 #include <linux/pcs/pcs-qca-uniphy.h>
 #include <linux/phylink.h>
 #include <linux/platform_device.h>
+#include <linux/rcupdate.h>
 #include <linux/regmap.h>
 
 #include <dt-bindings/net/qca-uniphy.h>
@@ -461,8 +462,19 @@ static void qca_uniphy_pcs_get_state(struct phylink_pcs *pcs,
  */
 static bool uniphy_ch_forced(struct phylink_pcs *pcs, unsigned int neg_mode)
 {
-	return neg_mode == PHYLINK_PCS_NEG_OUTBAND &&
-	       !phylink_expects_phy(pcs->phylink);
+	bool fixed;
+
+	if (neg_mode != PHYLINK_PCS_NEG_OUTBAND)
+		return false;
+
+	/* Called from pcs_config() and pcs_link_up(), so phylink holds this
+	 * PCS as its current one and the pointer is set.
+	 */
+	rcu_read_lock();
+	fixed = !phylink_expects_phy(rcu_dereference(pcs->phylink));
+	rcu_read_unlock();
+
+	return fixed;
 }
 
 /* The PSGMII instance, the only one with a clock pair per channel, runs
@@ -976,6 +988,9 @@ static const struct phylink_pcs_ops qca_uniphy_pcs_ops = {
 };
 
 static const struct of_device_id qca_uniphy_of_match[] = {
+	{ .compatible = "qcom,ipq5018-uniphy", .data = &ipq5018_data },
+	{ .compatible = "qcom,ipq6018-uniphy", .data = &ipq6018_data },
+	{ .compatible = "qcom,ipq8074-uniphy", .data = &ipq8074_data },
 	{ .compatible = "qualcomm,ipq5018-uniphy", .data = &ipq5018_data },
 	{ .compatible = "qualcomm,ipq6018-uniphy", .data = &ipq6018_data },
 	{ .compatible = "qualcomm,ipq8074-uniphy", .data = &ipq8074_data },

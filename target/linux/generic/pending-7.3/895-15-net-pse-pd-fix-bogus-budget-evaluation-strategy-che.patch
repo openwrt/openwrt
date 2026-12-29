@@ -1,0 +1,33 @@
+From: Kory Maincent <kory.maincent@bootlin.com>
+Date: Thu, 26 Nov 2026 15:30:02 +0100
+Subject: [PATCH net-next] net: pse-pd: fix bogus budget evaluation strategy check in IRQ handler
+
+pse_set_config_isr() wrongly tested the PSE event notification bitmask
+against PSE_BUDGET_EVAL_STRAT_DYNAMIC, a budget evaluation strategy
+constant that has nothing to do with event notifications.
+
+The mistake went unnoticed because ETHTOOL_C33_PSE_EVENT_DETECTION and
+PSE_BUDGET_EVAL_STRAT_DYNAMIC are both BIT(2) and, when only the
+detection event is reported, the function performs no action anyway.
+The check does not prevent the TPS23881 from working properly, but when
+a controller reports the detection event together with other events,
+the whole notification handling is skipped instead of processed.
+
+Remove this bogus check.
+
+Fixes: ffef61d6d2737 ("net: pse-pd: Add support for budget evaluation strategies")
+Signed-off-by: Kory Maincent <kory.maincent@bootlin.com>
+Link: https://lore.kernel.org/all/20261126143012.1595919-1-kory.maincent@bootlin.com/
+---
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -1292,9 +1292,6 @@ static int pse_set_config_isr(struct pse
+ {
+ 	int ret = 0;
+ 
+-	if (notifs & PSE_BUDGET_EVAL_STRAT_DYNAMIC)
+-		return 0;
+-
+ 	if ((notifs & ETHTOOL_C33_PSE_EVENT_DISCONNECTION) &&
+ 	    ((notifs & ETHTOOL_C33_PSE_EVENT_DETECTION) ||
+ 	     (notifs & ETHTOOL_C33_PSE_EVENT_CLASSIFICATION))) {

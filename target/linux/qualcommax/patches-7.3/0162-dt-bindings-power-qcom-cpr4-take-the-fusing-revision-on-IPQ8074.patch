@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] dt-bindings: power: qcom,cpr4: take the fusing revision on IPQ8074
+
+The IPQ8074 APSS controller needs the CPR fusing revision to select its
+fused voltage adjustments, as IPQ6018 does. Require the speed bin and
+fusing revision cells on both SoCs.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
++++ b/Documentation/devicetree/bindings/power/avs/qcom,cpr4.yaml
+@@ -46,7 +46,6 @@ properties:
+   operating-points-v2: true
+ 
+   nvmem-cells:
+-    minItems: 15
+     items:
+       - description: Fuse corner 1 ring oscillator
+       - description: Fuse corner 1 initial voltage
+@@ -63,11 +62,10 @@ properties:
+       - description: Fuse corner 4 initial voltage
+       - description: Fuse corner 4 target quotient
+       - description: Fuse corner 4 quotient offset
+-      - description: IPQ6018 CPU speed bin
+-      - description: IPQ6018 CPR fusing revision
++      - description: CPU speed bin
++      - description: CPR fusing revision
+ 
+   nvmem-cell-names:
+-    minItems: 15
+     items:
+       - const: cpr0_ring_osc1
+       - const: cpr0_init_voltage1
+@@ -95,17 +93,6 @@ allOf:
+     then:
+       required:
+         - qcom,mem-acc-ctrl
+-      properties:
+-        nvmem-cells:
+-          minItems: 17
+-        nvmem-cell-names:
+-          minItems: 17
+-    else:
+-      properties:
+-        nvmem-cells:
+-          maxItems: 15
+-        nvmem-cell-names:
+-          maxItems: 15
+ 
+ required:
+   - compatible
+@@ -148,7 +135,9 @@ examples:
+                       <&cpr_efuse_ro_sel3>,
+                       <&cpr_efuse_init_voltage3>,
+                       <&cpr_efuse_quot3>,
+-                      <&cpr_efuse_quot3_offset>;
++                      <&cpr_efuse_quot3_offset>,
++                      <&cpr_efuse_speedbin>,
++                      <&cpr_efuse_revision>;
+         nvmem-cell-names = "cpr0_ring_osc1", "cpr0_init_voltage1",
+                            "cpr0_quotient1", "cpr0_ring_osc2",
+                            "cpr0_init_voltage2", "cpr0_quotient2",
+@@ -156,5 +145,6 @@ examples:
+                            "cpr0_init_voltage3", "cpr0_quotient3",
+                            "cpr0_quotient_offset3", "cpr0_ring_osc4",
+                            "cpr0_init_voltage4", "cpr0_quotient4",
+-                           "cpr0_quotient_offset4";
++                           "cpr0_quotient_offset4", "speedbin",
++                           "fusing-revision";
+     };

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH v22 5/15] net: phylink: save phylink instance fwnode on
+ phylink_create
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Tue, 17 Nov 2026 13:39:45 +0100
+Message-Id: <20261117123956.11981-6-ansuelsmth@gmail.com>
+
+The firmware node associated with the phylink instance might differ from
+the device firmware node passed in phylink_config as such device can
+reference the parent switch or other platform peripherals.
+
+Some function might need to reference this firmware node after
+phylink_create so add a dedicated fwnode entry in phylink internal struct
+and save it on phylink_create().
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://lore.kernel.org/all/20261117123956.11981-6-ansuelsmth@gmail.com/
+---
+ drivers/net/phy/phylink.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/drivers/net/phy/phylink.c
++++ b/drivers/net/phy/phylink.c
+@@ -45,6 +45,7 @@ struct phylink {
+ 	const struct phylink_mac_ops *mac_ops;
+ 	struct phylink_config *config;
+ 	struct phylink_pcs *pcs;
++	struct fwnode_handle *fwnode;
+ 	struct device *dev;
+ 	unsigned int old_link_state:1;
+ 
+@@ -2121,6 +2122,7 @@ struct phylink *phylink_create(struct ph
+ 	INIT_LIST_HEAD(&pl->pcs_list);
+ 
+ 	pl->config = config;
++	pl->fwnode = fwnode_handle_get((struct fwnode_handle *)fwnode);
+ 	if (config->type == PHYLINK_NETDEV) {
+ 		pl->netdev = to_net_dev(config->dev);
+ 		netif_carrier_off(pl->netdev);
+@@ -2208,6 +2210,7 @@ unlink_pcs_list:
+ 	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
+ 		list_del(&pcs->list);
+ free_pl:
++	fwnode_handle_put(pl->fwnode);
+ 	kfree(pl);
+ 	return ERR_PTR(ret);
+ }
+@@ -2246,6 +2249,8 @@ void phylink_destroy(struct phylink *pl)
+ 	list_for_each_entry_safe(pcs, tmp, &pl->pcs_list, list)
+ 		list_del(&pcs->list);
+ 
++	fwnode_handle_put(pl->fwnode);
++
+ 	kfree(pl);
+ }
+ EXPORT_SYMBOL_GPL(phylink_destroy);

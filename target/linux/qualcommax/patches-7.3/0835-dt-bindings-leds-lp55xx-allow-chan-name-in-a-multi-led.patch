@@ -1,0 +1,27 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 14:46:09 +0100
+Subject: [PATCH] dt-bindings: leds: lp55xx: allow chan-name in a multi-led
+
+The driver reads chan-name from the channels of a multi-led too and names
+the multicolor LED after it. Without the property the LED is called
+<label>:channel<n>, with the name of the I2C device in place of a missing
+label. The binding knows chan-name only for a single LED, so dtbs_check
+rejects a board that names its multicolor LEDs.
+
+Allow it in the channels of a multi-led.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/leds/leds-lp55xx.yaml
++++ b/Documentation/devicetree/bindings/leds/leds-lp55xx.yaml
+@@ -112,6 +112,10 @@ patternProperties:
+           reg:
+             maximum: 8
+ 
++          chan-name:
++            $ref: /schemas/types.yaml#/definitions/string
++            description: name of channel
++
+         required:
+           - reg
+ 

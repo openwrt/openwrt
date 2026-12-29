@@ -100,9 +100,13 @@ $(eval $(call KernelPackage,eeprom-93cx6))
 define KernelPackage/eeprom-at24
   SUBMENU:=$(OTHER_MENU)
   TITLE:=EEPROM AT24 support
-  KCONFIG:=CONFIG_EEPROM_AT24
+  KCONFIG:= \
+	CONFIG_EEPROM_AT24 \
+	CONFIG_NVMEM=y@ge7.3 \
+	CONFIG_NVMEM_SYSFS=y@ge7.3
   DEPENDS:=+kmod-i2c-core +kmod-regmap-i2c
-  FILES:=$(LINUX_DIR)/drivers/misc/eeprom/at24.ko
+  FILES:=$(LINUX_DIR)/drivers/misc/eeprom/at24.ko@lt7.3 \
+	$(LINUX_DIR)/drivers/nvmem/at24.ko@ge7.3
   AUTOLOAD:=$(call AutoProbe,at24)
 endef
 
@@ -116,8 +120,14 @@ $(eval $(call KernelPackage,eeprom-at24))
 define KernelPackage/eeprom-at25
   SUBMENU:=$(OTHER_MENU)
   TITLE:=EEPROM AT25 support
-  KCONFIG:=CONFIG_EEPROM_AT25
-  FILES:=$(LINUX_DIR)/drivers/misc/eeprom/at25.ko
+  KCONFIG:= \
+	CONFIG_EEPROM_AT25 \
+	CONFIG_SPI=y \
+	CONFIG_SPI_MASTER=y \
+	CONFIG_NVMEM=y@ge7.3 \
+	CONFIG_NVMEM_SYSFS=y@ge7.3
+  FILES:=$(LINUX_DIR)/drivers/misc/eeprom/at25.ko@lt7.3 \
+	$(LINUX_DIR)/drivers/nvmem/at25.ko@ge7.3
   AUTOLOAD:=$(call AutoProbe,at25)
 endef
 

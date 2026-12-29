@@ -1,0 +1,47 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:50:00 +0100
+Subject: [PATCH] dt-bindings: mtd: qcom,nandc: Describe what QCA's U-Boot uses
+
+QCA's U-Boot looks the NAND controller up by compatible, with
+"qcom,ebi2-nandc-bam-v1.5.0" among others, and writes the partition table
+from SMEM into its first subnode. Boards that bring their own table have
+an empty, disabled "partitions" node before the chip for it to fill.
+
+Accept both.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/mtd/qcom,nandc.yaml
++++ b/Documentation/devicetree/bindings/mtd/qcom,nandc.yaml
+@@ -24,6 +24,12 @@ properties:
+               - qcom,ipq8074-nand
+               - qcom,mdm9607-nand
+               - qcom,sdx55-nand
++      - items:
++          - enum:
++              - qcom,ipq6018-nand
++              - qcom,ipq8074-nand
++          # One of the names by which QCA's U-Boot finds the controller
++          - const: qcom,ebi2-nandc-bam-v1.5.0
+ 
+   reg:
+     maxItems: 1
+@@ -52,6 +58,18 @@ properties:
+       Must contain the ADM data type CRCI block instance number specified for
+       the NAND controller on the given platform
+ 
++  partitions:
++    type: object
++    description:
++      Placeholder that QCA's U-Boot fills with the partition table from SMEM.
++      The partitions that the kernel uses are in the nand@ node.
++    properties:
++      status:
++        const: disabled
++    required:
++      - status
++    additionalProperties: false
++
+ patternProperties:
+   "^nand@[a-f0-9]$":
+     type: object

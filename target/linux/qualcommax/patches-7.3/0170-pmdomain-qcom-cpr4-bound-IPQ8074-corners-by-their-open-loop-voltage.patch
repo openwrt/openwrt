@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: bound IPQ8074 corners by their open-loop voltage
+
+The ceiling of each IPQ8074 corner is a fixed value from a table and its
+floor lies 40 mV below that ceiling. The closed loop steps down while the
+ring oscillators report margin and stops at the floor, so the CPU rail
+settles on the fixed ceiling minus 40 mV, whatever the fuses say: an
+AX3600 runs 800 mV at 1017.6 MHz and 864 mV at 1382.4 MHz. The QCA CPR
+driver used each corner's open-loop voltage as its ceiling
+(qcom,cpr-scaled-open-loop-voltage-as-ceiling) and put the floor 40 mV
+below it, but not below a floor per corner; the same part ran 696 mV and
+768 mV there.
+
+Add reduce_to_corner_uV, named after the CPRv1 driver's flag, which
+lowers a corner's ceiling to its open-loop voltage before the floor is
+derived from it, and a per-corner floor table beside the per-corner
+ceiling table, and set both for IPQ8074 from the QCA data. The minimum
+of the fuse corner alone would let the 1651.2 MHz and 1920 MHz corners
+fall to the floor of a lower corner, 648 mV and 744 mV instead of
+712 mV and 784 mV. IPQ6018 is unchanged.
+
+On the AX3600 above, the 1017.6 MHz corner gets [664 704] mV and the
+1382.4 MHz corner [736 776] mV, the ranges of the QCA driver. As the
+corners in between are interpolated from the unclamped fused voltages,
+their ceilings also match the QCA driver on parts whose fused voltage
+lies above its fuse corner's maximum.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -247,6 +247,8 @@ struct cpr_drv;
+  * @cpr_base_voltage:      Safety: Absolute minimum voltage (uV) on this CPR
+  * @cpr_max_voltage:       Safety: Absolute maximum voltage (uV) on this CPR
+  * @threads:               Array containing "CPR Thread" specific parameters
++ * @corner_min_uV:         Per-corner floor voltage (uV), optional
++ * @reduce_to_corner_uV:   Lower each corner's ceiling to its open-loop voltage
+  * @get_supported_hw:      Select supported OPPs for this SoC
+  * @init_fuse_data:         Apply SoC fuse revision adjustments
+  * @apm_init:              Initialize the SoC array power mux
+@@ -274,6 +276,8 @@ struct cpr_desc {
+ 
+ 	const struct cpr_thread_desc **threads;
+ 	const u32 *corner_max_uV;
++	const u32 *corner_min_uV;
++	bool reduce_to_corner_uV;
+ 	int (*get_supported_hw)(struct cpr_drv *drv);
+ 	int (*init_fuse_data)(struct cpr_drv *drv);
+ 	int (*apm_init)(struct cpr_drv *drv);
+@@ -1623,6 +1627,9 @@ static int cpr4_corner_init(struct cpr_t
+ 			corner->max_uV = min_t(int, corner->max_uV,
+ 						 desc->corner_max_uV[i]);
+ 		corner->min_uV = fuse->min_uV;
++		if (desc->corner_min_uV)
++			corner->min_uV = max_t(int, corner->min_uV,
++						 desc->corner_min_uV[i]);
+ 		corner->uV = clamp(corner->uV, corner->min_uV, corner->max_uV);
+ 		dev_vdbg(drv->dev, "Clamped after interpolation: [%d %d %d]\n",
+ 			 corner->min_uV, corner->uV, corner->max_uV);
+@@ -1633,6 +1640,10 @@ static int cpr4_corner_init(struct cpr_t
+ 
+ 		corner->last_uV = corner->uV;
+ 
++		/* The open-loop voltage is the ceiling of the closed loop. */
++		if (desc->reduce_to_corner_uV && corner->uV < corner->max_uV)
++			corner->max_uV = corner->uV;
++
+ 		corner->min_uV = max(corner->max_uV - fdata->range_uV,
+ 				     corner->min_uV);
+ 
+@@ -2309,6 +2320,10 @@ static const u32 ipq8074_corner_max_uV[]
+ 	840000, 904000, 944000, 984000, 992000, 1064000,
+ };
+ 
++static const u32 ipq8074_corner_min_uV[] = {
++	592000, 648000, 712000, 744000, 784000, 848000,
++};
++
+ static const struct cpr_thread_desc ipq8074_thread = {
+ 	.controller_id = 0,
+ 	.hw_tid = 0,
+@@ -2384,6 +2399,8 @@ static const struct cpr_desc ipq8074_cpr
+ 	.cpr_base_voltage = 592000,
+ 	.cpr_max_voltage = 1064000,
+ 	.corner_max_uV = ipq8074_corner_max_uV,
++	.corner_min_uV = ipq8074_corner_min_uV,
++	.reduce_to_corner_uV = true,
+ 	.get_supported_hw = ipq8074_cpr_get_supported_hw,
+ 	.init_fuse_data = ipq8074_cpr_init_fuse_data,
+ 	.apm_init = ipq8074_apm_init,

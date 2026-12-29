@@ -1,0 +1,28 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:50:00 +0100
+Subject: [PATCH] dt-bindings: chosen: document the bootargs replacement
+
+The arm64 command line replacement (0911) reads bootargs-find-N,
+bootargs-replace-N and bootargs-exact-match-N from /chosen.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/chosen.yaml
++++ b/Documentation/devicetree/bindings/chosen.yaml
+@@ -343,4 +343,16 @@ properties:
+ patternProperties:
+   '^framebuffer': true
+ 
++  '^bootargs-(find|replace)-[12]$':
++    $ref: types.yaml#/definitions/string
++    description:
++      OpenWrt extension for qualcommax, not part of the devicetree
++      specification. The kernel replaces the first occurrence of
++      bootargs-find-N in the command line with bootargs-replace-N.
++
++  '^bootargs-exact-match-[12]$':
++    $ref: types.yaml#/definitions/string
++    description:
++      With "y", replace only a command line that equals bootargs-find-N.
++
+ additionalProperties: false

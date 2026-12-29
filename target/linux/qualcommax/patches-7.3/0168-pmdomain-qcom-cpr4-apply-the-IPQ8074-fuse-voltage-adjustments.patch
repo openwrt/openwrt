@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 5 Dec 2026 16:00:00 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: apply the IPQ8074 fuse voltage adjustments
+
+IPQ8074A SS/TT parts with CPR fusing revision 1 need their fused
+open-loop voltages raised, NOM by 7 mV, TURBO by 36 mV and STURBO by
+4 mV, and their TURBO closed-loop target by 19 mV. A part is SS/TT when
+its fused STURBO open-loop voltage is at or above 992 mV. The values come
+from the IPQ8074 device tree of the QCA CPR driver that the CPRv4 driver
+replaced. That driver applied the open-loop values; it looked up the
+closed-loop table under a name without the part type and so never
+applied it.
+
+The CPRv4 driver does not read the fusing revision, so on these parts
+the open-loop voltages and the TURBO closed-loop target are lower than
+their characterisation asks for. Read the fusing revision and the STURBO
+voltage from the fuses and apply the adjustments to such parts. Every
+other part, FF parts and parts of another revision among them, is
+unchanged.
+
+The adjustments QCA's tables give for v1 IPQ8074 silicon are left out:
+OpenWrt supports only the v2 parts (IPQ8074A).
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -2313,6 +2313,48 @@ static const struct cpr_thread_desc ipq8
+ 	.fuse_corner_data = ipq8074_fuse_corners,
+ };
+ 
++/*
++ * Open-loop and closed-loop voltage adjustments per fuse corner of SS/TT
++ * parts with CPR fusing revision 1. A part is SS/TT when its fused STURBO
++ * open-loop voltage is at or above 992 mV.
++ */
++static const int ipq8074_oloop_adj_uV[] = { 0, 7000, 36000, 4000 };
++static const int ipq8074_cloop_adj_uV[] = { 0, 0, 19000, 0 };
++
++static int ipq8074_cpr_init_fuse_data(struct cpr_drv *drv)
++{
++	int sturbo_uV, ret;
++	u32 revision;
++	unsigned int i;
++	bool adj;
++
++	ret = nvmem_cell_read_variable_le_u32(drv->dev, "fusing-revision",
++					      &revision);
++	if (ret)
++		return ret;
++
++	sturbo_uV = cpr_read_fuse_uV(ipq8074_thread.init_voltage_width,
++				     ipq8074_thread.init_voltage_step,
++				     ipq8074_fuse_corners[3].ref_uV, 0,
++				     ipq8074_thread.init_voltage_step,
++				     "cpr0_init_voltage4", drv->dev);
++	if (sturbo_uV < 0)
++		return sturbo_uV;
++	adj = sturbo_uV >= 992000 && revision == 1;
++
++	for (i = 0; i < ARRAY_SIZE(ipq8074_fuse_corners); i++) {
++		ipq8074_fuse_corners[i].volt_oloop_adjust =
++			adj ? ipq8074_oloop_adj_uV[i] : 0;
++		ipq8074_fuse_corners[i].volt_cloop_adjust =
++			adj ? ipq8074_cloop_adj_uV[i] : 0;
++	}
++
++	dev_dbg(drv->dev, "fusing revision %u, STURBO %d uV%s\n",
++		revision, sturbo_uV, adj ? ", fuse voltages adjusted" : "");
++
++	return 0;
++}
++
+ static const struct cpr_desc ipq8074_cpr_desc = {
+ 	.num_threads = 1,
+ 	.timer_delay_us = 5000,
+@@ -2332,6 +2374,7 @@ static const struct cpr_desc ipq8074_cpr
+ 	.cpr_max_voltage = 1064000,
+ 	.corner_max_uV = ipq8074_corner_max_uV,
+ 	.get_supported_hw = ipq8074_cpr_get_supported_hw,
++	.init_fuse_data = ipq8074_cpr_init_fuse_data,
+ 	.apm_init = ipq8074_apm_init,
+ 	.apm_switch = ipq8074_apm_switch,
+ 	.threads = (const struct cpr_thread_desc *[]) { &ipq8074_thread },

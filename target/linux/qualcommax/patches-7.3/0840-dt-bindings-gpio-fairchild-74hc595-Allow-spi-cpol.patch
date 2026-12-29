@@ -1,0 +1,20 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 15:50:00 +0100
+Subject: [PATCH] dt-bindings: gpio: fairchild,74hc595: Allow spi-cpol
+
+The FRITZ!Box 4050 drives the shift register of its LEDs with an inverted
+SPI clock.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/Documentation/devicetree/bindings/gpio/fairchild,74hc595.yaml
++++ b/Documentation/devicetree/bindings/gpio/fairchild,74hc595.yaml
+@@ -41,6 +41,8 @@ properties:
+       The second cell is only used to specify the GPIO polarity.
+     const: 2
+ 
++  spi-cpol: true
++
+   registers-number:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description: Number of daisy-chained shift registers

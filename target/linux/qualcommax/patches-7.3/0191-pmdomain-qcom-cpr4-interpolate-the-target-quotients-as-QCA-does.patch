@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 10:46:42 +0100
+Subject: [PATCH] pmdomain: qcom: cpr4: interpolate the target quotients as QCA
+ does
+
+cpr4_corner_init() derives a corner's target quotient from a scaling
+factor: cpr_calculate_scaling() divides 1000 times the quotient span of
+the fuse corner by its frequency span in whole MHz, and the corner's
+distance from the top of the fuse corner, again in whole MHz, is
+multiplied by it and divided by 1000. Each division truncates, so the
+quotient a corner is lowered by can come out one count short and its
+target quotient one count above the line between the two fuse corners.
+QCA's driver for these SoCs interpolates the quotient in one step on
+the frequencies in Hz (cpr3_interpolate() in
+cpr4_ipq807x_apss_calculate_target_quotients()). On IPQ8074 this puts
+the 1382.4 MHz corner one count above QCA's target for many fuse
+values, the AX3600's among them (874 against 873), and the loop then
+holds the rail at a voltage that meets the higher target.
+
+QCA also raises a fused quotient that is below the one of the fuse
+corner below on the same ring oscillator twice: before the closed-loop
+adjustment, to that fuse corner's unadjusted quotient (the adjusted one
+for the lowest fuse corner), and after it, to its adjusted one. CPRv4
+only keeps the corner quotients from falling, after the adjustment, so
+a part whose TURBO quotient is fused below its NOM quotient gets lower
+targets than QCA's wherever TURBO has the larger adjustment: an IPQ8074
+v2 part type 1, fusing revision 1, NOM 969 and TURBO 950 on ring
+oscillator 7 targets 987 and 993 at 1843.2 and 1920 MHz where QCA
+targets 1000 and 1012, and the loop settles below the voltage QCA's
+characterisation asks for.
+
+Interpolate in one step: keep the low end of each fuse corner's
+quotient line in the fuse corner (the quotient of the fuse corner below
+on the same ring oscillator, the fused quotient offset below the fuse
+corner quotient on another one), read the offset fuse once in
+cpr_fuse_corner_init() instead of once per corner, and raise a fuse
+corner quotient to the one below in the same two steps as QCA.
+
+Fixes: c120679bf19c ("qualcommax: replace QCA CPR driver with upstreamable one")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/pmdomain/qcom/cpr4.c
++++ b/drivers/pmdomain/qcom/cpr4.c
+@@ -81,6 +81,13 @@ struct fuse_corner {
+ 	/* the same with the cold adjustment */
+ 	int ol_cold_uV;
+ 	int quot;
++	/* quotient at the frequency of the fuse corner below */
++	int quot_low;
++	/*
++	 * quotient the fuse corner above, on the same ring oscillator, is
++	 * raised to before its closed-loop adjustment
++	 */
++	int quot_floor;
+ 	u64 max_freq;
+ 	u8 ring_osc_idx;
+ };
+@@ -591,43 +598,25 @@ out_ref:
+ 	return rate;
+ }
+ 
+-static int cpr_calculate_scaling(struct device *dev,
+-			  const char *quot_offset,
+-			  const struct fuse_corner_data *fdata,
+-			  const struct corner *corner)
+-{
+-	u32 quot_diff = 0;
+-	u64 freq_diff;
+-	int scaling;
+-	const struct fuse_corner *fuse, *prev_fuse;
+-	int ret;
+-
+-	fuse = corner->fuse_corner;
+-	prev_fuse = fuse - 1;
+-
+-	if (quot_offset) {
+-		ret = nvmem_cell_read_variable_le_u32(dev, quot_offset, &quot_diff);
+-		if (ret)
+-			return ret;
++/*
++ * The target quotient of a corner lies on the line from the low end of its
++ * fuse corner, at the frequency of the fuse corner below, to the fuse corner
++ * quotient at the fuse corner's frequency. Return how far below the fuse
++ * corner quotient that is, computed as QCA's cpr3_interpolate() does.
++ */
++static int cpr_quot_adjust(const struct corner *corner)
++{
++	const struct fuse_corner *fuse = corner->fuse_corner;
++	const struct fuse_corner *prev_fuse = fuse - 1;
++	u64 temp;
+ 
+-		quot_diff *= fdata->quot_offset_scale;
+-		quot_diff += fdata->quot_offset_adjust;
+-	} else {
+-		/*
+-		 * A fuse corner may have a lower quotient than the one below
+-		 * it. Do not scale its corners then; the monotonic check in
+-		 * cpr4_corner_init() raises them to the previous target.
+-		 */
+-		if (fuse->quot < prev_fuse->quot)
+-			return 0;
+-		quot_diff = fuse->quot - prev_fuse->quot;
+-	}
++	if (fuse->max_freq <= prev_fuse->max_freq ||
++	    corner->freq >= fuse->max_freq ||
++	    corner->freq < prev_fuse->max_freq)
++		return 0;
+ 
+-	freq_diff = fuse->max_freq - prev_fuse->max_freq;
+-	freq_diff = div_u64(freq_diff, 1000000); /* Convert to MHz */
+-	scaling = 1000 * quot_diff;
+-	do_div(scaling, freq_diff);
+-	return scaling;
++	temp = (fuse->max_freq - corner->freq) * (fuse->quot - fuse->quot_low);
++	return div64_u64(temp, fuse->max_freq - prev_fuse->max_freq);
+ }
+ 
+ static int cpr_interpolate(const struct corner *corner, int step_volt)
+@@ -1420,6 +1409,31 @@ static int cpr4_adjust_quot(int ring_osc
+ 	return (int)div_s64(temp, 1000000);
+ }
+ 
++static int cpr_quot_low(struct device *dev, const struct cpr_fuse *cpr_fuse,
++			const struct fuse_corner_data *fdata,
++			struct fuse_corner *fuse,
++			const struct fuse_corner *prev_fuse)
++{
++	u32 quot_diff;
++	int ret;
++
++	if (fuse->ring_osc_idx == prev_fuse->ring_osc_idx) {
++		fuse->quot_low = prev_fuse->quot;
++		return 0;
++	}
++
++	ret = nvmem_cell_read_variable_le_u32(dev, cpr_fuse->quotient_offset,
++					      &quot_diff);
++	if (ret)
++		return ret;
++
++	quot_diff *= fdata->quot_offset_scale;
++	quot_diff += fdata->quot_offset_adjust;
++	fuse->quot_low = fuse->quot - quot_diff;
++
++	return 0;
++}
++
+ /**
+  * cpr_fuse_corner_init() - Calculate fuse corner table
+  * @thread: Structure holding CPR thread-specific parameters
+@@ -1463,11 +1477,39 @@ static int cpr_fuse_corner_init(struct c
+ 			return ret;
+ 
+ 		/*
++		 * QCA raises a fused quotient below the one of the fuse corner
++		 * below on the same ring oscillator twice: here, before the
++		 * closed-loop adjustment, and below, after it.
++		 */
++		if (i && fuse->ring_osc_idx == prev_fuse->ring_osc_idx &&
++		    fuse->quot < prev_fuse->quot_floor)
++			fuse->quot = prev_fuse->quot_floor;
++		fuse->quot_floor = fuse->quot;
++
++		/*
+ 		 * Adjust the fuse quot with per-fuse-corner closed-loop
+ 		 * voltage adjustment parameters.
+ 		 */
+ 		fuse->quot += cpr4_adjust_quot(factor, fdata->volt_cloop_adjust);
+ 
++		/* QCA's first raise starts from the adjusted lowest quotient. */
++		if (!i)
++			fuse->quot_floor = fuse->quot;
++
++		/*
++		 * The low end of the quotient interpolation: on the ring
++		 * oscillator of the fuse corner below, its quotient; on
++		 * another one, the fused quotient offset below this one.
++		 */
++		if (cpr_fuse->quotient && i) {
++			ret = cpr_quot_low(drv->dev, cpr_fuse, fdata, fuse,
++					   prev_fuse);
++			if (ret)
++				return ret;
++			if (fuse->quot < fuse->quot_low)
++				fuse->quot = fuse->quot_low;
++		}
++
+ 		/* Re-check if corner voltage range is supported by regulator */
+ 		ret = cpr_check_vreg_constraints(drv->dev, drv->vreg, fuse);
+ 		if (ret)
+@@ -1517,10 +1559,8 @@ static int cpr4_corner_init(struct cpr_t
+ 	struct cpr_drv *drv = thread->drv;
+ 	const struct cpr_desc *desc = drv->desc;
+ 	const struct cpr_thread_desc *tdesc = thread->desc;
+-	const struct cpr_fuse *fuses = thread->cpr_fuses;
+-	int i, level, scaling = 0;
++	int i, level;
+ 	unsigned int fnum, fc;
+-	const char *quot_offset;
+ 	const struct fuse_corner_data *fdata;
+ 	struct fuse_corner *fuse, *prev_fuse;
+ 	struct corner *corner, *prev_corner, *end;
+@@ -1593,27 +1633,8 @@ static int cpr4_corner_init(struct cpr_t
+ 	}
+ 
+ 	/*
+-	 * Get the quotient adjustment scaling factor, according to:
+-	 *
+-	 * scaling = min(1000 * (QUOT(corner_N) - QUOT(corner_N-1))
+-	 *		/ (freq(corner_N) - freq(corner_N-1)), max_factor)
+-	 *
+-	 * QUOT(corner_N):	quotient read from fuse for fuse corner N
+-	 * QUOT(corner_N-1):	quotient read from fuse for fuse corner (N - 1)
+-	 * freq(corner_N):	max frequency in MHz supported by fuse corner N
+-	 * freq(corner_N-1):	max frequency in MHz supported by fuse corner
+-	 *			 (N - 1)
+-	 *
+-	 * Then walk through the corners mapped to each fuse corner
+-	 * and calculate the quotient adjustment for each one using the
+-	 * following formula:
+-	 *
+-	 * quot_adjust = (freq_max - freq_corner) * scaling / 1000
+-	 *
+-	 * freq_max: max frequency in MHz supported by the fuse corner
+-	 * freq_corner: frequency in MHz corresponding to the corner
+-	 * scaling: calculated from above equation
+-	 *
++	 * Interpolate each corner's open-loop voltage and target quotient
++	 * between the fuse corner below it and its own fuse corner:
+ 	 *
+ 	 *     +                           +
+ 	 *     |                         v |
+@@ -1633,11 +1654,9 @@ static int cpr4_corner_init(struct cpr_t
+ 	 */
+ 	for (i = 0; corner <= end; corner++, i++) {
+ 		int prev_quot;
+-		u64 freq_diff_mhz;
+ 
+ 		fnum = cdata[i].fuse_corner;
+ 		fdata = &tdesc->fuse_corner_data[fnum];
+-		quot_offset = fuses[fnum].quotient_offset;
+ 		fuse = &thread->fuse_corners[fnum];
+ 		ring_osc_mask &= (u16)(~BIT(fuse->ring_osc_idx));
+ 		if (fnum)
+@@ -1650,19 +1669,7 @@ static int cpr4_corner_init(struct cpr_t
+ 		corner->uV = fuse->uV;
+ 
+ 		if (prev_fuse) {
+-			if (prev_fuse->ring_osc_idx == fuse->ring_osc_idx)
+-				quot_offset = NULL;
+-
+-			scaling = cpr_calculate_scaling(drv->dev, quot_offset,
+-							fdata, corner);
+-			if (scaling < 0)
+-				return scaling;
+-
+-			freq_diff_mhz = fuse->max_freq - corner->freq;
+-			do_div(freq_diff_mhz, 1000000); /* now in MHz */
+-
+-			corner->quot_adjust = scaling * freq_diff_mhz;
+-			do_div(corner->quot_adjust, 1000);
++			corner->quot_adjust = cpr_quot_adjust(corner);
+ 
+ 			/*
+ 			 * Do not let the target quotient of a ring oscillator
+@@ -1728,8 +1735,8 @@ static int cpr4_corner_init(struct cpr_t
+ 		corner->last_uV = corner->uV;
+ 
+ 		prev_corner = corner;
+-		dev_dbg(drv->dev, "corner %d: [%d %d %d] scaling %d quot %d\n", i,
+-			corner->min_uV, corner->uV, corner->max_uV, scaling,
++		dev_dbg(drv->dev, "corner %d: [%d %d %d] quot %d\n", i,
++			corner->min_uV, corner->uV, corner->max_uV,
+ 			fuse->quot - corner->quot_adjust);
+ 	}
+ 
