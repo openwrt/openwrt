@@ -55,6 +55,7 @@ static long long read_int(unsigned char *ptr, int size)
  */
 
 #include "memory.h"
+#include "watchdog.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -528,6 +529,8 @@ static inline int process_bit1(struct writer *wr, struct rc *rc,
 
 
 
+#define PROGRESS_INTERVAL (128U * 1024U)
+
 int unlzma(unsigned char *buf, long in_len,
 	   long (*fill)(void*, unsigned long),
 	   long (*flush)(void*, unsigned long),
@@ -537,6 +540,7 @@ int unlzma(unsigned char *buf, long in_len,
 	   void(*error)(char *x))
 {
 	struct lzma_header header;
+	size_t last_progress = 0;
 	int lc, pb, lp;
 	uint32_t pos_state_mask;
 	uint32_t literal_pos_mask;
@@ -642,6 +646,12 @@ int unlzma(unsigned char *buf, long in_len,
 		}
 		if (rc.buffer_size <= 0)
 			goto exit_3;
+
+		/* A match may span several bytes, including the boundary. */
+		if (get_pos(&wr) - last_progress >= PROGRESS_INTERVAL) {
+			last_progress = get_pos(&wr);
+			watchdog_kick();
+		}
 	}
 
 	*outlen = get_pos(&wr);
