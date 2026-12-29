@@ -3,6 +3,7 @@
 #define _OTTO_PIE_H
 
 #include <linux/soc/realtek/otto_common.h>
+#include <linux/soc/realtek/otto_table.h>
 #include <linux/types.h>
 
 /* PIE actions */
@@ -79,6 +80,7 @@ struct otto_pie_cfg {
 	const u8 *block_templates;	/* n_blocks times block_n_templates numbers of templates */
 	int block_n_templates;	/* templates a block selects */
 	int tmplte_bits;	/* bits per template in that register */
+	enum otto_table_id table;	/* the rows */
 	int entry_words;	/* 32 bit words of a row */
 	int data_bit;		/* bit of the row where the value of field 0 starts, 16 bits each */
 	int mask_bit;		/* the same for the masks, not at the start of a word everywhere */
@@ -88,12 +90,16 @@ struct otto_pie_cfg {
 	int clr_to_shift;	/* where the last row is in it */
 	bool clr_lookup_off;	/* the lookup of the blocks has to be off for that */
 
+	/* What a row has besides the fields of a template. Only RTL83xx reads rows. */
+	void (*write_fixed_fields)(u32 r[], struct pie_rule *pr);
+	int (*write_action)(u32 r[], struct pie_rule *pr);
+	void (*read_fixed_fields)(u32 r[], struct pie_rule *pr);
+	int (*read_action)(u32 r[], struct pie_rule *pr);
+
 	struct {
 		u16 first;	/* row */
 		u16 n;		/* 0 without */
 	} regions[OTTO_PIE_REGIONS];
-	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-	int (*rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 };
 
 extern const struct otto_pie_cfg otto_pie_838x_cfg;
@@ -114,8 +120,6 @@ bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, i
 int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
-void otto_pie_839x_rule_dump(struct pie_rule *pr);
-void otto_pie_930x_rule_dump_raw(u32 r[]);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
 void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
 

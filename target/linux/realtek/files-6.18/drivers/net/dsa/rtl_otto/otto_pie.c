@@ -68,7 +68,7 @@
 
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
-#define RTL931X_PIE_ENTRY_WORDS 22
+#define PIE_ENTRY_WORDS 22		/* of the widest row, on RTL931x */
 
 /* How each PIE block is set up and used, for debugfs */
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status)
@@ -532,6 +532,65 @@ static void otto_pie_read_templated(const struct otto_pie_cfg *cfg, const u32 r[
 				   otto_pie_row_get(cfg, r, cfg->mask_bit + 16 * i));
 }
 
+/* Write a rule to a row, or empty it for one that is not valid. After an error either can be
+ * in the table.
+ */
+static int otto_pie_row_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	u32 r[PIE_ENTRY_WORDS] = {};
+	int tbl, err;
+
+	lockdep_assert_held(&priv->pie_mutex);
+
+	if (pr && pr->valid) {
+		cfg->write_fixed_fields(r, pr);
+		otto_pie_write_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
+		err = cfg->write_action(r, pr);
+		if (err)
+			return err;
+	}
+
+	tbl = otto_table_acquire(cfg->table);
+	if (tbl < 0)
+		return tbl;
+
+	err = __otto_table_write_bytes(tbl, idx, r, cfg->entry_words * sizeof(*r));
+	otto_table_release(tbl);
+
+	return err;
+}
+
+static int otto_pie_row_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	u32 r[PIE_ENTRY_WORDS];
+	int tbl, err;
+
+	memset(pr, 0, sizeof(*pr));
+
+	tbl = otto_table_acquire(cfg->table);
+	if (tbl < 0)
+		return tbl;
+
+	err = __otto_table_read_bytes(tbl, idx, r, 0, cfg->entry_words * sizeof(*r));
+	otto_table_release(tbl);
+	if (err)
+		return err;
+
+	cfg->read_fixed_fields(r, pr);
+	if (!pr->valid)
+		return 0;
+	if (pr->tid >= cfg->block_n_templates)
+		return -EIO;
+
+	otto_pie_read_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
+	/* Some templates hold IPv4 and IPv6 rules alike */
+	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
+
+	return cfg->read_action(r, pr);
+}
+
 /* Free the rows of a rule by writing empty ones. Unlike the clear command, for which
  * RTL838x turns off the lookup of the block, this leaves the other rules in use. The head
  * of a pair goes last: joined with an empty row it matches nothing. A failed write may or
@@ -540,16 +599,15 @@ static void otto_pie_read_templated(const struct otto_pie_cfg *cfg, const u32 r[
  */
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
 {
-	struct pie_rule none = {};
 	int ret = 0;
 
 	guard(mutex)(&priv->pie_mutex);
 
 	for (int i = idx + rows - 1; i >= idx; i--) {
-		int err = priv->pie->rule_write(priv, i, &none);
+		int err = otto_pie_row_write(priv, i, NULL);
 
 		if (err)
-			err = priv->pie->rule_write(priv, i, &none);
+			err = otto_pie_row_write(priv, i, NULL);
 		if (!err) {
 			clear_bit(i, priv->pie_use_bm);
 			continue;
@@ -704,7 +762,7 @@ int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region
 	if (i < 0 || i >= priv->pie->regions[region].n)
 		return -EINVAL;
 
-	return priv->pie->rule_read(priv, priv->pie->regions[region].first + i, pr);
+	return otto_pie_row_read(priv, priv->pie->regions[region].first + i, pr);
 }
 
 /* Write row @i of a region, a rule that is not valid empties it */
@@ -718,7 +776,7 @@ int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region regio
 
 	if (!pr->valid) {
 		guard(mutex)(&priv->pie_mutex);
-		return priv->pie->rule_write(priv, idx, pr);
+		return otto_pie_row_write(priv, idx, pr);
 	}
 
 	return priv->pie->rule_install(priv, pr, idx);
@@ -1084,90 +1142,6 @@ static int otto_pie_838x_read_action(u32 r[], struct pie_rule *pr)
 	return 0;
 }
 
-static void otto_pie_838x_rule_dump_raw(u32 r[])
-{
-	pr_debug("Raw IACL table entry:\n");
-	pr_debug("Match  : %08x %08x %08x %08x %08x %08x\n", r[0], r[1], r[2], r[3], r[4], r[5]);
-	pr_debug("Fixed  : %08x\n", r[6]);
-	pr_debug("Match M: %08x %08x %08x %08x %08x %08x\n", r[7], r[8], r[9], r[10], r[11], r[12]);
-	pr_debug("Fixed M: %08x\n", r[13]);
-	pr_debug("AIF    : %08x %08x %08x\n", r[14], r[15], r[16]);
-	pr_debug("Sel    : %08x\n", r[17]);
-}
-
-static int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
-{
-	u32 r[18];
-	int tbl, err;
-
-	memset(pr, 0, sizeof(*pr));
-
-	tbl = otto_table_acquire(RTL8380_TBL_IACL);
-	if (tbl < 0)
-		return tbl;
-
-	err = __otto_table_read(tbl, idx, &r);
-	otto_table_release(tbl);
-	if (err)
-		return err;
-
-	otto_pie_838x_read_fixed_fields(r, pr);
-	if (!pr->valid)
-		return 0;
-	if (pr->tid >= priv->pie->block_n_templates)
-		return -EIO;
-
-	otto_pie_838x_rule_dump_raw(r);
-
-	otto_pie_read_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
-	/* Templates 3 and 5 hold IPv4 and IPv6 rules alike */
-	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
-
-	return otto_pie_838x_read_action(r, pr);
-}
-
-static int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
-{
-	int tbl = otto_table_acquire(RTL8380_TBL_IACL);
-	u32 r[18];
-	int err;
-
-	for (int i = 0; i < 18; i++)
-		r[i] = 0;
-
-	if (!pr->valid) {
-		err = __otto_table_write(tbl, idx, &r);
-		otto_table_release(tbl);
-		return err;
-	}
-
-	otto_pie_838x_write_fixed_fields(r, pr);
-
-	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
-
-	err = otto_pie_838x_write_action(r, pr);
-	if (err) {
-		pr_err("Rule actions too complex\n");
-		goto errout;
-	}
-
-	err = __otto_table_write(tbl, idx, &r);
-	otto_table_release(tbl);
-
-	return err;
-
-errout:
-	/* Leave no half-built rule behind: commit an empty entry. The write
-	 * used to go out with the data registers untouched, which committed
-	 * whatever the previous table access had left in them.
-	 */
-	memset(r, 0, sizeof(r));
-	__otto_table_write(tbl, idx, &r);
-	otto_table_release(tbl);
-
-	return err;
-}
-
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
  * whatever comes of it, so that no other rule takes the entry. A failed write
  * empties the entry again.
@@ -1190,12 +1164,9 @@ static int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 
 	if (block < RTL838X_HOLD_FIRST)
 		otto_pie_838x_lookup_enable(priv, idx);
-	err = otto_pie_838x_rule_write(priv, idx, pr);
-	if (err) {
-		struct pie_rule none = {};
-
-		otto_pie_838x_rule_write(priv, idx, &none);
-	}
+	err = otto_pie_row_write(priv, idx, pr);
+	if (err)
+		otto_pie_row_write(priv, idx, NULL);
 
 	return err;
 }
@@ -1275,6 +1246,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.block_templates = rtl838x_block_templates[0],
 	.block_n_templates = ARRAY_SIZE(rtl838x_block_templates[0]),
 	.tmplte_bits = 3,
+	.table = RTL8380_TBL_IACL,
 	.entry_words = 18,
 	.data_bit = 384,
 	.mask_bit = 160,
@@ -1285,9 +1257,11 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 
 	.init = otto_pie_838x_init,
 	.rule_install = otto_pie_838x_rule_install,
-	.rule_read = otto_pie_838x_rule_read,
 	.rule_template = otto_pie_rule_template,
-	.rule_write = otto_pie_838x_rule_write,
+	.read_action = otto_pie_838x_read_action,
+	.read_fixed_fields = otto_pie_838x_read_fixed_fields,
+	.write_action = otto_pie_838x_write_action,
+	.write_fixed_fields = otto_pie_838x_write_fixed_fields,
 };
 
 /* RTL839X */
@@ -1424,7 +1398,7 @@ static void otto_pie_839x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 	r[13] |= pr->cond_and2 ? BIT(12) : 0;
 }
 
-static void otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
 {
 	if (pr->drop) {
 		r[13] |= 0x9;	/* Set ACT_MASK_FWD & FWD_ACT = DROP */
@@ -1459,6 +1433,8 @@ static void otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
 	r[16] |= pr->bypass_all ? BIT(9) : 0;
 	r[16] |= pr->bypass_igr_stp ? BIT(8) : 0;
 	r[16] |= pr->bypass_ibc_sc ? BIT(7) : 0;
+
+	return 0;
 }
 
 static int otto_pie_839x_read_action(u32 r[], struct pie_rule *pr)
@@ -1494,91 +1470,6 @@ static int otto_pie_839x_read_action(u32 r[], struct pie_rule *pr)
 	return 0;
 }
 
-static void otto_pie_839x_rule_dump_raw(u32 r[])
-{
-	pr_debug("Raw IACL table entry:\n");
-	pr_debug("Match  : %08x %08x %08x %08x %08x %08x\n", r[0], r[1], r[2], r[3], r[4], r[5]);
-	pr_debug("Fixed  : %06x\n", r[6] >> 8);
-	pr_debug("Match M: %08x %08x %08x %08x %08x %08x\n",
-		 (r[6] << 24) | (r[7] >> 8), (r[7] << 24) | (r[8] >> 8), (r[8] << 24) | (r[9] >> 8),
-		 (r[9] << 24) | (r[10] >> 8), (r[10] << 24) | (r[11] >> 8),
-		 (r[11] << 24) | (r[12] >> 8));
-	pr_debug("R[13]:   %08x\n", r[13]);
-	pr_debug("Fixed M: %06x\n", ((r[12] << 16) | (r[13] >> 16)) & 0xffffff);
-	pr_debug("Valid / not / and1 / and2 : %1x\n", (r[13] >> 12) & 0xf);
-	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
-}
-
-void otto_pie_839x_rule_dump(struct  pie_rule *pr)
-{
-	pr_debug("Drop: %d, fwd: %d, ovid: %d, ivid: %d, flt: %d, log: %d, rmk: %d, meter: %d tagst: %d, mir: %d, nopri: %d, cpupri: %d, otpid: %d, itpid: %d, shape: %d\n",
-		 pr->drop, pr->fwd_sel, pr->ovid_sel, pr->ivid_sel, pr->flt_sel, pr->log_sel, pr->rmk_sel, pr->log_sel, pr->tagst_sel, pr->mir_sel, pr->nopri_sel,
-		 pr->cpupri_sel, pr->otpid_sel, pr->itpid_sel, pr->shaper_sel);
-	if (pr->fwd_sel)
-		pr_debug("FWD: %08x\n", pr->fwd_data);
-	pr_debug("TID: %x, %x\n", pr->tid, pr->tid_m);
-}
-
-static int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr)
-{
-	u32 r[17];
-	int tbl, err;
-
-	memset(pr, 0, sizeof(*pr));
-
-	tbl = otto_table_acquire(RTL8390_TBL_IACL);
-	if (tbl < 0)
-		return tbl;
-
-	err = __otto_table_read(tbl, idx, &r);
-	otto_table_release(tbl);
-	if (err)
-		return err;
-
-	otto_pie_839x_read_fixed_fields(r, pr);
-	if (!pr->valid)
-		return 0;
-	if (pr->tid >= priv->pie->block_n_templates)
-		return -EIO;
-
-	otto_pie_839x_rule_dump_raw(r);
-
-	otto_pie_read_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
-	/* User template 5 holds IPv4 and IPv6 destinations alike */
-	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
-
-	return otto_pie_839x_read_action(r, pr);
-}
-
-static int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
-{
-	int tbl = otto_table_acquire(RTL8390_TBL_IACL);
-	u32 r[17];
-	int err;
-
-	if (tbl < 0)
-		return tbl;
-
-	for (int i = 0; i < 17; i++)
-		r[i] = 0;
-
-	if (!pr->valid) {
-		err = __otto_table_write(tbl, idx, &r);
-		otto_table_release(tbl);
-		return err;
-	}
-	otto_pie_839x_write_fixed_fields(r, pr);
-
-	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
-
-	otto_pie_839x_write_action(r, pr);
-
-	err = __otto_table_write(tbl, idx, &r);
-	otto_table_release(tbl);
-
-	return err;
-}
-
 /* Writes a rule to entry @idx, which the caller holds in pie_use_bm and keeps
  * whatever comes of it, so that no other rule takes the entry. A failed write
  * empties the entry again.
@@ -1602,12 +1493,9 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	/* The FIB notifier owns the enable bits of all routing blocks. */
 	if (idx < RTL839X_PIE_L3_FIRST || idx >= RTL839X_PIE_CUTLINE * PIE_BLOCK_SIZE)
 		otto_pie_839x_lookup_enable(priv, idx);
-	err = otto_pie_839x_rule_write(priv, idx, pr);
-	if (err) {
-		struct pie_rule none = {};
-
-		otto_pie_839x_rule_write(priv, idx, &none);
-	}
+	err = otto_pie_row_write(priv, idx, pr);
+	if (err)
+		otto_pie_row_write(priv, idx, NULL);
 
 	return err;
 }
@@ -1682,6 +1570,7 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.block_templates = rtl839x_block_templates[0],
 	.block_n_templates = ARRAY_SIZE(rtl839x_block_templates[0]),
 	.tmplte_bits = 3,
+	.table = RTL8390_TBL_IACL,
 	.entry_words = 17,
 	.data_bit = 352,
 	.mask_bit = 136,
@@ -1691,9 +1580,11 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 
 	.init = otto_pie_839x_init,
 	.rule_install = otto_pie_839x_rule_install,
-	.rule_read = otto_pie_839x_rule_read,
 	.rule_template = otto_pie_rule_template,
-	.rule_write = otto_pie_839x_rule_write,
+	.read_action = otto_pie_839x_read_action,
+	.read_fixed_fields = otto_pie_839x_read_fixed_fields,
+	.write_action = otto_pie_839x_write_action,
+	.write_fixed_fields = otto_pie_839x_write_fixed_fields,
 };
 
 /* RTL930X */
@@ -1813,7 +1704,7 @@ static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 	r[13] |= pr->cond_and2 ? BIT(12) : 0;
 }
 
-static void otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 {
 	/* Either drop or forward */
 	if (pr->drop) {
@@ -1853,51 +1744,8 @@ static void otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	r[17] |= ((u32)(pr->tagst_data) & 0xf) << 28;
 	r[17] |= ((u32)(pr->nopri_data) & 0x7) << 25;
 	r[17] |= pr->bypass_ibc_sc ? BIT(16) : 0;
-}
 
-void otto_pie_930x_rule_dump_raw(u32 r[])
-{
-	pr_debug("Raw IACL table entry:\n");
-	pr_debug("r 0 - 7: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-	pr_debug("r 8 - 15: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		 r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
-	pr_debug("r 16 - 18: %08x %08x %08x\n", r[16], r[17], r[18]);
-	pr_debug("Match  : %08x %08x %08x %08x %08x %08x\n", r[0], r[1], r[2], r[3], r[4], r[5]);
-	pr_debug("Fixed  : %06x\n", r[6] >> 8);
-	pr_debug("Match M: %08x %08x %08x %08x %08x %08x\n",
-		 (r[6] << 24) | (r[7] >> 8), (r[7] << 24) | (r[8] >> 8), (r[8] << 24) | (r[9] >> 8),
-		 (r[9] << 24) | (r[10] >> 8), (r[10] << 24) | (r[11] >> 8),
-		 (r[11] << 24) | (r[12] >> 8));
-	pr_debug("R[13]:   %08x\n", r[13]);
-	pr_debug("Fixed M: %06x\n", ((r[12] << 16) | (r[13] >> 16)) & 0xffffff);
-	pr_debug("Valid / not / and1 / and2 : %1x\n", (r[13] >> 12) & 0xf);
-	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
-}
-
-static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
-{
-	u32 r[19] = {};
-	int tbl, err;
-
-	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE || pr->tid > 1)
-		return -EINVAL;
-
-	if (pr->valid) {
-		otto_pie_930x_write_fixed_fields(r, pr);
-		otto_pie_write_templated(priv->pie, r, pr,
-					 otto_pie_row_fields(priv, idx, pr->tid));
-		otto_pie_930x_write_action(r, pr);
-	}
-
-	tbl = otto_table_acquire(RTL9300_TBL_IACL);
-	if (tbl < 0)
-		return tbl;
-
-	err = __otto_table_write(tbl, idx, &r);
-	otto_table_release(tbl);
-
-	return err;
+	return 0;
 }
 
 /* TC forgets a rule that could not be cleared, so nobody withdraws it later.
@@ -1975,7 +1823,7 @@ static int otto_pie_930x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	pr->tid_m = 0x1;
 	pr->id = idx;
 
-	err = otto_pie_930x_rule_write(priv, idx, pr);
+	err = otto_pie_row_write(priv, idx, pr);
 	if (!err)
 		err = otto_pie_930x_lookup_enable(priv, idx);
 	if (err)
@@ -2107,6 +1955,7 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.block_templates = rtl930x_block_templates[0],
 	.block_n_templates = ARRAY_SIZE(rtl930x_block_templates[0]),
 	.tmplte_bits = 4,
+	.table = RTL9300_TBL_IACL,
 	.entry_words = 19,
 	.data_bit = 416,
 	.mask_bit = 200,
@@ -2117,7 +1966,8 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.init = otto_pie_930x_init,
 	.rule_install = otto_pie_930x_rule_install,
 	.rule_template = otto_pie_930x_rule_template,
-	.rule_write = otto_pie_930x_rule_write,
+	.write_action = otto_pie_930x_write_action,
+	.write_fixed_fields = otto_pie_930x_write_fixed_fields,
 	.tc_block_status = otto_pie_930x_tc_block_status,
 };
 
@@ -2202,7 +2052,7 @@ static void otto_pie_931x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 	r[15] |= pr->cond_and2 ? BIT(28) : 0;
 }
 
-static void otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
+static int otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
 {
 	/* Either drop or forward */
 	if (pr->drop) {
@@ -2237,45 +2087,6 @@ static void otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
 	r[17] |= ((u32)(pr->tagst_data & 0xf)) << 28;
 	r[17] |= ((u32)(pr->nopri_data & 0x7)) << 25;
 	r[17] |= pr->bypass_ibc_sc ? BIT(16) : 0;
-}
-
-static void otto_pie_931x_rule_dump_raw(u32 r[])
-{
-	pr_debug("Raw IACL table entry:\n");
-	pr_debug("r 0 - 7: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
-	pr_debug("r 8 - 15: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		 r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
-	pr_debug("r 16 - 21: %08x %08x %08x %08x %08x %08x\n",
-		 r[16], r[17], r[18], r[19], r[20], r[21]);
-	pr_debug("Fixed  : %04x\n", r[7] >> 16);
-	pr_debug("Fixed M: %04x\n", r[14] & 0xffff);
-	pr_debug("Valid / not / and1 / and2 : %1x\n", r[15] >> 28);
-}
-
-static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_IACL);
-	u32 r[RTL931X_PIE_ENTRY_WORDS];
-
-	for (int i = 0; i < RTL931X_PIE_ENTRY_WORDS; i++)
-		r[i] = 0;
-
-	if (!pr->valid) {
-		__otto_table_write(tbl, idx, &r);
-		otto_table_release(tbl);
-		return 0;
-	}
-	otto_pie_931x_write_fixed_fields(r, pr);
-
-	otto_pie_write_templated(priv->pie, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
-
-	otto_pie_931x_write_action(r, pr);
-
-	otto_pie_931x_rule_dump_raw(r);
-
-	__otto_table_write(tbl, idx, &r);
-	otto_table_release(tbl);
 
 	return 0;
 }
@@ -2307,7 +2118,7 @@ static int otto_pie_931x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 
 	otto_pie_931x_lookup_enable(priv, idx);
 
-	return otto_pie_931x_rule_write(priv, idx, pr);
+	return otto_pie_row_write(priv, idx, pr);
 }
 
 static int otto_pie_931x_init(struct otto_dsa_priv *priv)
@@ -2367,7 +2178,8 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.block_templates = rtl931x_block_templates[0],
 	.block_n_templates = ARRAY_SIZE(rtl931x_block_templates[0]),
 	.tmplte_bits = 4,
-	.entry_words = RTL931X_PIE_ENTRY_WORDS,
+	.table = RTL9310_TBL_IACL,
+	.entry_words = PIE_ENTRY_WORDS,
 	.data_bit = 480,
 	.mask_bit = 240,
 	.clr_ctrl = RTL931X_PIE_CLR_CTRL,
@@ -2376,5 +2188,6 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.init = otto_pie_931x_init,
 	.rule_install = otto_pie_931x_rule_install,
 	.rule_template = otto_pie_931x_rule_template,
-	.rule_write = otto_pie_931x_rule_write,
+	.write_action = otto_pie_931x_write_action,
+	.write_fixed_fields = otto_pie_931x_write_fixed_fields,
 };
