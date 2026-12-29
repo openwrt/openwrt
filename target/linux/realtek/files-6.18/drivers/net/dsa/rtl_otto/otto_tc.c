@@ -326,6 +326,15 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	if (err)
 		return err;
 
+	/* Linux compares the protocol of a filter as well. tc repeats it in the match, other
+	 * users of netlink need not. nftables leaves it at 0.
+	 */
+	if (f->common.protocol && f->common.protocol != htons(ETH_P_ALL) &&
+	    !flow->rule.frame_type_m && !flow->rule.itag_exist_m) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "the match lacks the protocol of the filter");
+		return -EOPNOTSUPP;
+	}
+
 	flow_action_for_each(i, act, &rule->action) {
 		switch (act->id) {
 		case FLOW_ACTION_DROP:
