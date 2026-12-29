@@ -1,0 +1,61 @@
+From 7eca1d3fa052a4d8c92892c8ff567d7348c88f9a Mon Sep 17 00:00:00 2001
+From: Nicolai Buchwitz <nb@tipi-net.de>
+Date: Sat, 5 Dec 2026 13:08:43 +0100
+Subject: [PATCH 05/12] net: bcmgenet: let the caller decide whether to start
+ the PHY
+
+bcmgenet_netif_stop() already takes stop_phy, bcmgenet_netif_start() does
+not. The MTU change in a later patch leaves the PHY running while the
+datapath goes down and comes back, and phy_start() expects a stopped PHY.
+
+Add the same parameter to the start side.
+
+No functional change.
+
+Signed-off-by: Nicolai Buchwitz <nb@tipi-net.de>
+Reviewed-by: Florian Fainelli <florian.fainelli@broadcom.com>
+Link: https://patch.msgid.link/20261205-nb-genet-mtu-nn-v2-v11-1-57ae833f16fa@tipi-net.de
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ drivers/net/ethernet/broadcom/genet/bcmgenet.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -3390,7 +3390,7 @@ static void bcmgenet_get_hw_addr(struct
+ 	put_unaligned_be16(addr_tmp, &addr[4]);
+ }
+ 
+-static void bcmgenet_netif_start(struct net_device *dev)
++static void bcmgenet_netif_start(struct net_device *dev, bool start_phy)
+ {
+ 	struct bcmgenet_priv *priv = netdev_priv(dev);
+ 
+@@ -3407,7 +3407,8 @@ static void bcmgenet_netif_start(struct
+ 	/* Monitor link interrupts now */
+ 	bcmgenet_link_intr_enable(priv);
+ 
+-	phy_start(dev->phydev);
++	if (start_phy)
++		phy_start(dev->phydev);
+ }
+ 
+ static int bcmgenet_open(struct net_device *dev)
+@@ -3470,7 +3471,7 @@ static int bcmgenet_open(struct net_devi
+ 
+ 	bcmgenet_phy_pause_set(dev, priv->rx_pause, priv->tx_pause);
+ 
+-	bcmgenet_netif_start(dev);
++	bcmgenet_netif_start(dev, true);
+ 
+ 	netif_tx_start_all_queues(dev);
+ 
+@@ -4377,7 +4378,7 @@ static int bcmgenet_resume(struct device
+ 	if (!device_may_wakeup(d))
+ 		phy_resume(dev->phydev);
+ 
+-	bcmgenet_netif_start(dev);
++	bcmgenet_netif_start(dev, true);
+ 
+ 	netif_device_attach(dev);
+ 

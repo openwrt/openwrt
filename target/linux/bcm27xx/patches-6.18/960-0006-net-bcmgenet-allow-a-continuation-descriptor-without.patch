@@ -1,0 +1,60 @@
+From ffb135e631098a4f3a25f8925f334a1546dcebe7 Mon Sep 17 00:00:00 2001
+From: Nicolai Buchwitz <nb@tipi-net.de>
+Date: Sat, 5 Dec 2026 13:08:44 +0100
+Subject: [PATCH 06/12] net: bcmgenet: allow a continuation descriptor without
+ the alignment pad
+
+A frame longer than the packet ready threshold arrives in several
+descriptors, each with its own status block. Only the first one also
+carries the two alignment bytes. The length check assumes the pad is always
+there, so a continuation holding a single byte looks a byte too short and
+the whole frame is dropped.
+
+Account for the pad on the first descriptor only.
+
+The MTU cannot produce a frame past the threshold yet, so nothing hits this
+today. It is preparation for the larger MTU.
+
+Tested-by: Pierre-Marin Leclercq <pierremarinleclercq88@gmail.com>
+Reviewed-by: Florian Fainelli <florian.fainelli@broadcom.com>
+Signed-off-by: Nicolai Buchwitz <nb@tipi-net.de>
+Link: https://patch.msgid.link/20261205-nb-genet-mtu-nn-v2-v11-2-57ae833f16fa@tipi-net.de
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ drivers/net/ethernet/broadcom/genet/bcmgenet.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -54,7 +54,8 @@
+ 
+ /* Page pool RX buffer layout:
+  * RSB(64) + pad(2) | frame data | skb_shared_info
+- * The HW writes the 64B RSB + 2B alignment padding before the frame.
++ * The HW writes the 64B RSB before every descriptor of a frame. Only the
++ * first one also gets the 2B alignment padding.
+  */
+ #define GENET_RSB_PAD		(sizeof(struct status_64) + 2)
+ 
+@@ -2354,6 +2355,7 @@ static unsigned int bcmgenet_desc_rx(str
+ 		unsigned int rx_offset, rx_size;
+ 		struct status_64 *status;
+ 		struct page *rx_page;
++		unsigned int min_len;
+ 		void *hard_start;
+ 		__be16 rx_csum;
+ 
+@@ -2390,8 +2392,12 @@ static unsigned int bcmgenet_desc_rx(str
+ 			  __func__, p_index, ring->c_index,
+ 			  ring->read_ptr, dma_length_status);
+ 
++		/* Only the first descriptor carries the alignment pad */
++		min_len = dma_flag & DMA_SOP ? GENET_RSB_PAD
++					     : sizeof(struct status_64);
++
+ 		/* Reject lengths that would underflow the SKB build path. */
+-		if (unlikely(len > RX_BUF_LENGTH || len < GENET_RSB_PAD)) {
++		if (unlikely(len > RX_BUF_LENGTH || len < min_len)) {
+ 			netif_err(priv, rx_status, dev,
+ 				  "invalid packet length %d\n", len);
+ 			BCMGENET_STATS64_INC(stats, length_errors);

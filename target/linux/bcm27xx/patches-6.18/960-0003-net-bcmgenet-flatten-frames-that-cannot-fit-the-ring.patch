@@ -1,0 +1,53 @@
+From c62aebb7b4748a97e7a40b5865666da21d11c7ff Mon Sep 17 00:00:00 2001
+From: Nicolai Buchwitz <nb@tipi-net.de>
+Date: Mon, 9 Nov 2026 22:53:02 +0100
+Subject: [PATCH 03/12] net: bcmgenet: flatten frames that cannot fit the ring
+
+bcmgenet_xmit() wants one descriptor more than the frame needs. A 31
+fragment frame needs 32 descriptors, so it is refused on a 32 descriptor
+ring, even if the ring is empty.
+
+As a result nothing is in flight which could wake the queue again. The
+watchdog can only hand the same frame back, therefore the queue stays
+stopped.
+
+This needs CONFIG_MAX_SKB_FRAGS >= 31 and a sender which fragments that
+finely, for example MSG_ZEROCOPY.
+
+Linearize those frames instead.
+
+Cc: stable+noautosel@kernel.org # not seen in real life
+Fixes: 3948b05950fd ("net: introduce a config option to tweak MAX_SKB_FRAGS")
+Signed-off-by: Nicolai Buchwitz <nb@tipi-net.de>
+Reviewed-by: Florian Fainelli <florian.fainelli@broadcom.com>
+Link: https://patch.msgid.link/20261109-nb-genet-txq-thld-net-v2-2-efd8f4be96f2@tipi-net.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/broadcom/genet/bcmgenet.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -2139,6 +2139,22 @@ static netdev_tx_t bcmgenet_xmit(struct
+ 
+ 	nr_frags = skb_shinfo(skb)->nr_frags;
+ 
++	/* The check below would always refuse this frame */
++	if (unlikely(nr_frags + 1 >= ring->size)) {
++		skb = skb_share_check(skb, GFP_ATOMIC);
++		if (skb && skb_linearize(skb)) {
++			dev_kfree_skb_any(skb);
++			skb = NULL;
++		}
++		if (!skb) {
++			spin_lock(&ring->lock);
++			BCMGENET_STATS64_INC((&ring->stats64), dropped);
++			ret = NETDEV_TX_OK;
++			goto out;
++		}
++		nr_frags = 0;
++	}
++
+ 	spin_lock(&ring->lock);
+ 	if (ring->free_bds <= (nr_frags + 1)) {
+ 		if (!netif_tx_queue_stopped(txq))

@@ -1,0 +1,39 @@
+From bd1466e895770c0cf2a418040d356713ccaf2e7a Mon Sep 17 00:00:00 2001
+From: Nicolai Buchwitz <nb@tipi-net.de>
+Date: Wed, 18 Nov 2026 21:40:39 +0100
+Subject: [PATCH 04/12] net: bcmgenet: write the Tx producer index when a frame
+ is dropped
+
+With xmit_more, queued frames reach the hardware only when a later frame
+writes TDMA_PROD_INDEX. If that frame is dropped, the write is skipped
+and the queued frames wait for the next transmit on that ring, which may
+never come.
+
+Write the producer index on the drop paths too.
+
+Signed-off-by: Nicolai Buchwitz <nb@tipi-net.de>
+Reviewed-by: Florian Fainelli <florian.fainelli@broadcom.com>
+Fixes: ddd0ca5d60b3 ("net: bcmgenet: add support for xmit_more")
+Reviewed-by: Eric Dumazet <edumazet@kernel.org>
+Link: https://patch.msgid.link/20261118-nb-genet-xmit-drop-kick-nn-v1-1-e4e54b143d60@tipi-net.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/broadcom/genet/bcmgenet.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -2250,11 +2250,11 @@ static netdev_tx_t bcmgenet_xmit(struct
+ 	if (ring->free_bds <= ring->stop_thld)
+ 		netif_tx_stop_queue(txq);
+ 
++out:
++	/* A dropped frame can end an xmit_more batch */
+ 	if (!netdev_xmit_more() || netif_xmit_stopped(txq))
+-		/* Packets are ready, update producer index */
+ 		bcmgenet_tdma_ring_writel(priv, ring->index,
+ 					  ring->prod_index, TDMA_PROD_INDEX);
+-out:
+ 	spin_unlock(&ring->lock);
+ 
+ 	return ret;
