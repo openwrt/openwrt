@@ -1987,18 +1987,26 @@ static int otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
 	r[15] |= pr->mir_sel ? BIT(15) : 0;
 	r[15] |= pr->log_sel ? BIT(26) : 0;
 
-	r[16] |= ((u32)(pr->fwd_data & 0xfff)) << 9;
-	r[15] |= (u32)(pr->meter_data) >> 2;
-	r[16] |= (((u32)(pr->meter_data) >> 7) & 0x3) << 29;
+	r[15] |= (pr->meter_data >> 2) & 0x7f;
+	r[16] |= (u32)(pr->meter_data & 0x3) << 30;
+	r[16] |= (pr->mir_data & 0x3) << 3;
+	r[16] |= (pr->ivid_act & 0x3) << 1;
+	r[16] |= (pr->ivid_data >> 11) & 0x1;
+	r[17] |= (u32)(pr->ivid_data & 0x7ff) << 21;
+	r[17] |= (u32)(pr->ovid_act & 0x3) << 14;
+	r[17] |= (u32)(pr->ovid_data & 0xfff) << 2;
+	r[19] |= (u32)(pr->tagst_data & 0xf) << 27;
+	r[19] |= (u32)(pr->nopri_data & 0x7) << 24;
 
-	r[16] |= ((u32)(pr->ivid_act & 0x3)) << 21;
-	r[15] |= ((u32)(pr->ivid_data & 0xfff)) << 9;
-	r[16] |= ((u32)(pr->ovid_act & 0x3)) << 30;
-	r[16] |= ((u32)(pr->ovid_data & 0xfff)) << 16;
-	r[16] |= ((u32)(pr->mir_data & 0x3)) << 6;
-	r[17] |= ((u32)(pr->tagst_data & 0xf)) << 28;
-	r[17] |= ((u32)(pr->nopri_data & 0x7)) << 25;
-	r[17] |= pr->bypass_ibc_sc ? BIT(16) : 0;
+	if (pr->phase == PHASE_VACL) {
+		r[16] |= (u32)(pr->fwd_data & 0x7fff) << 6;
+		r[20] |= pr->bypass_ibc_sc ? BIT(29) : 0;
+		r[20] |= pr->bypass_igr_stp ? BIT(30) : 0;
+		r[20] |= pr->bypass_all ? BIT(31) : 0;	/* the ingress filter of the VLAN */
+	} else {
+		r[16] |= (u32)(pr->fwd_data & 0xfff) << 9;
+		r[20] |= pr->bypass_ibc_sc ? BIT(31) : 0;
+	}
 
 	return 0;
 }
