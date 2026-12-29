@@ -1,7 +1,6 @@
-# Copyright (C) 2006-2014 OpenWrt.org
+# Copyright (C) 2006-2026 OpenWrt.org
 # Copyright (C) 2006 Fokus Fraunhofer <carsten.tittel@fokus.fraunhofer.de>
 # Copyright (C) 2010 Vertical Communications
-
 
 debug () {
 	${DEBUG:-:} "$@"
@@ -410,6 +409,9 @@ default_postinst() {
 				"$i" enable
 			elif ! "$i" enabled; then
 				continue
+			else
+				# Re-enable to handle any changed priorities
+				"$i" enable
 			fi
 			"$i" start
 		fi

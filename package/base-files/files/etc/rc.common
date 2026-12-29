@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright (C) 2006-2012 OpenWrt.org
+# Copyright (C) 2006-2026 OpenWrt.org
 
 . $IPKG_INSTROOT/lib/functions.sh
 . $IPKG_INSTROOT/lib/functions/service.sh
@@ -36,31 +36,74 @@ shutdown() {
 }
 
 disable() {
-	name="$(basename "${initscript}")"
-	rm -f "$IPKG_INSTROOT"/etc/rc.d/S??$name
-	rm -f "$IPKG_INSTROOT"/etc/rc.d/K??$name
+	local name
+	name="$(basename "$initscript")"
+	name="${name##[SK][0-9][0-9]}"
+
+	rm -f "${IPKG_INSTROOT:-}/etc/rc.d/S"[0-9][0-9]"$name" \
+		"${IPKG_INSTROOT:-}/etc/rc.d/K"[0-9][0-9]"$name"
+}
+
+cleanup_rc_links() {
+	local prefix="$1"
+	local name="$2"
+	local expected="${3:-}"
+	local err=0
+	local actual
+
+	for actual in "${IPKG_INSTROOT:-}/etc/rc.d/${prefix}"[0-9][0-9]"$name"; do
+		[ -L "$actual" ] || continue
+		[ -n "$expected" ] && [ "$actual" = "$expected" ] && continue
+		rm -f "$actual" || err=1
+	done
+
+	return "$err"
+}
+
+manage_rc_links() {
+	local prefix="$1"
+	local prio="$2"
+	local name="$3"
+	local target="../init.d/$name"
+	local expected="${IPKG_INSTROOT:-}/etc/rc.d/${prefix}${prio}${name}"
+
+	cleanup_rc_links "$prefix" "$name" "$expected" || return 1
+
+	# Already correct, nothing to do
+	[ "$(readlink "$expected" 2>/dev/null)" = "$target" ] && return 0
+
+	ln -sf "$target" "$expected"
 }
 
 enable() {
-	err=1
-	name="$(basename "${initscript}")"
-	[ "$START" ] && \
-		ln -sf "../init.d/$name" "$IPKG_INSTROOT/etc/rc.d/S${START}${name##S[0-9][0-9]}" && \
-		err=0
-	[ "$STOP" ] && \
-		ln -sf "../init.d/$name" "$IPKG_INSTROOT/etc/rc.d/K${STOP}${name##K[0-9][0-9]}" && \
-		err=0
-	return $err
+	local name
+	local err=0
+	name="$(basename "$initscript")"
+	name="${name##[SK][0-9][0-9]}"
+
+	if [ -n "${START:-}" ]; then
+		manage_rc_links S "$START" "$name" || err=1
+	else
+		cleanup_rc_links S "$name" || err=1
+	fi
+
+	if [ -n "${STOP:-}" ]; then
+		manage_rc_links K "$STOP" "$name" || err=1
+	else
+		cleanup_rc_links K "$name" || err=1
+	fi
+
+	return "$err"
 }
 
 enabled() {
-	name="$(basename "${initscript}")"
+	local name
+	name="$(basename "$initscript")"
 	name="${name##[SK][0-9][0-9]}"
-	{
-		[ -z "${START:-}" ] || [ -L "$IPKG_INSTROOT/etc/rc.d/S${START}$name" ]
-	} && {
-		[ -z "${STOP:-}" ] || [ -L "$IPKG_INSTROOT/etc/rc.d/K${STOP}$name" ]
-	}
+
+	[ -z "${START:-}" ] && [ -z "${STOP:-}" ] && return 0
+
+	ls "${IPKG_INSTROOT:-}"/etc/rc.d/[SK][0-9][0-9]"$name" >/dev/null 2>&1
 }
 
 depends() {
