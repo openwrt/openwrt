@@ -1,0 +1,33 @@
+From 5427c6bb32060f6f392e0704d409464801f510c3 Mon Sep 17 00:00:00 2001
+From: Youfu Zhang <zhangyoufu@gmail.com>
+Date: Wed, 9 Dec 2026 02:16:48 +0800
+Subject: [PATCH] ecc: reject non-canonical field coordinates in ecc_is_point()
+
+ecc_is_point() checked y^2 - x^3 + 3x == b (mod p) without verifying
+that x and y lie in [0, p - 1] per RFC 5656 Section 4 and SEC 1
+Section 2.3.4, allowing non-canonical encodings such as x + k*p on
+nistp521 (66-byte coordinates for a 521-bit prime).
+
+Signed-off-by: Youfu Zhang <zhangyoufu@gmail.com>
+---
+ src/ecc.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/src/ecc.c
++++ b/src/ecc.c
+@@ -91,6 +91,15 @@ static int ecc_is_point(const ecc_key *k
+    /* load prime and b */
+ 	if ((err = mp_read_radix(prime, key->dp->prime, 16)) != CRYPT_OK)                          { goto error; }
+ 	if ((err = mp_read_radix(b, key->dp->B, 16)) != CRYPT_OK)                                  { goto error; }
++
++   /* SEC1 2.3.4 Check that x and y are in [0, prime - 1] */
++	if (mp_cmp_d(key->pubkey.x, 0) == LTC_MP_LT
++		|| mp_cmp(key->pubkey.x, prime) != LTC_MP_LT
++		|| mp_cmp_d(key->pubkey.y, 0) == LTC_MP_LT
++		|| mp_cmp(key->pubkey.y, prime) != LTC_MP_LT) {
++		err = CRYPT_INVALID_PACKET;
++		goto error;
++	}
+ 	
+    /* compute y^2 */
+ 	if ((err = mp_sqr(key->pubkey.y, t1)) != CRYPT_OK)                                         { goto error; }
