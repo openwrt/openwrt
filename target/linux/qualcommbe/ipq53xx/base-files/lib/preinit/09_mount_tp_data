@@ -1,0 +1,34 @@
+#!/bin/sh
+# The Archer BE550 v2 keeps its factory MAC address (6 raw bytes in the file
+# "default-mac") in the tp_data partition, a UBI image with one UBIFS volume.
+# Mount it read-only during preinit so that board.d and the hotplug scripts
+# can read the address. The mtd partition is read-only in the device tree, so
+# attaching it cannot write to the flash.
+
+. /lib/functions.sh
+
+preinit_mount_tp_data() {
+	case "$(board_name)" in
+	tplink,archer-be550-v2)
+		;;
+	*)
+		return
+		;;
+	esac
+
+	# ubiattach is in /usr/sbin, which the preinit PATH does not have
+	local PATH="/usr/sbin:/usr/bin:$PATH"
+	local mtd_num ubi_num
+
+	mtd_num=$(find_mtd_index tp_data)
+	[ -n "$mtd_num" ] || return
+
+	ubi_num=$(ubiattach -m "$mtd_num" 2>/dev/null |
+		sed -n 's/.*device number \([0-9]*\).*/\1/p')
+	[ -n "$ubi_num" ] || return
+
+	mkdir -p /tmp/tp_data
+	mount -t ubifs -o ro "ubi${ubi_num}:tp_data" /tmp/tp_data 2>/dev/null
+}
+
+boot_hook_add preinit_main preinit_mount_tp_data
