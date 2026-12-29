@@ -1,0 +1,27 @@
+#!/bin/sh
+
+[ -e /lib/firmware/$FIRMWARE ] && exit 0
+
+. /lib/functions/caldata.sh
+
+board=$(board_name)
+
+case "$FIRMWARE" in
+"ath12k/IPQ5332/hw1.0/cal-ahb-c000000.wifi.bin")
+	case "$board" in
+	iodata,wn-7d36qr)
+		caldata_extract "0:art" 0x1000 0xf800
+		;;
+	esac
+	;;
+"ath12k/QCN6432/hw1.0/cal-ahb-soc@0:wifi-qcn6432.bin")
+	case "$board" in
+	iodata,wn-7d36qr)
+		caldata_extract "0:art" 0x12800 0x18800
+		;;
+	esac
+	;;
+*)
+	exit 1
+	;;
+esac
