@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 19:14:14 +0100
+Subject: devices: add the device IDs from master
+
+Add the devices.txt entries that master got after 2024-10-20, up to
+fddb86425d7a:
+
+9ff15f7ee3a0 devices: add device id for MediaTek MT7992E
+94b3a3c1a6c4 devices: add device id for Qualcomm Atheros IPQ5018
+9cec6b4dd2df devices: add device id for Qualcomm Atheros QCN6122
+f35c47d50bf2 devices: add device id for MediaTek MT7921E
+cd7db6194a71 devices: add device id for Qualcomm Technologies QCN6224/9224/9274
+66bdd1a07189 devices: add device id for Qualcomm Atheros QCA9994
+6f500bc1fa0d devices: add device for NETGEAR Nighthawk A9000 Wi-Fi 7
+3d035140ec93 devices: add device id for MediaTek MT7925E
+b512eecbf76d devices: add device id for Atheros AR9380
+0b272ab76dec devices: add device id for Atheros AR9271
+1fff99bf766d devices: add device id for Realtek RTL8188EUS
+446de2e04a43 devices: add TP-Link Archer T4U v3
+0ab4641cfd18 devices: add TP-Link Archer T2U v3
+49e3d3fa4752 devices: add device id for Qualcomm Atheros IPQ9574
+fa3a2a421dd1 devices: add Realtek RTL8912AU/RTL8922AU
+c67b30a5bcc2 devices: add TP-Link TBE400U and ASUS USB-BE93
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ devices.txt | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+--- a/devices.txt
++++ b/devices.txt
+@@ -152,6 +152,7 @@
+ 0x168c 0x002e 0x168c 0xa199    0      0  "Atheros"  "AR9287"
+ 0x168c 0x0030 0x168c 0x3112    0      0  "Atheros"  "AR9380"
+ 0x168c 0x0030 0x168c 0x3114    0      0  "Atheros"  "AR9390"
++0x168c 0x0030 0x106b 0x009a    0      0  "Atheros"  "AR9380"
+ 0x168c 0x0033 0x168c 0xa120    0      0  "Atheros"  "AR9580"
+ 0x168c 0x0033 0x168c 0xa136    0      0  "Atheros"  "AR9580"
+ 0x168c 0x0033 0x168c 0x3123    0      0  "Atheros"  "AR9590"
+@@ -167,9 +168,12 @@
+ 0x168c 0x003e 0x168c 0x3361    0      0  "Qualcomm Atheros" "QCA6174"
+ 0x168c 0x0040 0x168c 0x0002    0      0  "Qualcomm Atheros" "QCA9990"
+ 0x168c 0x0046 0x168c 0xcafe    0      0  "Qualcomm Atheros" "QCA9984"
++0x168c 0x0046 0x0777 0xe535    0      0  "Qualcomm Atheros" "QCA9994"
++0x168c 0x0046 0x0777 0xe5a2    0      0  "Qualcomm Atheros" "QCA9994"
+ 0x168c 0x0050 0x0000 0x0000    0      0  "Qualcomm Atheros" "QCA9887"
+ 0x168c 0x0056 0x0000 0x0000    0      0  "Qualcomm Atheros" "QCA9886"
+ 0x17cb 0x1104 0x17cb 0x1104    0      0  "Qualcomm Atheros" "QCN6024/9024/9074"
++0x17cb 0x1109 0x17cb 0x1109    0      0  "Qualcomm Atheros" "QCN6224/9224/9274"
+ 0x1814 0x3051 0x1814 0x0007    0      0  "Ralink"   "Rt3051" /* needs fixing */
+ 0x1814 0x3052 0x1814 0x0008    0      0  "Ralink"   "Rt3052" /* needs fixing */
+ 0x1814 0x3091 0x1814 0x3091    0      0  "Ralink"   "RT5592"
+@@ -190,8 +194,11 @@
+ 0x14c3 0x7662 0x14c3 0x7662    0      0  "MediaTek" "MT76x2E"
+ 0x14c3 0x7915 0x14c3 0x7915    0      0  "MediaTek" "MT7915E"
+ 0x14c3 0x7906 0x14c3 0x7906    0      0  "MediaTek" "MT7916AN"
++0x14c3 0x7961 0x14c3 0x7961    0      0  "MediaTek" "MT7921E"
+ 0x14c3 0x7925 0x1a3b 0x6002    0      0  "MediaTek" "MT7925E"
++0x14c3 0x7925 0x103c 0x8c94    0      0  "MediaTek" "MT7925E"
+ 0x14c3 0x7990 0x14C3 0x6639    0      0  "MediaTek" "MT7996E"
++0x14c3 0x7992 0x14c3 0x7992    0      0  "MediaTek" "MT7992E"
+ 0x14e4 0xaa52 0x14e4 0xaa52    0      0  "Broadcom" "BCM43602"
+ 0x02d0 0xa9a6 0x0000 0x0000    0      0  "Cypress"  "CYW43455"
+ 0x02d0 0x4345 0x0000 0x0000    0      0  "Cypress"  "CYW43455"
+@@ -199,10 +206,13 @@
+ 
+ # USB devices
+ # 0x0000 | 0x0000 | vendor id | product id | ...
++0x0000 0x0000 0x13d3 0x3327    0      0  "Atheros" "AR9271"
+ # mt7601u/usb.c
+ 0x0000 0x0000 0x148f 0x7601    0      0  "MediaTek" "MT7601U"
+ # mt7921/usb.c
+ 0x0000 0x0000 0x0e8d 0x7961    0      0  "MediaTek" "MT7921AU"
++# mt7925u/usb.c
++0x0000 0x0000 0x0846 0x9072    0      0  "Netgear" "A9000"
+ # mt76x2/usb.c
+ 0x0000 0x0000 0x0b05 0x1833    0      0  "ASUS" "USB-AC54"
+ 0x0000 0x0000 0x0b05 0x17eb    0      0  "ASUS" "USB-AC55"
+@@ -244,7 +254,17 @@
+ 0x0000 0x0000 0x043e 0x310c    0      0  "LG" "LGSBWAC02"
+ # rtl8xxxu/rtl8xxxu_core.c
+ 0x0000 0x0000 0x0bda 0x8176    0      0  "Realtek" "RTL8188CU"
++0x0000 0x0000 0x0bda 0x8179    0      0  "Realtek" "RTL8188EUS"
+ 0x0000 0x0000 0x0bda 0xf179    0      0  "Realtek" "RTL8188FTV"
++# rtw88/rtw8822bu.c
++0x0000 0x0000 0x2357 0x0115    0      0  "TP-Link" "Archer T4U v3"
++# rtw88/rtw8821au.c
++0x0000 0x0000 0x2357 0x011f    0      0  "TP-Link" "Archer T2U v3"
++# rtw89/rtw8922au.c
++0x0000 0x0000 0x0b05 0x1d84    0      0  "ASUS" "USB-BE93"
++0x0000 0x0000 0x0bda 0x8912    0      0  "Realtek" "RTL8912AU/RTL8922AU"
++0x0000 0x0000 0x37ad 0x0104    0      0  "TP-Link" "TBE400U"
++0x0000 0x0000 0x37ad 0x0106    0      0  "TP-Link" "Archer TBE400U Plus"
+ 
+ # FDT compatible strings
+ # "compatible" | txpower offset | frequency offset | ...
+@@ -255,8 +275,11 @@
+ "qca,qca9550-wmac"      0      0  "Qualcomm Atheros"  "QCA9550"
+ "qca,qca9560-wmac"      0      0  "Qualcomm Atheros"  "QCA9560"
+ "qcom,ipq4019-wifi"     0      0  "Qualcomm Atheros" "IPQ4019"
++"qcom,ipq5018-wifi"     0      0  "Qualcomm Atheros" "IPQ5018"
+ "qcom,ipq6018-wifi"     0      0  "Qualcomm Atheros" "IPQ6018"
+ "qcom,ipq8074-wifi"     0      0  "Qualcomm Atheros" "IPQ8074"
++"qcom,ipq9574-wifi"     0      0  "Qualcomm Atheros" "IPQ9574"
++"qcom,qcn6122-wifi"     0      0  "Qualcomm Atheros" "QCN6102/QCN6122"
+ "mediatek,mt7622-wmac"  0      0  "MediaTek" "MT7622"
+ "mediatek,mt7628-wmac"  0      0  "MediaTek" "MT7628"
+ "mediatek,mt7981-wmac"  0      0  "MediaTek" "MT7981"
