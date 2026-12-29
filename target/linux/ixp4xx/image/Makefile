@@ -248,6 +248,25 @@ define Device/snapgear_sg580
 endef
 TARGET_DEVICES += snapgear_sg580
 
+define Device/titanwireless_tw-533-4
+	DEVICE_VENDOR := Titan Wireless
+	DEVICE_MODEL := TW-533-4
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-rtc-pcf8563 wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-titanwireless-tw-533-4
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15872k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50040000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += titanwireless_tw-533-4
+
 define Device/usrobotics_usr8200
 	DEVICE_VENDOR := USRobotics
 	DEVICE_MODEL := USR8200

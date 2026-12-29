@@ -1,0 +1,270 @@
+From 0caedc32cf83013a37b46a30a58c23c552ed08f8 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 29 Dec 2026 01:31:16 +0100
+Subject: [PATCH] ARM: dts: ixp4xx: Add Titan Wireless TW-533-4
+
+The Titan Wireless TW-533-4 is an IXP42x board with 64 MB of SDRAM,
+16 MB of NOR flash, an IC Plus IP175C switch connected to NPE-B and
+NPE-C, four mini-PCI slots, a CompactFlash slot, a PCF8563 RTC on a
+GPIO I2C bus and RedBoot as boot loader. The console is on the second
+UART, the first one is not connected.
+
+The board has two Ethernet ports: "lan" is NPE-B and "wan" is NPE-C,
+both through fixed 100 Mbit/s full duplex links. The NPE-B MDIO
+bus only shows the PHY of the "lan" port.
+
+The MAC addresses are stored in the RedBoot configuration block. The
+PCI interrupt routing follows the old TW-533-4 board file. The
+CompactFlash slot uses CS1/CS2 and GPIO 12 for its interrupt, as
+reported by RedBoot. RedBoot leaves that line as an output, so it is
+hogged as an input.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/boot/dts/intel/ixp/Makefile          |   1 +
+ .../intel-ixp42x-titanwireless-tw-533-4.dts   | 223 ++++++++++++++++++
+ 2 files changed, 224 insertions(+)
+ create mode 100644 arch/arm/boot/dts/intel/ixp/intel-ixp42x-titanwireless-tw-533-4.dts
+
+diff --git a/arch/arm/boot/dts/intel/ixp/Makefile b/arch/arm/boot/dts/intel/ixp/Makefile
+index a793b41..e137d8c 100644
+--- a/arch/arm/boot/dts/intel/ixp/Makefile
++++ b/arch/arm/boot/dts/intel/ixp/Makefile
+@@ -19,6 +19,7 @@ dtb-$(CONFIG_ARCH_IXP4XX) += \
+ 	intel-ixp42x-netgear-wg302v1.dtb \
+ 	intel-ixp42x-arcom-vulcan.dtb \
+ 	intel-ixp42x-compex-wp188.dtb \
++	intel-ixp42x-titanwireless-tw-533-4.dtb \
+ 	intel-ixp42x-gateway-7001.dtb \
+ 	intel-ixp42x-ligowave-lgo2agn.dtb \
+ 	intel-ixp42x-snapgear-sg580.dtb \
+diff --git a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-titanwireless-tw-533-4.dts b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-titanwireless-tw-533-4.dts
+new file mode 100644
+index 0000000..74fad17
+--- /dev/null
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-titanwireless-tw-533-4.dts
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: ISC
++/*
++ * Device Tree file for the Titan Wireless TW-533-4.
++ * Based on the TW-533-4 board support from OpenWrt (2008) and on the
++ * RedBoot configuration of the board.
++ */
++
++/dts-v1/;
++
++#include "intel-ixp42x.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	model = "Titan Wireless TW-533-4";
++	compatible = "titanwireless,tw-533-4", "intel,ixp42x";
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	memory@0 {
++		/* 64 MB SDRAM */
++		device_type = "memory";
++		reg = <0x00000000 0x4000000>;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200n8";
++		stdout-path = "uart1:115200n8";
++	};
++
++	aliases {
++		serial0 = &uart1;
++	};
++
++	i2c {
++		compatible = "i2c-gpio";
++		sda-gpios = <&gpio0 10 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&gpio0 9 (GPIO_ACTIVE_HIGH|GPIO_OPEN_DRAIN)>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		rtc@51 {
++			compatible = "nxp,pcf8563";
++			reg = <0x51>;
++		};
++	};
++
++	soc {
++		/* Not connected; the console is on the second UART */
++		serial@c8000000 {
++			status = "disabled";
++		};
++
++		pci@c0000000 {
++			status = "okay";
++
++			/*
++			 * Four mini-PCI slots at IDSEL 12-15. Each slot has its
++			 * own interrupt line, shared by all of its pins.
++			 */
++			#interrupt-cells = <1>;
++			interrupt-map-mask = <0xf800 0 0 7>;
++			interrupt-map =
++			/* IDSEL 12 */
++			<0x6000 0 0 1 &gpio0 6 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 2 &gpio0 6 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 3 &gpio0 6 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 4 &gpio0 6 IRQ_TYPE_LEVEL_LOW>,
++			/* IDSEL 13 */
++			<0x6800 0 0 1 &gpio0 2 IRQ_TYPE_LEVEL_LOW>,
++			<0x6800 0 0 2 &gpio0 2 IRQ_TYPE_LEVEL_LOW>,
++			<0x6800 0 0 3 &gpio0 2 IRQ_TYPE_LEVEL_LOW>,
++			<0x6800 0 0 4 &gpio0 2 IRQ_TYPE_LEVEL_LOW>,
++			/* IDSEL 14 */
++			<0x7000 0 0 1 &gpio0 1 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 2 &gpio0 1 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 3 &gpio0 1 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 4 &gpio0 1 IRQ_TYPE_LEVEL_LOW>,
++			/* IDSEL 15 */
++			<0x7800 0 0 1 &gpio0 0 IRQ_TYPE_LEVEL_LOW>,
++			<0x7800 0 0 2 &gpio0 0 IRQ_TYPE_LEVEL_LOW>,
++			<0x7800 0 0 3 &gpio0 0 IRQ_TYPE_LEVEL_LOW>,
++			<0x7800 0 0 4 &gpio0 0 IRQ_TYPE_LEVEL_LOW>;
++		};
++
++		bus@c4000000 {
++			flash@0,0 {
++				compatible = "intel,ixp4xx-flash", "cfi-flash";
++				bank-width = <2>;
++				/* Enable writes on the expansion bus */
++				intel,ixp4xx-eb-write-enable = <1>;
++				/* 16 MB of flash mapped in at CS0 */
++				reg = <0 0x00000000 0x1000000>;
++
++				partitions {
++					compatible = "fixed-partitions";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					partition@0 {
++						label = "RedBoot";
++						reg = <0x0000000 0x0040000>;
++						read-only;
++					};
++					partition@40000 {
++						label = "kernel";
++						reg = <0x0040000 0x0400000>;
++					};
++					partition@440000 {
++						label = "rootfs";
++						reg = <0x0440000 0x0b80000>;
++					};
++					partition@fc0000 {
++						label = "RedBoot config";
++						reg = <0x0fc0000 0x0020000>;
++						read-only;
++
++						nvmem-layout {
++							compatible = "fixed-layout";
++							#address-cells = <1>;
++							#size-cells = <1>;
++
++							/* fconfig npe_eth0_esa */
++							macaddr_redboot_422: macaddr@422 {
++								reg = <0x422 0x6>;
++							};
++
++							/* fconfig npe_eth1_esa */
++							macaddr_redboot_43b: macaddr@43b {
++								reg = <0x43b 0x6>;
++							};
++						};
++					};
++					partition@fe0000 {
++						label = "FIS directory";
++						reg = <0x0fe0000 0x0020000>;
++						read-only;
++					};
++				};
++			};
++
++			/* CompactFlash slot, RedBoot: "CF-IDE GPIO 12" */
++			ide@1,0 {
++				compatible = "intel,ixp4xx-compact-flash";
++				/*
++				 * Slow expansion bus timing to start with, the
++				 * driver sets it up for the selected PIO mode.
++				 */
++				intel,ixp4xx-eb-t1 = <3>;
++				intel,ixp4xx-eb-t2 = <3>;
++				intel,ixp4xx-eb-t3 = <15>;
++				intel,ixp4xx-eb-t4 = <3>;
++				intel,ixp4xx-eb-t5 = <15>;
++				intel,ixp4xx-eb-cycle-type = <0>; /* Intel cycles */
++				intel,ixp4xx-eb-byte-access-on-halfword = <1>;
++				intel,ixp4xx-eb-mux-address-and-data = <0>;
++				intel,ixp4xx-eb-ahb-split-transfers = <0>;
++				intel,ixp4xx-eb-write-enable = <1>;
++				intel,ixp4xx-eb-byte-access = <1>;
++				/* Command registers at CS1, control registers at CS2 */
++				reg = <1 0x00000000 0x1000000>, <2 0x00000000 0x1000000>;
++				interrupt-parent = <&gpio0>;
++				interrupts = <12 IRQ_TYPE_LEVEL_HIGH>;
++			};
++		};
++
++		/* EthB, to the IC Plus IP175C switch */
++		ethernet@c8009000 {
++			status = "okay";
++			queue-rx = <&qmgr 3>;
++			queue-txready = <&qmgr 20>;
++			phy-mode = "mii";
++			nvmem-cells = <&macaddr_redboot_422>;
++			nvmem-cell-names = "mac-address";
++
++			fixed-link {
++				speed = <100>;
++				full-duplex;
++			};
++
++			mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				/*
++				 * The PHY of the "lan" port. It answers at
++				 * addresses 0-4; the PHY of the "wan" port is
++				 * not visible on MDIO.
++				 */
++				ethernet-phy@0 {
++					reg = <0>;
++				};
++			};
++		};
++
++		/* EthC, to the IC Plus IP175C switch */
++		ethernet@c800a000 {
++			status = "okay";
++			queue-rx = <&qmgr 4>;
++			queue-txready = <&qmgr 21>;
++			phy-mode = "mii";
++			nvmem-cells = <&macaddr_redboot_43b>;
++			nvmem-cell-names = "mac-address";
++
++			fixed-link {
++				speed = <100>;
++				full-duplex;
++			};
++		};
++	};
++};
++
++&gpio0 {
++	/*
++	 * RedBoot leaves the CompactFlash interrupt line configured as an
++	 * output, which the GPIO core refuses to use as an interrupt.
++	 */
++	cf-irq-hog {
++		gpio-hog;
++		gpios = <12 GPIO_ACTIVE_HIGH>;
++		input;
++		line-name = "CF INTRQ";
++	};
++};
