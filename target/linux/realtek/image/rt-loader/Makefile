@@ -18,6 +18,8 @@
 # 			address.
 # KERNEL_IMG_OUT:	The filename of the kernel image with the rt-loader prepended.
 #			If not given it will be created as image.bin into the BUILD_DIR.
+# WDT_GPIO:		Decimal GPIO offset for an external toggle watchdog (-1 disables it).
+#			Requires a supported GPIO bank and a pin muxed as GPIO.
 # BUILD_DIR:		The temporary build dir. If not given it will be set to "build".
 #
 # To add it into the OpenWrt toolchain just create the following new build commands
@@ -68,6 +70,9 @@ FLASH_ADDR	?= $(FLASH_ADDR_NONE)
 KERNEL_ADDR_NONE := 0x0
 KERNEL_ADDR 	?= $(KERNEL_ADDR_NONE)
 
+WDT_GPIO_NONE	:= -1
+WDT_GPIO	?= $(WDT_GPIO_NONE)
+
 CC		:= $(CROSS_COMPILE)gcc
 LD		:= $(CROSS_COMPILE)ld
 OBJCOPY		:= $(CROSS_COMPILE)objcopy
@@ -76,6 +81,7 @@ OBJDUMP		:= $(CROSS_COMPILE)objdump
 CFLAGS		= -fpic -mabicalls -O2 -fno-builtin-printf -Iinclude
 CFLAGS		+= -DFLASH_ADDR=$(FLASH_ADDR)
 CFLAGS		+= -DKERNEL_ADDR=$(KERNEL_ADDR)
+CFLAGS		+= -DWDT_GPIO=$(WDT_GPIO)
 
 ASFLAGS		= -fpic -msoft-float -Iinclude
 
@@ -83,7 +89,7 @@ LDFLAGS		= -static -nostdlib -T linker/linker.ld --no-warn-mismatch
 
 O_FORMAT	= $(shell $(OBJDUMP) -i | head -2 | grep elf32)
 
-SOURCES		= src/startup.S src/main.c src/board.c src/gpio.c src/memory.c src/unlzma.c
+SOURCES		= src/startup.S src/main.c src/board.c src/gpio.c src/memory.c src/unlzma.c src/watchdog.c
 
 BUILD_DIR	?= build
 

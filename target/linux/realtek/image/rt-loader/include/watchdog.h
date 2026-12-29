@@ -2,6 +2,7 @@
 #ifndef _WATCHDOG_H_
 #define _WATCHDOG_H_
 
-static void watchdog_kick(void) {}
+void watchdog_init(void);
+void watchdog_kick(void);
 
 #endif

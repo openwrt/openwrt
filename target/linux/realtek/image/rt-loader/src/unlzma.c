@@ -648,7 +648,7 @@ int unlzma(unsigned char *buf, long in_len,
 			goto exit_3;
 
 		/* A match may span several bytes, including the boundary. */
-		if (get_pos(&wr) - last_progress >= PROGRESS_INTERVAL) {
+		if (WDT_GPIO >= 0 && get_pos(&wr) - last_progress >= PROGRESS_INTERVAL) {
 			last_progress = get_pos(&wr);
 			watchdog_kick();
 		}

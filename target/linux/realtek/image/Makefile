@@ -42,6 +42,7 @@ DEVICE_VARS += \
 	HASIVO_MODEL \
 	LINKSYS_HEADER \
 	LINKSYS_MODEL \
+	RT_LOADER_WDT_GPIO \
 	ZYNFW_BOARD \
 	ZYNFW_ALIGN \
 	ZYXEL_VERS
@@ -51,23 +52,24 @@ define Build/rt-compress
 	mv "$@.new" "$@"
 endef
 
-define Build/rt-loader
-	$(MAKE) all clean -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
-		KERNEL_IMG_IN="$@" KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
+define Build/rt-loader-common
+	$(MAKE) all -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
+		$(if $(RT_LOADER_WDT_GPIO),WDT_GPIO="$(RT_LOADER_WDT_GPIO)") \
+		$(1) KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
 	mv "$@.new" "$@"
+	$(MAKE) clean -C rt-loader BUILD_DIR="$@.build"
+endef
+
+define Build/rt-loader
+	$(call Build/rt-loader-common,KERNEL_IMG_IN="$@")
 endef
 
 define Build/rt-loader-no-uimage
-        $(MAKE) all clean -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
-                KERNEL_ADDR="$(KERNEL_LOADADDR)" KERNEL_IMG_IN="$@" \
-                KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
-        mv "$@.new" "$@"
+	$(call Build/rt-loader-common,KERNEL_ADDR="$(KERNEL_LOADADDR)" KERNEL_IMG_IN="$@")
 endef
 
 define Build/rt-loader-standalone
-	$(MAKE) all clean -C rt-loader CROSS_COMPILE="$(TARGET_CROSS)" \
-		FLASH_ADDR=$(FLASH_ADDR) KERNEL_IMG_OUT="$@.new" BUILD_DIR="$@.build"
-	mv "$@.new" "$@"
+	$(call Build/rt-loader-common,FLASH_ADDR=$(FLASH_ADDR))
 endef
 
 define Build/zyxel-vers
@@ -164,6 +166,7 @@ define Build/zynsig
 endef
 
 define Device/Default
+  RT_LOADER_WDT_GPIO :=
   PROFILES = Default
   KERNEL := \
 	kernel-bin | \

@@ -14,6 +14,7 @@
 #include "board.h"
 #include "globals.h"
 #include "memory.h"
+#include "watchdog.h"
 
 #define NANOPRINTF_USE_FIELD_WIDTH_FORMAT_SPECIFIERS	1
 #define NANOPRINTF_USE_LARGE_FORMAT_SPECIFIERS		0
@@ -222,6 +223,8 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	 */
 	if (_my_run_count == 1) {
 		board_detect_soc();
+		if (WDT_GPIO >= 0)
+			watchdog_init();
 		welcome();
 		fn = relocate(_my_load_addr, _my_load_size, reg_a1, reg_a2);
 		fn(reg_a0, reg_a1, reg_a2, reg_a3);
@@ -231,6 +234,8 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	 * Usually the loader expects a piggy-backed lzma compressed kernel stream.
 	 * Evaluate alternative configurations for kernel loading and decompression.
 	 */
+	if (WDT_GPIO >= 0)
+		watchdog_kick();
 	if (flash_start)
 		load_uimage_from_flash(flash_start);
 	else if (!search_piggy_backed_uimage() && kernel_addr)
@@ -240,8 +245,12 @@ void main(unsigned long reg_a0, unsigned long reg_a1,
 	 * Finally extract the attached kernel image to the load address. This is
 	 * either the first load address or what was found in uImage on flash
 	 */
+	if (WDT_GPIO >= 0)
+		watchdog_kick();
 	fn = decompress(_kernel_load_addr, _kernel_data_addr, _kernel_data_size);
 
 	printf("Booting kernel from 0x%08x ...\n\n", fn);
+	if (WDT_GPIO >= 0)
+		watchdog_kick();
 	fn(reg_a0, reg_a1, reg_a2, reg_a3);
 }
