@@ -470,6 +470,9 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 	/* The rows otto_l3_route_place() hands out stay below prefix_rows */
 	BUILD_BUG_ON(2 * PIE_ROUTE_ROWS > PIE_L3_RULES);
 
+	/* The row belongs to the route, also when the write fails */
+	ctrl->pie_routes[idx] = rt && rt->attr.valid ? rt : NULL;
+
 	if (rt && rt->attr.valid) {
 		pr.valid = true;
 		if (rt->attr.type == ROUTE_TYPE_IP6UC) {
@@ -585,16 +588,8 @@ int otto_l3pie_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int 
 {
 	for (int n = 0; n < count; n++) {
 		int i = dst > src ? count - 1 - n : n;
-		struct otto_l3_route *q, *at = NULL;
 
-		list_for_each_entry(q, &ctrl->routes_list, list) {
-			if (!q->is_host_route && q->row == src + i) {
-				at = q;
-				break;
-			}
-		}
-
-		if (otto_l3pie_route_write(ctrl, dst + i, at))
+		if (otto_l3pie_route_write(ctrl, dst + i, ctrl->pie_routes[src + i]))
 			return -EIO;
 	}
 

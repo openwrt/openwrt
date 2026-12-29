@@ -234,6 +234,7 @@ struct otto_l3_ctrl {
 	u64 gate_tag_ports;	/* ports it traps the other tagged frames of */
 	u64 gate_any_ports;	/* ports it traps the other frames of */
 	struct list_head routes_list;
+	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
