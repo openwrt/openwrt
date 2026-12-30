@@ -126,6 +126,7 @@ struct otto_dsa_port {
 	struct otto_dsa_red_cfg red_cfg[MAX_PRIOS];
 	struct otto_dsa_queue queues[MAX_PRIOS];
 	unsigned long cached_flags;
+	bool ageing_off;	/* its bridge has an ageing time of 0 */
 	u64 pm;
 	u16 pvid;
 	bool eee_enabled;
