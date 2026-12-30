@@ -1823,11 +1823,10 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
 		/* The SDK calls this bit FWD_SEL, and our fwd_sel ACT_MSK_FWD.
-		 * It lets the forward action overwrite any drop. Without
-		 * ACT_MSK_FWD there is no forward action and it does nothing,
-		 * so the companion row of a pair can have it set.
+		 * It lets the forward action overwrite any drop, which only a
+		 * rule that bypasses the other checks as well may do.
 		 */
-		r[14] |= BIT(14);
+		r[14] |= pr->bypass_sel ? BIT(14) : 0;
 	}
 	if (pr->phase == PHASE_VACL)
 		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
