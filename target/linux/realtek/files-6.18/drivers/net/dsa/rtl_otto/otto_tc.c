@@ -41,6 +41,8 @@ struct rtl83xx_flow {
 	const void *mask;	/* flower's mask, shared by its filters of one pref, NULL for nft */
 	u32 mask_seq;		/* when flower added that mask */
 	int move_to;
+	int meter_idx;		/* the PIE meter of a police action, -1 without */
+	u32 police_index;	/* and the index of that action */
 };
 
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
@@ -281,14 +283,15 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 {
 	const struct flow_action_entry *act;
-	bool drop = false, fwd = false;
+	bool alone = false, fwd = false;
 	int i, count = 0;
 
 	flow_action_for_each(i, act, &rule->action) {
 		count++;
 		switch (act->id) {
 		case FLOW_ACTION_DROP:
-			drop = true;
+		case FLOW_ACTION_POLICE:
+			alone = true;
 			break;
 		case FLOW_ACTION_TRAP:
 		case FLOW_ACTION_REDIRECT:
@@ -308,14 +311,146 @@ static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 		}
 	}
 
-	if (!count || (drop && count != 1))
+	if (!count || (alone && count != 1))
 		return -EOPNOTSUPP;
 
 	return 0;
 }
 
+/* Rules can share a police action, which then counts the frames of all of them together. Each
+ * meter and each limiter of a port counts on its own, so one action can only drive one of them.
+ */
+static bool otto_tc_police_in_use(struct otto_dsa_priv *priv, u32 index)
+{
+	struct rtl83xx_flow *flow;
+	struct dsa_port *dp;
+
+	lockdep_assert_held(&priv->tc_flow_lock);
+
+	list_for_each_entry(flow, &priv->tc_flows, list)
+		if (flow->meter_idx >= 0 && flow->police_index == index)
+			return true;
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		struct otto_dsa_port *p = &priv->ports[dp->index];
+
+		if ((p->storm_bcast && p->storm_bcast_police == index) ||
+		    (p->rate_police_ingress && p->rate_police_ingress_police == index) ||
+		    (p->rate_police_egress && p->rate_police_egress_police == index))
+			return true;
+	}
+
+	return false;
+}
+
+/* Translate a police action for a meter, or refuse what a meter does not do */
+static int otto_tc_police_to_meter(struct otto_dsa_priv *priv, int port,
+				   const struct flow_action_police *police,
+				   struct otto_pie_meter *meter, struct netlink_ext_ack *extack)
+{
+	const struct otto_pie_meter_cfg *cfg = &priv->pie->meter;
+	u64 rate, burst;
+
+	if (police->exceed.act_id != FLOW_ACTION_DROP) {
+		NL_SET_ERR_MSG_MOD(extack, "police can only drop what exceeds the rate");
+		return -EOPNOTSUPP;
+	}
+
+	if (police->notexceed.act_id != FLOW_ACTION_ACCEPT &&
+	    police->notexceed.act_id != FLOW_ACTION_PIPE) {
+		NL_SET_ERR_MSG_MOD(extack, "police can only pass what conforms to the rate");
+		return -EOPNOTSUPP;
+	}
+
+	if (police->peakrate_bytes_ps || police->avrate || police->overhead) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "police with peakrate, avrate or overhead is not supported");
+		return -EOPNOTSUPP;
+	}
+
+	/* Linux drops frames above the mtu of the action, a meter does not. For a rate in bytes
+	 * there always is one, 2040 if the user of tc gives none. It does not matter as long as
+	 * the port takes no frame that long.
+	 */
+	if (police->mtu < dsa_to_port(priv->ds, port)->user->mtu + VLAN_ETH_HLEN) {
+		NL_SET_ERR_MSG_MOD(extack, "the police mtu is below the frame size of the port");
+		return -EOPNOTSUPP;
+	}
+
+	if (!police->rate_bytes_ps == !police->rate_pkt_ps) {
+		NL_SET_ERR_MSG_MOD(extack, "police needs a rate either in bytes or in packets");
+		return -EOPNOTSUPP;
+	}
+
+	meter->packets = !!police->rate_pkt_ps;
+	if (meter->packets) {
+		rate = police->rate_pkt_ps;
+		burst = police->burst_pkt;
+	} else {
+		/* Linux keeps the burst as a time, so it can come back a little smaller than
+		 * the user gave it: round up.
+		 */
+		rate = div_u64(police->rate_bytes_ps, cfg->rate_bytes);
+		burst = DIV_ROUND_UP_ULL(police->burst, cfg->burst_bytes);
+	}
+
+	if (!rate || rate > cfg->max_rate) {
+		NL_SET_ERR_MSG_MOD(extack, "the police rate is outside the range of the meters");
+		return -EOPNOTSUPP;
+	}
+
+	if (!burst || burst > cfg->max_burst) {
+		NL_SET_ERR_MSG_MOD(extack, "the police burst is outside the range of the meters");
+		return -EOPNOTSUPP;
+	}
+
+	meter->rate = rate;
+	meter->burst = burst;
+
+	return 0;
+}
+
+static int otto_tc_add_police(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int port,
+			      const struct flow_action_entry *act, struct netlink_ext_ack *extack)
+{
+	struct otto_pie_meter meter;
+	int err;
+
+	if (!priv->pie->meter.n)
+		return -EOPNOTSUPP;
+
+	err = otto_tc_police_to_meter(priv, port, &act->police, &meter, extack);
+	if (err)
+		return err;
+
+	if (otto_tc_police_in_use(priv, act->hw_index)) {
+		NL_SET_ERR_MSG_MOD(extack, "the police action is shared with another rule");
+		return -EBUSY;
+	}
+
+	err = otto_pie_meter_get(priv, &meter);
+	if (err < 0) {
+		if (err == -ENOSPC)
+			NL_SET_ERR_MSG_MOD(extack, "all PIE meters are in use");
+		return err;
+	}
+
+	flow->meter_idx = err;
+	flow->police_index = act->hw_index;
+	flow->rule.meter_sel = true;
+	flow->rule.meter_data = flow->meter_idx;
+
+	/* As with the other actions no limiter of the port acts on the frames as well. STP and
+	 * the VLAN filter still have to, unlike there.
+	 */
+	flow->rule.bypass_sel = true;
+	flow->rule.bypass_ibc_sc = true;
+
+	return 0;
+}
+
 static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload *f,
-			    struct rtl83xx_flow *flow)
+			    struct rtl83xx_flow *flow, int ingress_port)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	const struct flow_action_entry *act;
@@ -430,6 +565,13 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			}
 			flow->rule.mir_sel = true;
 			flow->rule.mir_data = err;
+			break;
+
+		case FLOW_ACTION_POLICE:
+			dev_dbg(priv->dev, "action POLICE\n");
+			err = otto_tc_add_police(priv, flow, ingress_port, act, f->common.extack);
+			if (err)
+				return err;
 			break;
 
 		default:
@@ -653,6 +795,8 @@ static const char *otto_tc_debug_action(const struct pie_rule *rule, u8 cpu_port
 		if (rule->fwd_act == PIE_ACT_COPY_TO_PORT)
 			return "mirror";
 	}
+	if (rule->meter_sel)
+		return "police";
 	return rule->mir_sel ? "mirror" : "none";
 }
 
@@ -677,6 +821,8 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 			seq_printf(s, "%u ", r->fwd_data);
 		else if (r->mir_sel)
 			seq_printf(s, "mirror:%u ", r->mir_data);
+		else if (r->meter_sel)
+			seq_printf(s, "meter:%u ", r->meter_data);
 		else
 			seq_puts(s, "- ");
 		seq_printf(s, "%d %u %p %u %u", r->packet_cntr, entry->packets,
@@ -855,6 +1001,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
 	otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+	otto_pie_meter_put(priv, flow->meter_idx);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
 
@@ -1262,6 +1409,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->mask = rule->match.mask;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
 	flow->rule.packet_cntr = -1;
+	flow->meter_idx = -1;
 
 	err = rhashtable_insert_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	if (err) {
@@ -1269,7 +1417,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_free;
 	}
 
-	err = otto_tc_add_flow(priv, f, flow);
+	err = otto_tc_add_flow(priv, f, flow, ingress_port);
 	if (err)
 		goto out_remove;
 
@@ -1319,6 +1467,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 out_remove:
 	rhashtable_remove_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+	otto_pie_meter_put(priv, flow->meter_idx);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
 	/* published in tc_ht above; a concurrent reader may still hold a ref */
@@ -1367,6 +1516,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (flow->may_match_bcast)
 		priv->ports[flow->rule.spn].pie_bcast--;
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+	otto_pie_meter_put(priv, flow->meter_idx);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
 
@@ -1466,8 +1616,11 @@ static int otto_tc_pie_cls_flower_stats(struct otto_dsa_priv *priv,
 	return otto_tc_stats_flower(priv, cls);
 }
 
+/* The police action of a rule that the limiters of a port can take, as they have no counters.
+ * Where the PIE tries the rule next, a refusal here gives no reason, the PIE may accept it.
+ */
 static const struct flow_action_entry *
-otto_tc_rate_policy_extract(struct flow_cls_offload *cls)
+otto_tc_rate_policy_extract(struct flow_cls_offload *cls, bool try_pie)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
 
@@ -1482,7 +1635,7 @@ otto_tc_rate_policy_extract(struct flow_cls_offload *cls)
 	if (rule->action.entries[0].id != FLOW_ACTION_POLICE)
 		return NULL;
 
-	if (!flow_action_basic_hw_stats_check(&rule->action, cls->common.extack))
+	if (!flow_action_basic_hw_stats_check(&rule->action, try_pie ? NULL : cls->common.extack))
 		return NULL;
 
 	return &rule->action.entries[0];
@@ -1990,7 +2143,6 @@ static int otto_tc_storm_bcast_add(struct otto_dsa_priv *priv, int port,
 {
 	struct otto_dsa_port *p = &priv->ports[port];
 	u32 burst = act->police.burst_pkt;
-	struct dsa_port *dp;
 	u64 rate;
 	int err;
 
@@ -2018,14 +2170,10 @@ static int otto_tc_storm_bcast_add(struct otto_dsa_priv *priv, int port,
 		return -EBUSY;
 	}
 
-	dsa_switch_for_each_user_port(dp, priv->ds) {
-		struct otto_dsa_port *other = &priv->ports[dp->index];
-
-		if (other->storm_bcast && other->storm_bcast_police == act->hw_index) {
-			NL_SET_ERR_MSG_MOD(cls->common.extack,
-					   "the police action is shared with another port");
-			return -EBUSY;
-		}
+	if (otto_tc_police_in_use(priv, act->hw_index)) {
+		NL_SET_ERR_MSG_MOD(cls->common.extack,
+				   "the police action is shared with another rule");
+		return -EBUSY;
 	}
 
 	err = priv->storm->bcast_set(priv, port, rate, burst);
@@ -2068,7 +2216,7 @@ int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 		return otto_tc_sample_add(priv, port, cls, ingress);
 
 	/* a single rate/bandwidth limiter action on all frames is handled as port policing */
-	act = otto_tc_rate_policy_extract(cls);
+	act = otto_tc_rate_policy_extract(cls, ingress && priv->pie->meter.n);
 
 	if (ingress && priv->storm && otto_tc_flower_is_bcast_storm(cls, act))
 		return otto_tc_storm_bcast_add(priv, port, cls, act);
@@ -2080,6 +2228,7 @@ int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 	if (!priv->tc->port_rate_police_add)
 		return -EOPNOTSUPP;
 
+	mutex_lock(&priv->tc_flow_lock);
 	mutex_lock(&priv->reg_mutex);
 
 	/* only allow one offloaded police for ingress/egress */
@@ -2105,17 +2254,28 @@ int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 		goto unlock;
 	}
 
+	if (otto_tc_police_in_use(priv, act->hw_index)) {
+		NL_SET_ERR_MSG_MOD(cls->common.extack,
+				   "the police action is shared with another rule");
+		ret = -EBUSY;
+		goto unlock;
+	}
+
 	ret = priv->tc->port_rate_police_add(ds, port, act, ingress);
 	if (ret < 0)
 		goto unlock;
 
-	if (ingress)
+	if (ingress) {
 		p->rate_police_ingress = cls->cookie;
-	else
+		p->rate_police_ingress_police = act->hw_index;
+	} else {
 		p->rate_police_egress = cls->cookie;
+		p->rate_police_egress_police = act->hw_index;
+	}
 
 unlock:
 	mutex_unlock(&priv->reg_mutex);
+	mutex_unlock(&priv->tc_flow_lock);
 
 	return ret;
 }
@@ -2149,6 +2309,7 @@ int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 	if (!priv->tc->port_rate_police_del)
 		return -EOPNOTSUPP;
 
+	mutex_lock(&priv->tc_flow_lock);
 	mutex_lock(&priv->reg_mutex);
 
 	if ((ingress ? p->rate_police_ingress : p->rate_police_egress) != cls->cookie) {
@@ -2169,6 +2330,7 @@ int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 
 unlock:
 	mutex_unlock(&priv->reg_mutex);
+	mutex_unlock(&priv->tc_flow_lock);
 
 	return ret;
 }
