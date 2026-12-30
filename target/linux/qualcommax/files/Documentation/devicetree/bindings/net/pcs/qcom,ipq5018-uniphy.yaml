@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/pcs/qcom,ipq5018-uniphy.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm UNIPHY Ethernet PCS of IPQ5018, IPQ6018 and IPQ8074
+
+maintainers:
+  - Julius Bairaktaris <julius@bairaktaris.de>
+
+description:
+  A UNIPHY holds the PCS and the SerDes between the Ethernet MACs of the SoC
+  and a PHY, a switch or an SFP cage. It has one lane with one or more
+  channels, each of which serves one MAC. The lane gives the clocks that the
+  clock controller divides for the MACs.
+
+properties:
+  compatible:
+    enum:
+      - qcom,ipq5018-uniphy
+      - qcom,ipq6018-uniphy
+      - qcom,ipq8074-uniphy
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    minItems: 4
+    maxItems: 12
+
+  clock-names:
+    minItems: 4
+    maxItems: 12
+    description:
+      The bus clocks, then the receive and transmit clock of each channel.
+      The number of channels is the number of these pairs. IPQ5018 has the
+      reference clock of the lane as the last one.
+
+  resets:
+    minItems: 1
+    items:
+      - description: Reset of the lane
+      - description: Reset of the 10G PCS
+
+  reset-names:
+    minItems: 1
+    items:
+      - const: soft
+      - const: xpcs
+
+  '#clock-cells':
+    const: 1
+    description:
+      The clocks are listed in include/dt-bindings/net/qcom,ipq5018-uniphy.h.
+
+  '#pcs-cells':
+    const: 1
+    description: The cell is the channel.
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - resets
+  - reset-names
+  - '#clock-cells'
+  - '#pcs-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: qcom,ipq5018-uniphy
+    then:
+      properties:
+        clocks:
+          minItems: 5
+          maxItems: 5
+        clock-names:
+          items:
+            - const: ahb
+            - const: sys
+            - const: ch0_rx
+            - const: ch0_tx
+            - const: ref
+        resets:
+          maxItems: 1
+        reset-names:
+          maxItems: 1
+    else:
+      properties:
+        clock-names:
+          minItems: 4
+          items:
+            - const: ahb
+            - const: sys
+            - const: ch0_rx
+            - const: ch0_tx
+            - const: ch1_rx
+            - const: ch1_tx
+            - const: ch2_rx
+            - const: ch2_tx
+            - const: ch3_rx
+            - const: ch3_tx
+            - const: ch4_rx
+            - const: ch4_tx
+        resets:
+          minItems: 2
+        reset-names:
+          minItems: 2
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/qcom,gcc-ipq8074.h>
+
+    ethernet-pcs@7a10000 {
+        compatible = "qcom,ipq8074-uniphy";
+        reg = <0x07a10000 0x10000>;
+        clocks = <&gcc GCC_UNIPHY1_AHB_CLK>,
+                 <&gcc GCC_UNIPHY1_SYS_CLK>,
+                 <&gcc GCC_UNIPHY1_PORT5_RX_CLK>,
+                 <&gcc GCC_UNIPHY1_PORT5_TX_CLK>;
+        clock-names = "ahb", "sys", "ch0_rx", "ch0_tx";
+        resets = <&gcc GCC_UNIPHY1_SOFT_RESET>,
+                 <&gcc GCC_UNIPHY1_XPCS_RESET>;
+        reset-names = "soft", "xpcs";
+        #clock-cells = <1>;
+        #pcs-cells = <1>;
+    };
