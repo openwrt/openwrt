@@ -791,6 +791,47 @@ static void otto_pie_regions_reserve(struct otto_dsa_priv *priv)
 		bitmap_set(priv->pie_use_bm, cfg->regions[i].first, cfg->regions[i].n);
 }
 
+/* Turn the engine on, without the rules that the boot loader may have left */
+int otto_pie_init(struct otto_dsa_priv *priv)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	int err;
+
+	mutex_init(&priv->pie_mutex);
+
+	guard(mutex)(&priv->pie_mutex);
+
+	/* Enable the lookup on all ports, including the CPU port */
+	for (int i = 0; cfg->port_lookup_ctrl && i <= priv->r->cpu_port; i++) {
+		err = regmap_write(priv->map, cfg->port_lookup_ctrl + 4 * i, 1);
+		if (err)
+			return err;
+	}
+
+	if (cfg->blk_pwr_ctrl) {
+		err = regmap_set_bits(priv->map, cfg->blk_pwr_ctrl, GENMASK(cfg->n_blocks - 1, 0));
+		if (err)
+			return err;
+	}
+
+	/* Include IPG in metering */
+	err = regmap_set_bits(priv->map, cfg->meter_glb_ctrl, BIT(0));
+	if (err)
+		return err;
+
+	err = otto_pie_clear(priv);
+	if (err)
+		return err;
+
+	otto_pie_regions_reserve(priv);
+
+	err = otto_pie_block_templates_init(priv);
+	if (err)
+		return err;
+
+	return cfg->setup(priv);
+}
+
 int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
 			 struct pie_rule *pr)
 {
@@ -1031,7 +1072,7 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
  * be copied from the Ethernet Frame header into the 12 User-definable fields of the Packet
  * Inspection Engine's buffer. The following defines the field contents for each of the fixed
  * templates. Additionally, 3 user-definable templates can be set up via the definitions
- * in RTL838X_ACL_TMPLTE_CTRL control registers; otto_pie_838x_init() sets up template 5.
+ * in RTL838X_ACL_TMPLTE_CTRL control registers; otto_pie_838x_setup() sets up template 5.
  * TODO: See all src/app/diag_v2/src/diag_pie.c
  */
 static const u8 rtl838x_templates[][N_FIXED_FIELDS] = {
@@ -1327,35 +1368,14 @@ static int otto_pie_838x_read_action(u32 r[], struct pie_rule *pr)
 	return 0;
 }
 
-/* Initializes the Packet Inspection Engine:
- * powers it up, enables default matching templates for all blocks
- * and clears all rules possibly installed by u-boot
- */
-static int otto_pie_838x_init(struct otto_dsa_priv *priv)
+static int otto_pie_838x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
 
-	mutex_init(&priv->pie_mutex);
-
-	guard(mutex)(&priv->pie_mutex);
-
-	/* Enable ACL lookup on all ports, including CPU_PORT */
-	for (int i = 0; i <= priv->r->cpu_port; i++)
-		regmap_write(priv->map, RTL838X_ACL_PORT_LOOKUP_CTRL(i), 1);
-
-	/* Power on all PIE blocks */
-	for (int i = 0; i < priv->pie->n_blocks; i++)
-		regmap_write_bits(priv->map, RTL838X_ACL_BLK_PWR_CTRL, BIT(i), BIT(i));
-
-	/* Include IPG in metering */
-	regmap_write(priv->map, RTL838X_METER_GLB_CTRL, 1);
-
-	err = otto_pie_clear(priv);
+	/* Routing bypasses source port filter */
+	err = regmap_write_bits(priv->map, RTL838X_DMY_REG27, 1, 1);
 	if (err)
 		return err;
-
-	/* Routing bypasses source port filter */
-	regmap_write_bits(priv->map, RTL838X_DMY_REG27, 1, 1);
 
 	err = otto_pie_user_template_write(priv, RTL838X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
 					   rtl838x_user_template);
@@ -1363,12 +1383,6 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
 		return err;
 	}
-
-	otto_pie_regions_reserve(priv);
-
-	err = otto_pie_block_templates_init(priv);
-	if (err)
-		return err;
 
 	/* A set bit joins a block with the next one: the four of tc, and the others in pairs */
 	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010111);
@@ -1411,11 +1425,14 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.clr_ctrl = RTL838X_ACL_CLR_CTRL,
 	.clr_to_shift = 12,
 	.clr_lookup_off = true,
+	.port_lookup_ctrl = RTL838X_ACL_PORT_LOOKUP_CTRL(0),
+	.blk_pwr_ctrl = RTL838X_ACL_BLK_PWR_CTRL,
+	.meter_glb_ctrl = RTL838X_METER_GLB_CTRL,
 
-	.init = otto_pie_838x_init,
 	.rule_template = otto_pie_rule_template,
 	.read_action = otto_pie_838x_read_action,
 	.read_fixed_fields = otto_pie_838x_read_fixed_fields,
+	.setup = otto_pie_838x_setup,
 	.write_action = otto_pie_838x_write_action,
 	.write_fixed_fields = otto_pie_838x_write_fixed_fields,
 };
@@ -1432,7 +1449,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 #define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
 #define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
-/* Templates 0-4 are predefined in the SoC; otto_pie_839x_init() sets up user template 5 */
+/* Templates 0-4 are predefined in the SoC; otto_pie_839x_setup() sets up user template 5 */
 static const u8 rtl839x_templates[][N_FIXED_FIELDS] = {
 	{
 		PIE_FIELD_SPM0, PIE_FIELD_SPM1, PIE_FIELD_ITAG, PIE_FIELD_SMAC0,
@@ -1613,46 +1630,30 @@ static int otto_pie_839x_read_action(u32 r[], struct pie_rule *pr)
 	return 0;
 }
 
-static int otto_pie_839x_init(struct otto_dsa_priv *priv)
+static int otto_pie_839x_setup(struct otto_dsa_priv *priv)
 {
 	u32 cutline;
 	int err;
 
-	mutex_init(&priv->pie_mutex);
+	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
 
-	guard(mutex)(&priv->pie_mutex);
-
-	/* Power on all PIE blocks */
-	for (int i = 0; i < priv->pie->n_blocks; i++)
-		regmap_write_bits(priv->map, RTL839X_PS_ACL_PWR_CTRL, BIT(i), BIT(i));
-
-	/* Confirm the boundary before assigning any blocks. */
+	/* Confirm the boundary between the ingress and the egress blocks */
 	err = regmap_write_bits(priv->map, RTL839X_ACL_CTRL, 0x1f, RTL839X_PIE_CUTLINE);
 	if (!err)
 		err = regmap_read(priv->map, RTL839X_ACL_CTRL, &cutline);
 	if (err || (cutline & 0x1f) != RTL839X_PIE_CUTLINE)
 		return err ?: -EIO;
 	/* Field 2 of template 0 is the inner tag, not the outer one (SDK dal_cypress_acl.c) */
-	regmap_clear_bits(priv->map, RTL839X_ACL_CTRL, RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL);
-
-	/* Include IPG in metering */
-	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
-
-	err = otto_pie_clear(priv);
+	err = regmap_clear_bits(priv->map, RTL839X_ACL_CTRL, RTL839X_ACL_CTRL_TMPLTE_IOTAG_SEL);
 	if (err)
 		return err;
 
 	err = otto_pie_user_template_write(priv, RTL839X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
 					   rtl839x_user_template);
-	if (err) {
+	if (err)
 		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
-		return err;
-	}
 
-	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
-	otto_pie_regions_reserve(priv);
-
-	return otto_pie_block_templates_init(priv);
+	return err;
 }
 
 static const u8 rtl839x_block_templates[][2] = {
@@ -1693,18 +1694,20 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.blk_lookup_ctrl = RTL839X_ACL_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL839X_ACL_CLR_CTRL,
 	.clr_to_shift = 13,
+	.blk_pwr_ctrl = RTL839X_PS_ACL_PWR_CTRL,
+	.meter_glb_ctrl = RTL839X_METER_GLB_CTRL,
 
-	.init = otto_pie_839x_init,
 	.rule_template = otto_pie_rule_template,
 	.read_action = otto_pie_839x_read_action,
 	.read_fixed_fields = otto_pie_839x_read_fixed_fields,
+	.setup = otto_pie_839x_setup,
 	.write_action = otto_pie_839x_write_action,
 	.write_fixed_fields = otto_pie_839x_write_fixed_fields,
 };
 
 /* RTL930X */
 
-/* Templates 0-4 are predefined in the SoC; otto_pie_930x_init() sets up user template 5.
+/* Templates 0-4 are predefined in the SoC; otto_pie_930x_setup() sets up user template 5.
  * Their VLAN field can be another tag, depending on RTL930X_PIE_CTRL: we use the inner one.
  */
 static const u8 rtl930x_templates[][N_FIXED_FIELDS] = {
@@ -1931,28 +1934,14 @@ void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
 	WRITE_ONCE(priv->flow_pie_reserved, false);
 }
 
-static int otto_pie_930x_init(struct otto_dsa_priv *priv)
+static int otto_pie_930x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
 
-	mutex_init(&priv->pie_mutex);
-
-	guard(mutex)(&priv->pie_mutex);
-
-	pr_debug("%s\n", __func__);
-	/* Enable ACL lookup on all ports, including CPU_PORT */
-	for (int i = 0; i <= priv->r->cpu_port; i++)
-		regmap_write(priv->map, RTL930X_ACL_PORT_LOOKUP_CTRL(i), 1);
-
-	/* Include IPG in metering */
-	regmap_write_bits(priv->map, RTL930X_METER_GLB_CTRL, 1, 1);
-
-	err = otto_pie_clear(priv);
+	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
+	err = regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
 	if (err)
 		return err;
-
-	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
-	regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
 
 	/* Blocks with the same group ID form a logical block: the eight of tc */
 	for (int i = 0; i < otto_pie_930x_cfg.tc_blocks; i++) {
@@ -1960,10 +1949,6 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 		if (err)
 			return err;
 	}
-
-	err = otto_pie_block_templates_init(priv);
-	if (err)
-		return err;
 
 	err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
 					   rtl930x_user_template);
@@ -1974,7 +1959,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	if (!err)
 		err = otto_pie_930x_setup_sip_selectors(priv);
 	if (err) {
-		/* Blocks 1 and 2 keep the predefined templates chosen above */
+		/* Blocks 1 and 2 keep the predefined templates */
 		dev_err(priv->dev, "PIE user template %d not set up (%d)\n",
 			PIE_USER_TEMPLATE, err);
 		return 0;
@@ -2021,9 +2006,11 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.blk_lookup_ctrl = RTL930X_PIE_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL930X_PIE_CLR_CTRL,
 	.clr_to_shift = 12,
+	.port_lookup_ctrl = RTL930X_ACL_PORT_LOOKUP_CTRL(0),
+	.meter_glb_ctrl = RTL930X_METER_GLB_CTRL,
 
-	.init = otto_pie_930x_init,
 	.rule_template = otto_pie_930x_rule_template,
+	.setup = otto_pie_930x_setup,
 	.write_action = otto_pie_930x_write_action,
 	.write_fixed_fields = otto_pie_930x_write_fixed_fields,
 	.tc_block_status = otto_pie_930x_tc_block_status,
@@ -2160,25 +2147,9 @@ static int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, const struct 
 	return otto_pie_rule_template(priv, pr, block);
 }
 
-static int otto_pie_931x_init(struct otto_dsa_priv *priv)
+static int otto_pie_931x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
-
-	mutex_init(&priv->pie_mutex);
-
-	guard(mutex)(&priv->pie_mutex);
-
-	pr_debug("%s\n", __func__);
-	/* Enable ACL lookup on all ports, including CPU_PORT */
-	for (int i = 0; i <= priv->r->cpu_port; i++)
-		regmap_write(priv->map, RTL931X_ACL_PORT_LOOKUP_CTRL(i), 1);
-
-	/* Include IPG in metering */
-	regmap_write_bits(priv->map, RTL931X_METER_GLB_CTRL, 1, 1);
-
-	err = otto_pie_clear(priv);
-	if (err)
-		return err;
 
 	/* Assign first half blocks 0-7 to VACL phase, second half to IACL */
 	/* 3 bits are used for each block, values for PIE blocks are */
@@ -2190,12 +2161,14 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 		u32 r = RTL931X_PIE_BLK_PHASE_CTRL + 4 * (i / 10);
 
 		if (i < priv->pie->n_blocks / 2)
-			regmap_write_bits(priv->map, r, 0x7 << pos, 0);
+			err = regmap_write_bits(priv->map, r, 0x7 << pos, 0);
 		else
-			regmap_write_bits(priv->map, r, 0x7 << pos, 1 << pos);
+			err = regmap_write_bits(priv->map, r, 0x7 << pos, 1 << pos);
+		if (err)
+			return err;
 	}
 
-	return otto_pie_block_templates_init(priv);
+	return 0;
 }
 
 static const u8 rtl931x_block_templates[][2] = {
@@ -2223,9 +2196,11 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.blk_lookup_ctrl = RTL931X_PIE_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL931X_PIE_CLR_CTRL,
 	.clr_to_shift = 13,
+	.port_lookup_ctrl = RTL931X_ACL_PORT_LOOKUP_CTRL(0),
+	.meter_glb_ctrl = RTL931X_METER_GLB_CTRL,
 
-	.init = otto_pie_931x_init,
 	.rule_template = otto_pie_931x_rule_template,
+	.setup = otto_pie_931x_setup,
 	.write_action = otto_pie_931x_write_action,
 	.write_fixed_fields = otto_pie_931x_write_fixed_fields,
 };

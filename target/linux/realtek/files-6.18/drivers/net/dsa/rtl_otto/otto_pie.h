@@ -64,7 +64,8 @@ struct otto_pie_cfg {
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
 	bool l4_type_from_l4;		/* IP fragments after the first have no FRAME_TYPE_L4 */
-	int (*init)(struct otto_dsa_priv *priv);
+	/* What only this family needs, the end of otto_pie_init() */
+	int (*setup)(struct otto_dsa_priv *priv);
 	/* The template of a block that covers a row */
 	int (*rule_template)(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block);
 	/* Fills in all but the used rows and the failed state. A family without
@@ -89,6 +90,9 @@ struct otto_pie_cfg {
 	u32 clr_ctrl;		/* register that empties rows */
 	int clr_to_shift;	/* where the last row is in it */
 	bool clr_lookup_off;	/* the lookup of the blocks has to be off for that */
+	u32 port_lookup_ctrl;	/* register of port 0 that turns the lookup of its frames on */
+	u32 blk_pwr_ctrl;	/* register with a bit for each block that powers it on */
+	u32 meter_glb_ctrl;	/* register whose bit 0 includes the gap between frames in metering */
 
 	/* What a row has besides the fields of a template. Only RTL83xx reads rows. */
 	void (*write_fixed_fields)(u32 r[], struct pie_rule *pr);
@@ -129,6 +133,7 @@ extern const struct otto_pie_cfg otto_pie_839x_cfg;
 extern const struct otto_pie_cfg otto_pie_930x_cfg;
 extern const struct otto_pie_cfg otto_pie_931x_cfg;
 
+int otto_pie_init(struct otto_dsa_priv *priv);
 int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families);
 int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
 			 struct pie_rule *pr);
