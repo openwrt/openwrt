@@ -21,9 +21,9 @@
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
-/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
+/* Fasttrack can reserve blocks 3..13; blocks 0..2 remain with tc, blocks 14..15 are the tag gate */
 #define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
-#define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW_END	(14 * PIE_BLOCK_SIZE)
 
 struct pie_rule;
 struct otto_dsa_priv;
@@ -64,6 +64,7 @@ struct otto_pie_cfg {
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
 	bool l4_type_from_l4;		/* IP fragments after the first have no FRAME_TYPE_L4 */
+	bool gate_meta;			/* Two-phase VACL->IACL tag gate via metadata */
 	int (*init)(struct otto_dsa_priv *priv);
 	/* The template of a block that covers a row */
 	int (*rule_template)(struct otto_dsa_priv *priv, const struct pie_rule *pr, int block);

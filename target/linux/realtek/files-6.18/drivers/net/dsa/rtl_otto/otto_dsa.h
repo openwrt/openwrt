@@ -269,6 +269,7 @@ struct pie_rule {
 	bool shaper_sel;	/* Apply traffic shaper */
 	bool mpls_sel;		/* MPLS actions */
 	bool bypass_sel;	/* Bypass actions */
+	bool meta_data_sel;	/* Set PIE metadata passed from VACL to IACL */
 	bool fwd_sa_lrn;	/* Learn the source address when forwarding */
 	bool fwd_mod_to_cpu;	/* Forward the modified VLAN tag format to CPU-port */
 
@@ -290,6 +291,9 @@ struct pie_rule {
 	u16 icmp_igmp;		/* ICMP or IGMP type in bits 15:8, code in 7:0 */
 	u16 tcp_info;
 	u16 dsap_ssap;		/* Destination / Source Service Access Point bytes (802.3) */
+	u8 meta_data;
+	bool vacl_drop_hit;
+	bool vacl_redir_hit;
 
 	u64 spm_m;
 	u16 otag_m;
@@ -308,6 +312,9 @@ struct pie_rule {
 	u16 icmp_igmp_m;
 	u16 tcp_info_m;
 	u16 dsap_ssap_m;
+	u8 meta_data_m;
+	bool vacl_drop_hit_m;
+	bool vacl_redir_hit_m;
 
 	/* Data associated with actions */
 	u8 fwd_act;		/* Type of forwarding action */
@@ -335,6 +342,7 @@ struct pie_rule {
 	u16 otpid_data;
 	u16 itpid_data;
 	u16 shaper_data;
+	u8 meta_data_act;	/* 8-bit metadata value written by VACL */
 
 	/* Bypass actions, ignored on RTL8380 */
 	bool bypass_all;	/* Not clear */

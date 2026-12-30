@@ -655,6 +655,37 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	return 0;
 }
 
+static int otto_dsa_port_vlan_add(struct dsa_switch *ds, int port,
+				  const struct switchdev_obj_port_vlan *vlan,
+				  struct netlink_ext_ack *extack)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	int err;
+
+	err = otto_vlan_port_add(ds, port, vlan, extack);
+	if (err)
+		return err;
+
+	otto_l3_isolation_changed(priv);
+
+	return 0;
+}
+
+static int otto_dsa_port_vlan_del(struct dsa_switch *ds, int port,
+				  const struct switchdev_obj_port_vlan *vlan)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	int err;
+
+	err = otto_vlan_port_del(ds, port, vlan);
+	if (err)
+		return err;
+
+	otto_l3_isolation_changed(priv);
+
+	return 0;
+}
+
 static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.setup			= otto_dsa_83xx_setup,
@@ -689,8 +720,8 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 	.port_vlan_filtering	= otto_dsa_port_vlan_filtering,
 	.port_vlan_protocol	= otto_dsa_port_vlan_protocol,
-	.port_vlan_add		= otto_vlan_port_add,
-	.port_vlan_del		= otto_vlan_port_del,
+	.port_vlan_add		= otto_dsa_port_vlan_add,
+	.port_vlan_del		= otto_dsa_port_vlan_del,
 	.port_vlan_fast_age	= otto_vlan_port_fast_age,
 	.vlan_msti_set		= otto_vlan_msti_set,
 
@@ -754,8 +785,8 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 
 	.port_vlan_filtering	= otto_dsa_port_vlan_filtering,
 	.port_vlan_protocol	= otto_dsa_port_vlan_protocol,
-	.port_vlan_add		= otto_vlan_port_add,
-	.port_vlan_del		= otto_vlan_port_del,
+	.port_vlan_add		= otto_dsa_port_vlan_add,
+	.port_vlan_del		= otto_dsa_port_vlan_del,
 	.port_vlan_fast_age	= otto_vlan_port_fast_age,
 	.vlan_msti_set		= otto_vlan_msti_set,
 

@@ -152,8 +152,7 @@ struct otto_l3_config {
 	/* DMAC entries the next hop field of an L2 entry can name, at most MAX_DMACS */
 	int n_dmacs;
 	int (*host_route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
-	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
-	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
+	int (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
 	void (*get_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 *dmac_id, u16 *interface);
 	int (*set_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 dmac_id, u16 interface);
 	int (*route_lookup_hw)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
@@ -231,10 +230,12 @@ struct otto_l3_ctrl {
 	struct otto_pie_set gate;	/* VLANs that Linux routes, see otto_l3pie_gate_sync() */
 	struct otto_pie_set gate_traps;	/* of the other frames */
 	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
+	struct otto_l3tbl_router_mac rmac_want[MAX_ROUTER_MACS];
+	struct otto_l3tbl_router_mac rmac_have[MAX_ROUTER_MACS];
+	bool rmac_synced;
 	struct list_head routes_list;
 	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
-	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
 	DECLARE_BITMAP(host_route_use_bm, MAX_HOST_ROUTES);
 	struct otto_l3tbl_intf interfaces[MAX_SMACS];
@@ -243,7 +244,6 @@ struct otto_l3_ctrl {
 	unsigned int *dmac_refs;		/* routes holding each */
 	u64 switch_macs[MAX_SWITCH_MACS];	/* MAC of each switch MAC entry */
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
-	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
 	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
 	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
 	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
@@ -283,6 +283,7 @@ bool otto_l3_route_has_gateway(const struct otto_l3_route *r);
 void otto_l3_route_refresh_gateway(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3_mask6_len(const struct in6_addr *mask);
 struct dentry *otto_l3_dbgfs_root(struct otto_l3_ctrl *ctrl);
+bool otto_l3_bridge_accepts_vid(const struct net_device *br, u16 vid, bool upper);
 
 /* Common helpers used by the table backend. */
 bool otto_l3_route_offloaded(struct otto_l3_ctrl *ctrl);

@@ -70,10 +70,8 @@ int otto_l3tbl_930x_set_egress_intf(struct otto_l3_ctrl *ctrl, int idx,
 				    struct otto_l3tbl_intf *intf);
 int otto_l3tbl_930x_host_route_write(struct otto_l3_ctrl *ctrl, int idx,
 				     struct otto_l3_route *rt);
-void otto_l3tbl_930x_get_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m);
-void otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m);
+int otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
+				   u32 idx, struct otto_l3tbl_router_mac *m);
 void otto_l3tbl_930x_get_nexthop(struct otto_l3_ctrl *ctrl,
 				 int idx, u16 *dmac_id, u16 *interface);
 int otto_l3tbl_930x_set_nexthop(struct otto_l3_ctrl *ctrl,
@@ -93,13 +91,11 @@ int otto_l3tbl_930x_offload_resume(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_930x_routes_clear(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_930x_cpu_nh_setup(struct otto_l3_ctrl *ctrl);
 
-int otto_l3tbl_router_mac_get(struct otto_l3_ctrl *ctrl, struct net_device *ndev);
+int otto_l3tbl_router_mac_sync(struct otto_l3_ctrl *ctrl, bool gate_ok);
 bool otto_l3tbl_host_shadowed(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_route_intf_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3tbl_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload);
 
-void otto_l3tbl_router_mac_event(struct otto_l3_ctrl *ctrl, unsigned long event);
-void otto_l3tbl_router_mac_cleanup(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_host_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3tbl_host_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_host_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);

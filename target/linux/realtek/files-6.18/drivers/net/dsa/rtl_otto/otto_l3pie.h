@@ -51,10 +51,10 @@ void otto_l3pie_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx);
 void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
 bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 				   const struct otto_l3_dmac *key);
-int otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl);
+int otto_l3pie_gate_init(struct otto_l3_ctrl *ctrl);
+int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl);
+int otto_l3pie_isolation_sync(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_guards_init(struct otto_l3_ctrl *ctrl);
-int otto_l3pie_register_notifier(struct otto_l3_ctrl *ctrl);
-void otto_l3pie_unregister_notifier(struct otto_l3_ctrl *ctrl);
 void otto_l3pie_counter_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3pie_counter_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 
