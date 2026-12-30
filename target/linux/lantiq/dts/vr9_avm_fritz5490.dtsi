@@ -33,6 +33,14 @@
 	};
 };
 
+&state_default {
+	wan-phy-interrupt {
+		lantiq,groups = "exin3";
+		lantiq,function = "exin";
+		lantiq,output = <0>;
+	};
+};
+
 &gswip_mdio {
 	phy2: ethernet-phy@1 {
 		reg = <0x01>;
@@ -49,6 +57,8 @@
 	phy6: ethernet-phy@6 {
 		reg = <0x06>;
 		reset-gpios = <&gpio 32 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&icu0>;
+		interrupts = <40>;
 	};
 
 	phy9: ethernet-phy@9 {
