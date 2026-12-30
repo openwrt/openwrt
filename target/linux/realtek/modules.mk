@@ -61,19 +61,19 @@ endef
 
 $(eval $(call KernelPackage,mfd-hasivo-stc8))
 
-define KernelPackage/hasivo-mcu-sensor
+define KernelPackage/hwmon-hasivo-mcu
   SUBMENU:=$(HWMON_MENU)
-  TITLE:=Hasivo management MCU sensor driver
+  TITLE:=Hasivo switch management MCU hwmon driver
   KCONFIG:=CONFIG_SENSORS_HASIVO_MCU
-  FILES:=$(LINUX_DIR)/drivers/hwmon/hasivo-mcu-sensor.ko
-  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-stc8
-  AUTOLOAD:=$(call AutoProbe,hasivo-mcu-sensor,1)
+  FILES:=$(LINUX_DIR)/drivers/hwmon/hasivo-mcu-hwmon.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-mgmt-mcu +kmod-hwmon-core
+  AUTOLOAD:=$(call AutoProbe,hasivo-mcu-hwmon,1)
 endef
 
-define KernelPackage/hasivo-mcu-sensor/description
- sensor driver for the Hasivo management MCU (CPU/system
- temperatures and fan control) on Hasivo / Horaco network switches.
- A child of the hasivo MCU MFD.
+define KernelPackage/hwmon-hasivo-mcu/description
+ Hardware monitoring driver for the management MCU found on many
+ Hasivo / Horaco network switches. Reports the CPU and system
+ temperatures and controls the fan (automatic or manual on/off).
 endef
 
-$(eval $(call KernelPackage,hasivo-mcu-sensor))
+$(eval $(call KernelPackage,hwmon-hasivo-mcu))
