@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config QCOM_PPE_V1
+	tristate "Qualcomm IPQ807x and IPQ60xx Ethernet"
+	depends on ARCH_QCOM || COMPILE_TEST
+	depends on OF && COMMON_CLK && HAS_DMA
+	depends on IPV6 || !IPV6
+	depends on NET_SWITCHDEV
+	depends on 64BIT && !CPU_BIG_ENDIAN
+	select DIMLIB
+	select FWNODE_PCS
+	select NET_DEVLINK
+	select NET_REDIRECT
+	select PACKING
+	select PAGE_POOL
+	select PHYLINK
+	select RESET_CONTROLLER
+	help
+	  Driver for the packet engine and its DMA in the IPQ807x and IPQ60xx
+	  routers: Ethernet ports, bridging, routing, NAT and traffic shaping
+	  in hardware.
+
+	  To compile this driver as a module, choose M here. The module is
+	  called qcom-ppe-v1.
+
+config QCOM_PPE_V1_KUNIT_TEST
+	bool "KUnit tests for the Qualcomm IPQ807x Ethernet driver" if !KUNIT_ALL_TESTS
+	depends on QCOM_PPE_V1 && (KUNIT=y || KUNIT=QCOM_PPE_V1)
+	depends on OF_EARLY_FLATTREE && OF_OVERLAY
+	depends on NF_FLOW_TABLE=y || NF_FLOW_TABLE=QCOM_PPE_V1
+	default KUNIT_ALL_TESTS
+	select DTC
+	select IRQ_WORK
+	select PCS_QCOM_UNIPHY
+	help
+	  Runs the driver on a board in memory, with a model of the switch's
+	  registers and DMA engine, when the module is loaded. The tests do not
+	  touch hardware.
+
+	  If unsure, say N.
