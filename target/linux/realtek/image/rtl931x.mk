@@ -29,7 +29,7 @@ define Device/hasivo_s1300wp-8xgt-4s-plus
   IMAGE_SIZE := 29696k
   DEVICE_PACKAGES := kmod-phy-realtek kmod-rtc-pcf8563 rtl826x-firmware \
 		     kmod-hasivo-mcu-wdt kmod-hwmon-hasivo-mcu kmod-pse-hasivo-hs104 \
-		     kmod-mfd-hasivo-stc8
+		     kmod-leds-hasivo-mcu
   $(Device/kernel-lzma)
 endef
 TARGET_DEVICES += hasivo_s1300wp-8xgt-4s-plus
