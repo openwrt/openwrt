@@ -187,7 +187,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void
  dsa_fdb_offload_notify(struct dsa_switchdev_event_work *switchdev_work)
  {
-@@ -3626,6 +3645,170 @@ dsa_fdb_offload_notify(struct dsa_switch
+@@ -3626,6 +3645,177 @@ dsa_fdb_offload_notify(struct dsa_switch
  				 switchdev_work->orig_dev, &info.info, NULL);
  }
  
@@ -339,10 +339,17 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 +void dsa_user_bridge_host_fdb_purge(struct dsa_port *dp,
 +				    const struct dsa_bridge *bridge)
 +{
-+	struct dsa_user_priv *p = netdev_priv(dp->user);
 +	struct dsa_mac_addr *a, *tmp;
++	struct dsa_user_priv *p;
 +	int err;
 +
++	/* A CPU port joins a bridge if its conduit is in a bridged LAG. It
++	 * holds no addresses, and has a conduit in place of dp->user.
++	 */
++	if (!dsa_port_is_user(dp))
++		return;
++
++	p = netdev_priv(dp->user);
 +	list_for_each_entry_safe(a, tmp, &p->bridge_host_fdbs, list) {
 +		err = __dsa_port_bridge_host_fdb_del(dp, bridge, a->addr,
 +						     a->vid);
@@ -358,7 +365,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static void dsa_user_switchdev_event_work(struct work_struct *work)
  {
  	struct dsa_switchdev_event_work *switchdev_work =
-@@ -3640,6 +3823,12 @@ static void dsa_user_switchdev_event_wor
+@@ -3640,6 +3830,12 @@ static void dsa_user_switchdev_event_wor
  	dp = dsa_user_to_port(dev);
  	ds = dp->ds;
  
@@ -371,7 +378,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	switch (switchdev_work->event) {
  	case SWITCHDEV_FDB_ADD_TO_DEVICE:
  		if (switchdev_work->host_addr)
-@@ -3676,22 +3865,6 @@ static void dsa_user_switchdev_event_wor
+@@ -3676,22 +3872,6 @@ static void dsa_user_switchdev_event_wor
  	kfree(switchdev_work);
  }
  
@@ -394,7 +401,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int dsa_user_fdb_event(struct net_device *dev,
  			      struct net_device *orig_dev,
  			      unsigned long event, const void *ctx,
-@@ -3710,7 +3883,9 @@ static int dsa_user_fdb_event(struct net
+@@ -3710,7 +3890,9 @@ static int dsa_user_fdb_event(struct net
  
  	if (switchdev_fdb_is_dynamically_learned(fdb_info)) {
  		if (dsa_port_offloads_bridge_port(dp, orig_dev))
@@ -405,7 +412,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  		/* FDB entries learned by the software bridge or by foreign
  		 * bridge ports should be installed as host addresses only if
-@@ -3755,9 +3930,15 @@ static int dsa_user_fdb_event(struct net
+@@ -3755,9 +3937,15 @@ static int dsa_user_fdb_event(struct net
  	ether_addr_copy(switchdev_work->addr, fdb_info->addr);
  	switchdev_work->vid = fdb_info->vid;
  	switchdev_work->host_addr = host_addr;
