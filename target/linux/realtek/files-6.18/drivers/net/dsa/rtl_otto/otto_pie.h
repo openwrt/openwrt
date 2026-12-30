@@ -86,7 +86,7 @@ struct otto_pie_cfg {
 	int mask_bit;		/* the same for the masks, not at the start of a word everywhere */
 	bool icmp_swab;		/* ICMP type and code are swapped */
 	u32 blk_lookup_ctrl;	/* register with a bit for each block that turns its lookup on */
-	u32 clr_ctrl;		/* register that empties a range of rows */
+	u32 clr_ctrl;		/* register that empties rows */
 	int clr_to_shift;	/* where the last row is in it */
 	bool clr_lookup_off;	/* the lookup of the blocks has to be off for that */
 

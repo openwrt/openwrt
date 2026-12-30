@@ -91,49 +91,30 @@ int otto_pie_rule_rows(const struct pie_rule *pr)
 	return pr->n_rows == 2 ? 2 : 1;
 }
 
-/* Delete a range of Packet Inspection Engine rules */
-static int otto_pie_rule_del(struct otto_dsa_priv *priv, int index_from, int index_to)
+/* Empty all rows */
+static int otto_pie_clear(struct otto_dsa_priv *priv)
 {
 	const struct otto_pie_cfg *cfg = priv->pie;
-	u32 blocks = 0, v;
+	u32 last = cfg->n_blocks * PIE_BLOCK_SIZE - 1;
+	u32 lookup = 0, v;
 	int err;
 
-	pr_debug("%s: from %d to %d\n", __func__, index_from, index_to);
-	lockdep_assert_held(&priv->pie_mutex);
-
 	if (cfg->clr_lookup_off) {
-		/* Remember currently active blocks */
-		err = regmap_read(priv->map, cfg->blk_lookup_ctrl, &blocks);
+		err = regmap_read(priv->map, cfg->blk_lookup_ctrl, &lookup);
+		if (!err)
+			err = regmap_write(priv->map, cfg->blk_lookup_ctrl, 0);
 		if (err)
-			goto out;
-
-		/* Leave other blocks under the control of the atomic notifier. */
-		blocks &= GENMASK(index_to / PIE_BLOCK_SIZE, index_from / PIE_BLOCK_SIZE);
-		err = regmap_clear_bits(priv->map, cfg->blk_lookup_ctrl, blocks);
-		if (err)
-			goto out;
+			return err;
 	}
 
-	/* Write from-to and execute bit into control register */
-	v = (index_from << 1) | (index_to << cfg->clr_to_shift) | BIT(0);
-	err = regmap_write(priv->map, cfg->clr_ctrl, v);
+	err = regmap_write(priv->map, cfg->clr_ctrl, last << cfg->clr_to_shift | BIT(0));
+	if (!err)
+		err = regmap_read_poll_timeout(priv->map, cfg->clr_ctrl, v, !(v & BIT(0)),
+					       10, 100000);
+	if (!err && cfg->clr_lookup_off)
+		err = regmap_write(priv->map, cfg->blk_lookup_ctrl, lookup);
 	if (err)
-		goto out;
-
-	err = regmap_read_poll_timeout(priv->map, cfg->clr_ctrl, v, !(v & BIT(0)), 10, 100000);
-	if (err)
-		goto out;
-
-	/* Re-enable the blocks that were on */
-	if (cfg->clr_lookup_off)
-		err = regmap_set_bits(priv->map, cfg->blk_lookup_ctrl, blocks);
-
-out:
-	if (err) {
-		/* The command may still be pending: do not reuse any affected ID. */
-		bitmap_set(priv->pie_use_bm, index_from, index_to - index_from + 1);
-		dev_err(priv->dev, "PIE rule deletion failed: %d\n", err);
-	}
+		dev_err(priv->dev, "PIE rules not cleared: %d\n", err);
 
 	return err;
 }
@@ -1369,8 +1350,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	/* Include IPG in metering */
 	regmap_write(priv->map, RTL838X_METER_GLB_CTRL, 1);
 
-	/* Delete all present rules */
-	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_clear(priv);
 	if (err)
 		return err;
 
@@ -1658,8 +1638,7 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	/* Include IPG in metering */
 	regmap_write(priv->map, RTL839X_METER_GLB_CTRL, 1);
 
-	/* Delete all present rules */
-	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_clear(priv);
 	if (err)
 		return err;
 
@@ -1968,8 +1947,7 @@ static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 	/* Include IPG in metering */
 	regmap_write_bits(priv->map, RTL930X_METER_GLB_CTRL, 1, 1);
 
-	/* Delete all present rules, block size is 128 on all SoC families */
-	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_clear(priv);
 	if (err)
 		return err;
 
@@ -2198,8 +2176,7 @@ static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 	/* Include IPG in metering */
 	regmap_write_bits(priv->map, RTL931X_METER_GLB_CTRL, 1, 1);
 
-	/* Delete all present rules, block size is 128 on all SoC families */
-	err = otto_pie_rule_del(priv, 0, priv->pie->n_blocks * PIE_BLOCK_SIZE - 1);
+	err = otto_pie_clear(priv);
 	if (err)
 		return err;
 
