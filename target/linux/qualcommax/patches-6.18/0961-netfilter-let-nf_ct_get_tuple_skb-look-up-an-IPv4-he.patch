@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 17:41:56 +0100
+Subject: [PATCH] netfilter: let nf_ct_get_tuple_skb() look up an IPv4 header
+ at an offset
+
+nf_ct_get_tuple_skb() parses the IPv4 header at the network header of the
+packet. Its only user, CAKE's nat mode, may see the packet below a VLAN
+tag in the frame or a PPPoE session header, where the network header is
+that tag or header and the lookup fails.
+
+Take the offset of the IPv4 header from the caller. A packet with a
+conntrack entry is still answered from the entry. CAKE passes the
+offset of the network header, so its behaviour does not change here.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/linux/netfilter.h         |  7 ++++---
+ net/netfilter/core.c              | 16 ++++++++++++++--
+ net/netfilter/nf_conntrack_core.c |  6 +++---
+ net/sched/sch_cake.c              |  2 +-
+ 4 files changed, 22 insertions(+), 9 deletions(-)
+
+--- a/include/linux/netfilter.h
++++ b/include/linux/netfilter.h
+@@ -465,13 +465,14 @@ void nf_ct_attach(struct sk_buff *, cons
+ void nf_ct_set_closing(struct nf_conntrack *nfct);
+ struct nf_conntrack_tuple;
+ bool nf_ct_get_tuple_skb(struct nf_conntrack_tuple *dst_tuple,
+-			 const struct sk_buff *skb);
++			 const struct sk_buff *skb, unsigned int nhoff);
+ #else
+ static inline void nf_ct_attach(struct sk_buff *new, struct sk_buff *skb) {}
+ static inline void nf_ct_set_closing(struct nf_conntrack *nfct) {}
+ struct nf_conntrack_tuple;
+ static inline bool nf_ct_get_tuple_skb(struct nf_conntrack_tuple *dst_tuple,
+-				       const struct sk_buff *skb)
++				       const struct sk_buff *skb,
++				       unsigned int nhoff)
+ {
+ 	return false;
+ }
+@@ -484,7 +485,7 @@ struct nf_ct_hook {
+ 	int (*update)(struct net *net, struct sk_buff *skb);
+ 	void (*destroy)(struct nf_conntrack *);
+ 	bool (*get_tuple_skb)(struct nf_conntrack_tuple *,
+-			      const struct sk_buff *);
++			      const struct sk_buff *, unsigned int nhoff);
+ 	void (*attach)(struct sk_buff *nskb, const struct sk_buff *skb);
+ 	void (*set_closing)(struct nf_conntrack *nfct);
+ 	int (*confirm)(struct sk_buff *skb);
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -750,8 +750,20 @@ void nf_ct_set_closing(struct nf_conntra
+ }
+ EXPORT_SYMBOL_GPL(nf_ct_set_closing);
+ 
++/**
++ * nf_ct_get_tuple_skb - conntrack tuple of a packet
++ * @dst_tuple: where the tuple is stored
++ * @skb: the packet, an IPv4 one at @nhoff unless it has a conntrack entry
++ * @nhoff: offset of the IPv4 header from skb->data
++ *
++ * If the packet has a conntrack entry, @dst_tuple is the entry's tuple in
++ * the packet's direction. Otherwise the entry is looked up by the packet's
++ * tuple and @dst_tuple is the entry's tuple in the other direction.
++ *
++ * Return: true if the packet has a conntrack entry or one was found.
++ */
+ bool nf_ct_get_tuple_skb(struct nf_conntrack_tuple *dst_tuple,
+-			 const struct sk_buff *skb)
++			 const struct sk_buff *skb, unsigned int nhoff)
+ {
+ 	const struct nf_ct_hook *ct_hook;
+ 	bool ret = false;
+@@ -759,7 +771,7 @@ bool nf_ct_get_tuple_skb(struct nf_connt
+ 	rcu_read_lock();
+ 	ct_hook = rcu_dereference(nf_ct_hook);
+ 	if (ct_hook)
+-		ret = ct_hook->get_tuple_skb(dst_tuple, skb);
++		ret = ct_hook->get_tuple_skb(dst_tuple, skb, nhoff);
+ 	rcu_read_unlock();
+ 	return ret;
+ }
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -2265,7 +2265,8 @@ static int nf_conntrack_update(struct ne
+ }
+ 
+ static bool nf_conntrack_get_tuple_skb(struct nf_conntrack_tuple *dst_tuple,
+-				       const struct sk_buff *skb)
++				       const struct sk_buff *skb,
++				       unsigned int nhoff)
+ {
+ 	const struct nf_conntrack_tuple *src_tuple;
+ 	const struct nf_conntrack_tuple_hash *hash;
+@@ -2280,8 +2281,7 @@ static bool nf_conntrack_get_tuple_skb(s
+ 		return true;
+ 	}
+ 
+-	if (!nf_ct_get_tuplepr(skb, skb_network_offset(skb),
+-			       NFPROTO_IPV4, dev_net(skb->dev),
++	if (!nf_ct_get_tuplepr(skb, nhoff, NFPROTO_IPV4, dev_net(skb->dev),
+ 			       &srctuple))
+ 		return false;
+ 
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -598,7 +598,7 @@ static bool cake_update_flowkeys(struct
+ 	if (skb_protocol(skb, true) != htons(ETH_P_IP))
+ 		return false;
+ 
+-	if (!nf_ct_get_tuple_skb(&tuple, skb))
++	if (!nf_ct_get_tuple_skb(&tuple, skb, skb_network_offset(skb)))
+ 		return false;
+ 
+ 	ip = rev ? tuple.dst.u3.ip : tuple.src.u3.ip;

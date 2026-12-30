@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:01:12 +0100
+Subject: [PATCH] net/sched: sch_cake: let a device take over the shaping
+
+A switch that forwards packets without the CPU sends them past the qdisc. cake
+is then configured but shapes only what the host sends.
+
+Offer the configuration to the device with ndo_setup_tc(), as red, tbf and ets
+do. The device takes it or refuses it with a reason, and cake goes on in software
+as before. What the device has counted is added to the statistics, per tin where
+it can tell them apart. It gets cake's own numbers for that: the packets of the
+host may pass the queues of both.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/linux/netdevice.h |   1 +
+ include/net/pkt_cls.h     |  80 +++++++++++++++++++++++
+ net/sched/sch_cake.c      | 123 +++++++++++++++++++++++++++++++++---
+ 3 files changed, 196 insertions(+), 8 deletions(-)
+
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -958,6 +958,7 @@ enum tc_setup_type {
+ 	TC_SETUP_QDISC_TBF,
+ 	TC_SETUP_QDISC_FIFO,
+ 	TC_SETUP_QDISC_HTB,
++	TC_SETUP_QDISC_CAKE,
+ 	TC_SETUP_ACT,
+ };
+ 
+--- a/include/net/pkt_cls.h
++++ b/include/net/pkt_cls.h
+@@ -931,6 +931,86 @@ struct tc_red_qopt_offload {
+ 	};
+ };
+ 
++enum tc_cake_command {
++	TC_CAKE_REPLACE,
++	TC_CAKE_DESTROY,
++	TC_CAKE_STATS,
++	TC_CAKE_XSTATS,
++};
++
++/**
++ * struct tc_cake_qopt_offload_params - configuration of a cake qdisc
++ * @rate: bytes per second, 0 for no limit
++ * @interval: in us
++ * @target: in us
++ * @overhead: bytes that a packet takes on the line beside its network header
++ *	and what follows it
++ * @mpu: bytes that a packet takes at least
++ * @tin_mode: CAKE_DIFFSERV_*
++ * @flow_mode: CAKE_FLOW_*
++ * @atm_mode: CAKE_ATM_*
++ * @ack_filter: CAKE_ACK_*
++ * @autorate: the rate follows what arrives
++ * @wash: the DSCP is cleared
++ * @ingress: what is dropped counts as sent
++ * @fwmark: the firewall mark chooses the tin
++ * @bstats: of the qdisc
++ * @qstats: the same
++ */
++struct tc_cake_qopt_offload_params {
++	u64 rate;
++	u32 interval;
++	u32 target;
++	s16 overhead;
++	u16 mpu;
++	u8 tin_mode;
++	u8 flow_mode;
++	u8 atm_mode;
++	u8 ack_filter;
++	bool autorate;
++	bool wash;
++	bool ingress;
++	bool fwmark;
++	struct gnet_stats_basic_sync *bstats;
++	struct gnet_stats_queue *qstats;
++};
++
++/**
++ * struct tc_cake_xstats - what the device adds to the numbers of a tin
++ * @bytes: sent. Those that the qdisc has counted are in there, for the device may
++ *	have counted them again.
++ * @packets: the same
++ * @backlog: bytes that wait
++ * @drops: packets dropped, the same
++ * @marks: packets marked, as far as the device can tell
++ * @peak_delay: in us
++ * @avg_delay: in us
++ * @bulk_flows: flows that are not sparse
++ */
++struct tc_cake_xstats {
++	u64 bytes;
++	u32 packets;
++	u32 backlog;
++	u32 drops;
++	u32 marks;
++	u32 peak_delay;
++	u32 avg_delay;
++	u32 bulk_flows;
++};
++
++struct tc_cake_qopt_offload {
++	struct netlink_ext_ack *extack;
++	enum tc_cake_command command;
++	u32 handle;
++	u32 parent;
++	/* TC_CAKE_MAX_TINS of them, for TC_CAKE_REPLACE and TC_CAKE_XSTATS */
++	struct tc_cake_xstats *xstats;
++	union {
++		struct tc_cake_qopt_offload_params set;
++		struct tc_qopt_offload_stats stats;
++	};
++};
++
+ enum tc_gred_command {
+ 	TC_GRED_REPLACE,
+ 	TC_GRED_DESTROY,
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -2765,6 +2765,85 @@ static int cake_config_change(struct cak
+ 	return 0;
+ }
+ 
++static void cake_offload(struct Qdisc *sch, struct tc_cake_qopt_offload *opt)
++{
++	struct net_device *dev = qdisc_dev(sch);
++
++	opt->handle = sch->handle;
++	opt->parent = sch->parent;
++	if (tc_can_offload(dev) && dev->netdev_ops->ndo_setup_tc)
++		dev->netdev_ops->ndo_setup_tc(dev, TC_SETUP_QDISC_CAKE, opt);
++}
++
++static void cake_offload_tins(const struct cake_sched_data *q,
++			      struct tc_cake_xstats *x)
++{
++	int i;
++
++	for (i = 0; i < CAKE_MAX_TINS; i++) {
++		x[i].bytes = READ_ONCE(q->tins[i].bytes);
++		x[i].packets = READ_ONCE(q->tins[i].packets);
++		x[i].drops = READ_ONCE(q->tins[i].tin_dropped);
++	}
++}
++
++static void cake_offload_replace(struct Qdisc *sch,
++				 struct netlink_ext_ack *extack)
++{
++	const struct cake_sched_data *qd = qdisc_priv(sch);
++	const struct cake_sched_config *q = qd->config;
++	struct tc_cake_xstats tins[TC_CAKE_MAX_TINS] = {};
++	struct tc_cake_qopt_offload opt = {
++		.extack = extack,
++		.command = TC_CAKE_REPLACE,
++		.xstats = tins,
++		.set = {
++			.rate = q->rate_bps,
++			.interval = q->interval,
++			.target = q->target,
++			.overhead = q->rate_flags & CAKE_FLAG_OVERHEAD ?
++				    q->rate_overhead :
++				    qdisc_dev(sch)->hard_header_len,
++			.mpu = q->rate_mpu,
++			.tin_mode = q->tin_mode,
++			.flow_mode = q->flow_mode & CAKE_FLOW_MASK,
++			.atm_mode = q->atm_mode,
++			.ack_filter = q->ack_filter,
++			.autorate = q->rate_flags & CAKE_FLAG_AUTORATE_INGRESS,
++			.wash = q->rate_flags & CAKE_FLAG_WASH,
++			.ingress = q->rate_flags & CAKE_FLAG_INGRESS,
++			.fwmark = q->fwmark_mask,
++			.bstats = &sch->bstats,
++			.qstats = &sch->qstats,
++		},
++	};
++
++	cake_offload_tins(qd, tins);
++	cake_offload(sch, &opt);
++}
++
++static void cake_offload_destroy(struct Qdisc *sch)
++{
++	struct tc_cake_qopt_offload opt = { .command = TC_CAKE_DESTROY };
++
++	cake_offload(sch, &opt);
++}
++
++static int cake_offload_stats(struct Qdisc *sch)
++{
++	struct tc_cake_qopt_offload opt = {
++		.command = TC_CAKE_STATS,
++		.handle = sch->handle,
++		.parent = sch->parent,
++		.stats = {
++			.bstats = &sch->bstats,
++			.qstats = &sch->qstats,
++		},
++	};
++
++	return qdisc_offload_dump_helper(sch, TC_SETUP_QDISC_CAKE, &opt);
++}
++
+ static int cake_change(struct Qdisc *sch, struct nlattr *opt,
+ 		       struct netlink_ext_ack *extack)
+ {
+@@ -2793,6 +2872,7 @@ static int cake_change(struct Qdisc *sch
+ 		sch_tree_lock(sch);
+ 		cake_reconfigure(sch);
+ 		sch_tree_unlock(sch);
++		cake_offload_replace(sch, extack);
+ 	}
+ 
+ 	return 0;
+@@ -2802,6 +2882,8 @@ static void cake_destroy(struct Qdisc *s
+ {
+ 	struct cake_sched_data *q = qdisc_priv(sch);
+ 
++	if (q->tins && !q->config->is_shared)
++		cake_offload_destroy(sch);
+ 	qdisc_watchdog_cancel(&q->watchdog);
+ 	tcf_block_put(q->block);
+ 	kvfree(q->tins);
+@@ -2887,6 +2969,7 @@ static int cake_init(struct Qdisc *sch,
+ 	qd->min_adjlen = ~0;
+ 	qd->active_queues = 0;
+ 	qd->last_checked_active = 0;
++	cake_offload_replace(sch, extack);
+ 
+ 	return 0;
+ }
+@@ -2979,6 +3062,13 @@ nla_put_failure:
+ static int cake_dump(struct Qdisc *sch, struct sk_buff *skb)
+ {
+ 	struct cake_sched_data *qd = qdisc_priv(sch);
++	int err;
++
++	if (!qd->config->is_shared) {
++		err = cake_offload_stats(sch);
++		if (err)
++			return err;
++	}
+ 
+ 	return cake_config_dump(qd->config, skb);
+ }
+@@ -2986,13 +3076,26 @@ static int cake_dump(struct Qdisc *sch,
+ static int cake_dump_stats(struct Qdisc *sch, struct gnet_dump *d)
+ {
+ 	struct nlattr *stats = nla_nest_start_noflag(d->skb, TCA_STATS_APP);
++	struct tc_cake_xstats hw[TC_CAKE_MAX_TINS] = {};
+ 	struct cake_sched_data *q = qdisc_priv(sch);
+ 	struct nlattr *tstats, *ts;
+ 	int i;
+ 
++	BUILD_BUG_ON(TC_CAKE_MAX_TINS != CAKE_MAX_TINS);
++
+ 	if (!stats)
+ 		return -1;
+ 
++	cake_offload_tins(q, hw);
++	if (sch->flags & TCQ_F_OFFLOADED) {
++		struct tc_cake_qopt_offload opt = {
++			.command = TC_CAKE_XSTATS,
++			.xstats = hw,
++		};
++
++		cake_offload(sch, &opt);
++	}
++
+ #define PUT_STAT_U32(attr, data) do {				       \
+ 		if (nla_put_u32(d->skb, TCA_CAKE_STATS_ ## attr, data)) \
+ 			goto nla_put_failure;			       \
+@@ -3032,29 +3135,33 @@ static int cake_dump_stats(struct Qdisc
+ 
+ 	for (i = 0; i < q->tin_cnt; i++) {
+ 		struct cake_tin_data *b = &q->tins[q->tin_order[i]];
++		const struct tc_cake_xstats *x = &hw[q->tin_order[i]];
+ 
+ 		ts = nla_nest_start_noflag(d->skb, i + 1);
+ 		if (!ts)
+ 			goto nla_put_failure;
+ 
+ 		PUT_TSTAT_U64(THRESHOLD_RATE64, b->tin_rate_bps);
+-		PUT_TSTAT_U64(SENT_BYTES64, b->bytes);
+-		PUT_TSTAT_U32(BACKLOG_BYTES, b->tin_backlog);
++		PUT_TSTAT_U64(SENT_BYTES64, x->bytes);
++		PUT_TSTAT_U32(BACKLOG_BYTES, b->tin_backlog + x->backlog);
+ 
+ 		PUT_TSTAT_U32(TARGET_US,
+ 			      ktime_to_us(ns_to_ktime(READ_ONCE(b->cparams.target))));
+ 		PUT_TSTAT_U32(INTERVAL_US,
+ 			      ktime_to_us(ns_to_ktime(READ_ONCE(b->cparams.interval))));
+ 
+-		PUT_TSTAT_U32(SENT_PACKETS, READ_ONCE(b->packets));
+-		PUT_TSTAT_U32(DROPPED_PACKETS, READ_ONCE(b->tin_dropped));
+-		PUT_TSTAT_U32(ECN_MARKED_PACKETS, READ_ONCE(b->tin_ecn_mark));
++		PUT_TSTAT_U32(SENT_PACKETS, x->packets);
++		PUT_TSTAT_U32(DROPPED_PACKETS, x->drops);
++		PUT_TSTAT_U32(ECN_MARKED_PACKETS,
++			      READ_ONCE(b->tin_ecn_mark) + x->marks);
+ 		PUT_TSTAT_U32(ACKS_DROPPED_PACKETS, READ_ONCE(b->ack_drops));
+ 
+ 		PUT_TSTAT_U32(PEAK_DELAY_US,
+-			      ktime_to_us(ns_to_ktime(READ_ONCE(b->peak_delay))));
++			      max_t(u32, x->peak_delay,
++				    ktime_to_us(ns_to_ktime(READ_ONCE(b->peak_delay)))));
+ 		PUT_TSTAT_U32(AVG_DELAY_US,
+-			      ktime_to_us(ns_to_ktime(READ_ONCE(b->avge_delay))));
++			      max_t(u32, x->avg_delay,
++				    ktime_to_us(ns_to_ktime(READ_ONCE(b->avge_delay)))));
+ 		PUT_TSTAT_U32(BASE_DELAY_US,
+ 			      ktime_to_us(ns_to_ktime(READ_ONCE(b->base_delay))));
+ 
+@@ -3064,7 +3171,7 @@ static int cake_dump_stats(struct Qdisc
+ 
+ 		PUT_TSTAT_U32(SPARSE_FLOWS, b->sparse_flow_count +
+ 					    b->decaying_flow_count);
+-		PUT_TSTAT_U32(BULK_FLOWS, b->bulk_flow_count);
++		PUT_TSTAT_U32(BULK_FLOWS, b->bulk_flow_count + x->bulk_flows);
+ 		PUT_TSTAT_U32(UNRESPONSIVE_FLOWS, b->unresponsive_flow_count);
+ 		PUT_TSTAT_U32(MAX_SKBLEN, b->max_skblen);
+ 
