@@ -99,6 +99,19 @@ define Device/ubnt_unifi-usg
 endef
 TARGET_DEVICES += ubnt_unifi-usg
 
+define Device/ubnt_usg-pro-4
+  DEVICE_VENDOR := Ubiquiti
+  DEVICE_MODEL := UniFi Security Gateway Pro 4
+  BOARD_NAME := ubnt,usg-pro-4
+  DEVICE_PACKAGES += kmod-gpio-button-hotplug kmod-leds-gpio
+  DEVICE_DTS := cn61xx_ubnt_usg-pro-4
+  KERNEL += | append-dtb-to-elf
+  KERNEL_DEPENDS := $$(wildcard $(DTS_DIR)/$(DEVICE_DTS).dts)
+  CMDLINE := $(ER_CMDLINE)
+  SUPPORTED_DEVICES += ubnt,usg-pro-4
+endef
+TARGET_DEVICES += ubnt_usg-pro-4
+
 define Device/cisco_vedge1000
   DEVICE_VENDOR := Cisco Viptela
   DEVICE_MODEL := vEdge 1000
