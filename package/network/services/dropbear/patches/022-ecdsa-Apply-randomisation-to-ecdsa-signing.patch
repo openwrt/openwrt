@@ -1,0 +1,116 @@
+From 0a33465c653e7829c390c3d650925649b500b45b Mon Sep 17 00:00:00 2001
+From: Matt Johnston <matt@ucc.asn.au>
+Date: Sun, 6 Dec 2026 21:04:02 +0800
+Subject: [PATCH] ecdsa: Apply randomisation to ecdsa signing
+
+Operations in buf_put_ecdsa_sign() are not constant time. Applying
+randomisation when computing the signature avoids leaking information
+that could expose the long term private key.
+
+Note that the previous commit's fix to ecc_make_key_ex() is much more
+significant in terms of timing variation. Users of system libtomcrypt
+must update their system library separately.
+
+Reported by Lukas Gerlach
+---
+ src/ecdsa.c | 43 +++++++++++++++++++++++++++++++------------
+ 1 file changed, 31 insertions(+), 12 deletions(-)
+
+--- a/src/ecdsa.c
++++ b/src/ecdsa.c
+@@ -4,6 +4,8 @@
+ #include "ecc.h"
+ #include "ecdsa.h"
+ #include "signkey.h"
++#include "dbrandom.h"
++#include "bignum.h"
+ 
+ #if DROPBEAR_ECDSA
+ 
+@@ -166,14 +168,14 @@ void buf_put_ecdsa_sign(buffer *buf, con
+ 	struct dropbear_ecc_curve *curve = NULL;
+ 	hash_state hs;
+ 	unsigned char hash[64];
+-	void *e = NULL, *p = NULL, *s = NULL, *r;
++	void *e = NULL, *p = NULL, *s = NULL, *r = NULL, *b = NULL, *d = NULL;
+ 	char key_ident[30];
+ 	buffer *sigbuf = NULL;
+ 
+ 	TRACE(("buf_put_ecdsa_sign"))
+ 	curve = curve_for_dp(key->dp);
+ 
+-	if (ltc_init_multi(&r, &s, &p, &e, NULL) != CRYPT_OK) { 
++	if (ltc_init_multi(&r, &s, &p, &e, &b, &d, NULL) != CRYPT_OK) {
+ 		goto out;
+ 	}
+ 
+@@ -191,9 +193,12 @@ void buf_put_ecdsa_sign(buffer *buf, con
+ 
+ 	for (;;) {
+ 		ecc_key R_key; /* ephemeral key */
++		/* Beware that at present ecc_make_key_ex() can have significant timing leakage
++		 * with zeroed top bits. An extra random factor is applied to mitigate this. */
+ 		if (ecc_make_key_ex(NULL, dropbear_ltc_prng, &R_key, key->dp) != CRYPT_OK) {
+ 			goto out;
+ 		}
++		/* r = x mod p */
+ 		if (ltc_mp.mpdiv(R_key.pubkey.x, p, NULL, r) != CRYPT_OK) {
+ 			goto out;
+ 		}
+@@ -202,23 +207,35 @@ void buf_put_ecdsa_sign(buffer *buf, con
+ 			ecc_free(&R_key);
+ 			continue;
+ 		}
+-		/* k = 1/k */
++		/* Random factor b to apply to R_key.k */
++		gen_random_mpint(p, b);
++		/* k*b */
++		if (ltc_mp.mulmod(R_key.k, b, p, R_key.k) != CRYPT_OK) {
++			goto out;
++		}
++		/* kinv = 1/kb */
+ 		if (ltc_mp.invmod(R_key.k, p, R_key.k) != CRYPT_OK) {
+ 			goto out;
+ 		}
+-		/* s = xr */
+-		if (ltc_mp.mulmod(key->k, r, p, s) != CRYPT_OK) {
++		/* d long term private key */
++		/* d = d / kb */
++		if (ltc_mp.mulmod(key->k, R_key.k, p, d) != CRYPT_OK) {
+ 			goto out;
+ 		}
+-		/* s = e +  xr */
+-		if (ltc_mp.add(e, s, s) != CRYPT_OK) {
++		/* s = d*r/kb */
++		if (ltc_mp.mulmod(d, r, p, s) != CRYPT_OK) {
+ 			goto out;
+ 		}
+-		if (ltc_mp.mpdiv(s, p, NULL, s) != CRYPT_OK) {
++		/* e/kb */
++		if (ltc_mp.mulmod(e, R_key.k, p, e) != CRYPT_OK) {
++			goto out;
++		}
++		/* s = e/kb + d*r/kb */
++		if (ltc_mp.add(e, s, s) != CRYPT_OK) {
+ 			goto out;
+ 		}
+-		/* s = (e + xr)/k */
+-		if (ltc_mp.mulmod(s, R_key.k, p, s) != CRYPT_OK) {
++		/* s' = s * b = (e + dr)/k for unblinding */
++		if (ltc_mp.mulmod(s, b, p, s) != CRYPT_OK) {
+ 			goto out;
+ 		}
+ 		ecc_free(&R_key);
+@@ -239,8 +256,10 @@ void buf_put_ecdsa_sign(buffer *buf, con
+ 	err = DROPBEAR_SUCCESS;
+ 
+ out:
+-	if (r && s && p && e) {
+-		ltc_deinit_multi(r, s, p, e, NULL);
++	if (r && s && p && e && b && d) {
++		m_mp_burn(d);
++		m_mp_burn(b);
++		ltc_deinit_multi(r, s, p, e, b, d, NULL);
+ 	}
+ 
+ 	if (sigbuf) {

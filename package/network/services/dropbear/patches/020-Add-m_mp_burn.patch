@@ -1,0 +1,30 @@
+From 04f1336ea0ac1cd6591e7e4779f80d8c0096109d Mon Sep 17 00:00:00 2001
+From: Matt Johnston <matt@ucc.asn.au>
+Date: Mon, 27 Apr 2026 21:46:59 +0800
+Subject: [PATCH] Add m_mp_burn()
+
+---
+ src/bignum.c | 5 +++++
+ src/bignum.h | 1 +
+ 2 files changed, 6 insertions(+)
+
+--- a/src/bignum.c
++++ b/src/bignum.c
+@@ -102,3 +102,8 @@ void hash_process_mp(const struct ltc_ha
+ 	hash_desc->process(hs, buf->data, buf->len);
+ 	buf_burn_free(buf);
+ }
++
++void m_mp_burn(mp_int *mp) {
++	m_burn(mp->dp, mp->alloc * sizeof(*mp->dp));
++	mp->used = 0;
++}
+--- a/src/bignum.h
++++ b/src/bignum.h
+@@ -34,5 +34,6 @@ void m_mp_free_multi(mp_int **mp, ...)
+ void bytes_to_mp(mp_int *mp, const unsigned char* bytes, unsigned int len);
+ void hash_process_mp(const struct ltc_hash_descriptor *hash_desc, 
+ 				hash_state *hs, const mp_int *mp);
++void m_mp_burn(mp_int *mp);
+ 
+ #endif /* DROPBEAR_BIGNUM_H_ */

@@ -1,0 +1,60 @@
+From 851c0bd19f2bf57c9983c1a0b2a7da9939cbdb87 Mon Sep 17 00:00:00 2001
+From: Matt Johnston <matt@ucc.asn.au>
+Date: Sun, 6 Dec 2026 22:04:06 +0800
+Subject: [PATCH] libtomcrypt: Avoid timing leakage in ltc_ecc_mulmod_timing
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When upper digits in the scalar are all zero, the digit was skipped.
+That leads to a significant timing difference.
+
+Instead use the modulus size, which will apply fake operations for
+those upper bits.
+
+Reported by Lukas Gerlach
+
+Dropbear's exposure:
+Tracked as CVE-2026-146431
+
+The ecc generation function ecc_make_key_ex() is not constant time. The
+difference is around 200us on a modern desktop CPU, enough to be
+observable over the internet. This exposes some bits of the
+per-signature ephemeral key. With repeated signatures this difference
+can expose the long term ECDSA key [1].
+
+ecc_make_key_ex calling ltc_ecc_mulmod_timing.c ltc_ecc_mulmod() skips
+calculation for upper limbs that are all zero. That results in the
+timing difference. For different curves, the rough number of signatures
+expected to extract the private key under ideal timing measurement:
+
+  Curve   Arch    Top bits (b)  Min (B/b)  Practical   Expected handshakes
+  P-256   64-bit  16            16         ~20-30      ~1.3M-2.0M
+  P-256   32-bit   4            64         ~80-100     ~1300-2000
+  P-384   64-bit  24            16         ~20-25      ~335M-420M
+  P-384   32-bit  20            20         ~25-30      ~26M-31M
+  P-521   64-bit  41            13         ~15-20      ~3e13
+  P-521   32-bit  17            31         ~38-45      ~5M-6M
+(values thanks to Lukas)
+
+Calculating those values:
+- On 64-bit systems (60-bit limbs), a P-256 nonce uses 5 limbs. When the
+  top 16 (=256-60*4) bits are zero a limb is skipped. That happens in 1
+  out of 65,536 signatures. A lattice attack needs roughly 20–30 short nonces.
+
+[1] https://www.nccgroup.com/media/ggzhaovd/_rohnp-return-of-the-hidden-number-problem.pdf
+---
+ libtomcrypt/src/pk/ecc/ltc_ecc_mulmod_timing.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/libtomcrypt/src/pk/ecc/ltc_ecc_mulmod_timing.c
++++ b/libtomcrypt/src/pk/ecc/ltc_ecc_mulmod_timing.c
+@@ -95,7 +95,7 @@ int ltc_ecc_mulmod(void *k, ecc_point *G
+    mode   = 0;
+    bitcnt = 1;
+    buf    = 0;
+-   digidx = mp_get_digit_count(k) - 1;
++   digidx = mp_get_digit_count(modulus) - 1;
+ 
+    /* perform ops */
+    for (;;) {
