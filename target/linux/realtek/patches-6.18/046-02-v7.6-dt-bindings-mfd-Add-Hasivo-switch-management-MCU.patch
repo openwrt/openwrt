@@ -1,0 +1,100 @@
+From 02e8a679fd95aedcef638969293df2f578f5cb08 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 30 Dec 2026 15:49:49 +0100
+Subject: [PATCH 2/5] dt-bindings: mfd: Add Hasivo switch management MCU
+
+Many Hasivo switches have an STCmicro STC8 microcontroller on the I2C
+bus that runs Hasivo firmware. It resets the board unless the host
+pings it, and it also reads the board temperatures and drives the fan.
+
+The watchdog, the temperature sensors and the fan control have no
+resources of their own, so they get no child nodes.
+
+The MCU has no part number of its own. So each board gets its own
+compatible. The other boards use the S1300WP-8XGT-4S+ compatible as
+fallback, which is the board the drivers were tested on. If the firmware
+on one board ever turns out to differ, that board can then be handled
+on its own without changing its device tree.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+---
+ .../mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml  | 58 +++++++++++++++++++
+ MAINTAINERS                                   |  5 ++
+ 2 files changed, 63 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
+
+--- /dev/null
++++ b/Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
+@@ -0,0 +1,58 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Hasivo switch management MCU
++
++maintainers:
++  - Carlo Szelinsky <github@szelinsky.de>
++
++description: |
++  Many Hasivo Ethernet switches have a small STCmicro STC8
++  microcontroller on the I2C bus of the main SoC. It runs Hasivo
++  firmware, which has no public documentation. This binding is for the
++  management MCU found on the boards listed below. It is a watchdog: it
++  resets the board unless the host pings it regularly. It also reads the
++  board temperatures and drives the fan.
++
++  Each board has its own compatible, so a board can be handled
++  differently later if its firmware turns out to differ. The other
++  boards use the S1300WP-8XGT-4S+ compatible as fallback.
++
++  On some other boards, for example the F1100WP-4SX-4XGT, the MCU also
++  drives PoE LEDs. That MCU is a different device and is not covered by
++  this binding.
++
++properties:
++  compatible:
++    oneOf:
++      - const: hasivo,s1300wp-8xgt-4s-plus-mcu
++      - items:
++          - enum:
++              - hasivo,f5800w-12s-plus-mcu
++              - hasivo,s1100wp-8gt-2s-plus-mcu
++              - hasivo,s1300wp-8gt-2s-plus-mcu
++          - const: hasivo,s1300wp-8xgt-4s-plus-mcu
++
++  reg:
++    maxItems: 1
++
++required:
++  - compatible
++  - reg
++
++additionalProperties: false
++
++examples:
++  - |
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        embedded-controller@6f {
++            compatible = "hasivo,s1300wp-8xgt-4s-plus-mcu";
++            reg = <0x6f>;
++        };
++    };
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -10985,6 +10985,11 @@ L:	linux-parisc@vger.kernel.org
+ S:	Maintained
+ F:	sound/parisc/harmony.*
+ 
++HASIVO SWITCH MANAGEMENT MCU
++M:	Carlo Szelinsky <github@szelinsky.de>
++S:	Maintained
++F:	Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
++
+ HDPVR USB VIDEO ENCODER DRIVER
+ M:	Hans Verkuil <hverkuil@kernel.org>
+ L:	linux-media@vger.kernel.org
