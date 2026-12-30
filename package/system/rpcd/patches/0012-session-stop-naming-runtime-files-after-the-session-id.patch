@@ -1,0 +1,248 @@
+From d99f703e4035d03fbcfbada3cb697db346c2b984 Mon Sep 17 00:00:00 2001
+From: Hauke Mehrtens <hauke@hauke-m.de>
+Date: Sun, 20 Sep 2026 11:46:33 +0200
+Subject: [PATCH] session: stop naming runtime files after the session id
+
+rpcd names the uci delta directory /var/run/rpcd/uci-<SID> and the
+frozen session file /var/run/rpcd/sessions/<SID> after the raw session
+id, which is a bearer credential. The file plugin lists directories as
+root and only checks the "list" permission, and ACL paths are matched
+with fnmatch() without FNM_PATHNAME, so the "/*" grant of luci-base
+covers /var/run/rpcd. A restricted login can read a privileged
+session's token from a directory entry and replay it. A default
+installation is not affected, as its only login is root.
+
+Give each session a separate random name, generated in
+rpc_session_new(), and build both paths from it. rpcd does not purge
+the delta directories on reload, so rpc_session_thaw() restores the
+name from the frozen file's name to keep the staged changes. Files
+frozen by an older rpcd are named after the session id, which also
+matches their delta directory.
+
+Reported-by: kiperZZZ <https://github.com/kiperZZZ>
+Fixes: b3a5c08e087b ("uci: use per-session save directory and register session destroy callback to purge leftover deltas")
+Fixes: aa2afdb739b4 ("session: add support for saving and restoring session data to disk")
+Assisted-by: Claude:claude-opus-5
+Link: https://github.com/openwrt/rpcd/pull/43
+Signed-off-by: Hauke Mehrtens <hauke@hauke-m.de>
+---
+ include/rpcd/session.h |  7 +++++++
+ session.c              | 46 +++++++++++++++++++++++++++++++++++++++---
+ uci.c                  | 35 ++++++++++++++++++++++++++------
+ 3 files changed, 79 insertions(+), 9 deletions(-)
+
+--- a/include/rpcd/session.h
++++ b/include/rpcd/session.h
+@@ -42,6 +42,11 @@ struct rpc_session {
+ 	struct avl_node avl;
+ 	char id[RPC_SID_LEN + 1];
+ 
++	/* Name used for the runtime directories and files belonging to this
++	 * session. Deliberately independent of "id" above: the session id is a
++	 * bearer credential and must never be exposed as a file system name. */
++	char dirname[RPC_SID_LEN + 1];
++
+ 	struct uloop_timeout t;
+ 	struct avl_tree data;
+ 	struct avl_tree acls;
+@@ -71,6 +76,8 @@ int rpc_session_api_init(struct ubus_con
+ bool rpc_session_access(const char *sid, const char *scope,
+                         const char *object, const char *function);
+ 
++const char *rpc_session_dirname(const char *sid);
++
+ struct rpc_session_cb {
+ 	struct list_head list;
+ 	void (*cb)(struct rpc_session *, void *);
+--- a/session.c
++++ b/session.c
+@@ -324,6 +324,14 @@ rpc_session_new(void)
+ 	if (!ses)
+ 		return NULL;
+ 
++	/* Derive the name of the session's runtime directories from a separate
++	 * random value instead of from the session id, so that merely learning
++	 * such a name does not leak the bearer credential. */
++	if (rpc_random(ses->dirname)) {
++		free(ses);
++		return NULL;
++	}
++
+ 	ses->avl.key = ses->id;
+ 
+ 	avl_init(&ses->acls, avl_strcmp, true, NULL);
+@@ -1296,7 +1304,8 @@ fail:
+ }
+ 
+ static bool
+-rpc_session_from_blob(struct uci_context *uci, struct blob_attr *attr)
++rpc_session_from_blob(struct uci_context *uci, struct blob_attr *attr,
++                      const char *dirname)
+ {
+ 	int i, rem;
+ 	const char *user = NULL;
+@@ -1318,6 +1327,11 @@ rpc_session_from_blob(struct uci_context
+ 
+ 	memcpy(ses->id, blobmsg_data(tb[RPC_DUMP_SID]), RPC_SID_LEN);
+ 
++	/* Keep the directory name of the frozen session instead of the fresh
++	 * one from rpc_session_new(), so that the session finds its uci delta
++	 * directory again, which is not purged when reloading. */
++	memcpy(ses->dirname, dirname, RPC_SID_LEN);
++
+ 	ses->timeout = blobmsg_get_u32(tb[RPC_DUMP_TIMEOUT]);
+ 
+ 	blobmsg_for_each_attr(data, tb[RPC_DUMP_DATA], rem) {
+@@ -1396,6 +1410,26 @@ bool rpc_session_access(const char *sid,
+ 	return rpc_session_acl_allowed(ses, scope, object, function);
+ }
+ 
++/*
++ * Map a session id to the name to use for the session's runtime directories.
++ * Returns NULL if no such session exists. Does not touch the session, so that
++ * looking up a directory name cannot extend a session's lifetime.
++ */
++const char *rpc_session_dirname(const char *sid)
++{
++	struct rpc_session *ses;
++
++	if (!sid)
++		return NULL;
++
++	ses = avl_find_element(&sessions, sid, ses, avl);
++
++	if (!ses)
++		return NULL;
++
++	return ses->dirname;
++}
++
+ void rpc_session_create_cb(struct rpc_session_cb *cb)
+ {
+ 	if (cb && cb->cb)
+@@ -1422,7 +1456,8 @@ void rpc_session_freeze(void)
+ 		if (!strcmp(ses->id, RPC_DEFAULT_SESSION_ID))
+ 			continue;
+ 
+-		snprintf(path, sizeof(path) - 1, RPC_SESSION_DIRECTORY "/%s", ses->id);
++		snprintf(path, sizeof(path) - 1, RPC_SESSION_DIRECTORY "/%s",
++		         ses->dirname);
+ 		rpc_session_to_blob(ses, false);
+ 		rpc_blob_to_file(path, buf.head);
+ 	}
+@@ -1447,6 +1482,11 @@ void rpc_session_thaw(void)
+ 		return;
+ 
+ 	while ((e = readdir(d)) != NULL) {
++		/* The file name is the session's random directory name, not its
++		 * id, but both have the same format, so this still serves as a
++		 * check for files written by us. The restored session id is
++		 * taken from the file contents, its directory name from the
++		 * file name. */
+ 		if (!rpc_validate_sid(e->d_name))
+ 			continue;
+ 
+@@ -1456,7 +1496,7 @@ void rpc_session_thaw(void)
+ 		attr = rpc_blob_from_file(path);
+ 
+ 		if (attr) {
+-			rpc_session_from_blob(uci, attr);
++			rpc_session_from_blob(uci, attr, e->d_name);
+ 			free(attr);
+ 		}
+ 
+--- a/uci.c
++++ b/uci.c
+@@ -289,6 +289,7 @@ static void
+ rpc_uci_set_savedir(struct blob_attr *sid)
+ {
+ 	char path[PATH_MAX];
++	const char *dirname;
+ 
+ 	if (!sid)
+ 	{
+@@ -296,8 +297,19 @@ rpc_uci_set_savedir(struct blob_attr *si
+ 		return;
+ 	}
+ 
++	dirname = rpc_session_dirname(blobmsg_get_string(sid));
++
++	if (!dirname)
++	{
++		/* Unknown session. The callers reject the request through the
++		 * subsequent ACL check, so just make sure that no delta can be
++		 * written in the meantime. */
++		rpc_uci_replace_savedir("/dev/null");
++		return;
++	}
++
+ 	snprintf(path, sizeof(path) - 1,
+-	         RPC_UCI_SAVEDIR_PREFIX "%s", blobmsg_get_string(sid));
++	         RPC_UCI_SAVEDIR_PREFIX "%s", dirname);
+ 
+ 	rpc_uci_replace_savedir(path);
+ }
+@@ -1509,6 +1521,7 @@ rpc_uci_do_rollback(struct ubus_context
+ {
+ 	int i, deny;
+ 	char tmp[PATH_MAX];
++	const char *dirname;
+ 
+ 	/* Test apply permission to see if the initiator session still exists.
+ 	 * If it does, restore the delta files as well, else just restore the
+@@ -1516,8 +1529,12 @@ rpc_uci_do_rollback(struct ubus_context
+ 	deny = apply_sid[0]
+ 		? rpc_uci_apply_access(apply_sid, gl) : UBUS_STATUS_NOT_FOUND;
+ 
+-	if (!deny) {
+-		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/", apply_sid);
++	dirname = deny ? NULL : rpc_session_dirname(apply_sid);
++
++	if (!dirname)
++		deny = UBUS_STATUS_NOT_FOUND;
++	else {
++		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/", dirname);
+ 		mkdir(tmp, 0700);
+ 	}
+ 
+@@ -1571,6 +1588,7 @@ rpc_uci_apply(struct ubus_context *ctx,
+ 	int timeout = RPC_APPLY_TIMEOUT;
+ 	char tmp[PATH_MAX];
+ 	bool rollback = false;
++	const char *dirname;
+ 	int ret, i;
+ 	char *sid;
+ 	glob_t gl;
+@@ -1596,16 +1614,21 @@ rpc_uci_apply(struct ubus_context *ctx,
+ 	rpc_uci_purge_dir(RPC_SNAPSHOT_DELTA);
+ 
+ 	if (!apply_sid[0]) {
++		dirname = rpc_session_dirname(sid);
++
++		if (!dirname)
++			return UBUS_STATUS_NOT_FOUND;
++
+ 		rpc_uci_set_savedir(tb[RPC_T_SESSION]);
+ 
+ 		mkdir(RPC_SNAPSHOT_FILES, 0700);
+ 		mkdir(RPC_SNAPSHOT_DELTA, 0700);
+ 
+-		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/*", sid);
++		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/*", dirname);
+ 		if (glob(tmp, GLOB_PERIOD, NULL, &gl) < 0)
+ 			return UBUS_STATUS_NOT_FOUND;
+ 
+-		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/", sid);
++		snprintf(tmp, sizeof(tmp), RPC_UCI_SAVEDIR_PREFIX "%s/", dirname);
+ 
+ 		ret = rpc_uci_apply_access(sid, &gl);
+ 		if (ret) {
+@@ -1741,7 +1764,7 @@ rpc_uci_purge_savedir_cb(struct rpc_sess
+ {
+ 	char path[PATH_MAX];
+ 
+-	snprintf(path, sizeof(path) - 1, RPC_UCI_SAVEDIR_PREFIX "%s", ses->id);
++	snprintf(path, sizeof(path) - 1, RPC_UCI_SAVEDIR_PREFIX "%s", ses->dirname);
+ 	rpc_uci_purge_dir(path);
+ }
+ 
