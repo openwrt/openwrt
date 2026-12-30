@@ -37,7 +37,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -5,11 +5,384 @@
+@@ -5,11 +5,365 @@
  
  #include <linux/errno.h>
  #include <linux/libfdt.h>
@@ -94,25 +94,6 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +};
 +
 +struct rtl83xx_soc_info soc_info;
-+
-+static unsigned int __init realtek_measure_hpt_freq(void)
-+{
-+	struct device_node *np;
-+	u32 freq = 500000000;
-+
-+	np = of_find_node_by_name(NULL, "cpus");
-+	if (!np) {
-+		pr_err("Missing 'cpus' DT node, using default frequency.");
-+	} else {
-+		if (of_property_read_u32(np, "frequency", &freq) < 0)
-+			pr_err("No 'frequency' property in DT, using default.");
-+		else
-+			pr_info("CPU frequency from device tree: %dMHz", freq / 1000000);
-+		of_node_put(np);
-+	}
-+
-+	return freq / 2;
-+}
 +
 +/*
 + * The boot loader keeps the L2 cache out of use by forcing all requests to uncached
@@ -422,7 +403,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  
  static __init int realtek_add_initrd(void *fdt)
  {
-@@ -52,12 +425,25 @@ static const struct mips_fdt_fixup realt
+@@ -52,12 +406,25 @@ static const struct mips_fdt_fixup realt
  
  static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
  {
@@ -449,7 +430,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +454,78 @@ static __init const void *realtek_fixup_
+@@ -68,8 +435,73 @@ static __init const void *realtek_fixup_
  
  }
  
@@ -524,8 +505,3 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	{}
  };
  
- MIPS_MACHINE(realtek) = {
- 	.matches = realtek_of_match,
- 	.fixup_fdt = realtek_fixup_fdt,
-+	.measure_hpt_freq = realtek_measure_hpt_freq,
- };
