@@ -148,7 +148,7 @@ define Device/hasivo_s1100wp-8gt-2s-plus
   SOC := rtl9302
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S1100WP-8GT-2S+
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8 \
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu \
     kmod-hasivo-mcu-wdt kmod-rtc-pcf8563 uboot-envtools
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
