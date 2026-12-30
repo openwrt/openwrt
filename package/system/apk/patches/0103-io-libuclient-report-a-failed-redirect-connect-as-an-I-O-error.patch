@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Morkel <john@morkel.me>
+Date: Wed, 30 Dec 2026 14:00:00 -0800
+Subject: [PATCH] io: libuclient: report a failed redirect connect as an I/O
+ error
+
+uclient_http_redirect() returns -1 when it cannot connect to the redirect
+target. uclient_handle_redirect() returned that value as if it were a
+negative errno, so apk reported "Operation not permitted" (EPERM) for a
+refused connection or a host name that does not resolve.
+
+Return -EIO instead. apk then reports "I/O error", as it does when the
+first connection of a download fails.
+
+Signed-off-by: John Morkel <john@morkel.me>
+---
+ libapk/io_url_libuclient_spec.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/libapk/io_url_libuclient_spec.c
++++ b/libapk/io_url_libuclient_spec.c
+@@ -177,8 +177,10 @@ static int uclient_handle_redirect(struc
+ 	}
+ 
+ 	ret = uclient_http_redirect(cl);
+-	if (ret <= 0)
+-		return ret ? ret : -EINVAL;
++	if (ret < 0)
++		return -EIO;
++	if (!ret)
++		return -EINVAL;
+ 
+ 	if (!redirect_callback)
+ 		return 0;
