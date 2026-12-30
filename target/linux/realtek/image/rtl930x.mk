@@ -299,7 +299,7 @@ define Device/lianguo_lg510s-4t2xs
   DEVICE_ALT3_MODEL := 10G04210GSM
   DEVICE_ALT4_VENDOR := Sodola
   DEVICE_ALT4_MODEL := SL510S-4T2XS
-  DEVICE_PACKAGES := rtl826x-firmware
+  DEVICE_PACKAGES := rtl826x-firmware kmod-hwmon-adt7475
   IMAGE_SIZE := 12288k
   $(Device/kernel-lzma)
   IMAGES += factory.bix
