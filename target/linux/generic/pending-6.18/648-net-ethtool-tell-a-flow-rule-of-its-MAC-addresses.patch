@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 10:20:00 +0100
+Subject: [PATCH] net: ethtool: tell a flow rule of its MAC addresses
+
+ethtool_rx_flow_rule_create() copies the addresses of an ETHER_FLOW rule
+into the match but does not add FLOW_DISSECTOR_KEY_ETH_ADDRS to its keys.
+It also presets the mask of the protocol to 0xffff and leaves it there if
+the rule names no protocol. With
+
+  ethtool -N lan2 flow-type ether src 02:00:00:00:00:77 action -1
+
+a driver sees a rule for the frames of protocol 0 from any address.
+
+Add the key when one of the addresses is compared, and take over the mask
+of the protocol in any case.
+
+On an AX3600 the command above failed with "Not supported". With this patch
+the rule drops the frames of that address and none of another one.
+
+Fixes: 5b9469a285eb ("net: ethtool: Allow parsing ETHER_FLOW types when using flow_rule")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/ethtool/ioctl.c |   11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+--- a/net/ethtool/ioctl.c
++++ b/net/ethtool/ioctl.c
+@@ -3674,10 +3674,15 @@ ethtool_rx_flow_rule_create(const struct
+ 			ether_addr_copy(match->mask.eth_addrs.dst,
+ 					ether_m_spec->h_dest);
+ 		}
+-		if (ether_m_spec->h_proto) {
+-			match->key.basic.n_proto = ether_spec->h_proto;
+-			match->mask.basic.n_proto = ether_m_spec->h_proto;
++		if (!is_zero_ether_addr(ether_m_spec->h_source) ||
++		    !is_zero_ether_addr(ether_m_spec->h_dest)) {
++			match->dissector.used_keys |=
++				BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS);
++			match->dissector.offset[FLOW_DISSECTOR_KEY_ETH_ADDRS] =
++				offsetof(struct ethtool_rx_flow_key, eth_addrs);
+ 		}
++		match->key.basic.n_proto = ether_spec->h_proto;
++		match->mask.basic.n_proto = ether_m_spec->h_proto;
+ 		}
+ 		break;
+ 	case TCP_V4_FLOW:
