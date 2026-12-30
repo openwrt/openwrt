@@ -475,9 +475,6 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 	/* The rows otto_l3_route_place() hands out stay below prefix_rows */
 	BUILD_BUG_ON(2 * PIE_ROUTE_ROWS > PIE_L3_RULES);
 
-	/* The row belongs to the route, also when the write fails */
-	ctrl->pie_routes[idx] = rt && rt->attr.valid ? rt : NULL;
-
 	if (rt && rt->attr.valid) {
 		pr.valid = true;
 		if (rt->attr.type == ROUTE_TYPE_IP6UC) {
@@ -579,25 +576,6 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 		rt->ingress_blocked = err ? U64_MAX : pr.spm_m;
 
 	return err;
-}
-
-/* A rule holds nothing its route does not, and counts its packets apart from
- * it, so a move writes the routes again at their new rows. The routes still
- * name the rows they leave. The ranges overlap by one row per insertion or
- * removal, so the copy runs away from the direction of travel. A rule that
- * was not written may be half written, so a failed write leaves the block
- * half shifted wherever it happens.
- */
-int otto_l3pie_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
-{
-	for (int n = 0; n < count; n++) {
-		int i = dst > src ? count - 1 - n : n;
-
-		if (otto_l3pie_route_write(ctrl, dst + i, ctrl->pie_routes[src + i]))
-			return -EIO;
-	}
-
-	return 0;
 }
 
 /* A PIE rule matches a whole IPv6 destination, in any row */

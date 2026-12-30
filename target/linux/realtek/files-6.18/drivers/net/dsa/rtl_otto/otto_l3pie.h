@@ -29,7 +29,6 @@ int otto_l3pie_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
 			     struct otto_l3_dmac *dmac);
 int otto_l3pie_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
 			     const struct otto_l3_dmac *dmac);
-int otto_l3pie_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count);
 int otto_l3pie_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot);
 int otto_l3pie_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row);
 int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,

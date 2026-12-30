@@ -243,11 +243,6 @@ static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ct
 					 ctrl->priv);
 }
 
-/* One access at an entry's first row reads or writes the whole entry, so a
- * move copies that row alone
- */
-#define PREFIX_MOVE_ROWS	1
-
 /* The programmed prefix routes of one address family sit in one dense block of
  * slots: IPv4 from the first row on, IPv6 from the end of the table towards it.
  * A lookup carries the entry type, so a block is only ever matched against its
@@ -343,10 +338,10 @@ static int otto_l3_prefix_shift(struct otto_l3_ctrl *ctrl, const struct otto_l3_
 			continue;
 
 		/* The row of a route whose first write failed still holds another one */
-		if (q->row_reserved)
-			err = ctrl->cfg->route_write(ctrl, row, q) ? -EIO : 0;
+		if (ctrl->cfg->route_row_copy && !q->row_reserved)
+			err = ctrl->cfg->route_row_copy(ctrl, row, q->row);
 		else
-			err = ctrl->cfg->route_rows_move(ctrl, row, q->row, PREFIX_MOVE_ROWS);
+			err = ctrl->cfg->route_write(ctrl, row, q) ? -EIO : 0;
 		if (err)
 			return err;
 
@@ -364,7 +359,7 @@ int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	bool ipv6 = r->attr.type == ROUTE_TYPE_IP6UC;
 	int rows[2], last, free, err;
 
-	if (!ctrl->cfg->route_rows_move)
+	if (!ctrl->cfg->prefix_rows)
 		return r->id;
 
 	if (ctrl->prefix_rows_stale)
@@ -401,8 +396,7 @@ static void otto_l3_route_compact(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	int rows[2], free, err, row;
 	u8 type = r->attr.type;
 
-	if (!ctrl->cfg->route_rows_move || r->row < FIRST_PREFIX_ROW ||
-	    ctrl->prefix_rows_stale)
+	if (!ctrl->cfg->prefix_rows || r->row < FIRST_PREFIX_ROW || ctrl->prefix_rows_stale)
 		return;
 
 	otto_l3_prefix_scan(ctrl, rows);
@@ -3360,7 +3354,6 @@ const struct otto_l3_config otto_l3_838x_cfg = {
 	.get_dmac = otto_l3pie_838x_get_dmac,
 	.set_dmac = otto_l3pie_838x_set_dmac,
 	.n_dmacs = 512,
-	.route_rows_move = otto_l3pie_route_rows_move,
 	.v6_slot_to_row = otto_l3pie_v6_slot_to_row,
 	.v6_row_to_slot = otto_l3pie_v6_row_to_slot,
 	.route_matches = otto_l3pie_route_matches,
@@ -3382,7 +3375,6 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 	.n_dmacs = MAX_DMACS,
 	.get_smac = otto_l3pie_839x_get_smac,
 	.set_smac = otto_l3pie_839x_set_smac,
-	.route_rows_move = otto_l3pie_route_rows_move,
 	.v6_slot_to_row = otto_l3pie_v6_slot_to_row,
 	.v6_row_to_slot = otto_l3pie_v6_row_to_slot,
 	.route_matches = otto_l3pie_route_matches,
@@ -3410,7 +3402,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.get_nexthop = otto_l3tbl_930x_get_nexthop,
 	.set_nexthop = otto_l3tbl_930x_set_nexthop,
 	.route_lookup_hw = otto_l3tbl_930x_route_lookup_hw,
-	.route_rows_move = otto_l3tbl_930x_route_rows_move,
+	.route_row_copy = otto_l3tbl_930x_route_row_copy,
 	.v6_slot_to_row = otto_l3tbl_930x_v6_slot_to_row,
 	.v6_row_to_slot = otto_l3tbl_930x_v6_row_to_slot,
 	.route_matches = otto_l3tbl_930x_route_matches,

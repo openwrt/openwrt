@@ -79,7 +79,7 @@ void otto_l3tbl_930x_get_nexthop(struct otto_l3_ctrl *ctrl,
 int otto_l3tbl_930x_set_nexthop(struct otto_l3_ctrl *ctrl,
 				int idx, u16 dmac_id, u16 interface);
 int otto_l3tbl_930x_route_lookup_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
-int otto_l3tbl_930x_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count);
+int otto_l3tbl_930x_route_row_copy(struct otto_l3_ctrl *ctrl, int dst, int src);
 int otto_l3tbl_930x_v6_slot_to_row(struct otto_l3_ctrl *ctrl, int slot);
 int otto_l3tbl_930x_v6_row_to_slot(struct otto_l3_ctrl *ctrl, int row);
 int otto_l3tbl_930x_route_matches(struct otto_l3_ctrl *ctrl, int row,

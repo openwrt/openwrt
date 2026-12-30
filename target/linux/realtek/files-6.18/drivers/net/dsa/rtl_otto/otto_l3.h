@@ -157,7 +157,8 @@ struct otto_l3_config {
 	void (*get_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 *dmac_id, u16 *interface);
 	int (*set_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 dmac_id, u16 interface);
 	int (*route_lookup_hw)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
-	int (*route_rows_move)(struct otto_l3_ctrl *ctrl, int dst, int src, int count);
+	/* A family without it writes a route again to move it */
+	int (*route_row_copy)(struct otto_l3_ctrl *ctrl, int dst, int src);
 	/* First prefix table row of the IPv6 entry in a slot, the slots counted
 	 * from the first IPv6 entry downwards, and the slot of an entry's first
 	 * row. Every family that moves prefix rows has them.
@@ -233,7 +234,6 @@ struct otto_l3_ctrl {
 	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
 	struct list_head routes_list;
 	struct otto_l3_route *prefix_routes[MAX_ROUTES];	/* by row, see otto_l3_prefix_scan() */
-	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
