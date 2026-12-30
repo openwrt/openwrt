@@ -15,6 +15,8 @@
 		led-running = &led_system_green;
 		led-upgrade = &led_system_amber;
 		label-mac-device = &gmac;
+		serial0 = &blsp1_uart1;
+		serial1 = &blsp1_uart2;
 	};
 
 	soc {
@@ -107,6 +109,13 @@
 	status = "okay";
 };
 
+/* NXP KW41Z Bluetooth LE / IEEE 802.15.4 controller, reset on GPIO 42 (active low) */
+&blsp1_uart2 {
+	pinctrl-0 = <&iot_serial_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &mdio {
 	status = "okay";
 	pinctrl-0 = <&mdio_pins>;
@@ -164,6 +173,14 @@
 		mux {
 			pins = "gpio16", "gpio17";
 			function = "blsp_uart0";
+			bias-disable;
+		};
+	};
+
+	iot_serial_pins: serial_1_pinmux {
+		mux {
+			pins = "gpio8", "gpio9";
+			function = "blsp_uart1";
 			bias-disable;
 		};
 	};
