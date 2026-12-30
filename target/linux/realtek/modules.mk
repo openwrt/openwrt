@@ -8,6 +8,22 @@
 MFD_MENU:=MultiFunction Device (MFD) Support
 WATCHDOG_MENU:=Watchdog Timer Support
 
+define KernelPackage/leds-hasivo-mcu
+  SUBMENU:=$(LEDS_MENU)
+  TITLE:=Hasivo switch PoE LED MCU support
+  KCONFIG:=CONFIG_LEDS_HASIVO_MCU
+  FILES:=$(LINUX_DIR)/drivers/leds/leds-hasivo-mcu.ko
+  DEPENDS:=@TARGET_realtek +kmod-i2c-core +kmod-regmap-i2c
+  AUTOLOAD:=$(call AutoProbe,leds-hasivo-mcu,1)
+endef
+
+define KernelPackage/leds-hasivo-mcu/description
+ LED driver for the microcontroller that drives the PoE LEDs on many
+ Hasivo / Horaco network switches.
+endef
+
+$(eval $(call KernelPackage,leds-hasivo-mcu))
+
 define KernelPackage/mfd-hasivo-mgmt-mcu
   SUBMENU:=$(MFD_MENU)
   TITLE:=Hasivo switch management MCU support

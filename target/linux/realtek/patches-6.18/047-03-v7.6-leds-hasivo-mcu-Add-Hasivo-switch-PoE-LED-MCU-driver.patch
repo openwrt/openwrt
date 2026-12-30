@@ -1,0 +1,233 @@
+From 2fd712b5a0bc43c3cfe479c32a5add8e156761a8 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 30 Dec 2026 18:32:24 +0100
+Subject: [PATCH 3/3] leds: hasivo-mcu: Add Hasivo switch PoE LED MCU driver
+
+Many Hasivo switches with PoE have a small microcontroller that drives
+the PoE LEDs of up to eight ports. Add a driver for it, so that the
+LEDs can be used as normal LEDs, for example to show the PoE state of
+each port.
+
+The MCU has two registers with four LEDs each. A write only takes effect
+when bit 6 is set as well. So each change reads the register, changes
+one bit and writes it back with bit 6 set. This happens under the regmap
+lock, so two LEDs in the same register cannot get in each other's way.
+
+The register layout and the extra bit come from the stock switch
+firmware, and Bevan Weiss found them. OpenWrt drives these LEDs with
+register-bit-led (leds-syscon) nodes on top of a generic MFD.
+leds-syscon alone cannot do it, because it only changes the bit of the
+LED. The MFD adds bit 6, but the device tree tells it to, so the
+firmware protocol ends up in the binding. A small driver keeps it out.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+[Carlo: use devm_kzalloc() instead of devm_kzalloc_obj(), which 6.18
+ does not have]
+---
+ MAINTAINERS                    |   1 +
+ drivers/leds/Kconfig           |  14 +++
+ drivers/leds/Makefile          |   1 +
+ drivers/leds/leds-hasivo-mcu.c | 154 +++++++++++++++++++++++++++++++++
+ 4 files changed, 170 insertions(+)
+ create mode 100644 drivers/leds/leds-hasivo-mcu.c
+
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -10998,6 +10998,7 @@ M:	Carlo Szelinsky <github@szelinsky.de>
+ L:	linux-leds@vger.kernel.org
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/leds/hasivo,s1300wp-8xgt-4s-plus-led-mcu.yaml
++F:	drivers/leds/leds-hasivo-mcu.c
+ 
+ HDPVR USB VIDEO ENCODER DRIVER
+ M:	Hans Verkuil <hverkuil@kernel.org>
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -363,6 +363,20 @@ config LEDS_IPAQ_MICRO
+ 	  Choose this option if you want to use the notification LED on
+ 	  Compaq/HP iPAQ h3100 and h3600.
+ 
++config LEDS_HASIVO_MCU
++	tristate "LED support for the Hasivo switch PoE LED MCU"
++	depends on LEDS_CLASS
++	depends on I2C
++	depends on MACH_REALTEK_RTL || COMPILE_TEST
++	select REGMAP_I2C
++	help
++	  This option enables support for the PoE LEDs on many Hasivo
++	  Ethernet switches. They are driven by a small microcontroller
++	  on the I2C bus.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called leds-hasivo-mcu.
++
+ config LEDS_HP6XX
+ 	tristate "LED Support for the HP Jornada 6xx"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -32,6 +32,7 @@ obj-$(CONFIG_LEDS_DA903X)		+= leds-da903
+ obj-$(CONFIG_LEDS_DA9052)		+= leds-da9052.o
+ obj-$(CONFIG_LEDS_GPIO)			+= leds-gpio.o
+ obj-$(CONFIG_LEDS_GPIO_REGISTER)	+= leds-gpio-register.o
++obj-$(CONFIG_LEDS_HASIVO_MCU)		+= leds-hasivo-mcu.o
+ obj-$(CONFIG_LEDS_HP6XX)		+= leds-hp6xx.o
+ obj-$(CONFIG_LEDS_INTEL_SS4200)		+= leds-ss4200.o
+ obj-$(CONFIG_LEDS_IP30)			+= leds-ip30.o
+--- /dev/null
++++ b/drivers/leds/leds-hasivo-mcu.c
+@@ -0,0 +1,154 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * LED driver for the PoE LED MCU on Hasivo switches
++ *
++ * The MCU drives the PoE LEDs of up to eight ports. Its firmware has no
++ * public documentation. The register layout below comes from the stock
++ * switch firmware:
++ *
++ *   reg 0x01: ports 1-4, bit 3 = port 1 ... bit 0 = port 4
++ *   reg 0x02: ports 5-8, bit 3 = port 5 ... bit 0 = port 8
++ *
++ * A write only takes effect when bit 6 (0x40) is set as well.
++ *
++ * Copyright (C) 2026 Carlo Szelinsky <github@szelinsky.de>
++ */
++
++#include <linux/bitmap.h>
++#include <linux/bitops.h>
++#include <linux/dev_printk.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/errno.h>
++#include <linux/i2c.h>
++#include <linux/leds.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/types.h>
++
++#define HASIVO_LED_REG_BASE		0x01
++#define HASIVO_LED_EXECUTE		BIT(6)
++#define HASIVO_LED_PER_REG		4
++#define HASIVO_LED_MAX			8
++
++struct hasivo_led {
++	struct led_classdev cdev;
++	struct regmap *regmap;
++	unsigned int reg;
++	u8 mask;
++};
++
++static int hasivo_led_write(struct hasivo_led *led, bool on)
++{
++	/*
++	 * Read, change one bit and write back, with the regmap lock held
++	 * across. The execute bit must be set in every write. If the LED is
++	 * already in the wanted state, nothing is written.
++	 */
++	return regmap_update_bits(led->regmap, led->reg,
++				  led->mask | HASIVO_LED_EXECUTE,
++				  (on ? led->mask : 0) | HASIVO_LED_EXECUTE);
++}
++
++static int hasivo_led_set(struct led_classdev *cdev,
++			  enum led_brightness brightness)
++{
++	struct hasivo_led *led = container_of(cdev, struct hasivo_led, cdev);
++
++	return hasivo_led_write(led, brightness != LED_OFF);
++}
++
++static int hasivo_led_add(struct device *dev, struct regmap *regmap,
++			  struct fwnode_handle *fwnode, u32 index)
++{
++	struct led_init_data init_data = { .fwnode = fwnode };
++	struct hasivo_led *led;
++	unsigned int val;
++	int ret;
++
++	led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
++	if (!led)
++		return -ENOMEM;
++
++	led->regmap = regmap;
++	led->reg = HASIVO_LED_REG_BASE + index / HASIVO_LED_PER_REG;
++	led->mask = BIT(HASIVO_LED_PER_REG - 1 - index % HASIVO_LED_PER_REG);
++	led->cdev.max_brightness = 1;
++	led->cdev.brightness_set_blocking = hasivo_led_set;
++
++	switch (led_init_default_state_get(fwnode)) {
++	case LEDS_DEFSTATE_ON:
++		led->cdev.brightness = 1;
++		ret = hasivo_led_write(led, true);
++		break;
++	case LEDS_DEFSTATE_KEEP:
++		ret = regmap_read(regmap, led->reg, &val);
++		if (!ret)
++			led->cdev.brightness = (val & led->mask) ? 1 : 0;
++		break;
++	default:
++		ret = hasivo_led_write(led, false);
++		break;
++	}
++	if (ret)
++		return ret;
++
++	return devm_led_classdev_register_ext(dev, &led->cdev, &init_data);
++}
++
++static const struct regmap_config hasivo_led_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = HASIVO_LED_REG_BASE + 1,
++};
++
++static int hasivo_led_probe(struct i2c_client *client)
++{
++	DECLARE_BITMAP(used, HASIVO_LED_MAX) = { };
++	struct device *dev = &client->dev;
++	struct regmap *regmap;
++	u32 index;
++	int ret;
++
++	regmap = devm_regmap_init_i2c(client, &hasivo_led_regmap_config);
++	if (IS_ERR(regmap))
++		return dev_err_probe(dev, PTR_ERR(regmap),
++				     "failed to init regmap\n");
++
++	device_for_each_child_node_scoped(dev, child) {
++		ret = fwnode_property_read_u32(child, "reg", &index);
++		if (ret)
++			return dev_err_probe(dev, ret, "%pfw: no reg\n", child);
++		if (index >= HASIVO_LED_MAX || test_and_set_bit(index, used))
++			return dev_err_probe(dev, -EINVAL, "%pfw: bad reg %u\n",
++					     child, index);
++
++		ret = hasivo_led_add(dev, regmap, child, index);
++		if (ret)
++			return dev_err_probe(dev, ret, "%pfw: cannot add LED\n",
++					     child);
++	}
++
++	return 0;
++}
++
++static const struct of_device_id hasivo_led_of_match[] = {
++	{ .compatible = "hasivo,s1300wp-8xgt-4s-plus-led-mcu" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hasivo_led_of_match);
++
++static struct i2c_driver hasivo_led_driver = {
++	.driver = {
++		.name = "leds-hasivo-mcu",
++		.of_match_table = hasivo_led_of_match,
++	},
++	.probe = hasivo_led_probe,
++};
++module_i2c_driver(hasivo_led_driver);
++
++MODULE_AUTHOR("Carlo Szelinsky <github@szelinsky.de>");
++MODULE_DESCRIPTION("Hasivo switch PoE LED MCU driver");
++MODULE_LICENSE("GPL");
