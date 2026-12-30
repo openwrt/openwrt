@@ -209,6 +209,23 @@ endef
 
 $(eval $(call KernelPackage,input-matrix-keypad))
 
+define KernelPackage/input-pwm-beeper
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=PWM beeper support
+  DEPENDS:=@PWM_SUPPORT +kmod-input-core
+  KCONFIG:= \
+	CONFIG_INPUT_MISC=y \
+	CONFIG_INPUT_PWM_BEEPER
+  FILES:=$(LINUX_DIR)/drivers/input/misc/pwm-beeper.ko
+  AUTOLOAD:=$(call AutoLoad,50,pwm-beeper)
+endef
+
+define KernelPackage/input-pwm-beeper/description
+  Support for PWM-driven passive buzzers
+endef
+
+$(eval $(call KernelPackage,input-pwm-beeper))
+
 define KernelPackage/input-joydev
   SUBMENU:=$(INPUT_MODULES_MENU)
   TITLE:=Joystick device support
