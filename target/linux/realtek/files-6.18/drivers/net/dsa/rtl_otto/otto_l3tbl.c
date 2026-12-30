@@ -1558,8 +1558,8 @@ static void otto_l3tbl_flow_nexthop_release(struct otto_l3_ctrl *ctrl,
  * RTNL protects the output port topology; resource_lock serializes allocations
  * against the FIB and neighbour workers and flow deletion, which needs no RTNL.
  */
-int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-				u64 smac, u64 dmac, u16 vlan, int port)
+static int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+				       u64 smac, u64 dmac, u16 vlan, int port)
 {
 	struct otto_l3_dmac key = { .mac = dmac };
 	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
@@ -1634,7 +1634,7 @@ unlock:
 	return err;
 }
 
-void otto_l3tbl_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+static void otto_l3tbl_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 {
 	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
 
@@ -2308,15 +2308,29 @@ static int otto_l3tbl_router_mac_show(struct seq_file *m, void *v)
 DEFINE_SHOW_ATTRIBUTE(otto_l3tbl_router_mac);
 
 /* The caller holds the lock of the flow controller, which keeps @priv alive */
-int otto_l3tbl_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s)
+static int otto_l3tbl_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s,
+				const struct pie_rule *pr)
 {
 	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
+	int err;
 
 	if (!ctrl || !ctrl->cfg->router_mac_dump)
 		return -EOPNOTSUPP;
 
-	return otto_l3tbl_router_mac_dump(ctrl, s);
+	err = pr ? 0 : otto_l3tbl_router_mac_dump(ctrl, s);
+
+	return err ?: otto_pie_930x_flow_dump(priv, s, pr);
 }
+
+const struct otto_l3flow_cfg otto_l3flow_930x_cfg = {
+	.setup = otto_pie_930x_flow_init,
+	.cleanup = otto_pie_930x_flow_cleanup,
+	.rule_add = otto_pie_930x_flow_rule_add,
+	.rule_rm = otto_pie_930x_flow_rule_rm,
+	.nexthop_get = otto_l3tbl_flow_nexthop_get,
+	.nexthop_put = otto_l3tbl_flow_nexthop_put,
+	.dump = otto_l3tbl_flow_dump,
+};
 
 /* Clear the HIT bit of every valid unicast entry in the host route table by
  * read-modify-write. Read through the unicast view so the write covers the

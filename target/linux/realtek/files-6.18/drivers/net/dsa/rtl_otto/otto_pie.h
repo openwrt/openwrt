@@ -65,6 +65,8 @@ struct otto_pie_cfg {
 	int tc_blocks;	/* blocks searched for tc rules, from block 0 */
 	int group_blocks;	/* blocks that form a logical block */
 	int flow_first;		/* first entry flow offload can reserve, 0 for none */
+	int flow6_first;	/* the same for IPv6 flows, which take two */
+	int flow_end;		/* the one behind the last */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */

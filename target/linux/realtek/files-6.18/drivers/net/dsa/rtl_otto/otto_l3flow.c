@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Conntrack-approved IPv4/IPv6 flows, routed by the RTL930x VACL/L3 engine. */
+/* Conntrack-approved IPv4/IPv6 flows, routed by rules of the PIE. */
 
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
@@ -116,8 +116,8 @@ static void otto_l3flow_remove(struct otto_l3flow_ctrl *ctrl, struct otto_l3flow
 			       enum otto_l3flow_remove_reason reason)
 {
 	/* Withdraw the classifier before releasing anything it can reference. */
-	otto_pie_930x_flow_rule_rm(ctrl->priv, &flow->rule);
-	otto_l3tbl_flow_nexthop_put(ctrl->priv, &flow->nh);
+	ctrl->priv->r->l3flow->rule_rm(ctrl->priv, &flow->rule);
+	ctrl->priv->r->l3flow->nexthop_put(ctrl->priv, &flow->nh);
 	otto_l3flow_neigh_put(&flow->neighbours);
 	ctrl->removed[reason]++;
 	list_del(&flow->list);
@@ -645,9 +645,9 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 			goto free;
 		}
 	}
-	err = otto_l3tbl_flow_nexthop_get(priv, &flow->nh,
-					  ether_addr_to_u64(eth + ETH_ALEN),
-					  ether_addr_to_u64(eth), out_vid, out_port);
+	err = priv->r->l3flow->nexthop_get(priv, &flow->nh,
+					   ether_addr_to_u64(eth + ETH_ALEN),
+					   ether_addr_to_u64(eth), out_vid, out_port);
 	if (err)
 		goto free;
 	flow->rule.fwd_sel = true;
@@ -655,11 +655,11 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	flow->rule.fwd_data = flow->nh.id;
 	flow->rule.log_sel = true;
 	flow->rule.packet_cntr = -1;
-	err = otto_pie_930x_flow_rule_add(priv, &flow->rule);
+	err = priv->r->l3flow->rule_add(priv, &flow->rule);
 	if (err)
 		goto put;
 	if (generation != atomic_read(&ctrl->generation)) {
-		otto_pie_930x_flow_rule_rm(priv, &flow->rule);
+		priv->r->l3flow->rule_rm(priv, &flow->rule);
 		err = -EAGAIN;
 		goto put;
 	}
@@ -672,7 +672,7 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	rtnl_unlock();
 	return 0;
 put:
-	otto_l3tbl_flow_nexthop_put(priv, &flow->nh);
+	priv->r->l3flow->nexthop_put(priv, &flow->nh);
 free:
 	otto_l3flow_neigh_put(&flow->neighbours);
 	kfree(flow);
@@ -782,22 +782,21 @@ static int otto_l3flow_show(struct seq_file *s, void *unused)
 static int otto_l3flow_hardware_show(struct seq_file *s, void *unused)
 {
 	struct otto_l3flow_ctrl *ctrl = s->private;
+	const struct otto_l3flow_cfg *cfg;
 	struct otto_l3flow *flow;
 	int err;
 
 	guard(mutex)(&ctrl->lock);
 	if (!ctrl->priv)
 		return -ENODEV;
-	err = otto_l3tbl_flow_dump(ctrl->priv, s);
-	if (err)
-		return err;
-	err = otto_pie_930x_flow_dump(ctrl->priv, s, NULL);
+	cfg = ctrl->priv->r->l3flow;
+	err = cfg->dump(ctrl->priv, s, NULL);
 	if (err)
 		return err;
 	list_for_each_entry(flow, &ctrl->flows, list) {
 		seq_printf(s, "flow rule %d nexthop %u cookie %p block %p\n",
 			   flow->rule.id, flow->nh.id, (void *)flow->cookie, flow->block);
-		err = otto_pie_930x_flow_dump(ctrl->priv, s, &flow->rule);
+		err = cfg->dump(ctrl->priv, s, &flow->rule);
 		if (err)
 			return err;
 	}
@@ -806,15 +805,19 @@ static int otto_l3flow_hardware_show(struct seq_file *s, void *unused)
 
 static int otto_l3flow_status_show(struct seq_file *s, void *unused)
 {
+	unsigned int active = 0, v4_used = 0, v6_used = 0;
 	struct otto_l3flow_ctrl *ctrl = s->private;
+	unsigned int v4_total, v6_total;
+	const struct otto_pie_cfg *pie;
 	struct otto_l3flow *flow;
-	unsigned int active = 0;
-	unsigned int v4_used = 0, v6_used = 0;
-	const unsigned int v4_total = RTL930X_PIE_FLOW6_FIRST - RTL930X_PIE_FLOW_FIRST;
-	const unsigned int v6_total = RTL930X_PIE_FLOW_END - RTL930X_PIE_FLOW6_FIRST;
 	bool enabled;
 
 	guard(mutex)(&ctrl->lock);
+	if (!ctrl->priv)
+		return -ENODEV;
+	pie = ctrl->priv->pie;
+	v4_total = pie->flow6_first - pie->flow_first;
+	v6_total = pie->flow_end - pie->flow6_first;
 	list_for_each_entry(flow, &ctrl->flows, list) {
 		active++;
 		if (flow->rule.is_ipv6)
@@ -822,7 +825,7 @@ static int otto_l3flow_status_show(struct seq_file *s, void *unused)
 		else
 			v4_used++;
 	}
-	enabled = ctrl->priv && ctrl->enabled && !READ_ONCE(ctrl->priv->flow_pie_failed);
+	enabled = ctrl->enabled && !READ_ONCE(ctrl->priv->flow_pie_failed);
 	seq_printf(s, "enabled %u\nactive %u\ninstalls %llu\nrefreshes %llu\n",
 		   enabled, active,
 		   ctrl->installs, ctrl->refreshes);
@@ -987,7 +990,7 @@ int otto_l3flow_init(struct otto_dsa_priv *priv)
 	/* Keep bindings alive while disabled so an existing nft hardware
 	 * flowtable can start offloading when the parameter is enabled later.
 	 */
-	if (!priv->pie->rule_id_is_log_counter || priv->pie->n_blocks != 16)
+	if (!priv->r->l3flow)
 		return 0;
 	ctrl = kzalloc(sizeof(*ctrl), GFP_KERNEL);
 	if (!ctrl)
@@ -1015,7 +1018,9 @@ int otto_l3flow_init(struct otto_dsa_priv *priv)
 	ctrl->debugfs = debugfs_create_dir("realtek_otto_flow", NULL);
 	debugfs_create_file("flows", 0400, ctrl->debugfs, ctrl, &otto_l3flow_debugfs_fops);
 	debugfs_create_file("status", 0400, ctrl->debugfs, ctrl, &otto_l3flow_status_fops);
-	debugfs_create_file("hardware", 0400, ctrl->debugfs, ctrl, &otto_l3flow_hardware_fops);
+	if (priv->r->l3flow->dump)
+		debugfs_create_file("hardware", 0400, ctrl->debugfs, ctrl,
+				    &otto_l3flow_hardware_fops);
 	mutex_lock(&priv->reg_mutex);
 	priv->flow_ctrl = ctrl;
 	mutex_unlock(&priv->reg_mutex);
@@ -1043,7 +1048,7 @@ int otto_l3flow_prepare(struct otto_dsa_priv *priv)
 	if (!ctrl)
 		return -EOPNOTSUPP;
 	mutex_lock(&ctrl->lock);
-	err = ctrl->priv ? otto_pie_930x_flow_init(priv) : -ENODEV;
+	err = ctrl->priv ? priv->r->l3flow->setup(priv) : -ENODEV;
 	mutex_unlock(&ctrl->lock);
 	kref_put(&ctrl->refs, otto_l3flow_ctrl_free);
 	return err;
@@ -1077,7 +1082,7 @@ int otto_l3flow_set_enabled(struct otto_dsa_priv *priv, bool enabled)
 		goto out;
 	}
 	if (enabled) {
-		err = otto_pie_930x_flow_init(priv);
+		err = priv->r->l3flow->setup(priv);
 		if (!err)
 			ctrl->enabled = true;
 	} else {
@@ -1085,7 +1090,7 @@ int otto_l3flow_set_enabled(struct otto_dsa_priv *priv, bool enabled)
 		atomic_inc(&ctrl->generation);
 		otto_l3flow_flush(ctrl, OTTO_L3FLOW_DISABLED);
 		/* Also undo a prepare that never opened the admission gate. */
-		err = otto_pie_930x_flow_cleanup(priv);
+		err = priv->r->l3flow->cleanup(priv);
 	}
 out:
 	mutex_unlock(&ctrl->lock);
@@ -1112,7 +1117,7 @@ void otto_l3flow_cleanup(struct otto_dsa_priv *priv)
 	mutex_lock(&ctrl->lock);
 	ctrl->enabled = false;
 	otto_l3flow_flush(ctrl, OTTO_L3FLOW_SHUTDOWN);
-	otto_pie_930x_flow_cleanup(priv);
+	priv->r->l3flow->cleanup(priv);
 	ctrl->priv = NULL;
 	mutex_unlock(&ctrl->lock);
 	kref_put(&ctrl->refs, otto_l3flow_ctrl_free);

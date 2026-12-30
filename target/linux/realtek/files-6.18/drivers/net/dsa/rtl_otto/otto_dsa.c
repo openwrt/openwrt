@@ -1372,6 +1372,7 @@ static const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 
 	.iso = &otto_iso_930x_cfg,
 	.l2 = &otto_l2_930x_cfg,
+	.l3flow = &otto_l3flow_930x_cfg,
 	.lag = &otto_lag_930x_cfg,
 	.led = &otto_led_930x_cfg,
 	.mac = &otto_mac_930x_cfg,

@@ -112,10 +112,4 @@ bool otto_l3tbl_930x_synth_used(struct otto_l3_ctrl *ctrl, struct otto_l3_route 
 void otto_l3tbl_egress_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
 void otto_l3tbl_catchalls_init(struct otto_l3_ctrl *ctrl);
 
-/* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
-int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-				u64 smac, u64 dmac, u16 vlan, int port);
-void otto_l3tbl_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
-int otto_l3tbl_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s);
-
 #endif /* _OTTO_L3TBL_H */

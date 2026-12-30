@@ -361,6 +361,7 @@ struct otto_dsa_cfg {
 
 	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
+	const struct otto_l3flow_cfg *l3flow;	/* NULL: no flowtable offload */
 	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
