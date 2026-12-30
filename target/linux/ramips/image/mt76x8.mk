@@ -585,6 +585,15 @@ define Device/kroks_kndrt31r19
 endef
 TARGET_DEVICES += kroks_kndrt31r19
 
+define Device/kuwfi_wr181
+  IMAGE_SIZE := 7744k
+  DEVICE_VENDOR := KuWFi
+  DEVICE_MODEL := WR181
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-net-cdc-ether \
+	kmod-usb-serial-option comgt-ncm
+endef
+TARGET_DEVICES += kuwfi_wr181
+
 define Device/linksys_e5400
   IMAGE_SIZE := 16000k
   DEVICE_VENDOR := Linksys

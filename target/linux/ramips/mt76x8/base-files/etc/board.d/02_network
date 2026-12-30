@@ -176,6 +176,12 @@ ramips_setup_interfaces()
 		ucidef_set_interface_lan "eth0"
 		ucidef_set_interface "wan" device "/dev/cdc-wdm0" protocol "qmi"
 		;;
+	kuwfi,wr181)
+		ucidef_add_switch "switch0" \
+			"0:lan:4" "1:lan:3" "2:lan:2" "3:lan:1" "4:wan" "6@eth0"
+		ucidef_set_interface "wwan" device "/dev/ttyUSB1" protocol "ncm"
+		uci add_list firewall.@zone[1].network='wwan'
+		;;
 	linksys,e5400)
 		ucidef_add_switch "switch0" \
 			"0:lan:1" "1:lan:2" "2:lan:3" "3:lan:4" "4:wan" "6@eth0"
@@ -360,6 +366,7 @@ ramips_setup_macs()
 		label_mac=$(mtd_get_mac_binary factory 0x4)
 		wan_mac=$(macaddr_add "$label_mac" 2)
 		;;
+	kuwfi,wr181|\
 	movingcomm,c120ev)
 		wan_mac=$(mtd_get_mac_binary factory 0x28)
 		;;
