@@ -46,7 +46,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define ALWAYS_ON_FEATURES ALWAYS_ON_OFFLOADS
 --- a/include/linux/netdev_features.h
 +++ b/include/linux/netdev_features.h
-@@ -213,13 +213,14 @@ static inline int find_next_netdev_featu
+@@ -214,13 +214,14 @@ static inline int find_next_netdev_featu
  /* List of features with software fallbacks. */
  #define NETIF_F_GSO_SOFTWARE	(NETIF_F_ALL_TSO | \
  				 NETIF_F_GSO_ACCECN | NETIF_F_GSO_SCTP | \
@@ -82,7 +82,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	dev->hw_features = NETIF_F_HW_CSUM | NETIF_F_SG |
 -			   NETIF_F_FRAGLIST | NETIF_F_GSO_SOFTWARE |
 +			   NETIF_F_FRAGLIST | NETIF_F_GSO_SOFTWARE_ALL |
- 			   NETIF_F_GSO_ENCAP_ALL |
+ 			   NETIF_F_GSO_ENCAP_ALL | NETIF_F_GSO_PPPOE |
  			   NETIF_F_HIGHDMA | NETIF_F_SCTP_CRC |
  			   NETIF_F_FCOE_CRC | NETIF_F_FSO;
 @@ -672,7 +672,7 @@ static netdev_features_t vlan_dev_fix_fe
