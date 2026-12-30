@@ -1,0 +1,53 @@
+From 055cc5a647062d17acc8082fbaf954681325bd32 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:19:56 +0100
+Subject: [PATCH] backports: provide linux/soc/qcom/ppe.h on every target
+
+ath11k includes the header of the switch driver, which only the target with
+that driver adds to the kernel. Use it where it exists, and give ath11k
+empty functions elsewhere.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ backport-include/linux/soc/qcom/ppe.h | 35 +++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+ create mode 100644 backport-include/linux/soc/qcom/ppe.h
+
+--- /dev/null
++++ b/backport-include/linux/soc/qcom/ppe.h
+@@ -0,0 +1,35 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * The kernel has this header only on a target with the switch driver. Without it
++ * no interface leads to the switch.
++ */
++#ifndef __BACKPORT_LINUX_SOC_QCOM_PPE_H
++#define __BACKPORT_LINUX_SOC_QCOM_PPE_H
++
++#if __has_include_next(<linux/soc/qcom/ppe.h>)
++#include_next <linux/soc/qcom/ppe.h>
++#else
++#include <linux/types.h>
++
++struct net_device;
++struct ppe_lane;
++struct xdp_frame;
++
++static inline struct ppe_lane *qcom_ppe_rx_find(const struct net_device *dev)
++{
++	return NULL;
++}
++
++static inline int qcom_ppe_rx_takes(struct ppe_lane *lane, const void *data,
++				    unsigned int len)
++{
++	return 0;
++}
++
++static inline void qcom_ppe_rx(struct ppe_lane *lane, int way,
++			       struct xdp_frame **frames, int n)
++{
++}
++#endif
++
++#endif /* __BACKPORT_LINUX_SOC_QCOM_PPE_H */

@@ -1,0 +1,247 @@
+From 7fa17ad448456bf87ea56021905f1740452bfa3f Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:19:08 +0100
+Subject: [PATCH] wifi: ath11k: hand received frames to the switch of the SoC
+
+On an SoC whose Ethernet switch can take frames from the CPU, a frame that
+the switch forwards anyway passes through the network stack only for the
+switch to be its next hop.
+
+Ask the switch driver for each received MSDU, and pass on without an skb
+what it takes. That is a frame in one buffer, decrypted or received in
+clear from a station without a key, without an error, and with a source
+address that the station may use. Everything else goes to mac80211 as
+before. The frames of a flow stay in order: those that the stack holds back
+for GRO are flushed before later ones go to the switch, and those held for
+the switch are passed on before one that it refuses goes to the stack.
+
+Without the switch driver the calls are empty functions.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.h  |   2 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 122 +++++++++++++++++++++++-
+ 2 files changed, 119 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -138,6 +138,8 @@ struct ath11k_skb_rxcb {
+ 	bool is_eapol;
+ 	/* converted back to an 802.11 frame */
+ 	bool eth_native;
++	/* no error, and decrypted unless the station has no key */
++	bool intact;
+ 	struct hal_rx_desc *rx_desc;
+ 	u8 err_rel_src;
+ 	u8 err_code;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -8,6 +8,9 @@
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
+ #include <linux/skbuff.h>
++#include <linux/soc/qcom/ppe.h>
++#include <net/gro.h>
++#include <net/xdp.h>
+ #include "core.h"
+ #include "debug.h"
+ #include "debugfs_htt_stats.h"
+@@ -2390,6 +2393,8 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
+ 	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
+ 		is_decrypted = ath11k_dp_rx_h_attn_is_decrypted(rx_attention);
++	rxcb->intact = !err_bitmap &&
++		       (is_decrypted || enctype == HAL_ENCRYPT_TYPE_OPEN);
+ 
+ 	/* Clear per-MPDU flags while leaving per-PPDU flags intact */
+ 	rx_status->flag &= ~(RX_FLAG_FAILED_FCS_CRC |
+@@ -2551,9 +2556,106 @@ static void ath11k_dp_rx_h_ppdu(struct a
+ 	ath11k_dp_rx_h_rate(ar, rx_desc, rx_status);
+ }
+ 
++/*
++ * Frames of one station for the switch of the SoC, which forwards them in place of
++ * the stack. The lane is what the switch has for the interface of the station, or
++ * NULL, and the way is its answer to how these frames leave. The stack has got frames
++ * since it was flushed last if that is set.
++ */
++struct ath11k_dp_rx_fwd {
++	struct ieee80211_sta *sta;
++	struct ppe_lane *lane;
++	int way;
++	struct ieee80211_rx_status status;
++	struct xdp_frame *frames[32];
++	unsigned int n;
++	unsigned int bytes;
++	u8 tid;
++	bool stack;
++};
++
++/* What the stack holds is older than the frames here, and may be of the same flow. */
++static void ath11k_dp_rx_fwd_flush(struct napi_struct *napi,
++				   struct ath11k_dp_rx_fwd *f)
++{
++	struct gro_node *gro = &napi->gro;
++
++	if (!f->n)
++		return;
++
++	if (f->stack) {
++		/* gro_flush_normal() by hand: its callee is not exported to modules */
++		gro_flush(gro, false);
++		if (gro->rx_count) {
++			netif_receive_skb_list(&gro->rx_list);
++			INIT_LIST_HEAD(&gro->rx_list);
++			gro->rx_count = 0;
++		}
++		f->stack = false;
++	}
++	ieee80211_rx_offloaded(f->sta, &f->status, f->tid, f->n, f->bytes);
++	qcom_ppe_rx(f->lane, f->way, f->frames, f->n);
++	f->n = 0;
++	f->bytes = 0;
++}
++
++/*
++ * Keep an MSDU for the switch if that knows its way. The buffer goes on without its
++ * skb, whose data the CPU has not written to.
++ */
++static bool ath11k_dp_rx_fwd_msdu(struct napi_struct *napi,
++				  struct ath11k_dp_rx_fwd *f,
++				  struct ieee80211_sta *sta, u8 tid,
++				  struct sk_buff *msdu,
++				  const struct ieee80211_rx_status *status)
++{
++	struct net_device *dev;
++	struct xdp_frame *xdpf;
++	int way;
++
++	if (!msdu->head_frag || skb_is_nonlinear(msdu) || skb_cloned(msdu))
++		return false;
++
++	if (sta != f->sta || tid != f->tid || f->n == ARRAY_SIZE(f->frames)) {
++		ath11k_dp_rx_fwd_flush(napi, f);
++		f->sta = sta;
++		f->tid = tid;
++		dev = ieee80211_rx_offload_netdev(sta);
++		f->lane = dev ? qcom_ppe_rx_find(dev) : NULL;
++	}
++	if (!f->lane)
++		return false;
++
++	way = qcom_ppe_rx_takes(f->lane, msdu->data, msdu->len);
++	if (!way)
++		return false;
++	if (way != f->way) {
++		ath11k_dp_rx_fwd_flush(napi, f);
++		f->way = way;
++	}
++
++	/* The descriptor in front of the frame has been read. */
++	xdpf = (struct xdp_frame *)msdu->head;
++	*xdpf = (struct xdp_frame) {
++		.data = msdu->data,
++		.len = msdu->len,
++		.headroom = skb_headroom(msdu) - sizeof(*xdpf),
++		.mem_type = MEM_TYPE_PAGE_SHARED,
++		.frame_sz = SKB_TRUESIZE(skb_end_offset(msdu)) -
++			    SKB_DATA_ALIGN(sizeof(struct sk_buff)),
++	};
++	f->frames[f->n++] = xdpf;
++	f->bytes += msdu->len;
++	f->status = *status;
++	kfree_skb_partial(msdu, true);
++
++	return true;
++}
++
+ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *napi,
+ 				      struct sk_buff *msdu,
+-				      struct ieee80211_rx_status *status)
++				      struct ieee80211_rx_status *status,
++				      struct ath11k_dp_rx_fwd *fwd)
+ {
+ 	static const struct ieee80211_radiotap_he known = {
+ 		.data1 = cpu_to_le16(IEEE80211_RADIOTAP_HE_DATA1_DATA_MCS_KNOWN |
+@@ -2569,6 +2671,8 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	bool is_mcbc = rxcb->is_mcbc;
+ 	bool is_eapol = rxcb->is_eapol;
+ 	bool eth_native = rxcb->eth_native;
++	bool whole = rxcb->intact && !rxcb->is_continuation && !rxcb->is_frag;
++	u8 tid = rxcb->tid;
+ 
+ 	if (status->encoding == RX_ENC_HE &&
+ 	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
+@@ -2628,9 +2732,18 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	 * eapol packets are sent in slow path.
+ 	 */
+ 	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && !is_eapol &&
+-	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
++	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED)) {
+ 		rx_status->flag |= RX_FLAG_8023;
++		if (fwd && pubsta && whole && !is_mcbc &&
++		    ath11k_dp_rx_fwd_msdu(napi, fwd, pubsta, tid, msdu, status))
++			return;
++	}
+ 
++	if (fwd) {
++		/* The frames held for the switch may be of the same flow. */
++		ath11k_dp_rx_fwd_flush(napi, fwd);
++		fwd->stack = true;
++	}
+ 	ieee80211_rx_napi(ar->hw, pubsta, msdu, napi);
+ }
+ 
+@@ -2757,6 +2870,7 @@ static void ath11k_dp_rx_process_receive
+ 	struct sk_buff *msdu;
+ 	struct ath11k *ar;
+ 	struct ieee80211_rx_status rx_status = {};
++	struct ath11k_dp_rx_fwd fwd;
+ 	int ret;
+ 
+ 	if (skb_queue_empty(msdu_list))
+@@ -2773,6 +2887,13 @@ static void ath11k_dp_rx_process_receive
+ 		return;
+ 	}
+ 
++	fwd.sta = NULL;
++	fwd.way = 0;
++	fwd.n = 0;
++	fwd.bytes = 0;
++	fwd.stack = false;
++	rcu_read_lock();
++
+ 	while ((msdu = __skb_dequeue(msdu_list))) {
+ 		ret = ath11k_dp_rx_process_msdu(ar, msdu, msdu_list, &rx_status);
+ 		if (unlikely(ret)) {
+@@ -2782,8 +2903,11 @@ static void ath11k_dp_rx_process_receive
+ 			continue;
+ 		}
+ 
+-		ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status);
++		ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status, &fwd);
+ 	}
++
++	ath11k_dp_rx_fwd_flush(napi, &fwd);
++	rcu_read_unlock();
+ }
+ 
+ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+@@ -4276,7 +4400,7 @@ static void ath11k_dp_rx_wbm_err(struct
+ 		return;
+ 	}
+ 
+-	ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rxs);
++	ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rxs, NULL);
+ }
+ 
+ int ath11k_dp_rx_process_wbm_err(struct ath11k_base *ab,
+@@ -5290,7 +5414,7 @@ static int ath11k_dp_rx_mon_deliver(stru
+ 		rxs->flag |= RX_FLAG_ONLY_MONITOR;
+ 		ath11k_update_radiotap(ar, ppduinfo, mon_skb, rxs);
+ 
+-		ath11k_dp_rx_deliver_msdu(ar, napi, mon_skb, rxs);
++		ath11k_dp_rx_deliver_msdu(ar, napi, mon_skb, rxs, NULL);
+ 		mon_skb = skb_next;
+ 	} while (mon_skb);
+ 	rxs->flag = 0;

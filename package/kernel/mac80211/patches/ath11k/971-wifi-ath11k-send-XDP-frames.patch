@@ -1,0 +1,692 @@
+From 204aae92e0152992ac9c3b15d2273d68a9110472 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:18:04 +0100
+Subject: [PATCH] wifi: ath11k: send XDP frames
+
+With Ethernet encapsulation the hardware needs nothing of a frame but its
+data, so take redirected frames from mac80211 without an skb.
+
+Each TCL ring gets a table of its own for the XDP frames in flight. Their
+MSDU ids start behind those of the skbs, which tells a completion which
+kind its frame is. No more frames are taken from a TXQ than the ring and
+the table have room for, with one entry left for an skb behind them.
+Completions in a row with the same station and outcome are reported
+together.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp.c    |  15 +-
+ drivers/net/wireless/ath/ath11k/dp.h    |   8 +-
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 449 ++++++++++++++++++++++--
+ drivers/net/wireless/ath/ath11k/dp_tx.h |   6 +
+ drivers/net/wireless/ath/ath11k/mac.c   |  22 +-
+ 5 files changed, 458 insertions(+), 42 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -1040,6 +1040,8 @@ void ath11k_dp_free(struct ath11k_base *
+ 			     ath11k_dp_tx_pending_cleanup, ab);
+ 		idr_destroy(&dp->tx_ring[i].txbuf_idr);
+ 		spin_unlock_bh(&dp->tx_ring[i].tx_idr_lock);
++		ath11k_dp_tx_xdp_flush(ab, &dp->tx_ring[i], false);
++		ath11k_dp_tx_xdp_free(&dp->tx_ring[i]);
+ 		kfree(dp->tx_ring[i].tx_status);
+ 		dp->tx_ring[i].tx_status = NULL;
+ 	}
+@@ -1096,8 +1098,12 @@ int ath11k_dp_alloc(struct ath11k_base *
+ 		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
+ 		if (!dp->tx_ring[i].tx_status) {
+ 			ret = -ENOMEM;
+-			goto fail_cmn_srng_cleanup;
++			goto fail_tx_ring_free;
+ 		}
++
++		ret = ath11k_dp_tx_xdp_alloc(&dp->tx_ring[i]);
++		if (ret)
++			goto fail_tx_ring_free;
+ 	}
+ 
+ 	for (i = 0; i < HAL_DSCP_TID_MAP_TBL_NUM_ENTRIES_MAX; i++)
+@@ -1107,7 +1113,12 @@ int ath11k_dp_alloc(struct ath11k_base *
+ 
+ 	return 0;
+ 
+-fail_cmn_srng_cleanup:
++fail_tx_ring_free:
++	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
++		ath11k_dp_tx_xdp_free(&dp->tx_ring[i]);
++		kfree(dp->tx_ring[i].tx_status);
++		dp->tx_ring[i].tx_status = NULL;
++	}
+ 	ath11k_dp_srng_common_cleanup(ab);
+ 
+ fail_link_desc_cleanup:
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -85,7 +85,11 @@ struct dp_tx_ring {
+ 	struct dp_srng tcl_data_ring;
+ 	struct dp_srng tcl_comp_ring;
+ 	struct idr txbuf_idr;
+-	/* Protects txbuf_idr and num_pending */
++	/* XDP frames in flight, whose ids start at DP_TX_XDP_ID */
++	struct xdp_frame **xdp;
++	u16 *xdp_free;
++	u32 xdp_num_free;
++	/* Protects txbuf_idr, xdp and its free ids */
+ 	spinlock_t tx_idr_lock;
+ 	/* Held while the TXQs that use this ring are served */
+ 	spinlock_t txq_lock;
+@@ -209,6 +213,8 @@ struct ath11k_pdev_dp {
+ #define DP_TCL_DATA_RING_SIZE_WCN6750	2048
+ #define DP_TX_COMP_RING_SIZE		32768
+ #define DP_TX_IDR_SIZE			DP_TX_COMP_RING_SIZE
++#define DP_TX_XDP_ID			DP_TX_IDR_SIZE
++#define DP_TX_XDP_NUM			8192
+ #define DP_TCL_CMD_RING_SIZE		32
+ #define DP_TCL_STATUS_RING_SIZE		32
+ #define DP_REO_DST_RING_MAX		4
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -80,24 +80,26 @@ enum hal_encrypt_type ath11k_dp_tx_get_e
+ }
+ 
+ /**
+- * ath11k_dp_tx_room() - free entries of a TCL ring
++ * ath11k_dp_tx_room() - how many frames a TCL ring takes
+  * @ab: the device
+- * @ring_id: index of the ring
++ * @ring_id: index of the ring, whose txq_lock the caller holds
+  *
+- * Return: how many frames the ring takes now
++ * Return: the number of XDP frames, with an skb behind them, that may be sent now
+  */
+ int ath11k_dp_tx_room(struct ath11k_base *ab, u8 ring_id)
+ {
++	struct dp_tx_ring *tx_ring = &ab->dp.tx_ring[ring_id];
+ 	struct hal_srng *tcl_ring;
+ 	int room;
+ 
+-	tcl_ring = &ab->hal.srng_list[ab->dp.tx_ring[ring_id].tcl_data_ring.ring_id];
++	tcl_ring = &ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
+ 
+ 	spin_lock_bh(&tcl_ring->lock);
+ 	room = ath11k_hal_srng_src_num_free(ab, tcl_ring, true);
+ 	spin_unlock_bh(&tcl_ring->lock);
+ 
+-	return room;
++	/* Without the lock of the ids: completions only add some. */
++	return min_t(int, room - 1, READ_ONCE(tx_ring->xdp_num_free));
+ }
+ 
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+@@ -396,6 +398,236 @@ static void ath11k_dp_tx_free_txbuf(stru
+ }
+ 
+ /**
++ * ath11k_dp_tx_xdp_alloc() - set up what a ring needs for XDP frames
++ * @tx_ring: the ring
++ *
++ * Return: 0, or -ENOMEM with nothing left allocated
++ */
++int ath11k_dp_tx_xdp_alloc(struct dp_tx_ring *tx_ring)
++{
++	int id;
++
++	BUILD_BUG_ON(DP_TX_XDP_ID + DP_TX_XDP_NUM - 1 >
++		     FIELD_MAX(DP_TX_DESC_ID_MSDU_ID));
++
++	tx_ring->xdp = kvcalloc(DP_TX_XDP_NUM, sizeof(*tx_ring->xdp),
++				GFP_KERNEL);
++	tx_ring->xdp_free = kvcalloc(DP_TX_XDP_NUM, sizeof(*tx_ring->xdp_free),
++				     GFP_KERNEL);
++	if (!tx_ring->xdp || !tx_ring->xdp_free) {
++		ath11k_dp_tx_xdp_free(tx_ring);
++		return -ENOMEM;
++	}
++
++	for (id = 0; id < DP_TX_XDP_NUM; id++)
++		tx_ring->xdp_free[id] = id;
++	tx_ring->xdp_num_free = DP_TX_XDP_NUM;
++
++	return 0;
++}
++
++/**
++ * ath11k_dp_tx_xdp_free() - undo ath11k_dp_tx_xdp_alloc()
++ * @tx_ring: the ring, which holds no XDP frames
++ */
++void ath11k_dp_tx_xdp_free(struct dp_tx_ring *tx_ring)
++{
++	kvfree(tx_ring->xdp);
++	kvfree(tx_ring->xdp_free);
++	tx_ring->xdp = NULL;
++	tx_ring->xdp_free = NULL;
++	tx_ring->xdp_num_free = 0;
++}
++
++struct ath11k_xdp_cb {
++	dma_addr_t paddr;
++	/* of the station, for a frame whose peer is gone when it completes */
++	u8 sta_addr[ETH_ALEN] __aligned(2);
++	u8 pdev_idx;
++};
++
++static struct ath11k_xdp_cb *ath11k_xdp_cb(struct xdp_frame *xdpf)
++{
++	struct ieee80211_xdp_info *info = ieee80211_xdp_info(xdpf);
++
++	BUILD_BUG_ON(sizeof(struct ath11k_xdp_cb) > sizeof(info->driver_data));
++
++	return (struct ath11k_xdp_cb *)info->driver_data;
++}
++
++/* The frame of an id, which is free then. The caller holds tx_idr_lock. */
++static struct xdp_frame *ath11k_dp_tx_xdp_put_id(struct dp_tx_ring *tx_ring,
++						 u32 id)
++{
++	struct xdp_frame *xdpf;
++
++	if (unlikely(id >= DP_TX_XDP_NUM))
++		return NULL;
++
++	xdpf = tx_ring->xdp[id];
++	if (unlikely(!xdpf))
++		return NULL;
++
++	tx_ring->xdp[id] = NULL;
++	tx_ring->xdp_free[tx_ring->xdp_num_free++] = id;
++
++	return xdpf;
++}
++
++static void ath11k_dp_tx_xdp_unmap(struct ath11k_base *ab, struct xdp_frame *xdpf)
++{
++	dma_unmap_single(ab->dev, ath11k_xdp_cb(xdpf)->paddr, xdpf->len,
++			 DMA_TO_DEVICE);
++}
++
++static void ath11k_dp_tx_xdp_done(struct ath11k *ar, int n)
++{
++	if (atomic_sub_and_test(n, &ar->dp.num_tx_pending))
++		wake_up(&ar->dp.tx_empty_waitq);
++}
++
++/**
++ * ath11k_dp_tx_xdp() - send XDP frames
++ * @ar: the radio
++ * @txq: the queue they are from
++ * @ring_id: index of the ring for that queue, whose txq_lock the caller holds
++ * @frames: the frames
++ * @n: their number, no more than ath11k_dp_tx_room() returned
++ */
++void ath11k_dp_tx_xdp(struct ath11k *ar, struct ieee80211_txq *txq, u8 ring_id,
++		      struct xdp_frame **frames, int n)
++{
++	struct ath11k_vif *arvif = ath11k_vif_to_arvif(txq->vif);
++	struct ath11k_base *ab = ar->ab;
++	struct dp_tx_ring *tx_ring = &ab->dp.tx_ring[ring_id];
++	struct hal_srng *tcl_ring = &ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
++	struct hal_tx_info ti = {
++		.meta_data_flags = arvif->tcl_metadata,
++		.ring_id = ring_id,
++		.rbm_id = ab->hw_params.hal_params->tcl2wbm_rbm_map[ring_id].rbm_id,
++		.type = HAL_TCL_DESC_TYPE_BUFFER,
++		.encap_type = HAL_TCL_ENCAP_TYPE_ETHERNET,
++		.flags1 = FIELD_PREP(HAL_TCL_DATA_CMD_INFO2_TID_OVERWRITE, 1),
++		.addr_search_flags = arvif->hal_addr_search_flags,
++		.search_type = arvif->search_type,
++		.bss_ast_hash = arvif->ast_hash,
++		.bss_ast_idx = arvif->ast_idx,
++		.lmac_id = ar->lmac_id,
++	};
++	int i, mapped = 0, sent;
++	u16 ids[IEEE80211_XDP_BATCH];
++	struct ath11k_xdp_cb *cb;
++	void *desc;
++
++	if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))) {
++		ieee80211_free_xdp(ar->hw, txq->sta, frames, n);
++		return;
++	}
++
++	for (i = 0; i < n; i++) {
++		dma_addr_t paddr = dma_map_single(ab->dev, frames[i]->data,
++						  frames[i]->len,
++						  DMA_TO_DEVICE);
++
++		if (unlikely(dma_mapping_error(ab->dev, paddr))) {
++			ieee80211_free_xdp(ar->hw, txq->sta, &frames[i], 1);
++			atomic_inc(&ab->soc_stats.tx_err.misc_fail);
++			continue;
++		}
++		cb = ath11k_xdp_cb(frames[i]);
++		cb->paddr = paddr;
++		cb->pdev_idx = ar->pdev_idx;
++		ether_addr_copy(cb->sta_addr, txq->sta->addr);
++		frames[mapped++] = frames[i];
++	}
++
++	spin_lock_bh(&tx_ring->tx_idr_lock);
++	for (i = 0; i < mapped; i++) {
++		ids[i] = tx_ring->xdp_free[--tx_ring->xdp_num_free];
++		tx_ring->xdp[ids[i]] = frames[i];
++	}
++	spin_unlock_bh(&tx_ring->tx_idr_lock);
++
++	/* before the completions, which can come from the first entry on */
++	atomic_add(mapped, &ar->dp.num_tx_pending);
++
++	spin_lock_bh(&tcl_ring->lock);
++	ath11k_hal_srng_access_begin(ab, tcl_ring);
++	for (sent = 0; sent < mapped; sent++) {
++		desc = ath11k_hal_srng_src_get_next_entry(ab, tcl_ring);
++		if (unlikely(!desc))
++			break;
++
++		ti.desc_id = FIELD_PREP(DP_TX_DESC_ID_MAC_ID, ar->pdev_idx) |
++			     FIELD_PREP(DP_TX_DESC_ID_MSDU_ID,
++					DP_TX_XDP_ID + ids[sent]);
++		ti.paddr = ath11k_xdp_cb(frames[sent])->paddr;
++		ti.data_len = frames[sent]->len;
++		ti.tid = ieee80211_xdp_info(frames[sent])->tid;
++		ath11k_hal_tx_cmd_desc_setup(ab,
++					     desc + sizeof(struct hal_tlv_hdr),
++					     &ti);
++	}
++	ath11k_hal_srng_access_end(ab, tcl_ring);
++	ath11k_dp_shadow_start_timer(ab, tcl_ring, &ab->dp.tx_ring_timer[ring_id]);
++	ab->soc_stats.tx_err.desc_na[ring_id] += mapped - sent;
++	spin_unlock_bh(&tcl_ring->lock);
++
++	if (likely(sent == mapped))
++		return;
++
++	/* A frame that is not from a TXQ took the room. */
++	spin_lock_bh(&tx_ring->tx_idr_lock);
++	for (i = sent; i < mapped; i++)
++		ath11k_dp_tx_xdp_put_id(tx_ring, ids[i]);
++	spin_unlock_bh(&tx_ring->tx_idr_lock);
++
++	for (i = sent; i < mapped; i++)
++		ath11k_dp_tx_xdp_unmap(ab, frames[i]);
++	ieee80211_free_xdp(ar->hw, txq->sta, &frames[sent], mapped - sent);
++	ath11k_dp_tx_xdp_done(ar, mapped - sent);
++}
++
++/* Free a frame whose fate is not known. The caller holds the RCU read lock. */
++static void ath11k_dp_tx_xdp_drop(struct ath11k_base *ab, struct xdp_frame *xdpf)
++{
++	const struct ath11k_xdp_cb *cb = ath11k_xdp_cb(xdpf);
++	struct ieee80211_hw *hw = ab->pdevs[cb->pdev_idx].ar->hw;
++
++	ieee80211_free_xdp(hw, ieee80211_find_sta_by_ifaddr(hw, cb->sta_addr,
++							    NULL),
++			   &xdpf, 1);
++}
++
++/**
++ * ath11k_dp_tx_xdp_flush() - free the XDP frames that a ring still holds
++ * @ab: the device
++ * @tx_ring: the ring
++ * @registered: whether mac80211 still counts the frames, for which the caller has to
++ *	hold the RCU read lock
++ */
++void ath11k_dp_tx_xdp_flush(struct ath11k_base *ab, struct dp_tx_ring *tx_ring,
++			    bool registered)
++{
++	struct xdp_frame *xdpf;
++	u32 id;
++
++	for (id = 0; tx_ring->xdp && id < DP_TX_XDP_NUM; id++) {
++		spin_lock_bh(&tx_ring->tx_idr_lock);
++		xdpf = ath11k_dp_tx_xdp_put_id(tx_ring, id);
++		spin_unlock_bh(&tx_ring->tx_idr_lock);
++		if (!xdpf)
++			continue;
++
++		ath11k_dp_tx_xdp_unmap(ab, xdpf);
++		if (registered)
++			ath11k_dp_tx_xdp_drop(ab, xdpf);
++		else
++			xdp_return_frame(xdpf);
++	}
++}
++
++/**
+  * ath11k_dp_tx_free_pending() - return the frames a crashed firmware holds
+  * @ab: device being recovered
+  *
+@@ -416,6 +648,7 @@ void ath11k_dp_tx_free_pending(struct at
+ 
+ 	for (i = 0; i < ab->hw_params.hal_params->num_tx_rings; i++) {
+ 		tx_ring = &ab->dp.tx_ring[i];
++		ath11k_dp_tx_xdp_flush(ab, tx_ring, true);
+ 
+ 		spin_lock_bh(&tx_ring->tx_idr_lock);
+ 		idr_for_each_entry(&tx_ring->txbuf_idr, msdu, msdu_id) {
+@@ -563,19 +796,18 @@ ath11k_dp_tx_process_htt_tx_complete(str
+ 	}
+ }
+ 
+-static void ath11k_dp_tx_cache_peer_stats(struct ath11k *ar,
+-					  struct sk_buff *msdu,
++static void ath11k_dp_tx_cache_peer_stats(struct ath11k *ar, u32 len,
+ 					  struct hal_tx_status *ts)
+ {
+ 	struct ath11k_per_peer_tx_stats *peer_stats = &ar->cached_stats;
+ 
+ 	if (ts->try_cnt > 1) {
+ 		peer_stats->retry_pkts += ts->try_cnt - 1;
+-		peer_stats->retry_bytes += (ts->try_cnt - 1) * msdu->len;
++		peer_stats->retry_bytes += (ts->try_cnt - 1) * len;
+ 
+ 		if (ts->status != HAL_WBM_TQM_REL_REASON_FRAME_ACKED) {
+ 			peer_stats->failed_pkts += 1;
+-			peer_stats->failed_bytes += msdu->len;
++			peer_stats->failed_bytes += len;
+ 		}
+ 	}
+ }
+@@ -685,6 +917,35 @@ err_out:
+ 	spin_unlock_bh(&ab->base_lock);
+ }
+ 
++static void ath11k_dp_tx_account(struct ath11k *ar, u32 len,
++				 struct hal_tx_status *ts)
++{
++	if (likely(!ath11k_debugfs_is_extd_tx_stats_enabled(ar) &&
++		   !ar->ab->hw_params.single_pdev_only))
++		return;
++
++	if (ts->flags & HAL_TX_STATUS_FLAGS_FIRST_MSDU) {
++		if (ar->last_ppdu_id == 0) {
++			ar->last_ppdu_id = ts->ppdu_id;
++		} else if (ar->last_ppdu_id == ts->ppdu_id ||
++			   ar->cached_ppdu_id == ar->last_ppdu_id) {
++			ar->cached_ppdu_id = ar->last_ppdu_id;
++			ar->cached_stats.is_ampdu = true;
++			ath11k_dp_tx_update_txcompl(ar, ts);
++			memset(&ar->cached_stats, 0,
++			       sizeof(struct ath11k_per_peer_tx_stats));
++		} else {
++			ar->cached_stats.is_ampdu = false;
++			ath11k_dp_tx_update_txcompl(ar, ts);
++			memset(&ar->cached_stats, 0,
++			       sizeof(struct ath11k_per_peer_tx_stats));
++		}
++		ar->last_ppdu_id = ts->ppdu_id;
++	}
++
++	ath11k_dp_tx_cache_peer_stats(ar, len, ts);
++}
++
+ static void ath11k_dp_tx_complete_msdu(struct ath11k *ar,
+ 				       struct sk_buff *msdu,
+ 				       struct hal_tx_status *ts)
+@@ -747,29 +1008,7 @@ static void ath11k_dp_tx_complete_msdu(s
+ 	    (info->flags & IEEE80211_TX_CTL_NO_ACK))
+ 		info->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;
+ 
+-	if (unlikely(ath11k_debugfs_is_extd_tx_stats_enabled(ar)) ||
+-	    ab->hw_params.single_pdev_only) {
+-		if (ts->flags & HAL_TX_STATUS_FLAGS_FIRST_MSDU) {
+-			if (ar->last_ppdu_id == 0) {
+-				ar->last_ppdu_id = ts->ppdu_id;
+-			} else if (ar->last_ppdu_id == ts->ppdu_id ||
+-				   ar->cached_ppdu_id == ar->last_ppdu_id) {
+-				ar->cached_ppdu_id = ar->last_ppdu_id;
+-				ar->cached_stats.is_ampdu = true;
+-				ath11k_dp_tx_update_txcompl(ar, ts);
+-				memset(&ar->cached_stats, 0,
+-				       sizeof(struct ath11k_per_peer_tx_stats));
+-			} else {
+-				ar->cached_stats.is_ampdu = false;
+-				ath11k_dp_tx_update_txcompl(ar, ts);
+-				memset(&ar->cached_stats, 0,
+-				       sizeof(struct ath11k_per_peer_tx_stats));
+-			}
+-			ar->last_ppdu_id = ts->ppdu_id;
+-		}
+-
+-		ath11k_dp_tx_cache_peer_stats(ar, msdu, ts);
+-	}
++	ath11k_dp_tx_account(ar, msdu->len, ts);
+ 
+ 	spin_lock_bh(&ab->base_lock);
+ 	peer = ath11k_peer_find_by_id(ab, ts->peer_id);
+@@ -830,8 +1069,146 @@ static inline void ath11k_dp_tx_status_p
+ 		ts->rate_stats = 0;
+ }
+ 
++/* XDP frames in a row with the same station and the same outcome */
++struct ath11k_dp_tx_xdp_run {
++	struct xdp_frame *frames[IEEE80211_XDP_BATCH];
++	int n;
++	u16 peer_id;
++	u8 mac_id;
++	s8 ack_rssi;
++	bool acked;
++};
++
++static void ath11k_dp_tx_xdp_report(struct ath11k_base *ab,
++				    struct ath11k_dp_tx_xdp_run *run)
++{
++	struct ieee80211_rate_status status_rate = { .try_count = 1 };
++	struct ieee80211_tx_info info = {};
++	struct ieee80211_tx_status status = {
++		.info = &info,
++		.rates = &status_rate,
++		.n_rates = 1,
++	};
++	struct ath11k *ar = ab->pdevs[run->mac_id].ar;
++	struct ath11k_peer *peer;
++	int i;
++
++	if (!run->n)
++		return;
++
++	rcu_read_lock();
++
++	spin_lock_bh(&ab->base_lock);
++	peer = ath11k_peer_find_by_id(ab, run->peer_id);
++	if (peer && peer->sta) {
++		status.sta = peer->sta;
++		status_rate.rate_idx = ath11k_sta_to_arsta(peer->sta)->last_txrate;
++	}
++	spin_unlock_bh(&ab->base_lock);
++
++	if (unlikely(!status.sta ||
++		     !rcu_access_pointer(ab->pdevs_active[ar->pdev_idx]))) {
++		for (i = 0; i < run->n; i++)
++			ath11k_dp_tx_xdp_drop(ab, run->frames[i]);
++		goto out;
++	}
++
++	/* skip tx rate update from ieee80211_status*/
++	info.status.rates[0].idx = -1;
++	if (run->acked) {
++		info.flags = IEEE80211_TX_STAT_ACK;
++		info.status.flags = IEEE80211_TX_STATUS_ACK_SIGNAL_VALID;
++		info.status.ack_signal = run->ack_rssi;
++		if (!test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
++			      ab->wmi_ab.svc_map))
++			info.status.ack_signal += ATH11K_DEFAULT_NOISE_FLOOR;
++	}
++	ieee80211_tx_status_xdp(ar->hw, &status, run->frames, run->n);
++
++out:
++	rcu_read_unlock();
++	ath11k_dp_tx_xdp_done(ar, run->n);
++	run->n = 0;
++}
++
++/* Whether a completion gives its frame back, and what has happened to that */
++static bool ath11k_dp_tx_xdp_released(const struct hal_wbm_release_ring *desc,
++				      struct hal_tx_status *ts, bool *acked)
++{
++	const struct htt_tx_wbm_completion *htt;
++
++	if (likely(ts->buf_rel_source == HAL_WBM_REL_SRC_MODULE_TQM)) {
++		*acked = ts->status == HAL_WBM_TQM_REL_REASON_FRAME_ACKED;
++		return true;
++	}
++
++	*acked = false;
++	ts->peer_id = HTT_INVALID_PEER_ID;
++	if (ts->buf_rel_source != HAL_WBM_REL_SRC_MODULE_FW)
++		return true;
++
++	htt = (const void *)desc + HTT_TX_WBM_COMP_STATUS_OFFSET;
++	ts->ack_rssi = FIELD_GET(HTT_TX_WBM_COMP_INFO1_ACK_RSSI, htt->info1);
++	if (FIELD_GET(HTT_TX_WBM_COMP_INFO2_VALID, htt->info2))
++		ts->peer_id = FIELD_GET(HTT_TX_WBM_COMP_INFO2_SW_PEER_ID,
++					htt->info2);
++
++	switch (FIELD_GET(HTT_TX_WBM_COMP_INFO0_STATUS, htt->info0)) {
++	case HAL_WBM_REL_HTT_TX_COMP_STATUS_OK:
++		*acked = true;
++		return true;
++	case HAL_WBM_REL_HTT_TX_COMP_STATUS_DROP:
++	case HAL_WBM_REL_HTT_TX_COMP_STATUS_TTL:
++	case HAL_WBM_REL_HTT_TX_COMP_STATUS_REINJ:
++	case HAL_WBM_REL_HTT_TX_COMP_STATUS_INSPECT:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static void ath11k_dp_tx_complete_xdp(struct ath11k_base *ab,
++				      struct dp_tx_ring *tx_ring,
++				      struct ath11k_dp_tx_xdp_run *run,
++				      const struct hal_wbm_release_ring *desc,
++				      struct hal_tx_status *ts, u8 mac_id,
++				      u32 msdu_id)
++{
++	struct ath11k *ar = ab->pdevs[mac_id].ar;
++	struct xdp_frame *xdpf;
++	bool acked;
++
++	if (unlikely(!ath11k_dp_tx_xdp_released(desc, ts, &acked)))
++		return;
++
++	spin_lock(&tx_ring->tx_idr_lock);
++	xdpf = ath11k_dp_tx_xdp_put_id(tx_ring, msdu_id - DP_TX_XDP_ID);
++	spin_unlock(&tx_ring->tx_idr_lock);
++	if (unlikely(!xdpf)) {
++		ath11k_warn(ab, "tx completion for unknown msdu_id %d\n",
++			    msdu_id);
++		return;
++	}
++
++	if (run->n == ARRAY_SIZE(run->frames) || run->peer_id != ts->peer_id ||
++	    run->mac_id != mac_id || run->acked != acked)
++		ath11k_dp_tx_xdp_report(ab, run);
++
++	if (likely(ts->buf_rel_source == HAL_WBM_REL_SRC_MODULE_TQM &&
++		   rcu_access_pointer(ab->pdevs_active[ar->pdev_idx])))
++		ath11k_dp_tx_account(ar, xdpf->len, ts);
++
++	ath11k_dp_tx_xdp_unmap(ab, xdpf);
++	run->peer_id = ts->peer_id;
++	run->mac_id = mac_id;
++	run->acked = acked;
++	run->ack_rssi = ts->ack_rssi;
++	run->frames[run->n++] = xdpf;
++}
++
+ void ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id)
+ {
++	struct ath11k_dp_tx_xdp_run run = {};
+ 	struct ath11k *ar;
+ 	struct ath11k_dp *dp = &ab->dp;
+ 	int hal_ring_id = dp->tx_ring[ring_id].tcl_comp_ring.ring_id;
+@@ -883,6 +1260,12 @@ void ath11k_dp_tx_completion_handler(str
+ 		mac_id = FIELD_GET(DP_TX_DESC_ID_MAC_ID, desc_id);
+ 		msdu_id = FIELD_GET(DP_TX_DESC_ID_MSDU_ID, desc_id);
+ 
++		if (msdu_id >= DP_TX_XDP_ID) {
++			ath11k_dp_tx_complete_xdp(ab, tx_ring, &run, tx_status,
++						  &ts, mac_id, msdu_id);
++			continue;
++		}
++
+ 		if (unlikely(ts.buf_rel_source == HAL_WBM_REL_SRC_MODULE_FW)) {
+ 			ath11k_dp_tx_process_htt_tx_complete(ab,
+ 							     (void *)tx_status,
+@@ -910,6 +1293,8 @@ void ath11k_dp_tx_completion_handler(str
+ 		ath11k_dp_tx_complete_msdu(ar, msdu, &ts);
+ 	}
+ 
++	ath11k_dp_tx_xdp_report(ab, &run);
++
+ 	if (completed)
+ 		ath11k_mac_tx_ring_wake(ab, ring_id);
+ }
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -39,6 +39,12 @@ int ath11k_dp_tx_htt_h2t_ver_req_msg(str
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+ 		 struct ath11k_sta *arsta, struct sk_buff *skb, u8 ring_id);
+ int ath11k_dp_tx_room(struct ath11k_base *ab, u8 ring_id);
++int ath11k_dp_tx_xdp_alloc(struct dp_tx_ring *tx_ring);
++void ath11k_dp_tx_xdp_free(struct dp_tx_ring *tx_ring);
++void ath11k_dp_tx_xdp(struct ath11k *ar, struct ieee80211_txq *txq, u8 ring_id,
++		      struct xdp_frame **frames, int n);
++void ath11k_dp_tx_xdp_flush(struct ath11k_base *ab, struct dp_tx_ring *tx_ring,
++			    bool registered);
+ void ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id);
+ void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
+ void ath11k_dp_tx_drop(struct ath11k *ar, struct ieee80211_sta *sta,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10212,9 +10212,11 @@ static bool ath11k_mac_tx_push_txq(struc
+ 	struct ieee80211_tx_control control = {
+ 		.sta = txq->sta,
+ 	};
++	struct xdp_frame *frames[IEEE80211_XDP_BATCH];
+ 	struct ieee80211_hw *hw = ar->hw;
+ 	struct sk_buff *skb;
+ 	bool stopped;
++	int n;
+ 
+ 	/*
+ 	 * ath11k stops the queues when the firmware crashes, and starts them when
+@@ -10223,16 +10225,21 @@ static bool ath11k_mac_tx_push_txq(struc
+ 	 */
+ 	stopped = ieee80211_queue_stopped(hw, txq->vif->hw_queue[txq->ac]);
+ 
+-	while (stopped || ath11k_dp_tx_room(ar->ab, ring_id) > 0) {
+-		skb = ieee80211_tx_dequeue(hw, txq);
+-		if (!skb)
+-			return true;
+-
+-		ath11k_mac_tx(hw, &control, skb, ring_id);
++	do {
++		n = stopped ? 1 : ath11k_dp_tx_room(ar->ab, ring_id);
++		if (n <= 0)
++			return false;
++
++		n = ieee80211_tx_dequeue_batch(hw, txq, frames,
++					       min(n, IEEE80211_XDP_BATCH), &skb);
++		if (n)
++			ath11k_dp_tx_xdp(ar, txq, ring_id, frames, n);
++		if (skb)
++			ath11k_mac_tx(hw, &control, skb, ring_id);
+ 		stopped = false;
+-	}
++	} while (n || skb);
+ 
+-	return false;
++	return true;
+ }
+ 
+ /* The caller holds the RCU read lock. */
+@@ -10735,6 +10742,7 @@ static int __ath11k_mac_register(struct
+ 	if (ath11k_mac_eth_mode(ab)) {
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_TX_ENCAP_OFFLOAD);
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_RX_DECAP_OFFLOAD);
++		ieee80211_hw_set(ar->hw, SUPPORTS_TX_XDP);
+ 	}
+ 
+ 	if (cap->nss_ratio_enabled)
