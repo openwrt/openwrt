@@ -1,0 +1,66 @@
+From 8d0b5438e61f03aa199f21551f451c192cd9a0b1 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:13:26 +0100
+Subject: [PATCH] wifi: ath11k: use Ethernet mode only on access point
+ interfaces
+
+With frame_mode=2 ath11k sets access point and station interfaces to
+Ethernet mode. With crypto_mode=1 that does not work: the hardware converts
+only the frames of a station that it decrypts for. A station of an AX3600
+connects then and gets no answer to a ping.
+
+On a station interface the source address of a received frame is the one of
+a host behind the access point, which ath11k cannot tell from a forged one.
+
+Keep native Wi-Fi frames in both cases. The station gets its answers with
+it.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6883,6 +6883,12 @@ static int ath11k_mac_setup_vdev_create_
+ 	return 0;
+ }
+ 
++static bool ath11k_mac_eth_mode(struct ath11k_base *ab)
++{
++	return ath11k_frame_mode == ATH11K_HW_TXRX_ETHERNET &&
++	       !test_bit(ATH11K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags);
++}
++
+ static void ath11k_mac_op_update_vif_offload(struct ieee80211_hw *hw,
+ 					     struct ieee80211_vif *vif)
+ {
+@@ -6892,10 +6898,13 @@ static void ath11k_mac_op_update_vif_off
+ 	u32 param_id, param_value;
+ 	int ret;
+ 
++	/*
++	 * A station gets frames with any source address from behind its access
++	 * point, a mesh point needs the mesh header and a monitor the 802.11
++	 * header: all of them stay with native Wi-Fi frames.
++	 */
+ 	param_id = WMI_VDEV_PARAM_TX_ENCAP_TYPE;
+-	if (ath11k_frame_mode != ATH11K_HW_TXRX_ETHERNET ||
+-	    (vif->type != NL80211_IFTYPE_STATION &&
+-	     vif->type != NL80211_IFTYPE_AP))
++	if (!ath11k_mac_eth_mode(ab) || vif->type != NL80211_IFTYPE_AP)
+ 		vif->offload_flags &= ~(IEEE80211_OFFLOAD_ENCAP_ENABLED |
+ 					IEEE80211_OFFLOAD_DECAP_ENABLED);
+ 
+@@ -10546,7 +10555,7 @@ static int __ath11k_mac_register(struct
+ 	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
+ 	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
+ 
+-	if (ath11k_frame_mode == ATH11K_HW_TXRX_ETHERNET) {
++	if (ath11k_mac_eth_mode(ab)) {
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_TX_ENCAP_OFFLOAD);
+ 		ieee80211_hw_set(ar->hw, SUPPORTS_RX_DECAP_OFFLOAD);
+ 	}
