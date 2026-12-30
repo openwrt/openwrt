@@ -14,6 +14,17 @@
 #define RTL930X_STORM_PORT_MC_CTRL		0x8b60
 #define RTL930X_STORM_PORT_UC_CTRL		0x8a70
 
+#define RTL931X_STORM_LB_PPS_CTRL		0xb008
+#define RTL931X_STORM_PORT_BC_CTRL		0xb3c4
+#define RTL931X_STORM_PORT_BC_LB_RST		0xb58c
+#define RTL931X_STORM_PORT_CTRL			0xb00c
+#define RTL931X_STORM_PORT_MC_CTRL		0xb1ec
+#define RTL931X_STORM_PORT_UC_CTRL		0xb014
+
+#define RTL931X_SYS_CLK_SEL			  GENMASK(14, 13)
+#define RTL931X_SYS_CLK_SEL_325MHZ		  1
+#define RTL931X_SYS_CLK_SEL_175MHZ		  2
+
 #define RTL93XX_STORM_LB_PPS_CTRL_TICK		  GENMASK(15, 4)
 #define RTL93XX_STORM_LB_PPS_CTRL_TKN		  GENMASK(3, 0)
 
@@ -50,6 +61,27 @@ static void otto_storm_93xx_init(struct otto_dsa_priv *priv, u32 tick)
 static void otto_storm_930x_init(struct otto_dsa_priv *priv)
 {
 	otto_storm_93xx_init(priv, 16);
+}
+
+static void otto_storm_931x_init(struct otto_dsa_priv *priv)
+{
+	u32 tick, val = 0;
+
+	regmap_read(priv->map, RTL931X_MAC_L2_GLOBAL_CTRL2, &val);
+
+	switch (FIELD_GET(RTL931X_SYS_CLK_SEL, val)) {
+	case RTL931X_SYS_CLK_SEL_325MHZ:
+		tick = 77;
+		break;
+	case RTL931X_SYS_CLK_SEL_175MHZ:
+		tick = 42;
+		break;
+	default:
+		tick = 39;
+		break;
+	}
+
+	otto_storm_93xx_init(priv, tick);
 }
 
 static int otto_storm_93xx_bcast_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
@@ -93,4 +125,19 @@ const struct otto_storm_cfg otto_storm_930x_cfg = {
 
 	.bcast_set = otto_storm_93xx_bcast_set,
 	.init = otto_storm_930x_init,
+};
+
+const struct otto_storm_cfg otto_storm_931x_cfg = {
+	.lb_pps_ctrl = RTL931X_STORM_LB_PPS_CTRL,
+	.max_burst = RTL93XX_STORM_CTRL_BURST,
+	.max_rate = RTL93XX_STORM_CTRL_RATE,
+	.milli_pkts = 994,
+	.port_bc_ctrl = RTL931X_STORM_PORT_BC_CTRL,
+	.port_bc_lb_rst = RTL931X_STORM_PORT_BC_LB_RST,
+	.port_ctrl = RTL931X_STORM_PORT_CTRL,
+	.port_mc_ctrl = RTL931X_STORM_PORT_MC_CTRL,
+	.port_uc_ctrl = RTL931X_STORM_PORT_UC_CTRL,
+
+	.bcast_set = otto_storm_93xx_bcast_set,
+	.init = otto_storm_931x_init,
 };
