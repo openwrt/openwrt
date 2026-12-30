@@ -138,52 +138,36 @@
 
 &switch {
 	status = "okay";
+};
 
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
+&swport1 {
+	status = "okay";
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
+	label = "wan";
+	phy-mode = "psgmii";
+	phy-handle = <&qca8075_0>;
+	nvmem-cells = <&macaddr_wan>;
+	nvmem-cell-names = "mac-address";
+};
 
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
+&swport2 {
+	status = "okay";
 
-		swport1: port@1 {
-			reg = <1>;
-			label = "wan";
-			phy-mode = "psgmii";
-			phy-handle = <&qca8075_0>;
-			pcs-handle = <&uniphy0 0>;
-			nvmem-cells = <&macaddr_wan>;
-			nvmem-cell-names = "mac-address";
-		};
+	label = "lan2";
+	phy-mode = "psgmii";
+	phy-handle = <&qca8075_1>;
+	nvmem-cells = <&macaddr_lan>;
+	nvmem-cell-names = "mac-address";
+};
 
-		swport2: port@2 {
-			reg = <2>;
-			label = "lan2";
-			phy-mode = "psgmii";
-			phy-handle = <&qca8075_1>;
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&macaddr_lan>;
-			nvmem-cell-names = "mac-address";
-		};
+&swport3 {
+	status = "okay";
 
-		swport3: port@3 {
-			reg = <3>;
-			label = "lan1";
-			phy-mode = "psgmii";
-			phy-handle = <&qca8075_2>;
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&macaddr_lan>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
+	label = "lan1";
+	phy-mode = "psgmii";
+	phy-handle = <&qca8075_2>;
+	nvmem-cells = <&macaddr_lan>;
+	nvmem-cell-names = "mac-address";
 };
 
 &wifi {

@@ -12,20 +12,15 @@
 	compatible = "netgear,rbr850", "qcom,ipq8074";
 };
 
-&uniphy1 {
+&swport5 {
 	status = "okay";
-};
 
-&swports {
-	swport5: port@5 {
-		reg = <5>;
-		label = "wan";
-		phy-handle = <&phy4>;
-		phy-mode = "2500base-x";
-		pcs-handle = <&uniphy1 0>;
-		nvmem-cells = <&macaddr_boarddata 1>;
-		nvmem-cell-names = "mac-address";
-	};
+	label = "wan";
+	phy-handle = <&phy4>;
+	phy-mode = "2500base-x";
+	pcs-handle = <&uniphy1 0>;
+	nvmem-cells = <&macaddr_boarddata 1>;
+	nvmem-cell-names = "mac-address";
 };
 
 &mdio {

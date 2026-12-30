@@ -15,7 +15,6 @@
 		label-mac-device = &swport5;
 	};
 
-
 	chosen {
 		stdout-path = "serial0:115200n8";
 		bootargs-append = " ubi.mtd=rootfs root=/dev/ubiblock0_1";
@@ -81,72 +80,49 @@
 	};
 };
 
-&edma {
-	status = "okay";
-};
-
-&uniphy0 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
+};
 
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
+&swport2 {
+	status = "okay";
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
+	label = "wan";
+	phy-handle = <&phy1>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_boarddata 3>;
+	nvmem-cell-names = "mac-address";
+};
 
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
+&swport3 {
+	status = "okay";
 
-		swport2: port@2 {
-			reg = <2>;
-			label = "wan";
-			phy-handle = <&phy1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&macaddr_boarddata 3>;
-			nvmem-cell-names = "mac-address";
-		};
+	label = "lan3";
+	phy-handle = <&phy2>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_boarddata 2>;
+	nvmem-cell-names = "mac-address";
+};
 
-		swport3: port@3 {
-			reg = <3>;
-			label = "lan3";
-			phy-handle = <&phy2>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&macaddr_boarddata 2>;
-			nvmem-cell-names = "mac-address";
-		};
+&swport4 {
+	status = "okay";
 
-		swport4: port@4 {
-			reg = <4>;
-			label = "lan2";
-			phy-handle = <&phy3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-			nvmem-cells = <&macaddr_boarddata 1>;
-			nvmem-cell-names = "mac-address";
-		};
+	label = "lan2";
+	phy-handle = <&phy3>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_boarddata 1>;
+	nvmem-cell-names = "mac-address";
+};
 
-		swport5: port@5 {
-			reg = <5>;
-			label = "lan1";
-			phy-handle = <&phy4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-			nvmem-cells = <&macaddr_boarddata 0>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
+&swport5 {
+	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&phy4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
+	nvmem-cells = <&macaddr_boarddata 0>;
+	nvmem-cell-names = "mac-address";
 };
 
 &tlmm {

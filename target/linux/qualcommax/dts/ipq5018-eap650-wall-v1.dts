@@ -9,7 +9,6 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
-#include <dt-bindings/net/qca-uniphy.h>
 
 / {
 	model = "TP-Link EAP650-Wall v1";
@@ -71,10 +70,8 @@
  * RTL8367S managed over MDIO1 @ 0x90000, reset GPIO26
  */
 &uniphy0 {
-	status = "okay";
-
 	assigned-clocks = <&uniphy0 UNIPHY_CLK_REF>;
-	assigned-clock-rates = <UNIPHY_REFCLK_25MHZ>;
+	assigned-clock-rates = <25000000>;
 };
 
 &gmac1 {

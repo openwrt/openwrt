@@ -4,16 +4,16 @@
  #include <dt-bindings/clock/qcom,gcc-ipq5018.h>
  #include <dt-bindings/clock/qcom,ipq5018-cmn-pll.h>
  #include <dt-bindings/interrupt-controller/arm-gic.h>
-+#include <dt-bindings/net/qca-uniphy.h>
++#include <dt-bindings/net/qcom,ipq5018-uniphy.h>
  #include <dt-bindings/reset/qcom,gcc-ipq5018.h>
  #include <dt-bindings/thermal/thermal.h>
  
-@@ -275,6 +276,29 @@
+@@ -275,6 +276,25 @@
  			status = "disabled";
  		};
  
 +		uniphy0: ethernet-pcs@98000 {
-+			compatible = "qualcomm,ipq5018-uniphy";
++			compatible = "qcom,ipq5018-uniphy";
 +			reg = <0x00098000 0x800>;
 +			#clock-cells = <1>;
 +			clocks = <&gcc GCC_UNIPHY_AHB_CLK>,
@@ -23,22 +23,18 @@
 +				 <&cmn_pll IPQ5018_ETH_50MHZ_CLK>;
 +			clock-names = "ahb",
 +				      "sys",
-+				      "port5_rx",
-+				      "port5_tx",
++				      "ch0_rx",
++				      "ch0_tx",
 +				      "ref";
-+			clock-output-names = "uniphy0_gcc_rx_clk",
-+					     "uniphy0_gcc_tx_clk",
-+					     "uniphy0_ref_clk";
 +			resets = <&gcc GCC_UNIPHY_SOFT_RESET>;
 +			reset-names = "soft";
-+			#pcs-cells = <0>;
-+			status = "disabled";
++			#pcs-cells = <1>;
 +		};
 +
  		cmn_pll: clock-controller@9b000 {
  			compatible = "qcom,ipq5018-cmn-pll";
  			reg = <0x0009b000 0x800>;
-@@ -466,8 +490,8 @@
+@@ -466,8 +486,8 @@
  				 <&usbphy1>,
  				 <&gephy_rx_clk>,
  				 <&gephy_tx_clk>,
