@@ -110,7 +110,7 @@ struct otto_pie_cfg {
 /* What happens to the frames of @key, say a VLAN, that come in on @ports */
 struct otto_pie_set_rule {
 	u64 ports;	/* none: no rule, all bits: after an error nobody knows */
-	u32 key;	/* a set has one rule for each */
+	u64 key;	/* a set has one rule for each */
 	u16 val;
 	struct otto_pie_set_rule *match;	/* the one wanted in this row, or its row */
 };
@@ -144,7 +144,8 @@ int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
 		      enum otto_pie_region region,
 		      void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
 				   struct pie_rule *pr));
-int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports);
+int otto_pie_set_want(struct otto_pie_set *set, u64 key, u16 val, u64 ports);
+u64 otto_pie_set_stale_ports(struct otto_pie_set *set);
 int otto_pie_set_grow(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_shrink(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_sync(struct otto_dsa_priv *priv, struct otto_pie_set *set);

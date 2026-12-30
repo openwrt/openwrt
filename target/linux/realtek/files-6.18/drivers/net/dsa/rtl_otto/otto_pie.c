@@ -892,7 +892,7 @@ int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
 	return 0;
 }
 
-static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u32 key)
+static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u64 key)
 {
 	for (int i = 0; i < set->n; i++)
 		if (set->want[i].key == key)
@@ -902,7 +902,7 @@ static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u32
 }
 
 /* Have the rule for @key in the set, for @ports and those it is wanted for already */
-int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports)
+int otto_pie_set_want(struct otto_pie_set *set, u64 key, u16 val, u64 ports)
 {
 	struct otto_pie_set_rule *w = otto_pie_set_find(set, key);
 
@@ -920,6 +920,36 @@ int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports)
 	w->ports |= ports;
 
 	return 0;
+}
+
+/* The ports of all rules that the next otto_pie_set_sync() writes or takes away, for a caller
+ * that has to prepare them. All ports after an error, none if there is nothing to do.
+ */
+u64 otto_pie_set_stale_ports(struct otto_pie_set *set)
+{
+	struct otto_pie_set_rule *have, *w;
+	u64 ports = 0;
+
+	for (w = set->want; w < set->want + set->n; w++)
+		w->match = NULL;
+
+	for (have = set->have; have < set->have + set->max; have++) {
+		w = have->ports ? otto_pie_set_find(set, have->key) : NULL;
+		if (!w) {
+			ports |= have->ports;
+			continue;
+		}
+
+		w->match = have;
+		if (w->ports != have->ports || w->val != have->val)
+			ports |= w->ports | have->ports;
+	}
+
+	for (w = set->want; w < set->want + set->n; w++)
+		if (!w->match)
+			ports |= w->ports;
+
+	return ports;
 }
 
 /* Have row @have do what @r says, for @ports */

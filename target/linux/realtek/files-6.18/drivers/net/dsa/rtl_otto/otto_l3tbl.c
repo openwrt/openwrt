@@ -895,9 +895,93 @@ static int otto_l3tbl_router_mac_collect_bridge(struct otto_l3_ctrl *ctrl, int n
 	return n;
 }
 
+/* Whether @dev has an 802.1Q upper for VID 0. Linux passes the priority-tagged
+ * frames to it, up or not, but the PIE cannot tell them from untagged ones.
+ */
+static bool otto_l3tbl_has_vlan0_upper(struct net_device *dev)
+{
+	struct net_device *upper;
+	struct list_head *iter;
+
+	netdev_for_each_upper_dev_rcu(dev, upper, iter)
+		if (is_vlan_dev(upper) && vlan_dev_vlan_proto(upper) == htons(ETH_P_8021Q) &&
+		    !vlan_dev_vlan_id(upper))
+			return true;
+
+	return false;
+}
+
+/* Whether @dp, or a port that shares its router MACs, is one of @ports */
+static bool otto_l3tbl_shares_with(struct dsa_port *dp, u64 ports)
+{
+	struct net_device *br = dsa_port_bridge_dev_get(dp);
+	struct net_device *lag = dsa_port_lag_dev_get(dp);
+	struct dsa_port *other;
+
+	dsa_switch_for_each_user_port(other, dp->ds)
+		if ((ports & BIT_ULL(other->index)) &&
+		    (other == dp || (br && dsa_port_bridge_dev_get(other) == br) ||
+		     (lag && dsa_port_lag_dev_get(other) == lag)))
+			return true;
+
+	return false;
+}
+
+/* The tag gate matches the ingress port through SPM. Where nobody has verified that
+ * this holds the port of a LAG member, a rule might miss its frames while the router
+ * MAC still matches. So no router MAC that needs the gate may cover such a member.
+ */
+static bool otto_l3tbl_gate_sees(struct otto_l3_ctrl *ctrl, struct dsa_port *dp)
+{
+	struct otto_dsa_priv *priv = ctrl->priv;
+
+	return priv->pie->spm_tells_lag_members || !otto_l3tbl_shares_with(dp, priv->lagmembers);
+}
+
+/* The device that receives the frames of a port outside of a bridge: the LAG it
+ * is in, or the port itself. NULL where the CPU has to route them all: in a
+ * bridge that is not offloaded, with an upper for VID 0, or in an offloaded LAG
+ * the tag gate may not see.
+ */
+static struct net_device *otto_l3tbl_router_mac_port_dev(struct otto_l3_ctrl *ctrl,
+							 struct dsa_port *dp)
+{
+	struct net_device *master = netdev_master_upper_dev_get(dp->user);
+	struct net_device *dev = dp->user;
+
+	if (master && netif_is_lag_master(master))
+		dev = master;
+
+	if (!otto_l3tbl_router_mac_receiver(dev) || otto_l3tbl_has_vlan0_upper(dev) ||
+	    !otto_l3tbl_gate_sees(ctrl, dp))
+		return NULL;
+
+	return dev;
+}
+
+/* Whether @upper, on top of such a device, takes the frames with its 802.1Q tag */
+static bool otto_l3tbl_router_mac_takes_vlan(struct net_device *upper)
+{
+	return is_vlan_dev(upper) && vlan_dev_vlan_proto(upper) == htons(ETH_P_8021Q) &&
+	       otto_l3tbl_router_mac_takes(upper);
+}
+
+/* Whether the switch may route for @br, the bridge of @dp without VLAN filtering.
+ * Not for an 802.1ad one: its ports parse the outer tag too, and the tag gate would
+ * let a frame with only that one through as untagged. Nor with an upper for VID 0,
+ * or with an offloaded LAG in it that the gate may not see.
+ */
+static bool otto_l3tbl_unaware_bridge_takes(struct otto_l3_ctrl *ctrl, struct dsa_port *dp,
+					    struct net_device *br)
+{
+	return !ctrl->priv->ports[dp->index].qinq && otto_l3tbl_router_mac_takes(br) &&
+	       !otto_l3tbl_has_vlan0_upper(br) && otto_l3tbl_gate_sees(ctrl, dp);
+}
+
 /* A standalone port puts all its frames into VID 0, tagged or not, and so do
  * the ports of a LAG outside of a bridge. Only the port, or the trunk of an
- * offloaded LAG, tells them from the frames of the other ones.
+ * offloaded LAG, tells them from the frames of the other ones. Which tag they
+ * came with is left to the tag gate.
  */
 static int otto_l3tbl_router_mac_collect_port(struct otto_l3_ctrl *ctrl, int n,
 					      struct dsa_port *dp)
@@ -909,23 +993,18 @@ static int otto_l3tbl_router_mac_collect_port(struct otto_l3_ctrl *ctrl, int n,
 		.p_id = group >= 0 ? group : dp->index,
 		.p_id_mask = 0x3f,
 	};
-	struct net_device *dev = dp->user, *upper;
+	struct net_device *dev = otto_l3tbl_router_mac_port_dev(ctrl, dp);
+	struct net_device *upper;
 	struct list_head *iter;
 
-	upper = netdev_master_upper_dev_get(dev);
-	if (upper && netif_is_lag_master(upper))
-		dev = upper;
-
-	/* In a bridge that is not offloaded */
-	if (!otto_l3tbl_router_mac_receiver(dev))
+	if (!dev)
 		return n;
 
 	if (otto_l3tbl_router_mac_takes(dev))
 		n = otto_l3tbl_router_mac_want(ctrl, n, dev, &from);
 
 	netdev_for_each_upper_dev_rcu(dev, upper, iter)
-		if (is_vlan_dev(upper) && vlan_dev_vlan_proto(upper) == htons(ETH_P_8021Q) &&
-		    otto_l3tbl_router_mac_takes(upper))
+		if (otto_l3tbl_router_mac_takes_vlan(upper))
 			n = otto_l3tbl_router_mac_want(ctrl, n, upper, &from);
 
 	return n;
@@ -933,9 +1012,11 @@ static int otto_l3tbl_router_mac_collect_port(struct otto_l3_ctrl *ctrl, int n,
 
 /* The MACs Linux routes on, in rmac_want, each only with the VID, and where that
  * says too little the port, on which its device receives. Uppers other than
- * direct VLAN ones, such as macvlans, are left to the CPU. Called under RTNL.
+ * direct VLAN ones, such as macvlans, are left to the CPU, and so is what needs
+ * the tag gate where that is not in place for all of its ports: @unsafe_ports are
+ * those without. Called under RTNL.
  */
-static int otto_l3tbl_router_mac_collect(struct otto_l3_ctrl *ctrl)
+static int otto_l3tbl_router_mac_collect(struct otto_l3_ctrl *ctrl, u64 unsafe_ports)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
 	struct otto_l3tbl_router_mac from = {};
@@ -948,7 +1029,8 @@ static int otto_l3tbl_router_mac_collect(struct otto_l3_ctrl *ctrl)
 
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		if (!priv->ports[dp->index].bridged) {
-			n = otto_l3tbl_router_mac_collect_port(ctrl, n, dp);
+			if (!otto_l3tbl_shares_with(dp, unsafe_ports))
+				n = otto_l3tbl_router_mac_collect_port(ctrl, n, dp);
 			continue;
 		}
 
@@ -965,7 +1047,8 @@ static int otto_l3tbl_router_mac_collect(struct otto_l3_ctrl *ctrl)
 		/* All frames of the bridge are in its reserved VID */
 		num = dsa_port_bridge_num_get(dp);
 		if (num >= OTTO_DSA_MAX_BRIDGES || !priv->bridge_vid[num] ||
-		    !otto_l3tbl_router_mac_takes(br))
+		    !otto_l3tbl_unaware_bridge_takes(ctrl, dp, br) ||
+		    otto_l3tbl_shares_with(dp, unsafe_ports))
 			continue;
 
 		from.vid = priv->bridge_vid[num];
@@ -1038,26 +1121,198 @@ static int otto_l3tbl_router_mac_add(struct otto_l3_ctrl *ctrl, int n)
 	return err;
 }
 
+/* A rule of the tag gate is for a MAC in bits 63:16 of its key. With this bit it is
+ * only for the frames with a tag that has a VID, not for those with a priority tag.
+ */
+#define OTTO_L3TBL_GATE_TAGGED	BIT_ULL(12)
+
+static u64 otto_l3tbl_gate_key(const struct net_device *dev, u64 tag)
+{
+	return ether_addr_to_u64(dev->dev_addr) << 16 | tag;
+}
+
+/* IPv4 and IPv6 frames. The router MACs are only looked up after the VACL phase, so
+ * match the MAC itself. In that phase the tag is still the one the frame came with.
+ */
+static void otto_l3tbl_gate_match(const struct otto_pie_set_rule *r, struct pie_rule *pr)
+{
+	pr->phase = PHASE_VACL;
+	pr->frame_type = 2;
+	pr->frame_type_m = 2;
+	u64_to_ether_addr(r->key >> 16, pr->dmac);
+	eth_broadcast_addr(pr->dmac_m);
+	if (r->key & OTTO_L3TBL_GATE_TAGGED) {
+		pr->itag_exist = true;
+		pr->itag_exist_m = true;
+		pr->itag_fmt = false;
+		pr->itag_fmt_m = true;
+	}
+}
+
+/* A VID to let through: the rule does nothing, but the trap no longer sees the frame */
+static void otto_l3tbl_gate_fill(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
+				 struct pie_rule *pr)
+{
+	otto_l3tbl_gate_match(r, pr);
+	pr->itag = r->key & VLAN_VID_MASK;
+	pr->itag_m = VLAN_VID_MASK;
+}
+
+/* Bypasses nothing, so that a frame tc has dropped stays dropped */
+static void otto_l3tbl_gate_trap_fill(struct otto_dsa_priv *priv,
+				      const struct otto_pie_set_rule *r, struct pie_rule *pr)
+{
+	otto_l3tbl_gate_match(r, pr);
+	pr->fwd_sel = true;
+	pr->fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+	pr->fwd_data = priv->r->cpu_port;
+}
+
+/* Trap the frames to the MAC of @dev, all or only the tagged ones. Returns the port
+ * if there is no room for the rule.
+ */
+static u64 otto_l3tbl_gate_trap(struct otto_l3_ctrl *ctrl, const struct dsa_port *dp,
+				const struct net_device *dev, u64 tagged)
+{
+	u64 port = BIT_ULL(dp->index);
+
+	if (!otto_pie_set_want(&ctrl->gate_traps, otto_l3tbl_gate_key(dev, tagged), 0, port))
+		return 0;
+
+	dev_warn_once(ctrl->dev, "tag gate full, ports with more MACs route through the CPU\n");
+
+	return port;
+}
+
+/* A standalone port, or its LAG, takes the untagged frames to its own MAC, and an
+ * 802.1Q upper those with its VID to the upper's MAC. Let the latter through, and
+ * trap the other tagged frames to the MAC of the port. Where an upper has another
+ * MAC, or the port itself does not route, trap all other frames to that MAC.
+ */
+static u64 otto_l3tbl_gate_collect_port(struct otto_l3_ctrl *ctrl, struct dsa_port *dp)
+{
+	struct net_device *dev = otto_l3tbl_router_mac_port_dev(ctrl, dp);
+	struct net_device *upper;
+	struct list_head *iter;
+	u64 untrapped = 0, key;
+	bool takes;
+
+	if (!dev)
+		return 0;
+
+	takes = otto_l3tbl_router_mac_takes(dev);
+	if (takes)
+		untrapped |= otto_l3tbl_gate_trap(ctrl, dp, dev, OTTO_L3TBL_GATE_TAGGED);
+
+	netdev_for_each_upper_dev_rcu(dev, upper, iter) {
+		if (!otto_l3tbl_router_mac_takes_vlan(upper))
+			continue;
+
+		key = otto_l3tbl_gate_key(upper, OTTO_L3TBL_GATE_TAGGED | vlan_dev_vlan_id(upper));
+		if (otto_pie_set_want(&ctrl->gate, key, 0, BIT_ULL(dp->index)))
+			dev_warn_once(ctrl->dev,
+				      "tag gate full, more VLANs on the switch's ports go through the CPU\n");
+		if (!takes || !ether_addr_equal(upper->dev_addr, dev->dev_addr))
+			untrapped |= otto_l3tbl_gate_trap(ctrl, dp, upper, 0);
+	}
+
+	return untrapped;
+}
+
+/* As otto_l3pie_gate_collect(), but only for what the router MACs do not tell
+ * apart. On a bridge with VLAN filtering they match the VID, so its ports need no
+ * gate. All frames of a bridge without it are in one VID: the untagged ones are
+ * the bridge's, the tagged ones at most those of a VLAN upper of it, which the
+ * switch does not route. Each rule names a MAC, so that frames that are only
+ * bridged pass the gate. Returns the ports whose traps do not all fit. Called
+ * under RTNL.
+ */
+static u64 otto_l3tbl_gate_collect(struct otto_l3_ctrl *ctrl)
+{
+	struct otto_dsa_priv *priv = ctrl->priv;
+	struct net_device *br;
+	struct dsa_port *dp;
+	u64 untrapped = 0;
+
+	ASSERT_RTNL();
+
+	ctrl->gate.n = 0;
+	ctrl->gate_traps.n = 0;
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		if (!priv->ports[dp->index].bridged) {
+			untrapped |= otto_l3tbl_gate_collect_port(ctrl, dp);
+			continue;
+		}
+
+		br = dsa_port_bridge_dev_get(dp);
+		if (br && !priv->ports[dp->index].vlan_filtering &&
+		    otto_l3tbl_unaware_bridge_takes(ctrl, dp, br))
+			untrapped |= otto_l3tbl_gate_trap(ctrl, dp, br, OTTO_L3TBL_GATE_TAGGED);
+	}
+
+	return untrapped;
+}
+
+/* Clears the router MACs no device receives on any more, and those that need a rule
+ * of the tag gate which is yet to be written or taken away: they may still be wanted,
+ * but not without it. Writes neither new router MACs nor the gate. @untrapped are the
+ * ports the gate has no room for, @stale those whose rules change. Returns how many
+ * entries of rmac_want may be there with the gate as it is, or an error if one could
+ * not be cleared.
+ */
+static int otto_l3tbl_router_mac_prune_needed(struct otto_l3_ctrl *ctrl, u64 *untrapped,
+					      u64 *stale)
+{
+	int n, err;
+
+	*untrapped = otto_l3tbl_gate_collect(ctrl);
+	*stale = otto_pie_set_stale_ports(&ctrl->gate) |
+		 otto_pie_set_stale_ports(&ctrl->gate_traps);
+
+	n = otto_l3tbl_router_mac_collect(ctrl, *untrapped | *stale);
+	err = otto_l3tbl_router_mac_prune(ctrl, n);
+
+	return err ?: n;
+}
+
 /* A router MAC is what makes the switch route what arrives on that MAC, so the
  * table follows the devices Linux receives on rather than the routes. The ones to
  * go are cleared first and make room for the new ones, and those that stay are
- * not touched. Called under RTNL and resource_lock.
+ * not touched.
+ *
+ * None is there without the tag gate it needs. Where that changes, the CPU routes
+ * until it is written, and as long as that fails. The order of the rules does not
+ * matter then. While a router MAC cannot be cleared, the gate stays as it is.
+ * Called under RTNL and resource_lock.
  */
 int otto_l3tbl_router_mac_sync(struct otto_l3_ctrl *ctrl)
 {
-	int n = otto_l3tbl_router_mac_collect(ctrl);
-	int err;
+	struct otto_dsa_priv *priv = ctrl->priv;
+	int n, err, gate_err = 0;
+	u64 untrapped, stale;
 
-	err = otto_l3tbl_router_mac_prune(ctrl, n);
-	if (err)
+	n = otto_l3tbl_router_mac_prune_needed(ctrl, &untrapped, &stale);
+	if (n < 0) {
+		err = n;
 		goto out;
+	}
+
+	if (stale) {
+		gate_err = otto_pie_set_sync(priv, &ctrl->gate_traps) ?:
+			   otto_pie_set_sync(priv, &ctrl->gate);
+		if (gate_err)
+			dev_err(ctrl->dev, "tag gate not written, its ports route through the CPU: %d\n",
+				gate_err);
+		else
+			n = otto_l3tbl_router_mac_collect(ctrl, untrapped);
+	}
 
 	err = otto_l3tbl_router_mac_add(ctrl, n);
 out:
 	if (err)
 		dev_err(ctrl->dev, "router MACs not written: %d\n", err);
 
-	return err;
+	return err ?: gate_err;
 }
 
 /* Read back an egress interface descriptor, the layout written below. */
@@ -1306,7 +1561,9 @@ int otto_l3tbl_930x_setup(struct otto_l3_ctrl *ctrl)
 	/* Do not use prefix route 0 because of HW limitations */
 	set_bit(0, ctrl->route_use_bm);
 
-	return 0;
+	return otto_pie_set_init(priv, &ctrl->gate, OTTO_PIE_GATE, otto_l3tbl_gate_fill) ?:
+	       otto_pie_set_init(priv, &ctrl->gate_traps, OTTO_PIE_GATE_TRAP,
+				 otto_l3tbl_gate_trap_fill);
 }
 
 static int otto_l3tbl_alloc_egress_intf(struct otto_l3_ctrl *ctrl, u64 mac, int vlan,
@@ -1375,13 +1632,18 @@ static int otto_l3tbl_alloc_egress_intf(struct otto_l3_ctrl *ctrl, u64 mac, int 
 /* A device that took another MAC, went down or goes away no longer receives on
  * its router MACs. Clear them before the event is over, or the switch would go
  * on routing to them until isolation_work has run. Only clear: that work writes
- * the new ones, and clears again what could not be cleared here. Called under
- * RTNL, with the change already made to the device, and takes resource_lock.
+ * the new ones, and clears again what could not be cleared here. It writes the tag
+ * gate as well, so clear the router MACs that need another one too: a port that
+ * took another MAC may have left the old one to a VLAN upper, and the old gate
+ * lets untagged frames to it through. Called under RTNL, with the change already
+ * made to the device, and takes resource_lock.
  */
 void otto_l3tbl_router_mac_prune_stale(struct otto_l3_ctrl *ctrl)
 {
+	u64 untrapped, stale;
+
 	guard(mutex)(&ctrl->resource_lock);
-	otto_l3tbl_router_mac_prune(ctrl, otto_l3tbl_router_mac_collect(ctrl));
+	otto_l3tbl_router_mac_prune_needed(ctrl, &untrapped, &stale);
 }
 
 void otto_l3tbl_router_mac_cleanup(struct otto_l3_ctrl *ctrl)
@@ -1394,8 +1656,22 @@ void otto_l3tbl_router_mac_cleanup(struct otto_l3_ctrl *ctrl)
 		if (otto_l3tbl_router_mac_clear(ctrl, i))
 			uncleared++;
 	mutex_unlock(ctrl->lock);
-	if (uncleared)
+
+	/* A router MAC that is still there needs the tag gate */
+	if (uncleared) {
 		dev_err(ctrl->dev, "%d router MACs not cleared\n", uncleared);
+		return;
+	}
+
+	/* RTL83xx keep theirs: it is not for router MACs */
+	if (!ctrl->cfg->set_router_mac)
+		return;
+
+	ctrl->gate.n = 0;
+	ctrl->gate_traps.n = 0;
+	if (otto_pie_set_sync(ctrl->priv, &ctrl->gate) ||
+	    otto_pie_set_sync(ctrl->priv, &ctrl->gate_traps))
+		dev_err(ctrl->dev, "tag gate not cleared\n");
 }
 
 /* The host table holds one entry per address, and the local table is looked up

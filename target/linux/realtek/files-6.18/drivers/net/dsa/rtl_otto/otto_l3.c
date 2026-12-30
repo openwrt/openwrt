@@ -47,7 +47,10 @@
  * the routes flushed and the FIB replayed. The router MAC entries follow the
  * interfaces, not the routes. Each matches the MAC of one that is up with the
  * VID its frames are in, so that a VLAN that is only bridged is not routed. A
- * standalone port or LAG has VID 0 for all frames and is matched as well.
+ * standalone port or LAG has VID 0 for all frames and is matched as well. There,
+ * and on a bridge without VLAN filtering, the VID does not tell which tag a frame
+ * came with. The tag gate, PIE rules before the router MACs, traps the tagged
+ * frames that are for no VLAN device.
  *
  * Driver logic on RTL839x. The PIE rules L3 keeps for itself are the prefix
  * rows, and every route takes one, in the same order and with the same traps.
@@ -2809,7 +2812,10 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	case NETDEV_CHANGEUPPER:
 		/* The change is not complete: a port that joins a bridge stops
 		 * counting before the bridge, which may take its MAC, does.
-		 * Leave the router MACs to the work.
+		 * Leave the router MACs to the work. Until it has run, the tag
+		 * gate does not cover a port or LAG that joins a bridge without
+		 * VLAN filtering, nor, with spm_tells_lag_members, a port that
+		 * joins an offloaded LAG. Other LAGs have no router MAC there.
 		 */
 		break;
 	case NETDEV_CHANGEADDR:
