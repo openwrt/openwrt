@@ -84,6 +84,28 @@ define Device/checkpoint_l-72
 endef
 TARGET_DEVICES += checkpoint_l-72
 
+define Device/mikrotik_rb1100ahx4
+	DEVICE_VENDOR := MikroTik
+	DEVICE_MODEL := RB1100AHx4
+	DEVICE_ALT0_VENDOR := MikroTik
+	DEVICE_ALT0_MODEL := RB1100AHx4
+	DEVICE_ALT0_VARIANT := Dude Edition (RB1100Dx4)
+	DEVICE_DTS := alpine-mikrotik-rb1100ahx4
+	KERNEL := kernel-bin | append-dtb | zimage-to-elf | \
+		package-kernel-ubifs | ubinize-kernel
+	KERNEL_INITRAMFS := kernel-bin | append-dtb | zimage-to-elf
+	KERNEL_NAME := zImage
+	KERNEL_SIZE := 20480k
+	KERNEL_UBIFS_OPTS = -m $$(PAGESIZE) -e 124KiB -c $$(PAGESIZE) -x none
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	DEVICE_PACKAGES := \
+		-uboot-envtools \
+		kmod-dsa-rtl8365mb \
+		kmod-gpio-beeper
+endef
+TARGET_DEVICES += mikrotik_rb1100ahx4
+
 define Device/mikrotik_rb4011igs-rm
 	DEVICE_VENDOR := MikroTik
 	DEVICE_MODEL := RB4011iGS+RM

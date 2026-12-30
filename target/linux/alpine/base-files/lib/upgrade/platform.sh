@@ -43,6 +43,7 @@ platform_do_upgrade() {
 		CI_KERNPART="kernel"
 		nand_do_upgrade "$1"
 		;;
+	mikrotik,rb1100ahx4|\
 	mikrotik,rb4011igs-rm)
 		platform_do_upgrade_mikrotik_nand "$1"
 		;;
