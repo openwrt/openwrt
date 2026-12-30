@@ -1,0 +1,87 @@
+From da650010db16a9eed6328eea97f8b5e3688ed3a1 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:13:27 +0100
+Subject: [PATCH] wifi: ath11k: clear a station's peer before mac80211's grace
+ period
+
+The RX and TX completion paths and the WMI peer power save event look up
+the peer under base_lock, take peer->sta and use it after dropping the
+lock, in softirq context or under rcu_read_lock(). mac80211 waits for a
+grace period after it unhashes a station, but calls drv_sta_state() for
+NONE -> NOTEXIST only after that, and frees the station as soon as the
+call returns. ath11k deletes the peer inside that call, so a CPU that
+read peer->sta just before the peer went away can still pass the station
+to mac80211 after it has been freed.
+
+Clear peer->sta under base_lock in the sta_pre_rcu_remove callback,
+which mac80211 calls before that grace period, as ath10k does. A reader
+that took the station before is in a section the grace period waits for,
+and a reader after finds none, which each of them handles. The fallback
+in sta_state that frees a host peer entry left by a failed delete now
+finds it by vdev and address alone.
+
+On an AX3600, 11 and 20 completions in two runs of 50 leaves and joins
+under load got a station that mac80211 had removed already. With this patch
+none did.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Link: https://lore.kernel.org/all/20261219055956.3803827-10-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -9986,6 +9986,28 @@ static int ath11k_mac_station_remove(str
+ 	return ret;
+ }
+ 
++/*
++ * The RX and TX completion paths and the WMI peer power save event take
++ * peer->sta under base_lock and use it after dropping the lock, in softirq
++ * context or under rcu_read_lock(). Clear it before the grace period that
++ * mac80211 waits for between this call and freeing the station.
++ */
++static void ath11k_mac_op_sta_pre_rcu_remove(struct ieee80211_hw *hw,
++					     struct ieee80211_vif *vif,
++					     struct ieee80211_sta *sta)
++{
++	struct ath11k *ar = hw->priv;
++	struct ath11k_base *ab = ar->ab;
++	struct ath11k_peer *peer;
++
++	spin_lock_bh(&ab->base_lock);
++	list_for_each_entry(peer, &ab->peers, list) {
++		if (peer->sta == sta)
++			peer->sta = NULL;
++	}
++	spin_unlock_bh(&ab->base_lock);
++}
++
+ static int ath11k_mac_op_sta_state(struct ieee80211_hw *hw,
+ 				   struct ieee80211_vif *vif,
+ 				   struct ieee80211_sta *sta,
+@@ -10037,11 +10059,10 @@ static int ath11k_mac_op_sta_state(struc
+ 		mutex_lock(&ar->ab->tbl_mtx_lock);
+ 		spin_lock_bh(&ar->ab->base_lock);
+ 		peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
+-		if (peer && peer->sta == sta) {
++		if (peer) {
+ 			ath11k_warn(ar->ab, "Found peer entry %pM n vdev %i after it was supposedly removed\n",
+ 				    vif->addr, arvif->vdev_id);
+ 			ath11k_peer_rhash_delete(ar->ab, peer);
+-			peer->sta = NULL;
+ 			list_del(&peer->list);
+ 			kfree(peer);
+ 			ar->num_peers--;
+@@ -10148,6 +10169,7 @@ static const struct ieee80211_ops ath11k
+ 	.set_key                        = ath11k_mac_op_set_key,
+ 	.set_rekey_data	                = ath11k_mac_op_set_rekey_data,
+ 	.sta_state                      = ath11k_mac_op_sta_state,
++	.sta_pre_rcu_remove		= ath11k_mac_op_sta_pre_rcu_remove,
+ 	.sta_set_4addr                  = ath11k_mac_op_sta_set_4addr,
+ 	.sta_set_decap_offload		= ath11k_mac_op_sta_set_decap_offload,
+ 	.sta_set_txpwr			= ath11k_mac_op_sta_set_txpwr,
