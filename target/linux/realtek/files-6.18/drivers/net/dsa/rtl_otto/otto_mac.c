@@ -847,14 +847,9 @@ int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e)
 		priv->ports[port].eee_tx_lpi = e->tx_lpi_enabled;
 
 		if (e->eee_enabled && !priv->eee_enabled) {
-			pr_info("Globally enabling EEE\n");
 			if (priv->mac->init_eee)
 				priv->mac->init_eee(priv, true);
 
-			for (int i = 0; i < priv->r->cpu_port; i++) {
-				if (priv->ports[i].phy)
-					priv->mac->set_eee(priv, i, true);
-			}
 			priv->eee_enabled = true;
 		}
 
