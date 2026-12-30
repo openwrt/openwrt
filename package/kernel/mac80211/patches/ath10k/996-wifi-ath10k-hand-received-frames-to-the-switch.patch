@@ -1,0 +1,266 @@
+From 97414bdd322743b5f9db69a110e4bccc20f145ba Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:56:54 +0100
+Subject: [PATCH] wifi: ath10k: hand received frames to the switch
+
+Only TLV firmware puts the frames of a block ack session in order. For the
+others mac80211 does it, along with the PN check, so the driver cannot give
+a frame to the switch before mac80211 is done with it.
+
+Implement the rx_ethernet op. The receive buffers are page fragments, and
+the RX descriptor in front of the payload leaves room for a struct
+xdp_frame. The frames of a NAPI poll go to the switch in batches. To keep
+their order, GRO is flushed before the first frame of a batch, and the
+batch before the stack gets a frame. ieee80211_rx_list() lets the driver
+do the latter.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath10k/core.c   |   1 +
+ drivers/net/wireless/ath/ath10k/htt.h    |  23 ++++
+ drivers/net/wireless/ath/ath10k/htt_rx.c | 132 ++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath10k/mac.c    |   1 +
+ 4 files changed, 156 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -3732,6 +3732,7 @@ struct ath10k *ath10k_core_create(size_t
+ 	mutex_init(&ar->conf_mutex);
+ 	mutex_init(&ar->dump_mutex);
+ 	spin_lock_init(&ar->data_lock);
++	spin_lock_init(&ar->htt.rx_fwd.lock);
+ 
+ 	for (int ac = 0; ac < IEEE80211_NUM_ACS; ac++)
+ 		spin_lock_init(&ar->queue_lock[ac]);
+--- a/drivers/net/wireless/ath/ath10k/htt.h
++++ b/drivers/net/wireless/ath/ath10k/htt.h
+@@ -1773,6 +1773,26 @@ struct ath10k_htt_txbuf_64 {
+ 	struct htt_data_tx_desc_64 cmd_tx;
+ } __packed __aligned(4);
+ 
++/* Received frames for the switch of the SoC, which forwards them in place of the
++ * stack
++ */
++struct ath10k_htt_rx_fwd {
++	/* protects lane, way, frames and n: the reorder timer flushes them, too */
++	spinlock_t lock;
++	struct ppe_lane *lane;
++	int way;
++	struct xdp_frame *frames[32];
++	unsigned int n;
++
++	/* The rest belongs to the NAPI poll. list is for the stack and only set while
++	 * the poll delivers, dev_lane is what the switch has for dev.
++	 */
++	struct list_head *list;
++	struct net_device *dev;
++	struct ppe_lane *dev_lane;
++	bool gro;	/* GRO may hold back frames */
++};
++
+ struct ath10k_htt {
+ 	struct ath10k *ar;
+ 	enum ath10k_htc_ep_id eid;
+@@ -1891,6 +1911,7 @@ struct ath10k_htt {
+ 	 * in batches to reduce cache stalls
+ 	 */
+ 	struct sk_buff_head rx_msdus_q;
++	struct ath10k_htt_rx_fwd rx_fwd;
+ 	struct sk_buff_head rx_in_ord_compl_q;
+ 	struct sk_buff_head tx_fetch_ind_q;
+ 
+@@ -2431,6 +2452,9 @@ void ath10k_htt_tx_free(struct ath10k_ht
+ int ath10k_htt_rx_alloc(struct ath10k_htt *htt);
+ int ath10k_htt_rx_ring_refill(struct ath10k *ar);
+ void ath10k_htt_rx_free(struct ath10k_htt *htt);
++bool ath10k_htt_rx_ethernet(struct ieee80211_hw *hw, struct net_device *dev,
++			    struct ieee80211_sta *sta, struct sk_buff *skb,
++			    struct list_head *list);
+ 
+ void ath10k_htt_htc_tx_complete(struct ath10k *ar, struct sk_buff *skb);
+ void ath10k_htt_htc_t2h_msg_handler(struct ath10k *ar, struct sk_buff *skb);
+--- a/drivers/net/wireless/ath/ath10k/htt_rx.c
++++ b/drivers/net/wireless/ath/ath10k/htt_rx.c
+@@ -18,6 +18,9 @@
+ 
+ #include <linux/log2.h>
+ #include <linux/bitfield.h>
++#include <linux/soc/qcom/ppe.h>
++#include <net/gro.h>
++#include <net/xdp.h>
+ 
+ /* when under memory pressure rx ring refill may fail and needs a retry */
+ #define HTT_RX_RING_REFILL_RETRY_MS 50
+@@ -1361,10 +1364,118 @@ static void ath10k_htt_rx_h_queue_msdu(s
+ 	skb_queue_tail(&ar->htt.rx_msdus_q, skb);
+ }
+ 
++static void __ath10k_htt_rx_fwd_flush(struct ath10k_htt_rx_fwd *f)
++{
++	lockdep_assert_held(&f->lock);
++
++	if (f->n)
++		qcom_ppe_rx(f->lane, f->way, f->frames, f->n);
++	f->n = 0;
++}
++
++static void ath10k_htt_rx_fwd_flush(struct ath10k_htt_rx_fwd *f)
++{
++	/* only the caller, the NAPI poll, adds frames */
++	if (!READ_ONCE(f->n))
++		return;
++
++	spin_lock(&f->lock);
++	__ath10k_htt_rx_fwd_flush(f);
++	spin_unlock(&f->lock);
++}
++
++/* How this frame leaves the switch, or 0 if that does not take it */
++static int ath10k_htt_rx_fwd_way(struct ath10k_htt_rx_fwd *f,
++				 struct net_device *dev, struct sk_buff *skb)
++{
++	/* The head has to be a page fragment of its own with room for the frame's
++	 * struct xdp_frame.
++	 */
++	if (skb_is_nonlinear(skb) || skb_head_is_locked(skb) || skb->pp_recycle ||
++	    skb_headroom(skb) < sizeof(struct xdp_frame))
++		return 0;
++
++	if (dev != f->dev) {
++		f->dev = dev;
++		f->dev_lane = qcom_ppe_rx_find(dev);
++	}
++	if (!f->dev_lane)
++		return 0;
++
++	return qcom_ppe_rx_takes(f->dev_lane, skb->data, skb->len);
++}
++
++static struct xdp_frame *ath10k_htt_rx_fwd_frame(struct sk_buff *skb)
++{
++	struct xdp_frame *xdpf = (struct xdp_frame *)skb->head;
++
++	*xdpf = (struct xdp_frame) {
++		.data = skb->data,
++		.len = skb->len,
++		.headroom = skb_headroom(skb) - sizeof(*xdpf),
++		.mem_type = MEM_TYPE_PAGE_SHARED,
++		.frame_sz = skb_end_offset(skb) +
++			    SKB_DATA_ALIGN(sizeof(struct skb_shared_info)),
++	};
++	kfree_skb_partial(skb, true);
++
++	return xdpf;
++}
++
++/* Give the stack what GRO holds back, as it came before the frames for the switch.
++ * This is gro_flush_normal(), whose callee is not exported to modules.
++ */
++static void ath10k_htt_rx_fwd_gro(struct ath10k *ar)
++{
++	struct gro_node *gro = &ar->napi.gro;
++
++	gro_flush(gro, false);
++	if (gro->rx_count) {
++		netif_receive_skb_list(&gro->rx_list);
++		INIT_LIST_HEAD(&gro->rx_list);
++		gro->rx_count = 0;
++	}
++}
++
++bool ath10k_htt_rx_ethernet(struct ieee80211_hw *hw, struct net_device *dev,
++			    struct ieee80211_sta *sta, struct sk_buff *skb,
++			    struct list_head *list)
++{
++	struct ath10k *ar = hw->priv;
++	struct ath10k_htt_rx_fwd *f = &ar->htt.rx_fwd;
++	int way = 0;
++
++	/* Only what the NAPI poll delivers, and nothing that would overtake a frame
++	 * for the stack.
++	 */
++	if (list && list == f->list && list_empty(list))
++		way = ath10k_htt_rx_fwd_way(f, dev, skb);
++
++	if (way && f->gro) {
++		ath10k_htt_rx_fwd_gro(ar);
++		f->gro = false;
++	}
++
++	spin_lock(&f->lock);
++	if (!way || way != f->way || f->dev_lane != f->lane ||
++	    f->n == ARRAY_SIZE(f->frames))
++		__ath10k_htt_rx_fwd_flush(f);
++	if (way) {
++		f->lane = f->dev_lane;
++		f->way = way;
++		f->frames[f->n++] = ath10k_htt_rx_fwd_frame(skb);
++	}
++	spin_unlock(&f->lock);
++
++	return way;
++}
++
+ static void ath10k_process_rx(struct ath10k *ar, struct sk_buff *skb)
+ {
++	struct ath10k_htt_rx_fwd *f = &ar->htt.rx_fwd;
+ 	struct ieee80211_rx_status *status;
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	struct sk_buff *tmp;
+ 	char tid[32];
+ 
+ 	status = IEEE80211_SKB_RXCB(skb);
+@@ -1404,7 +1515,16 @@ static void ath10k_process_rx(struct ath
+ 	trace_ath10k_rx_hdr(ar, skb->data, skb->len);
+ 	trace_ath10k_rx_payload(ar, skb->data, skb->len);
+ 
+-	ieee80211_rx_napi(ar->hw, NULL, skb, &ar->napi);
++	ieee80211_rx_list(ar->hw, NULL, skb, f->list);
++	if (list_empty(f->list))
++		return;
++
++	ath10k_htt_rx_fwd_flush(f);
++	list_for_each_entry_safe(skb, tmp, f->list, list) {
++		skb_list_del_init(skb);
++		napi_gro_receive(&ar->napi, skb);
++	}
++	f->gro = true;
+ }
+ 
+ static int ath10k_htt_rx_nwifi_hdrlen(struct ath10k *ar,
+@@ -4311,7 +4431,13 @@ EXPORT_SYMBOL(ath10k_htt_rx_pktlog_compl
+ 
+ static int ath10k_htt_rx_deliver_msdu(struct ath10k *ar, int quota, int budget)
+ {
++	struct ath10k_htt_rx_fwd *f = &ar->htt.rx_fwd;
+ 	struct sk_buff *skb;
++	LIST_HEAD(list);
++
++	rcu_read_lock();
++	f->list = &list;
++	f->gro = true;
+ 
+ 	while (quota < budget) {
+ 		if (skb_queue_empty(&ar->htt.rx_msdus_q))
+@@ -4324,6 +4450,11 @@ static int ath10k_htt_rx_deliver_msdu(st
+ 		quota++;
+ 	}
+ 
++	ath10k_htt_rx_fwd_flush(f);
++	f->list = NULL;
++	f->dev = NULL;
++	rcu_read_unlock();
++
+ 	return quota;
+ }
+ 
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -9564,6 +9564,7 @@ static const struct ieee80211_ops ath10k
+ 	.unassign_vif_chanctx		= ath10k_mac_op_unassign_vif_chanctx,
+ 	.switch_vif_chanctx		= ath10k_mac_op_switch_vif_chanctx,
+ 	.sta_pre_rcu_remove		= ath10k_mac_op_sta_pre_rcu_remove,
++	.rx_ethernet			= ath10k_htt_rx_ethernet,
+ 	.sta_statistics			= ath10k_sta_statistics,
+ 	.set_tid_config			= ath10k_mac_op_set_tid_config,
+ 	.reset_tid_config		= ath10k_mac_op_reset_tid_config,
