@@ -205,7 +205,7 @@ define Device/horaco_zx-sw82ts-l2p
   DEVICE_ALT0_VENDOR := Hasivo
   DEVICE_ALT0_MODEL := S1300WP-8GT-2S+
   DEVICE_PACKAGES := kmod-block2mtd kmod-hwmon-hasivo-mcu kmod-hasivo-mcu-wdt \
-	kmod-loop kmod-mfd-hasivo-stc8 kmod-pse-hasivo-hs104 kmod-rtc-pcf8563 losetup
+	kmod-loop kmod-leds-hasivo-mcu kmod-pse-hasivo-hs104 kmod-rtc-pcf8563 losetup
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
   IMAGES += factory.tar.gz
