@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 18:44:47 +0100
+Subject: [PATCH] wifi: ath11k: offload the encapsulation of 4-address frames
+
+With frame_mode=2 mac80211 passes Ethernet frames to ath11k, but not on a
+4-address interface: that takes IEEE80211_OFFLOAD_ENCAP_4ADDR, which
+ath11k does not set. Every frame of a WDS link gets its 802.11 header in
+software, and the firmware marks the ARP frames among them as A-MSDUs, as
+the change to give an Ethernet mode vdev Ethernet frames describes. The
+hosts behind a WDS station get no ARP reply and have no connection.
+
+The hardware looks up the peer of an Ethernet frame by the destination
+address, which in 4-address mode can be a host behind the station. Look it
+up by the AST index of the station instead, as is done for the access point
+on a station vdev. The hardware sends with four addresses to a peer that
+has WMI_PEER_USE_4ADDR set, which ath11k already does.
+
+Set the flag on chips that use the peer map v2 event, as the index search
+is limited to them.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.h  |  2 ++
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 36 ++++++++++++++++++++-----
+ drivers/net/wireless/ath/ath11k/mac.c   | 16 ++++++++---
+ drivers/net/wireless/ath/ath11k/peer.c  |  3 +++
+ 4 files changed, 47 insertions(+), 10 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -583,6 +583,8 @@ struct ath11k_sta {
+ 	bool use_4addr_set;
+ 	bool decap_offload;
+ 	u16 tcl_metadata;
++	u16 ast_hash;
++	u16 ast_idx;
+ 
+ 	/* Protected with ar->data_lock */
+ 	enum ath11k_wmi_peer_ps_state peer_ps_state;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -162,6 +162,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 	u8 ring_map = 0;
+ 	bool tcl_ring_retry;
+ 	bool sw_encrypted;
++	bool eth_4addr;
+ 
+ 	if (unlikely(test_bit(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)))
+ 		return -ESHUTDOWN;
+@@ -171,6 +172,8 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 		return -EOPNOTSUPP;
+ 
+ 	sw_encrypted = ath11k_dp_tx_is_sw_encrypted(ab, skb);
++	eth_4addr = info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP &&
++		    arsta && READ_ONCE(arsta->use_4addr_set);
+ 
+ 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
+ 
+@@ -208,10 +211,12 @@ tcl_ring_sel:
+ 		     FIELD_PREP(DP_TX_DESC_ID_POOL_ID, pool_id);
+ 	ti.encap_type = ath11k_dp_tx_get_encap_type(arvif, skb);
+ 
+-	if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+-	    ieee80211_has_a4(hdr->frame_control) &&
+-	    is_multicast_ether_addr(hdr->addr3) && arsta &&
+-	    READ_ONCE(arsta->use_4addr_set)) {
++	if (eth_4addr) {
++		ti.meta_data_flags = arsta->tcl_metadata;
++	} else if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
++		   ieee80211_has_a4(hdr->frame_control) &&
++		   is_multicast_ether_addr(hdr->addr3) && arsta &&
++		   READ_ONCE(arsta->use_4addr_set)) {
+ 		ti.meta_data_flags = arsta->tcl_metadata;
+ 		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
+ 	} else {
+@@ -231,14 +236,22 @@ tcl_ring_sel:
+ 	}
+ 
+ 	ti.addr_search_flags = arvif->hal_addr_search_flags;
+-	ti.search_type = arvif->search_type;
+ 	ti.type = HAL_TCL_DESC_TYPE_BUFFER;
+ 	ti.pkt_offset = 0;
+ 	ti.lmac_id = ar->lmac_id;
+-	ti.bss_ast_hash = arvif->ast_hash;
+-	ti.bss_ast_idx = arvif->ast_idx;
+ 	ti.dscp_tid_tbl_idx = 0;
+ 
++	if (eth_4addr) {
++		/* The destination address is not the one of the station */
++		ti.search_type = HAL_TX_ADDR_SEARCH_INDEX;
++		ti.bss_ast_hash = arsta->ast_hash;
++		ti.bss_ast_idx = arsta->ast_idx;
++	} else {
++		ti.search_type = arvif->search_type;
++		ti.bss_ast_hash = arvif->ast_hash;
++		ti.bss_ast_idx = arvif->ast_idx;
++	}
++
+ 	if (likely(skb->ip_summed == CHECKSUM_PARTIAL &&
+ 		   ti.encap_type != HAL_TCL_ENCAP_TYPE_RAW)) {
+ 		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_IP4_CKSUM_EN, 1) |
+@@ -558,6 +571,7 @@ void ath11k_dp_tx_xdp(struct ath11k *ar,
+ 		      struct xdp_frame **frames, int n)
+ {
+ 	struct ath11k_vif *arvif = ath11k_vif_to_arvif(txq->vif);
++	struct ath11k_sta *arsta = ath11k_sta_to_arsta(txq->sta);
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct dp_tx_ring *tx_ring = &ab->dp.tx_ring[ring_id];
+ 	struct hal_srng *tcl_ring = &ab->hal.srng_list[tx_ring->tcl_data_ring.ring_id];
+@@ -584,6 +598,14 @@ void ath11k_dp_tx_xdp(struct ath11k *ar,
+ 		return;
+ 	}
+ 
++	if (READ_ONCE(arsta->use_4addr_set)) {
++		/* The destination address is not the one of the station */
++		ti.meta_data_flags = arsta->tcl_metadata;
++		ti.search_type = HAL_TX_ADDR_SEARCH_INDEX;
++		ti.bss_ast_hash = arsta->ast_hash;
++		ti.bss_ast_idx = arsta->ast_idx;
++	}
++
+ 	for (i = 0; i < n; i++) {
+ 		dma_addr_t paddr = dma_map_single(ab->dev, frames[i]->data,
+ 						  frames[i]->len,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6541,12 +6541,14 @@ static int ath11k_mac_mgmt_tx(struct ath
+  * queues itself, such as ARP, as an A-MSDU, and a receiver that goes by that
+  * drops it.
+  */
+-static void ath11k_mac_tx_to_ethernet(struct sk_buff *skb)
++static void ath11k_mac_tx_to_ethernet(struct ieee80211_sta *sta,
++				      struct sk_buff *skb)
+ {
+ 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
+ 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+ 	unsigned int hdrlen;
+ 	struct ethhdr eth;
++	bool use_4addr;
+ 
+ 	if (info->flags & (IEEE80211_TX_CTL_HW_80211_ENCAP |
+ 			   IEEE80211_TX_CTL_INJECTED) ||
+@@ -6560,7 +6562,11 @@ static void ath11k_mac_tx_to_ethernet(st
+ 	     info->control.flags & IEEE80211_TX_CTRL_PORT_CTRL_PROTO))
+ 		return;
+ 
+-	if (ieee80211_has_a4(hdr->frame_control))
++	/* The hardware builds the header the station is set up for */
++	use_4addr = sta && READ_ONCE(ath11k_sta_to_arsta(sta)->use_4addr_set);
++	if (ieee80211_has_a4(hdr->frame_control) != use_4addr ||
++	    (use_4addr && !(info->control.vif->offload_flags &
++			    IEEE80211_OFFLOAD_ENCAP_4ADDR)))
+ 		return;
+ 
+ 	hdrlen = ieee80211_hdrlen(hdr->frame_control);
+@@ -6627,7 +6633,7 @@ static void ath11k_mac_tx(struct ieee802
+ 		ieee80211_free_txskb(hw, skb);
+ 		return;
+ 	}
+-	ath11k_mac_tx_to_ethernet(skb);
++	ath11k_mac_tx_to_ethernet(control->sta, skb);
+ 
+ 	memset(skb_cb, 0, sizeof(*skb_cb));
+ 	skb_cb->vif = vif;
+@@ -7027,6 +7033,10 @@ static void ath11k_mac_op_update_vif_off
+ 		vif->offload_flags &= ~IEEE80211_OFFLOAD_ENCAP_ENABLED;
+ 	}
+ 
++	if (vif->offload_flags & IEEE80211_OFFLOAD_ENCAP_ENABLED &&
++	    ab->hw_params.htt_peer_map_v2)
++		vif->offload_flags |= IEEE80211_OFFLOAD_ENCAP_4ADDR;
++
+ 	param_id = WMI_VDEV_PARAM_RX_DECAP_TYPE;
+ 	if (vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED)
+ 		param_value = ATH11K_HW_TXRX_ETHERNET;
+--- a/drivers/net/wireless/ath/ath11k/peer.c
++++ b/drivers/net/wireless/ath/ath11k/peer.c
+@@ -455,6 +455,9 @@ int ath11k_peer_create(struct ath11k *ar
+ 		arsta->tcl_metadata &= ~HTT_TCL_META_DATA_VALID_HTT;
+ 
+ 		peer->decap_offload = arsta->decap_offload;
++
++		arsta->ast_hash = peer->ast_hash;
++		arsta->ast_idx = peer->hw_peer_id;
+ 	}
+ 
+ 	ar->num_peers++;

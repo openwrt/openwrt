@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:11:32 +0100
+Subject: [PATCH] wifi: mac80211: let drivers look up the RX netdev of a station
+
+A station in 4-address mode may send the frames of the hosts behind it once
+it is on an AP_VLAN interface of its own. A driver that checks the source
+address of received 802.3 frames has to know whether it is there:
+sta_set_4addr() is called before mac80211 moves the station.
+
+Add ieee80211_sta_rx_netdev().
+
+Link: https://lore.kernel.org/linux-wireless/20261222192245.297995-4-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h | 12 ++++++++++++
+ net/mac80211/rx.c      |  9 +++++++++
+ 2 files changed, 21 insertions(+)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5732,6 +5732,18 @@ void ieee80211_rx_napi(struct ieee80211_
+ 		       struct sk_buff *skb, struct napi_struct *napi);
+ 
+ /**
++ * ieee80211_sta_rx_netdev - the netdev the 802.3 frames of a station reach
++ * @sta: the station
++ *
++ * This is the AP_VLAN interface of the station if it is on one.
++ *
++ * Must be called under RCU.
++ *
++ * Return: the netdev, or %NULL if frames of @sta cannot take the 802.3 path
++ */
++struct net_device *ieee80211_sta_rx_netdev(struct ieee80211_sta *sta);
++
++/**
+  * ieee80211_rx_offload_netdev - can the stack do without what a station sends?
+  * @sta: the station
+  *
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5534,6 +5534,15 @@ static bool ieee80211_prepare_and_rx_han
+ 	return true;
+ }
+ 
++struct net_device *ieee80211_sta_rx_netdev(struct ieee80211_sta *pubsta)
++{
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_fast_rx *fast_rx = rcu_dereference(sta->fast_rx);
++
++	return fast_rx ? fast_rx->dev : NULL;
++}
++EXPORT_SYMBOL(ieee80211_sta_rx_netdev);
++
+ struct net_device *ieee80211_rx_offload_netdev(struct ieee80211_sta *pubsta)
+ {
+ 	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);

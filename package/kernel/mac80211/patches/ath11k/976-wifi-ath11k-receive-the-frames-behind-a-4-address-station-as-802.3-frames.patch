@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 18:46:00 +0100
+Subject: [PATCH] wifi: ath11k: receive the frames behind a 4-address station
+ as 802.3 frames
+
+A frame of a host behind a 4-address station has a source that is not the
+station's address, so ath11k_dp_rx_h_mpdu() turns it back into an 802.11
+frame for mac80211 to check. The MSDUs behind the first one of an A-MSDU
+have no 802.11 header to go back to and are lost, and the switch of the SoC
+gets none of these frames. Once the station is on a 4-address AP_VLAN
+interface every source is allowed there, and nothing is left to check.
+
+Pass the frames as 802.3 frames then.
+
+On an AX3600, TCP from a host behind a 4-address station had 16 to 17
+Mbit/s with 473 to 493 segments sent again. With this patch it has 215 to
+221 Mbit/s and none sent again.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 38 +++++++++++++++++++++++--
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2308,6 +2308,35 @@ static bool ath11k_dp_rx_h_has_a4(struct
+ 	return ieee80211_has_a4(hdr->frame_control);
+ }
+ 
++/*
++ * Whether the 802.3 frames of @peer reach a 4-address AP_VLAN interface, where
++ * the hosts behind the station are allowed as source. mac80211 tells ath11k
++ * about 4-address mode before it moves the station there from the interface of
++ * the BSS.
++ */
++static bool ath11k_dp_rx_h_wds_8023(struct ath11k_peer *peer)
++{
++	struct net_device *dev;
++	struct ath11k_sta *arsta;
++	bool ret;
++
++	if (!peer->sta)
++		return false;
++
++	arsta = ath11k_sta_to_arsta(peer->sta);
++	if (!READ_ONCE(arsta->use_4addr_set) ||
++	    arsta->arvif->vdev_type != WMI_VDEV_TYPE_AP)
++		return false;
++
++	rcu_read_lock();
++	dev = ieee80211_sta_rx_netdev(peer->sta);
++	ret = dev && dev->ieee80211_ptr !=
++		     ieee80211_vif_to_wdev(arsta->arvif->vif);
++	rcu_read_unlock();
++
++	return ret;
++}
++
+ static int ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+ 			       struct sk_buff *msdu,
+ 			       struct hal_rx_desc *rx_desc,
+@@ -2315,7 +2344,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ {
+ 	bool  fill_crypto_hdr;
+ 	enum hal_encrypt_type enctype;
+-	bool check_sa = false;
++	bool check_sa = false, wds_8023 = false;
+ 	bool is_decrypted = false;
+ 	struct ath11k_skb_rxcb *rxcb;
+ 	struct ieee80211_hdr *hdr;
+@@ -2351,6 +2380,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 			ether_addr_copy(peer_addr, peer->addr);
+ 			check_sa = decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+ 				   ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer);
++			wds_8023 = ath11k_dp_rx_h_wds_8023(peer);
+ 		}
+ 		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && peer->sta &&
+ 		    rxcb->is_first_msdu && !peer->decap_offload)
+@@ -2375,12 +2405,14 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 		/*
+ 		 * The source address is one that the sender put into the frame,
+ 		 * or into the subframe header of an A-MSDU. mac80211 checks it
+-		 * in an 802.11 frame only.
++		 * in an 802.11 frame only. A station with a 4-address interface
++		 * of its own may use any.
+ 		 *
+ 		 * Its 802.3 path does not take a frame with a length in place
+ 		 * of the type either.
+ 		 */
+-		if (!peer || !ether_addr_equal(eth->h_source, peer_addr) ||
++		if (!peer ||
++		    (!wds_8023 && !ether_addr_equal(eth->h_source, peer_addr)) ||
+ 		    decap == DP_RX_DECAP_TYPE_8023 ||
+ 		    ntohs(eth->h_proto) < ETH_P_802_3_MIN) {
+ 			if (!rxcb->is_first_msdu)
