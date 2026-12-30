@@ -41,7 +41,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/net/dsa/port.c
 +++ b/net/dsa/port.c
-@@ -457,7 +457,13 @@ static void dsa_port_bridge_destroy(stru
+@@ -463,7 +463,13 @@ static void dsa_port_bridge_destroy(stru
  {
  	struct dsa_bridge *bridge = dp->bridge;
  
@@ -56,7 +56,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!refcount_dec_and_test(&bridge->refcount))
  		return;
-@@ -528,7 +534,9 @@ out_rollback_unoffload:
+@@ -534,7 +540,9 @@ out_rollback_unoffload:
  					&dsa_user_switchdev_blocking_notifier);
  	dsa_flush_workqueue();
  out_rollback_unbridge:
@@ -66,7 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  out_rollback:
  	dsa_port_bridge_destroy(dp, br);
  	return err;
-@@ -1040,13 +1048,14 @@ int dsa_port_standalone_host_fdb_add(str
+@@ -1047,13 +1055,14 @@ int dsa_port_standalone_host_fdb_add(str
  	return dsa_port_host_fdb_add(dp, addr, vid, db);
  }
  
@@ -84,7 +84,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	};
  	int err;
  
-@@ -1066,6 +1075,12 @@ int dsa_port_bridge_host_fdb_add(struct
+@@ -1073,6 +1082,12 @@ int dsa_port_bridge_host_fdb_add(struct
  	return dsa_port_host_fdb_add(dp, addr, vid, db);
  }
  
@@ -97,7 +97,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int dsa_port_host_fdb_del(struct dsa_port *dp,
  				 const unsigned char *addr, u16 vid,
  				 struct dsa_db db)
-@@ -1091,13 +1106,14 @@ int dsa_port_standalone_host_fdb_del(str
+@@ -1098,13 +1113,14 @@ int dsa_port_standalone_host_fdb_del(str
  	return dsa_port_host_fdb_del(dp, addr, vid, db);
  }
  
@@ -115,7 +115,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	};
  	int err;
  
-@@ -1113,6 +1129,12 @@ int dsa_port_bridge_host_fdb_del(struct
+@@ -1120,6 +1136,12 @@ int dsa_port_bridge_host_fdb_del(struct
  	return dsa_port_host_fdb_del(dp, addr, vid, db);
  }
  

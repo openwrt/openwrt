@@ -1,0 +1,46 @@
+From eb0431e3f3e4ab5752ad723f4ab1cb64422cf073 Mon Sep 17 00:00:00 2001
+From: Oleksij Rempel <o.rempel@pengutronix.de>
+Date: Tue, 17 Nov 2026 14:02:13 +0100
+Subject: [PATCH] net: dsa: forget the port ageing time when the port leaves the bridge
+
+Clear the cached dp->ageing_time when the port leaves the bridge.
+Otherwise dsa_switch_fastest_ageing_time() still uses the ageing time
+of the port that left. If the port leaves with a shorter ageing time,
+for example during an STP topology change, the switch stays at the
+short value until that port joins a bridge again. With this change the
+switch goes back to the long value when the bridge restores it at the
+end of the topology change. The switch gets the restored value only if
+another port of the same bridge is still in this DSA tree.
+
+Found by code inspection. Tested on a KSZ9893 with lan1 and lan2 in a
+bridge, ageing time 300 s:
+- kernel STP, forward delay 4 s, lan2 removed during a topology change:
+  without this patch the switch stayed at 8 s (2 x 4 s). With it, the
+  switch went back to 300 s at the end of the topology change.
+- no STP: I set the ageing time to 10 s, removed lan2, then set 300 s.
+  The switch stayed at 10 s without this patch and went to 300 s with
+  it.
+
+Reviewed-by: Andrew Lunn <andrew@lunn.ch>
+Signed-off-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Link: https://patch.msgid.link/20261117-ksz-stp-ageing-v3-3-135de6b9f8ad@pengutronix.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ net/dsa/port.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/net/dsa/port.c
++++ b/net/dsa/port.c
+@@ -415,6 +415,12 @@ static void dsa_port_switchdev_unsync_at
+ 	/* Ageing time may be global to the switch chip, so don't change it
+ 	 * here because we have no good reason (or value) to change it to.
+ 	 */
++
++	/* Forget the ageing time cached for this port.
++	 * dsa_switch_fastest_ageing_time() skips 0, so this port no longer
++	 * counts towards the minimum.
++	 */
++	dp->ageing_time = 0;
+ }
+ 
+ static int dsa_port_bridge_create(struct dsa_port *dp,
