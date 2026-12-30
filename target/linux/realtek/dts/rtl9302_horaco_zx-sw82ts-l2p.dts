@@ -97,17 +97,10 @@
 			reg = <0x51>;
 		};
 
-		mcu_mgmt: mcu@6f {
-			compatible = "hasivo,stc8-mfd", "syscon";
+		embedded-controller@6f {
+			compatible = "hasivo,s1300wp-8gt-2s-plus-mcu",
+				     "hasivo,s1300wp-8xgt-4s-plus-mcu";
 			reg = <0x6f>;
-
-			mcu_wdt: watchdog {
-				compatible = "hasivo,mcu-wdt";
-			};
-
-			sensor {
-				compatible = "hasivo,mcu-sensor";
-			};
 		};
 
 		pse0: ethernet-pse@d {
