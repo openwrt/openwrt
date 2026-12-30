@@ -1690,7 +1690,8 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
  * blackhole, unreachable or prohibit route has no device behind its
  * nexthop, a route with a lightweight tunnel (seg6, MPLS) needs the
  * CPU to encapsulate what the hardware would forward bare, a multipath
- * route would be forwarded through its first next hop alone, and a route
+ * route would be forwarded through its first next hop alone, an IPv6
+ * gateway cannot be resolved with ARP like the others, and a route
  * for one DSCP value would carry every other value too, since the entry
  * matches on the destination only. The MTU of a route limits what Linux
  * forwards through it, and the hardware does not look at it. None is
@@ -1701,7 +1702,7 @@ static bool otto_l3_fib_v4_requires_cpu(const struct fib_entry_notifier_info *in
 	struct fib_info *fi = info->fi;
 
 	return fi->nh || !fib_info_nh(fi, 0)->fib_nh_dev || fib_info_nh(fi, 0)->fib_nh_lws ||
-	       fib_info_num_path(fi) > 1 || info->dscp || fi->fib_mtu;
+	       fib_info_num_path(fi) > 1 || fi->fib_nh_is_v6 || info->dscp || fi->fib_mtu;
 }
 
 /* A link-scope /32 has just one ARP neighbour. Keep connected prefixes and
@@ -1752,7 +1753,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	/* A route left out can replace one that is offloaded */
 	if (otto_l3_fib_v4_requires_cpu(info)) {
 		dev_dbg(ctrl->dev,
-			"route not offloaded: no device, nexthop object, tunnel, ECMP, DSCP or MTU\n");
+			"route not offloaded: no device, nexthop object, tunnel, ECMP, IPv6 gateway, DSCP or MTU\n");
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
 					   NULL, info->dst_len);
 		if (route) {
@@ -3181,13 +3182,6 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 			if (!otto_l3_fib_table_ok(ctrl, event, fen_info->tb_id)) {
 				kfree(fib_work);
 				return NOTIFY_DONE;
-			}
-
-			if (fen_info->fi->fib_nh_is_v6) {
-				NL_SET_ERR_MSG_MOD(info->extack,
-						   "IPv6 gateway with IPv4 route is not supported");
-				kfree(fib_work);
-				return notifier_from_errno(-EINVAL);
 			}
 
 			memcpy(&fib_work->fen_info, ptr, sizeof(fib_work->fen_info));
