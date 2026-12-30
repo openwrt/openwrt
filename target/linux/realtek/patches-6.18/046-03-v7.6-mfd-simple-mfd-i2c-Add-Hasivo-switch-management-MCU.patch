@@ -1,0 +1,67 @@
+From d52d4dd579d20a0003619679ccb0a88764867ee8 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 30 Dec 2026 15:50:04 +0100
+Subject: [PATCH 3/5] mfd: simple-mfd-i2c: Add Hasivo switch management MCU
+
+The management MCU on Hasivo switches is a plain I2C device with 8-bit
+registers. It needs no special setup, so the simple MFD I2C driver is
+enough.
+
+Add MFD_HASIVO_MGMT_MCU, which selects the simple MFD I2C driver, so
+that the watchdog and hwmon drivers can depend on it. Add cells for the
+watchdog and for the temperature and fan sensors. Their drivers follow
+in this series.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+---
+ drivers/mfd/Kconfig          | 11 +++++++++++
+ drivers/mfd/simple-mfd-i2c.c | 11 +++++++++++
+ 2 files changed, 22 insertions(+)
+
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -1477,6 +1477,17 @@ config MFD_SIMPLE_MFD_I2C
+ 	  sub-devices represented by child nodes in Device Tree will be
+ 	  subsequently registered.
+ 
++config MFD_HASIVO_MGMT_MCU
++	tristate "Hasivo switch management MCU"
++	depends on I2C
++	select MFD_SIMPLE_MFD_I2C
++	help
++	  Support for the management MCU found on many Hasivo Ethernet
++	  switches. The MCU is a board watchdog and also reads the board
++	  temperatures and drives the fan. This option only adds the core
++	  support through the simple MFD I2C driver. Enable the watchdog
++	  and hwmon drivers to use these functions.
++
+ config MFD_SL28CPLD
+ 	tristate "Kontron sl28cpld Board Management Controller"
+ 	depends on I2C
+--- a/drivers/mfd/simple-mfd-i2c.c
++++ b/drivers/mfd/simple-mfd-i2c.c
+@@ -72,6 +72,16 @@ static const struct simple_mfd_data sile
+ 	.mfd_cell_size = ARRAY_SIZE(sy7636a_cells),
+ };
+ 
++static const struct mfd_cell hasivo_mgmt_mcu_cells[] = {
++	{ .name = "hasivo-mcu-wdt", },
++	{ .name = "hasivo-mcu-hwmon", },
++};
++
++static const struct simple_mfd_data hasivo_mgmt_mcu = {
++	.mfd_cell = hasivo_mgmt_mcu_cells,
++	.mfd_cell_size = ARRAY_SIZE(hasivo_mgmt_mcu_cells),
++};
++
+ static const struct mfd_cell max5970_cells[] = {
+ 	{ .name = "max5970-regulator", },
+ 	{ .name = "max5970-iio", },
+@@ -114,6 +124,7 @@ static const struct of_device_id simple_
+ 	{ .compatible = "fsl,ls1028aqds-fpga" },
+ 	{ .compatible = "fsl,lx2160aqds-fpga" },
+ 	{ .compatible = "fsl,lx2160ardb-fpga" },
++	{ .compatible = "hasivo,s1300wp-8xgt-4s-plus-mcu", .data = &hasivo_mgmt_mcu },
+ 	{ .compatible = "kontron,sl28cpld" },
+ 	{ .compatible = "maxim,max5970", .data = &maxim_max5970},
+ 	{ .compatible = "maxim,max5978", .data = &maxim_max5970},

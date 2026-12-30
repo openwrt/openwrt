@@ -8,6 +8,26 @@
 MFD_MENU:=MultiFunction Device (MFD) Support
 WATCHDOG_MENU:=Watchdog Timer Support
 
+define KernelPackage/mfd-hasivo-mgmt-mcu
+  SUBMENU:=$(MFD_MENU)
+  TITLE:=Hasivo switch management MCU support
+  KCONFIG:= \
+	CONFIG_MFD_HASIVO_MGMT_MCU \
+	CONFIG_MFD_SIMPLE_MFD_I2C
+  FILES:=$(LINUX_DIR)/drivers/mfd/simple-mfd-i2c.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd +kmod-regmap-i2c
+  AUTOLOAD:=$(call AutoLoad,19,simple-mfd-i2c,1)
+endef
+
+define KernelPackage/mfd-hasivo-mgmt-mcu/description
+ Core support for the management MCU found on many Hasivo network
+ switches, through the simple MFD I2C driver. The MCU is a board
+ watchdog and also reads the board temperatures and drives the fan.
+ The watchdog and hwmon drivers are separate packages.
+endef
+
+$(eval $(call KernelPackage,mfd-hasivo-mgmt-mcu))
+
 define KernelPackage/hasivo-mcu-wdt
   SUBMENU:=$(WATCHDOG_MENU)
   TITLE:=Hasivo MCU watchdog driver
