@@ -1600,7 +1600,7 @@ hostapd_vendor_elements(struct ubus_context *ctx, struct ubus_object *obj,
 	struct blob_attr *tb[__VENDOR_ELEMENTS_MAX];
 	struct hostapd_data *hapd = get_hapd_from_object(obj);
 	struct hostapd_bss_config *bss = hapd->conf;
-	struct wpabuf *elems;
+	struct wpabuf *elems = NULL;
 	const char *pos;
 	size_t len;
 
@@ -1616,21 +1616,18 @@ hostapd_vendor_elements(struct ubus_context *ctx, struct ubus_object *obj,
 			return UBUS_STATUS_INVALID_ARGUMENT;
 
 	len /= 2;
-	if (len == 0) {
-		wpabuf_free(bss->vendor_elements);
-		bss->vendor_elements = NULL;
-		return 0;
+	if (len) {
+		elems = wpabuf_alloc(len);
+		if (elems == NULL)
+			return 1;
+
+		if (hexstr2bin(pos, wpabuf_put(elems, len), len)) {
+			wpabuf_free(elems);
+			return UBUS_STATUS_INVALID_ARGUMENT;
+		}
 	}
 
-	elems = wpabuf_alloc(len);
-	if (elems == NULL)
-		return 1;
-
-	if (hexstr2bin(pos, wpabuf_put(elems, len), len)) {
-		wpabuf_free(elems);
-		return UBUS_STATUS_INVALID_ARGUMENT;
-	}
-
+	/* an empty string removes the elements */
 	wpabuf_free(bss->vendor_elements);
 	bss->vendor_elements = elems;
 
