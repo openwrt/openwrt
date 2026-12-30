@@ -103,6 +103,7 @@
 #include <net/netevent.h>
 #include <net/nexthop.h>
 #include <net/sock.h>
+#include <net/switchdev.h>
 #include <uapi/linux/rtnetlink.h>
 
 #include "otto_fdb.h"
@@ -1277,6 +1278,23 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 	rtnl_unlock();
 }
 
+/* Whether frames in @vid reach Linux on a bridge with VLAN filtering: the
+ * bridge itself is a member, and they come out on its upper for @vid where
+ * they leave tagged to it, or on the bridge itself, where untagged
+ */
+bool otto_l3_bridge_accepts_vid(const struct net_device *br, u16 vid, bool upper)
+{
+	struct bridge_vlan_info info;
+
+	if (br_vlan_get_info_rcu(br, vid, &info) || !(info.flags & BRIDGE_VLAN_INFO_BRENTRY))
+		return false;
+
+	if (info.flags & BRIDGE_VLAN_INFO_UNTAGGED)
+		return br->flags & IFF_UP;
+
+	return upper;
+}
+
 /* Write the routes again whose PIE rule leaves out other ports now, as a port
  * joined or left a bridge, changed BR_ISOLATED, or came up or went down. Only
  * queues the work, so it may be called with reg_mutex held.
@@ -1851,7 +1869,6 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 		otto_l3pie_route_mac_get(ctrl, route, ndev);
 
 	if (ctrl->cfg->set_router_mac) {
-		dev_dbg(ctrl->dev, "Local route and router MAC %pM\n", ndev->dev_addr);
 		if (otto_l3tbl_route_intf_get(ctrl, route, ndev, vlan))
 			goto out_free_rt;
 	}
@@ -2058,7 +2075,7 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 				   0, &rt->fib6_dst.addr, rt->fib6_dst.plen);
 	if (route && !otto_l3_route_has_gateway(route)) {
 		route->members = members;
-		goto router_mac;
+		return 0;
 	}
 	if (route)
 		otto_l3_route_teardown(ctrl, route);
@@ -2099,21 +2116,6 @@ static int otto_l3_fib_trap_v6(struct otto_l3_ctrl *ctrl, struct fib6_info *rt,
 	}
 	dev_dbg(ctrl->dev, "%pI6c/%d trapped at row %d\n",
 		&rt->fib6_dst.addr, rt->fib6_dst.plen, route->row);
-
-router_mac:
-	/* Connected prefixes and local addresses may be the only routes on an
-	 * IPv6-only interface: defaults and RA gateways are not offloaded.
-	 * Register its routing endpoint only after the trap is installed,
-	 * including when this route already traps. The MAC follows receiving
-	 * devices, independently of route lifetime. Without it the switch does
-	 * not route what arrives on this device, but the trap is still needed
-	 * for what arrives on any other router MAC, so keep it on failure.
-	 */
-	if (ctrl->cfg->set_router_mac && ndev && !rt->fib6_nh->fib_nh_gw_family &&
-	    otto_l3_port_dev_lower_find(ndev, ctrl) >= 0 &&
-	    otto_l3tbl_router_mac_get(ctrl, ndev))
-		dev_warn(ctrl->dev, "no router MAC for %s, the switch does not route what arrives on it\n",
-			 ndev->name);
 
 	return 0;
 }
@@ -2396,8 +2398,8 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	return 0;
 
 out_trap:
-	/* A trap needs neither a router MAC nor an egress interface. Release
-	 * the unfinished route before allocating the trap in its place.
+	/* A trap needs no egress interface. Release the unfinished route before
+	 * allocating the trap in its place.
 	 */
 	otto_l3_route_teardown(ctrl, route);
 not_offloaded:
@@ -2758,17 +2760,17 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	if (!ctrl->cfg->set_router_mac && !ctrl->cfg->smac_per_route)
 		return NOTIFY_DONE;
 
-	/* A VLAN upper or a bridge coming up or going down, or a port joining
-	 * a LAG, changes what the tag gate lets through
+	/* A VLAN upper, bridge, LAG, or switch port change alters what the tag
+	 * gate or router MAC table lets through.
 	 */
-	if (event == NETDEV_CHANGEUPPER ||
-	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev)) &&
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR ||
+	    event == NETDEV_REGISTER || event == NETDEV_UNREGISTER ||
+	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev) ||
+	      netif_is_lag_master(dev) ||
+	      otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0) &&
 	     (event == NETDEV_UP || event == NETDEV_DOWN)))
 		otto_l3_isolation_changed(ctrl->priv);
 
-	/* RTL83xx keep no router MAC table: the routes hold their switch MACs */
-	if (ctrl->cfg->set_router_mac)
-		otto_l3tbl_router_mac_event(ctrl, event);
 	if (event == NETDEV_CHANGEADDR)
 		otto_l3_egress_sync_request(ctrl, dev);
 
@@ -3432,7 +3434,6 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.n_dmacs = MAX_DMACS,
 	.set_egress_intf = otto_l3tbl_930x_set_egress_intf,
 	.host_route_write = otto_l3tbl_930x_host_route_write,
-	.get_router_mac = otto_l3tbl_930x_get_router_mac,
 	.set_router_mac = otto_l3tbl_930x_set_router_mac,
 	.get_nexthop = otto_l3tbl_930x_get_nexthop,
 	.set_nexthop = otto_l3tbl_930x_set_nexthop,
@@ -3595,7 +3596,10 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 		ctrl->inet6addr_nb.notifier_call = NULL;
 	}
 #endif
-	otto_l3pie_unregister_notifier(ctrl);
+	if (ctrl->sw_nb.notifier_call) {
+		unregister_switchdev_blocking_notifier(&ctrl->sw_nb);
+		ctrl->sw_nb.notifier_call = NULL;
+	}
 	if (ctrl->ne_nb.notifier_call) {
 		unregister_netevent_notifier(&ctrl->ne_nb);
 		ctrl->ne_nb.notifier_call = NULL;
@@ -3620,7 +3624,6 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	list_for_each_entry_safe(r, tmp, &ctrl->routes_list, list)
 		otto_l3_route_free(ctrl, r);
 	otto_l3pie_guard_set(ctrl, 0);
-	otto_l3tbl_router_mac_cleanup(ctrl);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -3811,6 +3814,48 @@ void otto_l3_fast_aged(struct otto_dsa_priv *priv)
 		queue_work(priv->wq, &ctrl->fast_age_work);
 }
 
+static void otto_l3_isolation_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						 isolation_work);
+	int err;
+
+	/* What queued the work may still hold RTNL: the gate and router MACs
+	 * read bridges and uppers only once their change is complete.
+	 */
+	rtnl_lock();
+	mutex_lock(&ctrl->resource_lock);
+	err = otto_l3pie_gate_sync(ctrl);
+	if (ctrl->cfg->set_router_mac)
+		err = otto_l3tbl_router_mac_sync(ctrl, !err) ?: err;
+	else
+		err = otto_l3pie_isolation_sync(ctrl) ?: err;
+	mutex_unlock(&ctrl->resource_lock);
+	rtnl_unlock();
+
+	/* No further change may come that would write what failed */
+	if (err)
+		queue_delayed_work(ctrl->priv->wq, &ctrl->isolation_work, 5 * HZ);
+}
+
+/* The VLANs of a bridge itself decide, with its uppers, which VLANs the tag
+ * gate lets through. DSA passes on none of their flag changes, such as a new
+ * PVID. The notifier comes before the change is complete, the work after.
+ */
+static int otto_l3_switchdev_notifier(struct notifier_block *nb, unsigned long event,
+				      void *ptr)
+{
+	struct otto_l3_ctrl *ctrl = container_of(nb, struct otto_l3_ctrl, sw_nb);
+	struct switchdev_notifier_port_obj_info *info = ptr;
+
+	if ((event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) &&
+	    info->obj->id == SWITCHDEV_OBJ_ID_PORT_VLAN &&
+	    netif_is_bridge_master(switchdev_notifier_info_to_dev(&info->info)))
+		otto_l3_isolation_changed(ctrl->priv);
+
+	return NOTIFY_DONE;
+}
+
 int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 {
 	const struct of_device_id *match;
@@ -3838,9 +3883,13 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_work(&ctrl->bridge_work);
 	INIT_DELAYED_WORK(&ctrl->l2_wait_work, otto_l3_l2_wait_work_do);
 	disable_delayed_work(&ctrl->l2_wait_work);
-	err = otto_l3pie_isolation_init(ctrl);
-	if (err)
-		return err;
+	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
+	disable_delayed_work(&ctrl->isolation_work);
+	if (priv->pie) {
+		err = otto_l3pie_gate_init(ctrl);
+		if (err)
+			return err;
+	}
 	INIT_WORK(&ctrl->fwd_report_work, otto_l3_fwd_report_work_do);
 	INIT_WORK(&ctrl->fwd_work, otto_l3_fwd_work_do);
 	disable_work(&ctrl->fwd_work);
@@ -3874,7 +3923,6 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 
 	INIT_LIST_HEAD(&ctrl->routes_list);
 	hash_init(ctrl->gw_routes);
-	INIT_LIST_HEAD(&ctrl->rmac_devs);
 
 	if (ctrl->cfg->use_l3_tables)
 		otto_l3tbl_catchalls_init(ctrl);
@@ -3884,9 +3932,10 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	enable_work(&ctrl->port_work);
 	enable_work(&ctrl->bridge_work);
 	enable_delayed_work(&ctrl->l2_wait_work);
-	if (!ctrl->cfg->use_l3_tables && ctrl->cfg->route_write) {
+	if ((!ctrl->cfg->use_l3_tables && ctrl->cfg->route_write) ||
+	    ctrl->cfg->set_router_mac) {
 		enable_delayed_work(&ctrl->isolation_work);
-		/* The tag gate, for what came before the work was on */
+		/* The tag gate or router MACs, for what came before the work was on */
 		queue_delayed_work(priv->wq, &ctrl->isolation_work, 0);
 	}
 
@@ -3921,10 +3970,14 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	}
 #endif
 
-	err = otto_l3pie_register_notifier(ctrl);
-	if (err) {
-		otto_l3_remove(priv);
-		return dev_err_probe(dev, err, "Failed to register switchdev notifier\n");
+	if ((priv->pie && priv->pie->regions[OTTO_PIE_GATE].n) || ctrl->cfg->set_router_mac) {
+		ctrl->sw_nb.notifier_call = otto_l3_switchdev_notifier;
+		err = register_switchdev_blocking_notifier(&ctrl->sw_nb);
+		if (err) {
+			ctrl->sw_nb.notifier_call = NULL;
+			otto_l3_remove(priv);
+			return dev_err_probe(dev, err, "Failed to register switchdev notifier\n");
+		}
 	}
 
 	/* Before the FIB notifier, so that no route forwards in hardware while
