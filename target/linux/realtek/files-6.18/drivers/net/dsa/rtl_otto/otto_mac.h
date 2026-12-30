@@ -36,9 +36,11 @@ struct otto_mac_force_mode_cfg {
 /* Use max_len_ctrl for a switch-wide limit or max_len_reg for per-port
  * limits. Write the mirror register too if max_len_ctrl_dup is set.
  * A zero max_frame disables MTU changes. Call EEE hooks with reg_mutex held.
+ * The driver can set up EEE on the ports below eee_ports only.
  */
 struct otto_mac_cfg {
 	unsigned long capabilities;
+	int eee_ports;
 	struct otto_mac_force_mode_cfg force_mode;
 	u32 force_mode_eee_mask;
 	int link_sts;
