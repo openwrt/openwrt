@@ -14,6 +14,7 @@
 #include "otto_dsa.h"
 #include "otto_fdb.h"
 #include "otto_l3pie.h"
+#include "otto_l3synth.h"
 #include "otto_l3tbl.h"
 
 struct seq_file;
@@ -91,6 +92,11 @@ struct otto_l3_route {
 	bool srcs_incomplete;		/* a source could not be tracked */
 	struct list_head list;		/* all routes, for every lookup */
 	struct hlist_node gw_node;	/* in gw_routes */
+	bool synthesized;		/* a neighbour's, see otto_l3synth.c, not from the FIB */
+	struct otto_l3_route *parent;	/* on-link prefix a synthesized host is under */
+	struct list_head synth_list;	/* in synth_routes */
+	unsigned long last_used;	/* when a synthesized host was last seen in use */
+	int host_slot;			/* host table slot last written, RTL930x */
 	u32 tb_id;			/* routing table the route came from */
 	int switch_mac_id;		/* Switch MAC entry it routes with, RTL839x */
 	u64 switch_mac;			/* MAC of its device, which that entry holds */
@@ -178,8 +184,9 @@ struct otto_l3_config {
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
-	/* What otto_l3tbl_mode_set() needs to turn ordinary hardware routing off
-	 * and on. A family without them always routes in hardware.
+	/* What otto_l3tbl_mode_set() needs to turn ordinary hardware routing and
+	 * flowtable offload off and on. A family without them always routes in
+	 * hardware and offloads no flows.
 	 *
 	 * offload_suspend() sends every packet that would be routed to the CPU,
 	 * by whatever means the family has, while the routes are rebuilt, and
@@ -194,6 +201,25 @@ struct otto_l3_config {
 	 * whose route_write needs no such next hop leaves it out.
 	 */
 	int (*cpu_nh_setup)(struct otto_l3_ctrl *ctrl);
+	/* Set the MTU entry that the next hops of flows use */
+	int (*flow_mtu_setup)(struct otto_l3_ctrl *ctrl, bool enabled);
+	/* Host routes for neighbours, see otto_l3synth.c. l3_host_synthesis cannot
+	 * be turned on for a family without them. They use the entries for host
+	 * routes where there are any, and prefix rows otherwise.
+	 *
+	 * synth_room() tells whether one more fits without any other route
+	 * making way. synth_prepare() takes what a route out of a device needs,
+	 * for otto_l3_route_release() to give back. synth_clear() takes a host
+	 * out of the hardware, if it is there. After an error it may still
+	 * forward, and is tried again. synth_used() tells whether the hardware
+	 * forwarded to a host since it was last asked, or cannot tell.
+	 */
+	unsigned int synth_hosts;	/* the most at a time */
+	bool (*synth_room)(struct otto_l3_ctrl *ctrl);
+	int (*synth_prepare)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+			     struct net_device *dev, int vid);
+	int (*synth_clear)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+	bool (*synth_used)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 };
 
 struct otto_l3_ctrl {
@@ -207,6 +233,10 @@ struct otto_l3_ctrl {
 	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */
 	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
 	struct delayed_work resync_work;
+	struct delayed_work synth_work;	/* adds and withdraws synthesized hosts */
+	bool synth_requested;		/* for soon, not just at the next interval */
+	struct list_head synth_routes;	/* these hosts, also in routes_list */
+	unsigned int synth_start[OTTO_L3SYNTH_FAMILIES];	/* neighbour a scan starts at */
 	unsigned int resync_delay;
 	bool resync_wanted;
 	spinlock_t lookup_lock;	/* pending counts and lookup bits shared with the notifier */
@@ -256,7 +286,9 @@ struct otto_l3_ctrl {
 	struct socket *netconf_sock;	/* tells of netconf changes */
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool route_offload;	/* requested: ordinary routes forward in hardware */
-	bool fasttrack;	/* only flowtable rules may forward in hardware */
+	bool synthesize;	/* neighbours under on-link prefixes get host routes */
+	bool flow_offload;	/* requested: forward the connections of flowtables in hardware */
+	bool fasttrack;	/* flowtable offload and CPU next hops for unicast traps */
 	bool devlink_registered;
 	bool cpu_nh_reserved;	/* routes may name CPU_NH_ID */
 	bool offload_suspended;	/* routed packets trap until a mode change completes */
@@ -294,6 +326,12 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 					  const struct in6_addr *gw, int kind);
+
+/* Common helpers used by the host synthesis. */
+int otto_l3_port_dev_lower_find(struct net_device *dev, struct otto_l3_ctrl *ctrl);
+int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ctrl);
+void otto_l3_route_hash_gw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+void otto_l3_route_release(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 
 int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv);
 void otto_l3_remove(struct otto_dsa_priv *priv);

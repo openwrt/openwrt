@@ -289,6 +289,10 @@ struct pie_rule {
 	u16 dport;		/* TCP/UDP destination port */
 	u16 icmp_igmp;		/* ICMP or IGMP type in bits 15:8, code in 7:0 */
 	u16 tcp_info;
+	u16 l34_header;
+	u16 field_selector0;
+	u16 field_selector1;
+	u16 field_selector_valid;
 	u16 dsap_ssap;		/* Destination / Source Service Access Point bytes (802.3) */
 
 	u64 spm_m;
@@ -307,6 +311,10 @@ struct pie_rule {
 	u16 dport_m;
 	u16 icmp_igmp_m;
 	u16 tcp_info_m;
+	u16 l34_header_m;
+	u16 field_selector0_m;
+	u16 field_selector1_m;
+	u16 field_selector_valid_m;
 	u16 dsap_ssap_m;
 
 	/* Data associated with actions */
@@ -353,6 +361,7 @@ struct otto_dsa_cfg {
 
 	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
+	const struct otto_l3flow_cfg *l3flow;	/* NULL: no flowtable offload */
 	const struct otto_lag_cfg *lag;
 	const struct otto_led_cfg *led;
 	const struct otto_mac_cfg *mac;
@@ -401,7 +410,10 @@ struct otto_dsa_priv {
 	const struct otto_tc_cfg *tc;
 	const struct otto_vlan_cfg *vlan;
 	struct otto_l3_ctrl *l3_ctrl;
+	struct otto_l3flow_ctrl *flow_ctrl;
+	struct otto_pie_flow_state *flow_pie;
 	bool flow_pie_reserved;
+	bool flow_pie_failed;	/* flow blocks stay disabled after a hardware error */
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
 

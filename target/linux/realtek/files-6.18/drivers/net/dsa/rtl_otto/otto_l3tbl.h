@@ -92,11 +92,12 @@ int otto_l3tbl_930x_offload_suspend(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_930x_offload_resume(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_930x_routes_clear(struct otto_l3_ctrl *ctrl);
 int otto_l3tbl_930x_cpu_nh_setup(struct otto_l3_ctrl *ctrl);
+int otto_l3tbl_930x_flow_mtu_setup(struct otto_l3_ctrl *ctrl, bool enabled);
 
 int otto_l3tbl_router_mac_get(struct otto_l3_ctrl *ctrl, struct net_device *ndev);
 bool otto_l3tbl_host_shadowed(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_route_intf_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
-int otto_l3tbl_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload);
+int otto_l3tbl_mode_set(struct otto_l3_ctrl *ctrl, bool enabled, bool route_offload);
 
 void otto_l3tbl_router_mac_event(struct otto_l3_ctrl *ctrl, unsigned long event);
 void otto_l3tbl_router_mac_cleanup(struct otto_l3_ctrl *ctrl);
@@ -105,12 +106,10 @@ int otto_l3tbl_host_rewrite(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_host_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3tbl_route_intf_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *route,
 			      struct net_device *ndev, int vlan);
+bool otto_l3tbl_synth_room(struct otto_l3_ctrl *ctrl);
+int otto_l3tbl_synth_clear(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
+bool otto_l3tbl_930x_synth_used(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 void otto_l3tbl_egress_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
 void otto_l3tbl_catchalls_init(struct otto_l3_ctrl *ctrl);
-
-/* Get requires RTNL. Put needs no RTNL; remove the PIE rule before calling it. */
-int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-				u64 smac, u64 dmac, u16 vlan, int port);
-void otto_l3tbl_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 
 #endif /* _OTTO_L3TBL_H */

@@ -24,6 +24,7 @@
 #include "otto_fdb.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
+#include "otto_l3flow.h"
 #include "otto_lag.h"
 #include "otto_led.h"
 #include "otto_mac.h"
@@ -644,6 +645,7 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	int err;
 
+	otto_l3flow_flush_all(priv);
 	err = otto_vlan_port_filtering(ds, port, vlan_filtering, extack);
 	if (err)
 		return err;
@@ -653,6 +655,35 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	otto_fdb_vlan_macs_changed(priv);
 
 	return 0;
+}
+
+/* An installed flow keeps the VLANs it was added with. Withdraw the flows before
+ * the VLAN tables change.
+ */
+static int otto_dsa_93xx_port_vlan_add(struct dsa_switch *ds, int port,
+				       const struct switchdev_obj_port_vlan *vlan,
+				       struct netlink_ext_ack *extack)
+{
+	otto_l3flow_flush_all(ds->priv);
+
+	return otto_vlan_port_add(ds, port, vlan, extack);
+}
+
+static int otto_dsa_93xx_port_vlan_del(struct dsa_switch *ds, int port,
+				       const struct switchdev_obj_port_vlan *vlan)
+{
+	otto_l3flow_flush_all(ds->priv);
+
+	return otto_vlan_port_del(ds, port, vlan);
+}
+
+static int otto_dsa_port_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type type,
+				  void *type_data)
+{
+	if (type == TC_SETUP_FT)
+		return otto_l3flow_setup_tc(ds, port, type, type_data);
+
+	return otto_tc_port_setup_tc(ds, port, type, type_data);
 }
 
 static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
@@ -754,8 +785,8 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 
 	.port_vlan_filtering	= otto_dsa_port_vlan_filtering,
 	.port_vlan_protocol	= otto_dsa_port_vlan_protocol,
-	.port_vlan_add		= otto_vlan_port_add,
-	.port_vlan_del		= otto_vlan_port_del,
+	.port_vlan_add		= otto_dsa_93xx_port_vlan_add,
+	.port_vlan_del		= otto_dsa_93xx_port_vlan_del,
 	.port_vlan_fast_age	= otto_vlan_port_fast_age,
 	.vlan_msti_set		= otto_vlan_msti_set,
 
@@ -777,7 +808,7 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
 	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
-	.port_setup_tc		= otto_tc_port_setup_tc,
+	.port_setup_tc		= otto_dsa_port_setup_tc,
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
@@ -1176,6 +1207,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	err = otto_l3_probe(dev, priv);
 	if (err)
 		goto err_vlan_macs;
+	err = otto_l3flow_init(priv);
+	if (err)
+		dev_warn(dev, "flow offload unavailable (%d)\n", err);
 	err = otto_l3_devlink_register(priv);
 	if (err)
 		dev_warn(dev, "L3 devlink parameters unavailable (%d)\n", err);
@@ -1231,6 +1265,10 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	if (priv->link_state_irq_requested)
 		free_irq(priv->link_state_irq, priv->ds);
 	dsa_unregister_switch(priv->ds);
+	/* Unregistering the ports unbinds their flowtables, whose callbacks
+	 * still use the flow controller.
+	 */
+	otto_l3flow_cleanup(priv);
 
 	otto_tc_cleanup(priv);
 
@@ -1334,6 +1372,7 @@ static const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 
 	.iso = &otto_iso_930x_cfg,
 	.l2 = &otto_l2_930x_cfg,
+	.l3flow = &otto_l3flow_930x_cfg,
 	.lag = &otto_lag_930x_cfg,
 	.led = &otto_led_930x_cfg,
 	.mac = &otto_mac_930x_cfg,

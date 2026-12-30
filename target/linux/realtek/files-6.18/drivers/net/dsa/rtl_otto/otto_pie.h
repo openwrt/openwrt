@@ -21,12 +21,16 @@
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
-/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
+/* Flow offload uses blocks 3..15 as VACL; blocks 0..2 retain priority for tc.
+ * Blocks 3..8 hold IPv4 rows; blocks 9..15 hold IPv6 row pairs.
+ */
 #define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
+#define RTL930X_PIE_FLOW6_FIRST	(9 * PIE_BLOCK_SIZE)
 #define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
 
 struct pie_rule;
 struct otto_dsa_priv;
+struct seq_file;
 
 /* What debugfs shows of a PIE block */
 struct otto_pie_tc_block {
@@ -43,6 +47,7 @@ struct otto_pie_tc_status {
 	struct otto_pie_tc_block blocks[MAX_PIE_ENTRIES / PIE_BLOCK_SIZE];
 	int n_blocks;
 	bool flow_reserved;
+	bool flow_failed;
 };
 
 /* What the rows are for that tc does not get */
@@ -60,6 +65,8 @@ struct otto_pie_cfg {
 	int tc_blocks;	/* blocks searched for tc rules, from block 0 */
 	int group_blocks;	/* blocks that form a logical block */
 	int flow_first;		/* first entry flow offload can reserve, 0 for none */
+	int flow6_first;	/* the same for IPv6 flows, which take two */
+	int flow_end;		/* the one behind the last */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
@@ -151,5 +158,11 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
 void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_init(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_cleanup(struct otto_dsa_priv *priv);
+int otto_pie_930x_flow_dump(struct otto_dsa_priv *priv, struct seq_file *s,
+			    const struct pie_rule *pr);
+int otto_pie_930x_flow_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+void otto_pie_930x_flow_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
 #endif /* _OTTO_PIE_H */
