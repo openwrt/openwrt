@@ -66,7 +66,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
   *
   * Software power control is active in the following cases:
   * - When the budget evaluation strategy is set to static
-@@ -1295,6 +1299,19 @@ int pse_controller_register(struct pse_c
+@@ -1297,6 +1301,19 @@ int pse_controller_register(struct pse_c
  		goto free_kfifo;
  	}
  
@@ -86,7 +86,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	ret = of_load_pse_pis(pcdev);
  	if (ret)
  		goto free_kfifo;
-@@ -1381,6 +1398,14 @@ int pse_controller_register(struct pse_c
+@@ -1383,6 +1400,14 @@ int pse_controller_register(struct pse_c
  	blocking_notifier_call_chain(&pse_controller_notifier,
  				     PSE_REGISTERED, pcdev);
  
@@ -101,7 +101,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  
  free_kfifo:
-@@ -1403,12 +1428,15 @@ void pse_controller_unregister(struct ps
+@@ -1405,12 +1430,15 @@ void pse_controller_unregister(struct ps
  	pcdev->unregistering = true;
  	mutex_unlock(&pcdev->lock);
  
@@ -120,7 +120,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Unlink before the event and before the PI array is freed:
  	 * of_pse_control_get() walks the list and reads pcdev->pi[].
  	 * Subscribers are handed pcdev as the event data, so the notifier
-@@ -1552,48 +1580,39 @@ static int pse_set_config_isr(struct pse
+@@ -1560,48 +1588,39 @@ static int pse_set_config_isr(struct pse
  }
  
  /**
@@ -184,7 +184,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  			"Sending PSE notification EVT 0x%lx\n", notifs);
  
  		ntf.notifs = notifs;
-@@ -1606,12 +1625,73 @@ static irqreturn_t pse_isr(int irq, void
+@@ -1614,12 +1633,73 @@ static irqreturn_t pse_isr(int irq, void
  		regulator_notifier_call_chain(pcdev->pi[i].rdev, rnotifs,
  					      NULL);
  	}
@@ -258,7 +258,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  /**
   * devm_pse_irq_helper - Register IRQ based PSE event notifier
   * @pcdev: a pointer to the PSE
-@@ -1675,6 +1755,51 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1683,6 +1763,51 @@ int devm_pse_irq_helper(struct pse_contr
  }
  EXPORT_SYMBOL_GPL(devm_pse_irq_helper);
  

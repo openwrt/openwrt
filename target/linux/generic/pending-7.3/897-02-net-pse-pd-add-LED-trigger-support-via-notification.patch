@@ -69,15 +69,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	}
  }
  
-@@ -583,6 +588,7 @@ static int pse_disable_pi_pol(struct pse
- 	ret = _pse_pi_disable(pcdev, id);
- 	if (ret)
+@@ -582,6 +587,7 @@ static int pse_disable_pi_pol(struct pse
  		notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
+ 	else if (pse_pw_d_is_sw_pw_control(pcdev, pcdev->pi[id].pw_d))
+ 		pse_pw_d_retry_power_delivery(pcdev, pcdev->pi[id].pw_d);
 +	pse_led_update(pcdev, id);
  
  	ntf.notifs = notifs;
  	ntf.id = id;
-@@ -760,6 +766,287 @@ static int _pse_pi_delivery_power_sw_pw_
+@@ -759,6 +765,287 @@ static int _pse_pi_delivery_power_sw_pw_
  	return 0;
  }
  
@@ -365,7 +365,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int pse_pi_enable(struct regulator_dev *rdev)
  {
  	struct pse_controller_dev *pcdev = rdev_get_drvdata(rdev);
-@@ -790,6 +1077,7 @@ static int pse_pi_enable(struct regulato
+@@ -789,6 +1076,7 @@ static int pse_pi_enable(struct regulato
  			pcdev->pi[id].admin_state_enabled = 1;
  			ret = 0;
  		}
@@ -373,7 +373,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		mutex_unlock(&pcdev->lock);
  		return ret;
  	}
-@@ -797,6 +1085,7 @@ static int pse_pi_enable(struct regulato
+@@ -796,6 +1084,7 @@ static int pse_pi_enable(struct regulato
  	ret = ops->pi_enable(pcdev, id);
  	if (!ret)
  		pcdev->pi[id].admin_state_enabled = 1;
@@ -381,15 +381,15 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	mutex_unlock(&pcdev->lock);
  
  	return ret;
-@@ -814,6 +1103,7 @@ static int pse_pi_disable(struct regulat
- 	ret = _pse_pi_disable(pcdev, id);
- 	if (!ret)
- 		pi->admin_state_enabled = 0;
+@@ -816,6 +1105,7 @@ static int pse_pi_disable(struct regulat
+ 		if (pse_pw_d_is_sw_pw_control(pcdev, pi->pw_d))
+ 			pse_pw_d_retry_power_delivery(pcdev, pi->pw_d);
+ 	}
 +	pse_led_update(pcdev, id);
  
  	mutex_unlock(&pcdev->lock);
  	return 0;
-@@ -1360,6 +1650,14 @@ int pse_controller_register(struct pse_c
+@@ -1362,6 +1652,14 @@ int pse_controller_register(struct pse_c
  		ctrl_supply_ok = true;
  	}
  
@@ -404,7 +404,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	/* Each regulator name len is pcdev dev name + 7 char +
  	 * int max digit number (10) + 1
  	 */
-@@ -1612,6 +1910,9 @@ static void pse_handle_events(struct pse
+@@ -1620,6 +1918,9 @@ static void pse_handle_events(struct pse
  				notifs |= ETHTOOL_PSE_EVENT_SW_PW_CONTROL_ERROR;
  		}
  
@@ -414,7 +414,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		dev_dbg(pcdev->dev,
  			"Sending PSE notification EVT 0x%lx\n", notifs);
  
-@@ -1751,6 +2052,12 @@ int devm_pse_irq_helper(struct pse_contr
+@@ -1759,6 +2060,12 @@ int devm_pse_irq_helper(struct pse_contr
  		return ret;
  	}
  

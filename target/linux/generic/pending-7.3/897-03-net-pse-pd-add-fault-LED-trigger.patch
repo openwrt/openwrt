@@ -21,7 +21,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 ---
 --- a/drivers/net/pse-pd/pse_core.c
 +++ b/drivers/net/pse-pd/pse_core.c
-@@ -771,41 +771,49 @@ static int _pse_pi_delivery_power_sw_pw_
+@@ -770,41 +770,49 @@ static int _pse_pi_delivery_power_sw_pw_
   *
   * @delivering: LED trigger for the power delivering state
   * @enabled: LED trigger for the admin enabled state
@@ -74,7 +74,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  {
  	struct pse_admin_state admin_state = {};
  	struct pse_pw_status pw_status = {};
-@@ -813,16 +821,25 @@ static int pse_pi_get_states(struct pse_
+@@ -812,16 +820,25 @@ static int pse_pi_get_states(struct pse_
  
  	lockdep_assert_held(&pcdev->lock);
  
@@ -102,7 +102,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	if (!enabled)
  		return 0;
-@@ -859,7 +876,7 @@ static int pse_pi_get_states(struct pse_
+@@ -858,7 +875,7 @@ static int pse_pi_get_states(struct pse_
  static void pse_led_update(struct pse_controller_dev *pcdev, int id)
  {
  	struct pse_pi_led_triggers *trigs;
@@ -111,7 +111,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  
  	lockdep_assert_held(&pcdev->lock);
  
-@@ -870,12 +887,13 @@ static void pse_led_update(struct pse_co
+@@ -869,12 +886,13 @@ static void pse_led_update(struct pse_co
  	/* No LED bound. This also covers a PI that is not described and
  	 * a trigger that is not registered.
  	 */
@@ -127,7 +127,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		return;
  
  	if (trigs->nr_delivering && trigs->last_delivering != delivering) {
-@@ -889,25 +907,30 @@ static void pse_led_update(struct pse_co
+@@ -888,25 +906,30 @@ static void pse_led_update(struct pse_co
  		led_trigger_event(&trigs->enabled,
  				  enabled ? LED_FULL : LED_OFF);
  	}
@@ -162,7 +162,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  		if (*last != state) {
  			*last = state;
  			led_trigger_event(trig, state ? LED_FULL : LED_OFF);
-@@ -961,7 +984,31 @@ static void pse_led_enabled_deactivate(s
+@@ -960,7 +983,31 @@ static void pse_led_enabled_deactivate(s
  	mutex_unlock(&trigs->pcdev->lock);
  }
  
@@ -195,7 +195,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int pse_led_delivering_register(struct pse_controller_dev *pcdev)
  {
  	struct device *dev = pcdev->dev;
-@@ -985,6 +1032,18 @@ static int pse_led_delivering_register(s
+@@ -984,6 +1031,18 @@ static int pse_led_delivering_register(s
  		ret = devm_led_trigger_register(dev, &trigs->delivering);
  		if (ret)
  			return ret;

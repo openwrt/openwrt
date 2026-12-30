@@ -97,7 +97,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  #include <linux/regulator/driver.h>
  #include <linux/regulator/machine.h>
  #include <linux/rtnetlink.h>
-@@ -877,6 +878,98 @@ static const struct regulator_ops pse_pi
+@@ -879,6 +880,98 @@ static const struct regulator_ops pse_pi
  	.set_current_limit = pse_pi_set_current_limit,
  };
  
@@ -196,7 +196,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  static int
  devm_pse_pi_regulator_register(struct pse_controller_dev *pcdev,
  			       char *name, int id)
-@@ -1127,6 +1220,7 @@ static void pse_send_ntf_worker(struct w
+@@ -1129,6 +1222,7 @@ static void pse_send_ntf_worker(struct w
   */
  int pse_controller_register(struct pse_controller_dev *pcdev)
  {
@@ -204,7 +204,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	size_t reg_name_len;
  	int ret, i;
  
-@@ -1171,6 +1265,37 @@ int pse_controller_register(struct pse_c
+@@ -1173,6 +1267,37 @@ int pse_controller_register(struct pse_c
  			goto free_kfifo;
  	}
  

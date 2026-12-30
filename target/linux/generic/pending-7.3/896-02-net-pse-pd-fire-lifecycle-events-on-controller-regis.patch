@@ -73,7 +73,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
 
 --- a/drivers/net/pse-pd/pse_core.c
 +++ b/drivers/net/pse-pd/pse_core.c
-@@ -1206,6 +1206,9 @@ int pse_controller_register(struct pse_c
+@@ -1208,6 +1208,9 @@ int pse_controller_register(struct pse_c
  	list_add(&pcdev->list, &pse_controller_list);
  	mutex_unlock(&pse_list_mutex);
  
@@ -83,7 +83,7 @@ Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
  	return 0;
  
  free_kfifo:
-@@ -1234,12 +1237,23 @@ void pse_controller_unregister(struct ps
+@@ -1236,12 +1239,23 @@ void pse_controller_unregister(struct ps
  	 */
  	if (pcdev->irq)
  		disable_irq(pcdev->irq);
