@@ -1,0 +1,32 @@
+From a5ce0c7e0f86b85ab86790d4cf5c7a8ec694b1ba Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:19:38 +0100
+Subject: [PATCH] wifi: ath11k: use Ethernet mode by default
+
+In Ethernet mode the hardware converts between 802.3 and 802.11 frames, and
+the CPU neither builds nor parses the 802.11 header of a data frame.
+Sending XDP frames without an skb needs that mode too.
+
+Make it the default. It applies to access point interfaces with hardware
+crypto, all others keep native Wi-Fi frames.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -29,10 +29,10 @@ module_param_named(crypto_mode, ath11k_c
+ MODULE_PARM_DESC(crypto_mode, "crypto mode: 0-hardware, 1-software");
+ 
+ /* frame mode values are mapped as per enum ath11k_hw_txrx_mode */
+-unsigned int ath11k_frame_mode = ATH11K_HW_TXRX_NATIVE_WIFI;
++unsigned int ath11k_frame_mode = ATH11K_HW_TXRX_ETHERNET;
+ module_param_named(frame_mode, ath11k_frame_mode, uint, 0644);
+ MODULE_PARM_DESC(frame_mode,
+-		 "Datapath frame mode (0: raw, 1: native wifi (default), 2: ethernet)");
++		 "Datapath frame mode (0: raw, 1: native wifi, 2: ethernet on AP interfaces with hardware crypto, native wifi otherwise (default))");
+ 
+ bool ath11k_ftm_mode;
+ module_param_named(ftm_mode, ath11k_ftm_mode, bool, 0444);
