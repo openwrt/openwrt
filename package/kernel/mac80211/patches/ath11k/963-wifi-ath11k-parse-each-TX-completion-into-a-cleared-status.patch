@@ -1,0 +1,42 @@
+From 3b43ab1e7b66c3ffe1d3cc88de47b1edc30cfd0d Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:19:38 +0100
+Subject: [PATCH] wifi: ath11k: parse each TX completion into a cleared status
+
+ath11k_dp_tx_completion_handler() parses every completion of a run into
+the same struct hal_tx_status. ath11k_dp_tx_status_parse() sets
+HAL_TX_STATUS_FLAGS_FIRST_MSDU and never clears it, so after one
+completion with that bit all later ones of the run count as the first MSDU
+of a PPDU, and ath11k_dp_tx_complete_msdu() closes the PPDU statistics at
+each of them.
+
+On an AX3600 with extended TX statistics, 39 to 9933 of about 140,000
+completions of a TCP download carried the flag of the one before. With a
+cleared status for each completion none did, in five runs each.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: d0998eb84ed3 ("ath11k: optimise ath11k_dp_tx_completion_handler")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -810,7 +810,6 @@ void ath11k_dp_tx_completion_handler(str
+ 	int hal_ring_id = dp->tx_ring[ring_id].tcl_comp_ring.ring_id;
+ 	struct hal_srng *status_ring = &ab->hal.srng_list[hal_ring_id];
+ 	struct sk_buff *msdu;
+-	struct hal_tx_status ts = {};
+ 	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
+ 	u32 *desc;
+ 	u32 msdu_id;
+@@ -842,6 +841,7 @@ void ath11k_dp_tx_completion_handler(str
+ 
+ 	while (ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail) != tx_ring->tx_status_head) {
+ 		struct hal_wbm_release_ring *tx_status;
++		struct hal_tx_status ts = {};
+ 		u32 desc_id;
+ 
+ 		tx_ring->tx_status_tail =

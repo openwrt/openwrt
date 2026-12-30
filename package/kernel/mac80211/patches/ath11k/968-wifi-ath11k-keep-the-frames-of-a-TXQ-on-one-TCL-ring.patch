@@ -1,0 +1,167 @@
+From 35865b6f72b1ca21248b60a9d48220315a99301a Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:16:13 +0100
+Subject: [PATCH] wifi: ath11k: keep the frames of a TXQ on one TCL ring
+
+Except on WCN6750, ath11k picks the TCL ring of a frame by the CPU that
+sends it. The hardware does not keep the order between rings, so the frames
+of a station's TXQ can be reordered when several CPUs serve it in turn.
+That happens now when a flow moves to another CPU, and would happen all the
+time if TX completions served the TXQs too. WCN6750 picks the ring by the
+flow hash, which keeps the order within a flow, but a TXQ has no single
+ring whose free space could be checked before a frame is taken from it.
+
+Pick the ring by radio and access category for all chips.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c |  2 +-
+ drivers/net/wireless/ath/ath11k/dp_tx.h | 17 +++++++++++++
+ drivers/net/wireless/ath/ath11k/hw.c    | 32 -------------------------
+ drivers/net/wireless/ath/ath11k/hw.h    |  1 -
+ 4 files changed, 18 insertions(+), 34 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -108,7 +108,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 
+ 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
+ 
+-	ring_selector = ab->hw_params.hw_ops->get_ring_selector(skb);
++	ring_selector = ath11k_dp_tx_ring_id(ar, skb_get_queue_mapping(skb));
+ 
+ tcl_ring_sel:
+ 	tcl_ring_retry = false;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -17,6 +17,23 @@ struct ath11k_dp_htt_wbm_tx_status {
+ 	u16 peer_id;
+ };
+ 
++/**
++ * ath11k_dp_tx_ring_id() - TCL ring for the frames of an access category
++ * @ar: the radio
++ * @ac: the access category, in the order of mac80211
++ *
++ * The frames of a TXQ of a station all go to one ring, which keeps them in order
++ * whichever CPU sends them. Most of the traffic of each radio is best effort:
++ * counting from the number of the radio puts that of different radios on
++ * different rings.
++ *
++ * Return: the index of the ring
++ */
++static inline u8 ath11k_dp_tx_ring_id(const struct ath11k *ar, u8 ac)
++{
++	return (ar->pdev_idx + ac) % ar->ab->hw_params.hal_params->num_tx_rings;
++}
++
+ void ath11k_dp_tx_update_txcompl(struct ath11k *ar, struct hal_tx_status *ts);
+ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab);
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+--- a/drivers/net/wireless/ath/ath11k/hw.c
++++ b/drivers/net/wireless/ath/ath11k/hw.c
+@@ -905,30 +905,6 @@ static bool ath11k_hw_wcn6855_rx_desc_ge
+ 			 __le32_to_cpu(desc->u.wcn6855.msdu_start.info2));
+ }
+ 
+-static u32 ath11k_hw_ipq8074_get_tcl_ring_selector(struct sk_buff *skb)
+-{
+-	/* Let the default ring selection be based on current processor
+-	 * number, where one of the 3 tcl rings are selected based on
+-	 * the smp_processor_id(). In case that ring
+-	 * is full/busy, we resort to other available rings.
+-	 * If all rings are full, we drop the packet.
+-	 *
+-	 * TODO: Add throttling logic when all rings are full
+-	 */
+-	return smp_processor_id();
+-}
+-
+-static u32 ath11k_hw_wcn6750_get_tcl_ring_selector(struct sk_buff *skb)
+-{
+-	/* Select the TCL ring based on the flow hash of the SKB instead
+-	 * of CPU ID. Since applications pumping the traffic can be scheduled
+-	 * on multiple CPUs, there is a chance that packets of the same flow
+-	 * could end on different TCL rings, this could sometimes results in
+-	 * an out of order arrival of the packets at the receiver.
+-	 */
+-	return skb_get_hash(skb);
+-}
+-
+ const struct ath11k_hw_ops ipq9574_ops = {
+ 	.get_hw_mac_from_pdev_id = ath11k_hw_ipq9574_mac_from_pdev_id,
+ 	.wmi_init_config = ath11k_init_wmi_config_ipq8074,
+@@ -967,7 +943,6 @@ const struct ath11k_hw_ops ipq9574_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_ipq8074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq8074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq8074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops ipq8074_ops = {
+@@ -1008,7 +983,6 @@ const struct ath11k_hw_ops ipq8074_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_ipq8074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq8074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq8074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops ipq6018_ops = {
+@@ -1049,7 +1023,6 @@ const struct ath11k_hw_ops ipq6018_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_ipq8074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq8074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq8074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops qca6390_ops = {
+@@ -1090,7 +1063,6 @@ const struct ath11k_hw_ops qca6390_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_ipq8074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq8074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq8074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops qcn9074_ops = {
+@@ -1131,7 +1103,6 @@ const struct ath11k_hw_ops qcn9074_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_qcn9074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq9074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq9074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops wcn6855_ops = {
+@@ -1172,7 +1143,6 @@ const struct ath11k_hw_ops wcn6855_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_wcn6855_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_wcn6855_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_wcn6855_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ const struct ath11k_hw_ops wcn6750_ops = {
+@@ -1213,7 +1183,6 @@ const struct ath11k_hw_ops wcn6750_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_ipq8074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq9074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq9074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_wcn6750_get_tcl_ring_selector,
+ };
+ 
+ /* IPQ5018 hw ops is similar to QCN9074 except for the dest ring remap */
+@@ -1255,7 +1224,6 @@ const struct ath11k_hw_ops ipq5018_ops =
+ 	.mpdu_info_get_peerid = ath11k_hw_qcn9074_mpdu_info_get_peerid,
+ 	.rx_desc_mac_addr2_valid = ath11k_hw_ipq9074_rx_desc_mac_addr2_valid,
+ 	.rx_desc_mpdu_start_addr2 = ath11k_hw_ipq9074_rx_desc_mpdu_start_addr2,
+-	.get_ring_selector = ath11k_hw_ipq8074_get_tcl_ring_selector,
+ };
+ 
+ #define ATH11K_TX_RING_MASK_0 BIT(0)
+--- a/drivers/net/wireless/ath/ath11k/hw.h
++++ b/drivers/net/wireless/ath/ath11k/hw.h
+@@ -279,7 +279,6 @@ struct ath11k_hw_ops {
+ 	u16 (*mpdu_info_get_peerid)(struct hal_rx_mpdu_info *mpdu_info);
+ 	bool (*rx_desc_mac_addr2_valid)(struct hal_rx_desc *desc);
+ 	u8* (*rx_desc_mpdu_start_addr2)(struct hal_rx_desc *desc);
+-	u32 (*get_ring_selector)(struct sk_buff *skb);
+ };
+ 
+ extern const struct ath11k_hw_ops ipq9574_ops;

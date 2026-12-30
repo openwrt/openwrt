@@ -1,0 +1,286 @@
+From be3f7ae77285db431dacfc8b9d097653b9ab4a2d Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:16:15 +0100
+Subject: [PATCH] wifi: ath11k: leave frames in the TXQs while the TCL ring is
+ full
+
+ath11k takes every frame from mac80211 as soon as it is queued, and drops
+it if the TCL ring has no entry free. The queues in mac80211 stay empty, so
+FQ-CoDel has nothing to schedule or to shorten.
+
+Take frames only while the ring has room, and serve the TXQs of a ring
+again when frames on it have completed. A TXQ is left with frames when the
+ring is full, or when its station is at the airtime queue limit. Either way
+frames of that ring are in flight, whose completion serves it. The ring of
+a frame follows from its TXQ for that, also where the frames of a TXQ
+differ in their access category, as group addressed ones do.
+
+One lock per ring keeps the check and the frames that follow it together.
+It is taken after the completions have given back their airtime, so a TXQ
+that was found blocked just before is seen again.
+
+ath11k stops the queues while the firmware restarts and has no rings then.
+Do not look at the ring while they are stopped.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.c  |   4 +
+ drivers/net/wireless/ath/ath11k/dp.h    |   2 +
+ drivers/net/wireless/ath/ath11k/dp_tx.c |  30 ++++++-
+ drivers/net/wireless/ath/ath11k/dp_tx.h |   3 +-
+ drivers/net/wireless/ath/ath11k/mac.c   | 100 ++++++++++++++++++++++--
+ drivers/net/wireless/ath/ath11k/mac.h   |   1 +
+ 6 files changed, 132 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2911,6 +2911,7 @@ struct ath11k_base *ath11k_core_alloc(st
+ 				      enum ath11k_bus bus)
+ {
+ 	struct ath11k_base *ab;
++	int i;
+ 
+ 	ab = kzalloc(sizeof(*ab) + priv_size, GFP_KERNEL);
+ 	if (!ab)
+@@ -2929,6 +2930,9 @@ struct ath11k_base *ath11k_core_alloc(st
+ 	mutex_init(&ab->core_lock);
+ 	mutex_init(&ab->tbl_mtx_lock);
+ 	spin_lock_init(&ab->base_lock);
++	/* not in ath11k_dp_alloc(), which runs again when the firmware restarts */
++	for (i = 0; i < ARRAY_SIZE(ab->dp.tx_ring); i++)
++		spin_lock_init(&ab->dp.tx_ring[i].txq_lock);
+ 	mutex_init(&ab->vdev_id_11d_lock);
+ 	init_completion(&ab->reset_complete);
+ 	init_completion(&ab->reconfigure_complete);
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -87,6 +87,8 @@ struct dp_tx_ring {
+ 	struct idr txbuf_idr;
+ 	/* Protects txbuf_idr and num_pending */
+ 	spinlock_t tx_idr_lock;
++	/* Held while the TXQs that use this ring are served */
++	spinlock_t txq_lock;
+ 	struct hal_wbm_release_ring *tx_status;
+ 	int tx_status_head;
+ 	int tx_status_tail;
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -79,8 +79,29 @@ enum hal_encrypt_type ath11k_dp_tx_get_e
+ 	}
+ }
+ 
++/**
++ * ath11k_dp_tx_room() - free entries of a TCL ring
++ * @ab: the device
++ * @ring_id: index of the ring
++ *
++ * Return: how many frames the ring takes now
++ */
++int ath11k_dp_tx_room(struct ath11k_base *ab, u8 ring_id)
++{
++	struct hal_srng *tcl_ring;
++	int room;
++
++	tcl_ring = &ab->hal.srng_list[ab->dp.tx_ring[ring_id].tcl_data_ring.ring_id];
++
++	spin_lock_bh(&tcl_ring->lock);
++	room = ath11k_hal_srng_src_num_free(ab, tcl_ring, true);
++	spin_unlock_bh(&tcl_ring->lock);
++
++	return room;
++}
++
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+-		 struct ath11k_sta *arsta, struct sk_buff *skb)
++		 struct ath11k_sta *arsta, struct sk_buff *skb, u8 ring_id)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct ath11k_dp *dp = &ab->dp;
+@@ -108,7 +129,7 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 
+ 	pool_id = skb_get_queue_mapping(skb) & (ATH11K_HW_MAX_QUEUES - 1);
+ 
+-	ring_selector = ath11k_dp_tx_ring_id(ar, skb_get_queue_mapping(skb));
++	ring_selector = ring_id;
+ 
+ tcl_ring_sel:
+ 	tcl_ring_retry = false;
+@@ -811,6 +832,7 @@ void ath11k_dp_tx_completion_handler(str
+ 	struct hal_srng *status_ring = &ab->hal.srng_list[hal_ring_id];
+ 	struct sk_buff *msdu;
+ 	struct dp_tx_ring *tx_ring = &dp->tx_ring[ring_id];
++	bool completed = false;
+ 	u32 *desc;
+ 	u32 msdu_id;
+ 	u8 mac_id;
+@@ -848,6 +870,7 @@ void ath11k_dp_tx_completion_handler(str
+ 			ATH11K_TX_COMPL_NEXT(tx_ring->tx_status_tail);
+ 		tx_status = &tx_ring->tx_status[tx_ring->tx_status_tail];
+ 		ath11k_dp_tx_status_parse(ab, tx_status, &ts);
++		completed = true;
+ 
+ 		desc_id = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
+ 				    tx_status->buf_addr_info.info1);
+@@ -880,6 +903,9 @@ void ath11k_dp_tx_completion_handler(str
+ 
+ 		ath11k_dp_tx_complete_msdu(ar, msdu, &ts);
+ 	}
++
++	if (completed)
++		ath11k_mac_tx_ring_wake(ab, ring_id);
+ }
+ 
+ int ath11k_dp_tx_send_reo_cmd(struct ath11k_base *ab, struct dp_rx_tid *rx_tid,
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.h
+@@ -37,7 +37,8 @@ static inline u8 ath11k_dp_tx_ring_id(co
+ void ath11k_dp_tx_update_txcompl(struct ath11k *ar, struct hal_tx_status *ts);
+ int ath11k_dp_tx_htt_h2t_ver_req_msg(struct ath11k_base *ab);
+ int ath11k_dp_tx(struct ath11k *ar, struct ath11k_vif *arvif,
+-		 struct ath11k_sta *arsta, struct sk_buff *skb);
++		 struct ath11k_sta *arsta, struct sk_buff *skb, u8 ring_id);
++int ath11k_dp_tx_room(struct ath11k_base *ab, u8 ring_id);
+ void ath11k_dp_tx_completion_handler(struct ath11k_base *ab, int ring_id);
+ void ath11k_dp_tx_free_pending(struct ath11k_base *ab);
+ void ath11k_dp_tx_drop(struct ath11k *ar, struct ieee80211_sta *sta,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6578,9 +6578,9 @@ static void ath11k_mac_tx_to_ethernet(st
+ 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
+ }
+ 
+-static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
+-			     struct ieee80211_tx_control *control,
+-			     struct sk_buff *skb)
++static void ath11k_mac_tx(struct ieee80211_hw *hw,
++			  struct ieee80211_tx_control *control,
++			  struct sk_buff *skb, u8 ring_id)
+ {
+ 	struct ath11k_skb_cb *skb_cb = ATH11K_SKB_CB(skb);
+ 	struct ath11k *ar = hw->priv;
+@@ -6623,13 +6623,22 @@ static void ath11k_mac_op_tx(struct ieee
+ 		skb_cb->flags |= ATH11K_SKB_STA;
+ 	}
+ 
+-	ret = ath11k_dp_tx(ar, arvif, arsta, skb);
++	ret = ath11k_dp_tx(ar, arvif, arsta, skb, ring_id);
+ 	if (unlikely(ret)) {
+ 		ath11k_warn(ar->ab, "failed to transmit frame %d\n", ret);
+ 		ath11k_dp_tx_drop(ar, control->sta, skb);
+ 	}
+ }
+ 
++/* For a frame that is not from a TXQ. */
++static void ath11k_mac_op_tx(struct ieee80211_hw *hw,
++			     struct ieee80211_tx_control *control,
++			     struct sk_buff *skb)
++{
++	ath11k_mac_tx(hw, control, skb,
++		      ath11k_dp_tx_ring_id(hw->priv, skb_get_queue_mapping(skb)));
++}
++
+ void ath11k_mac_drain_tx(struct ath11k *ar)
+ {
+ 	/* make sure rcu-protected mac80211 tx path itself is drained */
+@@ -10196,9 +10205,90 @@ static int ath11k_mac_op_sta_state(struc
+ 	return ret;
+ }
+ 
++/* Returns false if the ring had no room for all that the TXQ may send. */
++static bool ath11k_mac_tx_push_txq(struct ath11k *ar, struct ieee80211_txq *txq,
++				   u8 ring_id)
++{
++	struct ieee80211_tx_control control = {
++		.sta = txq->sta,
++	};
++	struct ieee80211_hw *hw = ar->hw;
++	struct sk_buff *skb;
++	bool stopped;
++
++	/*
++	 * ath11k stops the queues when the firmware crashes, and starts them when
++	 * the rings are set up again. mac80211 has no frame for the driver until
++	 * then, and notes at the attempt that the TXQ has to be woken afterwards.
++	 */
++	stopped = ieee80211_queue_stopped(hw, txq->vif->hw_queue[txq->ac]);
++
++	while (stopped || ath11k_dp_tx_room(ar->ab, ring_id) > 0) {
++		skb = ieee80211_tx_dequeue(hw, txq);
++		if (!skb)
++			return true;
++
++		ath11k_mac_tx(hw, &control, skb, ring_id);
++		stopped = false;
++	}
++
++	return false;
++}
++
++/* The caller holds the RCU read lock. */
++static void ath11k_mac_tx_serve_ac(struct ath11k *ar, u8 ac)
++{
++	u8 ring_id = ath11k_dp_tx_ring_id(ar, ac);
++	struct dp_tx_ring *tx_ring = &ar->ab->dp.tx_ring[ring_id];
++	struct ieee80211_hw *hw = ar->hw;
++	struct ieee80211_txq *txq;
++	bool room = true;
++
++	spin_lock_bh(&tx_ring->txq_lock);
++	ieee80211_txq_schedule_start(hw, ac);
++	while (room && (txq = ieee80211_next_txq(hw, ac))) {
++		room = ath11k_mac_tx_push_txq(ar, txq, ring_id);
++		ieee80211_return_txq(hw, txq, false);
++	}
++	ieee80211_txq_schedule_end(hw, ac);
++	spin_unlock_bh(&tx_ring->txq_lock);
++}
++
++static void ath11k_mac_op_wake_tx_queue(struct ieee80211_hw *hw,
++					struct ieee80211_txq *txq)
++{
++	ath11k_mac_tx_serve_ac(hw->priv, txq->ac);
++}
++
++/**
++ * ath11k_mac_tx_ring_wake() - serve the TXQs that wait for a TCL ring
++ * @ab: the device
++ * @ring_id: index of the ring, some of whose frames have completed
++ *
++ * A TXQ is left with frames when its ring is full or when its station has used up
++ * the airtime queue limit. In both cases it waits for frames on that ring.
++ */
++void ath11k_mac_tx_ring_wake(struct ath11k_base *ab, u8 ring_id)
++{
++	struct ath11k_pdev *pdev;
++	int i, ac;
++
++	rcu_read_lock();
++	for (i = 0; i < ab->num_radios; i++) {
++		pdev = rcu_dereference(ab->pdevs_active[i]);
++		if (!pdev)
++			continue;
++
++		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
++			if (ath11k_dp_tx_ring_id(pdev->ar, ac) == ring_id)
++				ath11k_mac_tx_serve_ac(pdev->ar, ac);
++	}
++	rcu_read_unlock();
++}
++
+ static const struct ieee80211_ops ath11k_ops = {
+ 	.tx				= ath11k_mac_op_tx,
+-	.wake_tx_queue			= ieee80211_handle_wake_tx_queue,
++	.wake_tx_queue			= ath11k_mac_op_wake_tx_queue,
+ 	.start                          = ath11k_mac_op_start,
+ 	.stop                           = ath11k_mac_op_stop,
+ 	.reconfig_complete              = ath11k_mac_op_reconfig_complete,
+--- a/drivers/net/wireless/ath/ath11k/mac.h
++++ b/drivers/net/wireless/ath/ath11k/mac.h
+@@ -161,6 +161,7 @@ struct ath11k *ath11k_mac_get_ar_by_vdev
+ struct ath11k *ath11k_mac_get_ar_by_pdev_id(struct ath11k_base *ab, u32 pdev_id);
+ 
+ void ath11k_mac_drain_tx(struct ath11k *ar);
++void ath11k_mac_tx_ring_wake(struct ath11k_base *ab, u8 ring_id);
+ void ath11k_mac_peer_cleanup_all(struct ath11k *ar);
+ void ath11k_mac_tx_mgmt_pending_free(struct ath11k *ar);
+ u8 ath11k_mac_bw_to_mac80211_bw(u8 bw);
