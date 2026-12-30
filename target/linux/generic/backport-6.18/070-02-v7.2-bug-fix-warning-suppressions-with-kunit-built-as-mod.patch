@@ -1,0 +1,42 @@
+From 5142c56651578abc346d6c17f3fb919b9ffbb317 Mon Sep 17 00:00:00 2001
+From: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Date: Wed, 8 Jul 2026 11:54:58 +0200
+Subject: [PATCH] bug: fix warning suppressions with kunit built as module
+
+CONFIG_KUNIT is a tristate symbol but the warning suppression code in
+lib/bug.c is only built if it's built-in due to it using a plain #ifdef,
+rendering warning suppressions broken for kunit build as loadable module.
+
+kunit_is_suppressed_warning() already has a stub for when kunit is
+disabled so drop that guard entirely.
+
+Link: https://lore.kernel.org/r/20260708095459.12111-1-bartosz.golaszewski@oss.qualcomm.com
+Suggested-by: Albert Esteve <aesteve@redhat.com>
+Cc: stable@vger.kernel.org
+Fixes: 85347718ab0d ("bug/kunit: Core support for suppressing warning backtraces")
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Reviewed-by: Albert Esteve <aesteve@redhat.com>
+Reviewed-by: David Gow <david@davidgow.net>
+Signed-off-by: Shuah Khan <skhan@linuxfoundation.org>
+---
+
+ lib/bug.c | 2 --
+ 1 file changed, 2 deletions(-)
+
+--- a/lib/bug.c
++++ b/lib/bug.c
+@@ -170,14 +170,12 @@ static enum bug_trap_type __report_bug(u
+ 	once = (bug->flags & BUGFLAG_ONCE) != 0;
+ 	done = (bug->flags & BUGFLAG_DONE) != 0;
+ 
+-#ifdef CONFIG_KUNIT
+ 	/*
+ 	 * Before the once logic so suppressed warnings do not consume
+ 	 * the single-fire budget of WARN_ON_ONCE().
+ 	 */
+ 	if (warning && kunit_is_suppressed_warning(true))
+ 		return BUG_TRAP_TYPE_WARN;
+-#endif
+ 
+ 	disable_trace_on_warning();
+ 
