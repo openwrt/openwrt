@@ -1,0 +1,558 @@
+From 677287e2b513c548ab5dbdfde3881b37ab7c7a65 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:01:59 +0100
+Subject: [PATCH] wifi: mac80211: let fq hold XDP frames
+
+A flow of the fq structure is a list of skbs. An XDP frame has no list
+linkage, but it has headroom, so chain the XDP frames of a flow there and
+keep them beside its skbs.
+
+Packets of both kinds leave a flow in the order they were queued: an XDP
+frame remembers how many skbs have to leave before it. The two share the
+backlog, the memory limit and the deficit of the flow.
+
+An skb is not added to an A-MSDU while its flow has XDP frames, as it
+would overtake them.
+
+Nothing queues XDP frames yet, the function for it comes with its user.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/fq.h      |  71 +++++++++++++++--
+ include/net/fq_impl.h | 180 ++++++++++++++++++++++++++++--------------
+ net/mac80211/tx.c     |  29 +++----
+ 3 files changed, 198 insertions(+), 82 deletions(-)
+
+--- a/include/net/fq.h
++++ b/include/net/fq.h
+@@ -10,10 +10,59 @@
+ #include <linux/skbuff.h>
+ #include <linux/spinlock.h>
+ #include <linux/types.h>
++#include <net/xdp.h>
+ 
+ struct fq_tin;
+ 
+ /**
++ * struct fq_xdp - a queued XDP frame, in its headroom behind &struct xdp_frame
++ *
++ * @next: the frame behind it in the flow, the first one for the last
++ * @turn: value of &fq_flow.skbs_out at which all skbs queued before are gone
++ * @cb: for the user of the queue
++ */
++struct fq_xdp {
++	struct xdp_frame *next;
++	u32 turn;
++	u32 cb[3];
++};
++
++static inline struct fq_xdp *fq_xdp(const struct xdp_frame *xdpf)
++{
++	return (struct fq_xdp *)(xdpf + 1);
++}
++
++/* A packet that leaves the queues is an skb, or an XDP frame with this bit set */
++#define FQ_XDP_FLAG	BIT(0)
++
++static inline bool fq_is_xdp(const void *pkt)
++{
++	return (unsigned long)pkt & FQ_XDP_FLAG;
++}
++
++static inline void *fq_xdp_to_pkt(struct xdp_frame *xdpf)
++{
++	return (void *)((unsigned long)xdpf | FQ_XDP_FLAG);
++}
++
++static inline struct xdp_frame *fq_pkt_to_xdp(const void *pkt)
++{
++	return (struct xdp_frame *)((unsigned long)pkt & ~FQ_XDP_FLAG);
++}
++
++static inline u32 fq_pkt_len(const void *pkt)
++{
++	return fq_is_xdp(pkt) ? fq_pkt_to_xdp(pkt)->len :
++				((const struct sk_buff *)pkt)->len;
++}
++
++static inline u32 fq_pkt_truesize(const void *pkt)
++{
++	return fq_is_xdp(pkt) ? fq_pkt_to_xdp(pkt)->frame_sz :
++				((const struct sk_buff *)pkt)->truesize;
++}
++
++/**
+  * struct fq_flow - per traffic flow queue
+  *
+  * @tin: owner of this flow. Used to manage collisions, i.e. when a packet
+@@ -23,15 +72,21 @@ struct fq_tin;
+  * @flowchain: can be linked to fq_tin's new_flows or old_flows. Used for DRR++
+  *	(deficit round robin) based round robin queuing similar to the one
+  *	found in net/sched/sch_fq_codel.c
+- * @queue: sk_buff queue to hold packets
+- * @backlog: number of bytes pending in the queue. The number of packets can be
+- *	found in @queue.qlen
++ * @queue: the skbs of the flow
++ * @xdp_last: the last XDP frame of the flow, whose next one is the first
++ * @xdp_len: number of XDP frames
++ * @skbs_out: number of skbs that have left @queue, which tells whether the
++ *	first skb or the first XDP frame is older
++ * @backlog: number of bytes pending
+  * @deficit: used for DRR++
+  */
+ struct fq_flow {
+ 	struct fq_tin *tin;
+ 	struct list_head flowchain;
+ 	struct sk_buff_head queue;
++	struct xdp_frame *xdp_last;
++	u32 xdp_len;
++	u32 skbs_out;
+ 	u32 backlog;
+ 	int deficit;
+ };
+@@ -82,14 +137,14 @@ struct fq {
+ 	u32 collisions;
+ };
+ 
+-typedef struct sk_buff *fq_tin_dequeue_t(struct fq *,
+-					 struct fq_tin *,
+-					 struct fq_flow *flow);
++typedef void *fq_tin_dequeue_t(struct fq *,
++			       struct fq_tin *,
++			       struct fq_flow *flow);
+ 
+-typedef void fq_skb_free_t(struct fq *,
++typedef void fq_pkt_free_t(struct fq *,
+ 			   struct fq_tin *,
+ 			   struct fq_flow *,
+-			   struct sk_buff *);
++			   void *pkt);
+ 
+ /* Return %true to filter (drop) the frame. */
+ typedef bool fq_skb_filter_t(struct fq *,
+--- a/include/net/fq_impl.h
++++ b/include/net/fq_impl.h
+@@ -7,6 +7,7 @@
+ #ifndef __NET_SCHED_FQ_IMPL_H
+ #define __NET_SCHED_FQ_IMPL_H
+ 
++#include <linux/prefetch.h>
+ #include <net/fq.h>
+ 
+ /* functions that are embedded into includer */
+@@ -39,47 +40,81 @@ __fq_adjust_removal(struct fq *fq, struc
+ 
+ static void fq_adjust_removal(struct fq *fq,
+ 			      struct fq_flow *flow,
+-			      struct sk_buff *skb)
++			      const void *pkt)
+ {
+-	__fq_adjust_removal(fq, flow, 1, skb->len, skb->truesize);
++	__fq_adjust_removal(fq, flow, 1, fq_pkt_len(pkt), fq_pkt_truesize(pkt));
+ }
+ 
+-static struct sk_buff *fq_flow_dequeue(struct fq *fq,
+-				       struct fq_flow *flow)
++static unsigned int fq_flow_len(const struct fq_flow *flow)
++{
++	return skb_queue_len(&flow->queue) + flow->xdp_len;
++}
++
++/* the oldest packet of the flow, whichever kind it is */
++static void *__fq_flow_dequeue(struct fq_flow *flow)
+ {
+ 	struct sk_buff *skb;
+ 
+-	lockdep_assert_held(&fq->lock);
++	if (flow->xdp_last) {
++		struct xdp_frame *xdpf = fq_xdp(flow->xdp_last)->next;
++
++		if ((s32)(flow->skbs_out - fq_xdp(xdpf)->turn) >= 0) {
++			if (xdpf == flow->xdp_last) {
++				flow->xdp_last = NULL;
++			} else {
++				struct xdp_frame *next = fq_xdp(xdpf)->next;
++
++				/* it waited for long, and is the next one here */
++				prefetch(next);
++				fq_xdp(flow->xdp_last)->next = next;
++			}
++			flow->xdp_len--;
++			return fq_xdp_to_pkt(xdpf);
++		}
++	}
+ 
+ 	skb = __skb_dequeue(&flow->queue);
+-	if (!skb)
++	if (skb)
++		flow->skbs_out++;
++
++	return skb;
++}
++
++static void *fq_flow_dequeue(struct fq *fq, struct fq_flow *flow)
++{
++	void *pkt;
++
++	lockdep_assert_held(&fq->lock);
++
++	pkt = __fq_flow_dequeue(flow);
++	if (!pkt)
+ 		return NULL;
+ 
+-	fq_adjust_removal(fq, flow, skb);
++	fq_adjust_removal(fq, flow, pkt);
+ 
+-	return skb;
++	return pkt;
+ }
+ 
+ static int fq_flow_drop(struct fq *fq, struct fq_flow *flow,
+-			fq_skb_free_t free_func)
++			fq_pkt_free_t free_func)
+ {
+ 	unsigned int packets = 0, bytes = 0, truesize = 0;
+ 	struct fq_tin *tin = flow->tin;
+-	struct sk_buff *skb;
+ 	int pending;
++	void *pkt;
+ 
+ 	lockdep_assert_held(&fq->lock);
+ 
+-	pending = min_t(int, 32, skb_queue_len(&flow->queue) / 2);
++	pending = min_t(int, 32, fq_flow_len(flow) / 2);
+ 	do {
+-		skb = __skb_dequeue(&flow->queue);
+-		if (!skb)
++		pkt = __fq_flow_dequeue(flow);
++		if (!pkt)
+ 			break;
+ 
+ 		packets++;
+-		bytes += skb->len;
+-		truesize += skb->truesize;
+-		free_func(fq, tin, flow, skb);
++		bytes += fq_pkt_len(pkt);
++		truesize += fq_pkt_truesize(pkt);
++		free_func(fq, tin, flow, pkt);
+ 	} while (packets < pending);
+ 
+ 	__fq_adjust_removal(fq, flow, packets, bytes, truesize);
+@@ -87,13 +122,13 @@ static int fq_flow_drop(struct fq *fq, s
+ 	return packets;
+ }
+ 
+-static struct sk_buff *fq_tin_dequeue(struct fq *fq,
+-				      struct fq_tin *tin,
+-				      fq_tin_dequeue_t dequeue_func)
++static void *fq_tin_dequeue(struct fq *fq,
++			    struct fq_tin *tin,
++			    fq_tin_dequeue_t dequeue_func)
+ {
+ 	struct fq_flow *flow;
+ 	struct list_head *head;
+-	struct sk_buff *skb;
++	void *pkt;
+ 
+ 	lockdep_assert_held(&fq->lock);
+ 
+@@ -114,8 +149,8 @@ begin:
+ 		goto begin;
+ 	}
+ 
+-	skb = dequeue_func(fq, tin, flow);
+-	if (!skb) {
++	pkt = dequeue_func(fq, tin, flow);
++	if (!pkt) {
+ 		/* force a pass through old_flows to prevent starvation */
+ 		if ((head == &tin->new_flows) &&
+ 		    !list_empty(&tin->old_flows)) {
+@@ -127,23 +162,25 @@ begin:
+ 		goto begin;
+ 	}
+ 
+-	flow->deficit -= skb->len;
+-	tin->tx_bytes += skb->len;
++	flow->deficit -= fq_pkt_len(pkt);
++	tin->tx_bytes += fq_pkt_len(pkt);
+ 	tin->tx_packets++;
+ 
+-	return skb;
++	return pkt;
+ }
+ 
+-static u32 fq_flow_idx(struct fq *fq, struct sk_buff *skb)
++static u32 fq_hash_idx(struct fq *fq, u32 hash)
+ {
+-	u32 hash = skb_get_hash(skb);
+-
+ 	return reciprocal_scale(hash, fq->flows_cnt);
+ }
+ 
++static u32 fq_flow_idx(struct fq *fq, struct sk_buff *skb)
++{
++	return fq_hash_idx(fq, skb_get_hash(skb));
++}
++
+ static struct fq_flow *fq_flow_classify(struct fq *fq,
+-					struct fq_tin *tin, u32 idx,
+-					struct sk_buff *skb)
++					struct fq_tin *tin, u32 idx)
+ {
+ 	struct fq_flow *flow;
+ 
+@@ -194,18 +231,10 @@ static struct fq_flow *fq_find_fattest_f
+ 	return flow;
+ }
+ 
+-static void fq_tin_enqueue(struct fq *fq,
+-			   struct fq_tin *tin, u32 idx,
+-			   struct sk_buff *skb,
+-			   fq_skb_free_t free_func)
++/* the flow that gets a packet, marked as having some */
++static struct fq_flow *fq_tin_flow(struct fq *fq, struct fq_tin *tin, u32 idx)
+ {
+-	struct fq_flow *flow;
+-	struct sk_buff *next;
+-	bool oom;
+-
+-	lockdep_assert_held(&fq->lock);
+-
+-	flow = fq_flow_classify(fq, tin, idx, skb);
++	struct fq_flow *flow = fq_flow_classify(fq, tin, idx);
+ 
+ 	if (!flow->backlog) {
+ 		if (flow != &tin->default_flow)
+@@ -215,15 +244,6 @@ static void fq_tin_enqueue(struct fq *fq
+ 	}
+ 
+ 	flow->tin = tin;
+-	skb_list_walk_safe(skb, skb, next) {
+-		skb_mark_not_on_list(skb);
+-		flow->backlog += skb->len;
+-		tin->backlog_bytes += skb->len;
+-		tin->backlog_packets++;
+-		fq->memory_usage += skb->truesize;
+-		fq->backlog++;
+-		__skb_queue_tail(&flow->queue, skb);
+-	}
+ 
+ 	if (list_empty(&flow->flowchain)) {
+ 		flow->deficit = fq->quantum;
+@@ -231,6 +251,28 @@ static void fq_tin_enqueue(struct fq *fq
+ 			      &tin->new_flows);
+ 	}
+ 
++	return flow;
++}
++
++static void fq_adjust_addition(struct fq *fq, struct fq_flow *flow,
++			       const void *pkt)
++{
++	struct fq_tin *tin = flow->tin;
++	u32 len = fq_pkt_len(pkt);
++
++	flow->backlog += len;
++	tin->backlog_bytes += len;
++	tin->backlog_packets++;
++	fq->memory_usage += fq_pkt_truesize(pkt);
++	fq->backlog++;
++}
++
++/* drop from the longest flows until the limits hold */
++static void fq_shrink(struct fq *fq, fq_pkt_free_t free_func)
++{
++	struct fq_flow *flow;
++	bool oom;
++
+ 	oom = (fq->memory_usage > fq->memory_limit);
+ 	while (fq->backlog > fq->limit || oom) {
+ 		flow = fq_find_fattest_flow(fq);
+@@ -249,11 +291,32 @@ static void fq_tin_enqueue(struct fq *fq
+ 	}
+ }
+ 
++static void fq_tin_enqueue(struct fq *fq,
++			   struct fq_tin *tin, u32 idx,
++			   struct sk_buff *skb,
++			   fq_pkt_free_t free_func)
++{
++	struct fq_flow *flow;
++	struct sk_buff *next;
++
++	lockdep_assert_held(&fq->lock);
++
++	flow = fq_tin_flow(fq, tin, idx);
++	skb_list_walk_safe(skb, skb, next) {
++		skb_mark_not_on_list(skb);
++		fq_adjust_addition(fq, flow, skb);
++		__skb_queue_tail(&flow->queue, skb);
++	}
++
++	fq_shrink(fq, free_func);
++}
++
++/* Look at the skbs: an XDP frame holds no reference that a filter could mean */
+ static void fq_flow_filter(struct fq *fq,
+ 			   struct fq_flow *flow,
+ 			   fq_skb_filter_t filter_func,
+ 			   void *filter_data,
+-			   fq_skb_free_t free_func)
++			   fq_pkt_free_t free_func)
+ {
+ 	struct fq_tin *tin = flow->tin;
+ 	struct sk_buff *skb, *tmp;
+@@ -265,6 +328,7 @@ static void fq_flow_filter(struct fq *fq
+ 			continue;
+ 
+ 		__skb_unlink(skb, &flow->queue);
++		flow->skbs_out++;
+ 		fq_adjust_removal(fq, flow, skb);
+ 		free_func(fq, tin, flow, skb);
+ 	}
+@@ -274,7 +338,7 @@ static void fq_tin_filter(struct fq *fq,
+ 			  struct fq_tin *tin,
+ 			  fq_skb_filter_t filter_func,
+ 			  void *filter_data,
+-			  fq_skb_free_t free_func)
++			  fq_pkt_free_t free_func)
+ {
+ 	struct fq_flow *flow;
+ 
+@@ -288,13 +352,13 @@ static void fq_tin_filter(struct fq *fq,
+ 
+ static void fq_flow_reset(struct fq *fq,
+ 			  struct fq_flow *flow,
+-			  fq_skb_free_t free_func)
++			  fq_pkt_free_t free_func)
+ {
+ 	struct fq_tin *tin = flow->tin;
+-	struct sk_buff *skb;
++	void *pkt;
+ 
+-	while ((skb = fq_flow_dequeue(fq, flow)))
+-		free_func(fq, tin, flow, skb);
++	while ((pkt = fq_flow_dequeue(fq, flow)))
++		free_func(fq, tin, flow, pkt);
+ 
+ 	if (!list_empty(&flow->flowchain)) {
+ 		list_del_init(&flow->flowchain);
+@@ -310,7 +374,7 @@ static void fq_flow_reset(struct fq *fq,
+ 
+ static void fq_tin_reset(struct fq *fq,
+ 			 struct fq_tin *tin,
+-			 fq_skb_free_t free_func)
++			 fq_pkt_free_t free_func)
+ {
+ 	struct list_head *head;
+ 	struct fq_flow *flow;
+@@ -376,7 +440,7 @@ static int fq_init(struct fq *fq, int fl
+ }
+ 
+ static void fq_reset(struct fq *fq,
+-		     fq_skb_free_t free_func)
++		     fq_pkt_free_t free_func)
+ {
+ 	int i;
+ 
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -1393,9 +1393,7 @@ static void ieee80211_set_skb_enqueue_ti
+ 
+ static u32 codel_len_func(const void *pkt)
+ {
+-	const struct sk_buff *skb = pkt;
+-
+-	return skb->len;
++	return fq_pkt_len(pkt);
+ }
+ 
+ static codel_time_t codel_time_func(const void *pkt)
+@@ -1446,9 +1444,8 @@ static const struct codel_ops ieee80211_
+ 	.set_ce = codel_set_ce_func,
+ };
+ 
+-static struct sk_buff *fq_tin_dequeue_func(struct fq *fq,
+-					   struct fq_tin *tin,
+-					   struct fq_flow *flow)
++static void *fq_tin_dequeue_func(struct fq *fq, struct fq_tin *tin,
++				 struct fq_flow *flow)
+ {
+ 	struct ieee80211_local *local;
+ 	struct txq_info *txqi;
+@@ -1466,15 +1463,15 @@ static struct sk_buff *fq_tin_dequeue_fu
+ 			     &local->cparams, cvars, &txqi->cstats);
+ }
+ 
+-static void fq_skb_free_func(struct fq *fq,
++static void fq_pkt_free_func(struct fq *fq,
+ 			     struct fq_tin *tin,
+ 			     struct fq_flow *flow,
+-			     struct sk_buff *skb)
++			     void *pkt)
+ {
+ 	struct ieee80211_local *local;
+ 
+ 	local = container_of(fq, struct ieee80211_local, fq);
+-	ieee80211_free_txskb(&local->hw, skb);
++	ieee80211_free_txskb(&local->hw, pkt);
+ }
+ 
+ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
+@@ -1501,7 +1498,7 @@ static void ieee80211_txq_enqueue(struct
+ 	} else {
+ 		flow_idx = fq_flow_idx(fq, skb);
+ 		fq_tin_enqueue(fq, tin, flow_idx, skb,
+-			       fq_skb_free_func);
++			       fq_pkt_free_func);
+ 	}
+ 	spin_unlock_bh(&fq->lock);
+ }
+@@ -1530,7 +1527,7 @@ static void ieee80211_txqi_remove_vlan(s
+ 
+ 	spin_lock_bh(&fq->lock);
+ 	fq_tin_filter(fq, &txqi->tin, fq_vlan_filter_func, vlan,
+-		      fq_skb_free_func);
++		      fq_pkt_free_func);
+ 	skb_queue_walk_safe(&txqi->frags, skb, tmp) {
+ 		if (!ieee80211_skb_is_vlan(skb, vlan))
+ 			continue;
+@@ -1685,7 +1682,7 @@ void ieee80211_txq_purge(struct ieee8021
+ 	struct fq_tin *tin = &txqi->tin;
+ 
+ 	spin_lock_bh(&fq->lock);
+-	fq_tin_reset(fq, tin, fq_skb_free_func);
++	fq_tin_reset(fq, tin, fq_pkt_free_func);
+ 	ieee80211_purge_tx_queue(&local->hw, &txqi->frags);
+ 	spin_unlock_bh(&fq->lock);
+ 
+@@ -1749,7 +1746,7 @@ int ieee80211_txq_setup_flows(struct iee
+ 	local->cvars = kvzalloc_objs(local->cvars[0], fq->flows_cnt);
+ 	if (!local->cvars) {
+ 		spin_lock_bh(&fq->lock);
+-		fq_reset(fq, fq_skb_free_func);
++		fq_reset(fq, fq_pkt_free_func);
+ 		spin_unlock_bh(&fq->lock);
+ 		return -ENOMEM;
+ 	}
+@@ -1770,7 +1767,7 @@ void ieee80211_txq_teardown_flows(struct
+ 	local->cvars = NULL;
+ 
+ 	spin_lock_bh(&fq->lock);
+-	fq_reset(fq, fq_skb_free_func);
++	fq_reset(fq, fq_pkt_free_func);
+ 	spin_unlock_bh(&fq->lock);
+ }
+ 
+@@ -3701,9 +3698,9 @@ static bool ieee80211_amsdu_aggregate(st
+ 	 */
+ 
+ 	tin = &txqi->tin;
+-	flow = fq_flow_classify(fq, tin, flow_idx, skb);
++	flow = fq_flow_classify(fq, tin, flow_idx);
+ 	head = skb_peek_tail(&flow->queue);
+-	if (!head || skb_is_gso(head))
++	if (!head || skb_is_gso(head) || flow->xdp_last)
+ 		goto out;
+ 
+ 	orig_truesize = head->truesize;
