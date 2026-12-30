@@ -153,7 +153,8 @@ struct otto_l3_config {
 	int n_dmacs;
 	int (*host_route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
 	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
-	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
+	int (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx,
+			      const struct otto_l3tbl_router_mac *m);
 	void (*get_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 *dmac_id, u16 *interface);
 	int (*set_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 dmac_id, u16 interface);
 	int (*route_lookup_hw)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
@@ -243,7 +244,7 @@ struct otto_l3_ctrl {
 	unsigned int *dmac_refs;		/* routes holding each */
 	u64 switch_macs[MAX_SWITCH_MACS];	/* MAC of each switch MAC entry */
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
-	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
+	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries the hardware may hold */
 	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
 	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
 	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
