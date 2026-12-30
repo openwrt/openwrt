@@ -190,7 +190,7 @@ define Device/hasivo_s600wp-5gt-2sx-se
   SOC := rtl9303
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S600WP-5GT-2SX-SE
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu
   IMAGE_SIZE := 12288k
   $(Device/kernel-lzma)
 endef
