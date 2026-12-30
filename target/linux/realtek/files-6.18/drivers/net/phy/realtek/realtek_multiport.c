@@ -1004,13 +1004,8 @@ static int rtl821x_config_aneg(struct phy_device *phydev)
 
 static int rtl8214fc_config_aneg(struct phy_device *phydev)
 {
-	if (rtl8214fc_media_is_fibre(phydev)) {
-		if (linkmode_test_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->advertising)) {
-			linkmode_clear_bit(ETHTOOL_LINK_MODE_100baseT_Full_BIT, phydev->advertising);
-			linkmode_set_bit(ETHTOOL_LINK_MODE_100baseFX_Full_BIT, phydev->advertising);
-		}
+	if (rtl8214fc_media_is_fibre(phydev))
 		return genphy_c37_config_aneg(phydev);
-	}
 
 	return rtl821x_config_aneg(phydev);
 }
