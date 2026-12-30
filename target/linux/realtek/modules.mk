@@ -30,17 +30,18 @@ $(eval $(call KernelPackage,mfd-hasivo-mgmt-mcu))
 
 define KernelPackage/hasivo-mcu-wdt
   SUBMENU:=$(WATCHDOG_MENU)
-  TITLE:=Hasivo MCU watchdog driver
+  TITLE:=Hasivo switch management MCU watchdog
   KCONFIG:=CONFIG_HASIVO_MCU_WATCHDOG
-  FILES:=$(LINUX_DIR)/drivers/watchdog/hasivo-mcu-wdt.ko
-  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-stc8
-  AUTOLOAD:=$(call AutoLoad,20,hasivo-mcu-wdt,1)
+  FILES:=$(LINUX_DIR)/drivers/watchdog/hasivo_mcu_wdt.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-mgmt-mcu
+  AUTOLOAD:=$(call AutoLoad,20,hasivo_mcu_wdt,1)
 endef
 
 define KernelPackage/hasivo-mcu-wdt/description
- Hardware watchdog driver for the external management MCU found on
- Hasivo / Horaco network switches. Registers a Linux watchdog device;
- the kernel watchdog core feeds it automatically via its own timer.
+ Watchdog driver for the management MCU found on many Hasivo / Horaco
+ network switches. The MCU resets the board unless the host pings it.
+ The driver arms the MCU at probe, and the watchdog core pings it every
+ 2 seconds until user space opens the watchdog device.
 endef
 
 $(eval $(call KernelPackage,hasivo-mcu-wdt))
