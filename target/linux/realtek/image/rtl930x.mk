@@ -116,7 +116,7 @@ define Device/hasivo_f1100wp-4sx-4xgt-common
   DEVICE_ALT0_VENDOR := Hasivo
   DEVICE_ALT0_MODEL := F1100WP-4SX-4XGT-SE
   DEVICE_PACKAGES := \
-    kmod-hwmon-hasivo-mcu kmod-hasivo-mcu-wdt kmod-mfd-hasivo-stc8 \
+    kmod-hasivo-mcu-wdt kmod-mfd-hasivo-stc8 \
     kmod-phy-realtek kmod-pse-hasivo-hs104 rtl826x-firmware
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
