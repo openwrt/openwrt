@@ -57,15 +57,12 @@ to the monitor RX delivery path.
  		ath11k_dbg(ab, ATH11K_DBG_DATA,
  			   "mpdu_buf %p mpdu_buf->len %u",
  			   prev_buf, prev_buf->len);
-@@ -5101,12 +5109,27 @@ static int ath11k_dp_rx_mon_deliver(stru
+@@ -5101,12 +5109,24 @@ static int ath11k_dp_rx_mon_deliver(stru
  
  	header = mon_skb;
  
 -	rxs->flag = 0;
-+	/* Do not clear rxs->flag here to preserve FCS presence information
-+	 * set during MSDU merge/trim.
-+	 */
-+	rxs->flag |= RX_FLAG_ONLY_MONITOR;
++	rxs->flag = RX_FLAG_ONLY_MONITOR;
  
  	if (fcs_err)
 -		rxs->flag = RX_FLAG_FAILED_FCS_CRC;
