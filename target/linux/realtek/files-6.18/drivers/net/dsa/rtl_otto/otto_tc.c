@@ -567,7 +567,7 @@ static int otto_tc_debug_snapshot(struct otto_dsa_priv *priv,
 static unsigned int otto_tc_rows_available(const struct otto_pie_tc_status *pie,
 					   const struct otto_pie_tc_block *b)
 {
-	if (!b->ingress || b->failed || (b->flow && pie->flow_reserved))
+	if (!b->ingress || b->gate || b->failed || (b->flow && pie->flow_reserved))
 		return 0;
 
 	return PIE_BLOCK_SIZE - b->used;
@@ -582,7 +582,7 @@ static int otto_tc_status_show(struct seq_file *s, void *unused)
 	for (int block = 0; block < pie->n_blocks; block++) {
 		struct otto_pie_tc_block *b = &pie->blocks[block];
 
-		if (b->ingress && !(b->flow && pie->flow_reserved)) {
+		if (b->ingress && !b->gate && !(b->flow && pie->flow_reserved)) {
 			total += PIE_BLOCK_SIZE;
 			used += b->used;
 			available += otto_tc_rows_available(pie, b);
@@ -606,7 +606,7 @@ static int otto_tc_status_show(struct seq_file *s, void *unused)
 			   block, block * PIE_BLOCK_SIZE, (block + 1) * PIE_BLOCK_SIZE - 1,
 			   b->iacl ? "iacl" : "vacl", b->lookup, b->failed,
 			   b->templates[0], b->templates[1],
-			   reserved ? "flow" : b->ingress ? "tc" : "egress",
+			   b->gate ? "gate" : reserved ? "flow" : b->ingress ? "tc" : "egress",
 			   b->used, otto_tc_rows_available(pie, b), active);
 	}
 	return 0;

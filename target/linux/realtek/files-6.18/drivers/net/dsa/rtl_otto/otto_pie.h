@@ -21,8 +21,8 @@
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
-/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
-#define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
+/* Fasttrack can reserve blocks 4..15; block 3 is the tag gate, 0..2 stay with tc */
+#define RTL930X_PIE_FLOW_FIRST	(4 * PIE_BLOCK_SIZE)
 #define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
 
 struct pie_rule;
@@ -33,6 +33,7 @@ struct otto_pie_tc_block {
 	u16 used;
 	u8 templates[2];
 	bool ingress;
+	bool gate;	/* holds the tag gate, never tc rules */
 	bool flow;	/* flow offload can reserve it */
 	bool iacl;	/* in the IACL phase, not in the VACL phase */
 	bool lookup;
