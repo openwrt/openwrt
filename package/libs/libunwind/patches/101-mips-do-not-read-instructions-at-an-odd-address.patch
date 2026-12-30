@@ -1,0 +1,134 @@
+From c55cfe554d3160340be986f022a51bb3020f407d Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 20:50:02 +0100
+Subject: [PATCH] mips: do not read instructions at an odd address
+
+The address of MIPS16 and microMIPS code has bit 0 set.
+unw_is_signal_frame() reads the instructions at that address to find the
+signal trampoline, so every step loads unaligned words.  The kernel
+emulates such loads, which is slow, and QEMU user mode raises SIGBUS.
+
+The instructions that it looks for are normal MIPS code, so skip the
+check for an odd address.
+
+Add a test.  It can only fail in QEMU user mode, because the kernel
+hides the unaligned loads.
+---
+ src/mips/Gis_signal_frame.c    |  5 ++++
+ tests/Makefile.am              |  5 +++-
+ tests/meson.build              | 11 ++++++++
+ tests/mips-test-signal-frame.c | 46 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 66 insertions(+), 1 deletion(-)
+ create mode 100644 tests/mips-test-signal-frame.c
+
+--- a/src/mips/Gis_signal_frame.c
++++ b/src/mips/Gis_signal_frame.c
+@@ -75,6 +75,11 @@ unw_is_signal_frame (unw_cursor_t *curso
+ 
+   ip = c->dwarf.ip;
+ 
++  /* The address of MIPS16 and microMIPS code is odd.  The checks below look
++     for normal MIPS code, and their loads would be unaligned.  */
++  if (ip & 1)
++    return 0;
++
+   /* syscall */
+   if ((ret = read_mips_instr (as, a, ip + 4, &w1, arg)) < 0)
+     return 0;
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -111,7 +111,7 @@ if ARCH_AARCH64
+ endif
+ 
+ if ARCH_MIPS
+-  check_PROGRAMS_arch += mips-test-resume
++  check_PROGRAMS_arch += mips-test-resume mips-test-signal-frame
+ endif
+ 
+  check_PROGRAMS_cdep +=	Gtest-bt Ltest-bt				 \
+@@ -327,6 +327,8 @@ aarch64_test_lr_fallback_SOURCES = aarch
+ 
+ mips_test_resume_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
+ mips_test_resume_SOURCES = mips-test-resume.c
++mips_test_signal_frame_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++mips_test_signal_frame_SOURCES = mips-test-signal-frame.c
+ 
+ if COMPILER_SUPPORTS_MARCH_ARMV8_A_SVE
+  Garm64_test_sve_signal_CFLAGS = $(AM_CFLAGS) -fno-inline -march=armv8-a+sve $(UNW_EXTRA_SVE_FLAGS)
+@@ -493,6 +495,7 @@ Gaarch64_test_signal_frame_LDADD = $(LIB
+ aarch64_test_lr_fallback_LDADD = $(LIBUNWIND_local) $(PTHREADS_LIB)
+ 
+ mips_test_resume_LDADD = $(LIBUNWIND_local)
++mips_test_signal_frame_LDADD = $(LIBUNWIND_local)
+ 
+ # Also copy scripts with .sh extension (for other scripts)
+ # Using explicit absolute path and .PHONY to avoid VPATH issues
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -897,6 +897,17 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++
++        _exe = executable(
++            'mips-test-signal-frame',
++            'mips-test-signal-frame.c',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     elif target_machine.cpu_family() == 'arm'
+         _exe = executable(
+             'Garm-test-debug-frame-bt',
+--- /dev/null
++++ b/tests/mips-test-signal-frame.c
+@@ -0,0 +1,46 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* The address of MIPS16 and microMIPS code has bit 0 set.  Check that
++   unw_is_signal_frame() does not read instructions there.  QEMU user mode
++   raises SIGBUS for such an unaligned load, the kernel emulates it.  */
++
++#include <libunwind.h>
++
++#include "unw_test.h"
++
++int
++main (void)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++  unw_word_t ip;
++
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0
++      || unw_get_reg (&c, UNW_REG_IP, &ip) != 0
++      || unw_set_reg (&c, UNW_REG_IP, ip | 1) != 0)
++    return UNW_TEST_EXIT_HARD_ERROR;
++
++  return unw_is_signal_frame (&c) == 0 ? UNW_TEST_EXIT_PASS
++                                       : UNW_TEST_EXIT_FAIL;
++}

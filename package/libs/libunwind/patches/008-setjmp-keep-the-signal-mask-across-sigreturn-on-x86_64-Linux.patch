@@ -1,0 +1,69 @@
+From 28ce9b53628f5a4f5bd410becfea5900af90e52b Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 13:43:48 +0100
+Subject: [PATCH] setjmp: keep the signal mask across sigreturn on x86_64 Linux
+
+When longjmp() or siglongjmp() unwinds through a signal frame,
+unw_resume() goes through sigreturn, which installs the mask saved in
+that frame, i.e. the one of the interrupted code.  longjmp() must leave
+the current mask alone and siglongjmp() installs its own afterwards.
+install_resume_sigmask() takes care of this on FreeBSD by putting the
+desired mask into the frame first; do the same on x86_64 Linux.
+
+There sigcontext_addr points directly at the kernel's ucontext, whose
+sigset_t is 8 bytes and is followed by the siginfo, while the C
+library's sigset_t is 128 bytes, so only copy the kernel's part.
+
+On glibc, libunwind defers to glibc's own longjmp() and siglongjmp(),
+so this only has an effect with other C libraries such as musl.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/setjmp/setjmp_i.h | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+--- a/src/setjmp/setjmp_i.h
++++ b/src/setjmp/setjmp_i.h
+@@ -120,9 +120,11 @@ resume_restores_sigmask (unw_cursor_t *c
+ 
+ #endif /* !UNW_TARGET_IA64 */
+ 
+-#if defined(UNW_TARGET_X86_64) && defined(__FreeBSD__)
++#if defined(UNW_TARGET_X86_64) && (defined(__FreeBSD__) || defined(__linux__))
+ 
++#ifdef __FreeBSD__
+ #include <machine/sigframe.h>
++#endif
+ #include <signal.h>
+ #include <stddef.h>
+ #include <string.h>
+@@ -150,17 +152,25 @@ install_resume_sigmask (unw_cursor_t *c,
+       mask = &current_mask;
+     }
+ 
++#ifdef __FreeBSD__
+   uc = (ucontext_t *) (sc_addr + offsetof (struct sigframe, sf_uc));
+   memcpy (&uc->uc_sigmask, mask, sizeof (uc->uc_sigmask));
++#else
++  /* On Linux, sigcontext_addr points directly at the kernel's ucontext,
++     whose sigset_t is only 8 bytes and is followed by the siginfo; the
++     C library's sigset_t is larger, so copy just the kernel's part.  */
++  uc = (ucontext_t *) sc_addr;
++  memcpy (&uc->uc_sigmask, mask, 8);
++#endif
+ }
+ 
+-#else /* !(UNW_TARGET_X86_64 && __FreeBSD__) */
++#else /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)) */
+ 
+ static inline void
+ install_resume_sigmask (unw_cursor_t *c UNUSED, void *mask UNUSED)
+ {
+ }
+ 
+-#endif /* !(UNW_TARGET_X86_64 && __FreeBSD__) */
++#endif /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)) */
+ 
+ #endif /* libunwind_setjmp_setjmp_i_h */

@@ -1,0 +1,68 @@
+From f7419b15e5dd96027e4d96a920885e455aa8e766 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 13:43:30 +0100
+Subject: [PATCH] riscv: make longjmp() work with musl
+
+libunwind's longjmp() resumes at _UI_longjmp_cont with the target
+address in the first EH argument and the return value in the second,
+but the riscv version of it was a placeholder that just returned, to
+whatever RA the unwound frame had and with an unchanged a0.  Move a0
+to ra and a1 to a0 before returning, as on aarch64.
+
+The jmp_buf indices were also glibc's, which keeps the PC first and SP
+at 13.  musl's setjmp() stores s0-s11, then sp at 12 and ra at 13, with
+__fl and __ss following the 26 words of __jmp_buf on riscv64 (19
+doublewords on riscv32).  Use those indices on Linux without glibc.
+
+While at it, add the .note.GNU-stack section that most other ports
+already have.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/tdep-riscv/jmpbuf.h | 13 +++++++++++++
+ src/riscv/siglongjmp.S      | 10 +++++++++-
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+--- a/include/tdep-riscv/jmpbuf.h
++++ b/include/tdep-riscv/jmpbuf.h
+@@ -30,6 +30,19 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #define JB_MASK_SAVED   0
+ #define JB_MASK         27
+ 
++#elif defined __linux__ && !defined __GLIBC__
++
++/* musl: s0-s11, then sp and ra; src/setjmp/riscv{32,64}/setjmp.S  */
++#define JB_SP           12
++#define JB_RP           13
++#if __riscv_xlen == 64
++# define JB_MASK_SAVED  26      /* __fl */
++# define JB_MASK        27      /* __ss */
++#else
++# define JB_MASK_SAVED  38      /* __fl */
++# define JB_MASK        39      /* __ss */
++#endif
++
+ #else
+ /* https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/riscv/setjmp.S;h=0b92016b311b11aa9eeb62b38c670a262f1924c9;hb=HEAD */
+ #define JB_SP           13
+--- a/src/riscv/siglongjmp.S
++++ b/src/riscv/siglongjmp.S
+@@ -1,7 +1,15 @@
+-        /* Dummy implementation for now.  */
+         .globl _UI_siglongjmp_cont
+         .globl _UI_longjmp_cont
+ 
++        /* Restoring the signal mask is not implemented yet.  */
+ _UI_siglongjmp_cont:
++        ret
++
++        /* a0 - return address, a1 - return value */
+ _UI_longjmp_cont:
++        mv      ra, a0
++        mv      a0, a1
+         ret
++
++        /* We do not need executable stack.  */
++        .section  .note.GNU-stack,"",%progbits

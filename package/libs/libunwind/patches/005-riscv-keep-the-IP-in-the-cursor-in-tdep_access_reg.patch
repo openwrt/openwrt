@@ -1,0 +1,50 @@
+From d7791ab6a5ca24c5c1615720b85dd776aab4ebe2 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 13:43:30 +0100
+Subject: [PATCH] riscv: keep the IP in the cursor in tdep_access_reg()
+
+tdep_access_reg() accesses the IP through c->dwarf.loc[0], the slot of
+the hard-wired zero register, but nothing keeps a location for the PC
+there: common_init() and the fallback in unw_step() use
+loc[UNW_RISCV_PC], and after a DWARF step loc[0] is NULL.  Writing the
+IP with unw_set_reg() therefore fails as soon as the cursor has been
+stepped, even though c->dwarf.ip has already been updated, which is
+what riscv_local_resume() installs.  libunwind's longjmp() hits this
+and aborts.
+
+unw_get_reg() already returns c->dwarf.ip for UNW_REG_IP.  Do the same
+here, and keep the IP only in c->dwarf.ip.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/riscv/Gregs.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+--- a/src/riscv/Gregs.c
++++ b/src/riscv/Gregs.c
+@@ -42,17 +42,17 @@ tdep_access_reg (struct cursor *c, unw_r
+       *valp = 0;
+       return 0;
+     case UNW_TDEP_IP:
++      /* The IP is kept in c->dwarf.ip, which is what unw_get_reg() returns
++         and what riscv_local_resume() installs.  There is no need for a
++         save location, which is not known after a DWARF step anyway.  */
+       if (write)
+         {
+           Debug (16, "pc is now 0x%lx\n", *valp);
+           c->dwarf.ip = *valp;
+         }
+-
+-      /* We store PC in place of the hard-wired X0 */
+-      loc = c->dwarf.loc[0];
+-
+-      /* FIXME: Is IP valid? */
+-      break;
++      else
++        *valp = c->dwarf.ip;
++      return 0;
+     case UNW_TDEP_SP:
+       if (write)
+         return -UNW_EREADONLYREG;

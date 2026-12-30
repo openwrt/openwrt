@@ -1,0 +1,357 @@
+From 1f7baa58a9132ef82c0b4b117e0997f63f9c70de Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 30 Dec 2026 01:16:01 +0100
+Subject: [PATCH] ppc64: keep the place where a register was saved first
+
+find_saved_regs() has the same problem as the scan on RISC-V. A function
+without unwind info can store a non-volatile register more than once. Only
+the first store saves the value of the caller, but the last one was used.
+This happens in strtol() in musl, for example.
+---
+ src/ppc64/Gstep.c                        |  11 +-
+ tests/Makefile.am                        |   7 +-
+ tests/meson.build                        |  12 +++
+ tests/ppc64-test-prologue-fallback-asm.S | 125 +++++++++++++++++++++++
+ tests/ppc64-test-prologue-fallback.c     | 114 +++++++++++++++++++++
+ 5 files changed, 265 insertions(+), 4 deletions(-)
+ create mode 100644 tests/ppc64-test-prologue-fallback-asm.S
+ create mode 100644 tests/ppc64-test-prologue-fallback.c
+
+--- a/src/ppc64/Gstep.c
++++ b/src/ppc64/Gstep.c
+@@ -197,7 +197,9 @@ is_unknown_save (uint32_t insn)
+    function, LOOKUP_IP the address to look its start up by, SP its stack
+    pointer and CFA its caller's.  The prologue stores the registers
+    relative to r1, before or after the stdu that creates the frame; the
+-   first branch after the stdu ends it.
++   first branch after the stdu ends it.  Only the first store of a register
++   saves the caller's value.  Later ones store a value of the function
++   itself.
+ 
+    Returns 1 if the prologue could be followed up to its end or the IP,
+    and the locations of the registers that it saved have been set; the
+@@ -213,6 +215,7 @@ find_saved_regs (struct cursor *c, unw_w
+   unw_accessors_t *a = unw_get_accessors_int (c->dwarf.as);
+   int validate = c->dwarf.as->validate;
+   unw_word_t start, offp, addr;
++  uint32_t gprs = 0, fprs = 0;          /* the ones that were stored */
+   int framed = 0, ret = 0;
+   char name[128];
+ 
+@@ -245,16 +248,18 @@ find_saved_regs (struct cursor *c, unw_w
+       else if ((insn & 0xfc1f0003) == 0xf8010000)     /* std rS, d(r1) */
+         {
+           d = (int16_t) (insn & 0xfffc);
+-          if (s >= 14)
++          if (s >= 14 && !(gprs & (1u << s)))
+             c->dwarf.loc[UNW_PPC64_R0 + s] =
+               DWARF_LOC ((framed ? sp : cfa) + d, 0);
++          gprs |= 1u << s;
+         }
+       else if ((insn & 0xfc1f0000) == 0xd8010000)     /* stfd fS, d(r1) */
+         {
+           d = (int16_t) (insn & 0xffff);
+-          if (s >= 14)
++          if (s >= 14 && !(fprs & (1u << s)))
+             c->dwarf.loc[UNW_PPC64_F0 + s] =
+               DWARF_LOC ((framed ? sp : cfa) + d, 0);
++          fprs |= 1u << s;
+         }
+       else if (op == 16 || op == 18
+                || (op == 19 && (((insn >> 1) & 0x3ff) == 16      /* bclr */
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -88,7 +88,8 @@ if ARCH_IA64
+ 			ia64-test-setjmp ia64-test-sig
+ else #!ARCH_IA64
+ if ARCH_PPC64
+- check_PROGRAMS_arch += ppc64-test-altivec ppc64-test-plt
++ check_PROGRAMS_arch += ppc64-test-altivec ppc64-test-plt \
++			ppc64-test-prologue-fallback
+ else  #!ARCH_PPC64
+ if ARCH_X86_64
+  check_PROGRAMS_arch +=	Gx64-test-dwarf-expressions Lx64-test-dwarf-expressions x64-unwind-badjmp-signal-frame \
+@@ -305,6 +306,9 @@ ia64_test_dyn1_SOURCES = ia64-test-dyn1.
+ ppc64_test_altivec_SOURCES = ppc64-test-altivec.c  ppc64-test-altivec-utils.c
+ ppc64_test_altivec_CFLAGS = $(AM_CFLAGS) -maltivec
+ ppc64_test_plt_SOURCES = ppc64-test-plt.c
++ppc64_test_prologue_fallback_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++ppc64_test_prologue_fallback_SOURCES = ppc64-test-prologue-fallback.c \
++                                       ppc64-test-prologue-fallback-asm.S
+ 
+ 
+ Gx64_test_dwarf_expressions_SOURCES =  Gx64-test-dwarf-expressions.c \
+@@ -492,6 +496,7 @@ ia64_test_dyn1_LDADD = $(LIBUNWIND)
+ ia64_test_sig_LDADD = $(LIBUNWIND)
+ ppc64_test_altivec_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ ppc64_test_plt_LDADD = $(LIBUNWIND)
++ppc64_test_prologue_fallback_LDADD = $(LIBUNWIND_local)
+ 
+ Gx64_test_dwarf_expressions_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ Lx64_test_dwarf_expressions_LDADD = $(LIBUNWIND_local)
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -726,6 +726,18 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++
++        _exe = executable(
++            'ppc64-test-prologue-fallback',
++            'ppc64-test-prologue-fallback.c',
++            'ppc64-test-prologue-fallback-asm.S',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     elif target_machine.cpu_family() == 'x86_64'
+         _exe = executable(
+             'Gx64-test-dwarf-expressions',
+--- /dev/null
++++ b/tests/ppc64-test-prologue-fallback-asm.S
+@@ -0,0 +1,125 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++#if defined(_CALL_ELF) && _CALL_ELF == 2
++	.abiversion 2
++
++	.macro	FUNC_BEGIN name
++	.text
++	.p2align 4
++	.globl	\name
++	.type	\name, @function
++\name:
++	addis	2, 12, .TOC.-\name@ha
++	addi	2, 2, .TOC.-\name@l
++	.localentry \name, .-\name
++	.endm
++
++	.macro	FUNC_END name
++	.size	\name, .-\name
++	.endm
++#else
++	/* ELFv1: the symbol names a function descriptor.  */
++	.macro	FUNC_BEGIN name
++	.section ".opd", "aw"
++	.p2align 3
++	.globl	\name
++	.type	\name, @function
++\name:
++	.quad	.L.\name, .TOC.@tocbase, 0
++	.text
++	.p2align 4
++.L.\name:
++	.endm
++
++	.macro	FUNC_END name
++	.size	\name, .-.L.\name
++	.endm
++#endif
++
++/* void NAME (long r30, long r31, double f31)
++
++   Set r30, r31 and f31 and call CALLEE().  */
++	.macro	CALLER name, callee
++	FUNC_BEGIN \name
++	.cfi_startproc
++	mflr	0
++	std	0, 16(1)
++	std	30, -24(1)
++	std	31, -16(1)
++	stfd	31, -8(1)
++	stdu	1, -144(1)
++	.cfi_def_cfa_offset 144
++	.cfi_offset 65, 16		/* lr */
++	.cfi_offset 30, -24		/* r30 */
++	.cfi_offset 31, -16		/* r31 */
++	.cfi_offset 63, -8		/* f31 */
++	mr	30, 3
++	mr	31, 4
++	fmr	31, 1
++	bl	\callee
++	nop
++	addi	1, 1, 144
++	.cfi_def_cfa_offset 0
++	ld	0, 16(1)
++	mtlr	0
++	ld	30, -24(1)
++	ld	31, -16(1)
++	lfd	31, -8(1)
++	blr
++	.cfi_endproc
++	FUNC_END \name
++	.endm
++
++	CALLER	call_stored_twice, stored_twice
++
++/* void stored_twice (void)
++
++   A function without unwind info (no .cfi directives).  It saves r31 and f31
++   before it creates its frame and r30 after that.  Then it stores new values
++   of all three and calls check_caller().  */
++	FUNC_BEGIN stored_twice
++	mflr	0
++	std	0, 16(1)
++	std	31, -16(1)
++	stfd	31, -8(1)
++	stdu	1, -176(1)
++	std	30, 152(1)
++	li	30, 0
++	li	31, 0
++	fneg	31, 31
++	std	30, 112(1)
++	std	31, 120(1)
++	stfd	31, 128(1)
++	bl	check_caller
++	nop
++	ld	30, 152(1)
++	addi	1, 1, 176
++	ld	0, 16(1)
++	mtlr	0
++	ld	31, -16(1)
++	lfd	31, -8(1)
++	blr
++	FUNC_END stored_twice
++
++	.section .note.GNU-stack,"",@progbits
+--- /dev/null
++++ b/tests/ppc64-test-prologue-fallback.c
+@@ -0,0 +1,114 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Test unwinding through a function without DWARF unwind info.
++
++   unw_step() follows the start of such a function to find the registers that
++   it saved there.  stored_twice() in ppc64-test-prologue-fallback-asm.S
++   stores the registers once more after that, when they have values of its
++   own, which are not the ones of the caller.  */
++
++#include <stdio.h>
++#include <string.h>
++
++#include "compiler.h"
++#include "unw_test.h"
++
++#include <libunwind.h>
++
++#define R30_VAL 0x30
++#define R31_VAL 0x31
++#define F31_VAL 31.5
++
++void call_stored_twice (long r30, long r31, double f31);
++void check_caller (void);
++
++static const char *caller;
++static int nchecks;
++static int nerrors;
++
++static void
++check_reg (unw_cursor_t *c, const char *name, unw_regnum_t reg,
++           unw_word_t expected)
++{
++  unw_word_t val = 0;
++  int ret = unw_get_reg (c, reg, &val);
++
++  if (ret != 0 || val != expected)
++    {
++      fprintf (stderr, "FAILURE: %s: %s is %#lx (%d), expected %#lx\n",
++               caller, name, (unsigned long) val, ret,
++               (unsigned long) expected);
++      ++nerrors;
++    }
++}
++
++/* The functions without unwind info call this.  */
++void NOINLINE
++check_caller (void)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++  unw_word_t off;
++  unw_fpreg_t fpval = 0;
++  char name[64];
++  int ret;
++
++  ++nchecks;
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0
++      || unw_step (&c) <= 0 || unw_step (&c) <= 0)
++    {
++      fprintf (stderr, "FAILURE: %s: could not unwind\n", caller);
++      ++nerrors;
++      return;
++    }
++
++  if (unw_get_proc_name (&c, name, sizeof (name), &off) != 0
++      || strcmp (name, caller) != 0)
++    {
++      fprintf (stderr, "FAILURE: %s: wrong caller\n", caller);
++      ++nerrors;
++      return;
++    }
++
++  check_reg (&c, "r30", UNW_PPC64_R30, R30_VAL);
++  check_reg (&c, "r31", UNW_PPC64_R31, R31_VAL);
++
++  ret = unw_get_fpreg (&c, UNW_PPC64_F31, &fpval);
++  if (ret != 0 || fpval != F31_VAL)
++    {
++      fprintf (stderr, "FAILURE: %s: f31 is %g (%d), expected %g\n", caller,
++               fpval, ret, F31_VAL);
++      ++nerrors;
++    }
++}
++
++int
++main (void)
++{
++  caller = "call_stored_twice";
++  call_stored_twice (R30_VAL, R31_VAL, F31_VAL);
++
++  return nchecks == 1 && nerrors == 0 ? UNW_TEST_EXIT_PASS
++                                      : UNW_TEST_EXIT_FAIL;
++}

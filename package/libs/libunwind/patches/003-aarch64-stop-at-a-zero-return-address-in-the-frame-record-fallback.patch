@@ -1,0 +1,38 @@
+From 47275d88a14e5873290e099dc385376e900b7142 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 13:43:10 +0100
+Subject: [PATCH] aarch64: stop at a zero return address in the frame-record
+ fallback
+
+When aarch64_step() falls back to the frame record, it returns 1 even
+when the saved LR it loads is 0.  The caller then sees one extra frame
+with IP 0 before the next unw_step() returns 0, while the DWARF path
+and the LR fallback both return 0 straight away for a zero return
+address.  unw_backtrace(), which stops at a zero IP, then reports one
+frame fewer than an unw_step() loop, and Gtest-trace and Ltest-trace
+fail on that mismatch.
+
+This happens whenever the outermost frames have no unwind info and the
+outermost frame record holds a zero LR, as with musl, whose
+libc_start_main_stage2() has no CFI.  Return 0 in that case too.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/aarch64/Gstep.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/src/aarch64/Gstep.c
++++ b/src/aarch64/Gstep.c
+@@ -1010,7 +1010,9 @@ aarch64_step (unw_cursor_t *cursor)
+           ret = dwarf_get (&c->dwarf, c->dwarf.loc[UNW_AARCH64_PC], &c->dwarf.ip);
+           if (ret == 0)
+             {
+-              ret = 1;
++              /* A zero return address in the frame record marks the
++                 outermost frame, as for the DWARF and LR paths.  */
++              ret = (c->dwarf.ip == 0) ? 0 : 1;
+             }
+           Debug (2, "fallback, CFA = 0x%016lx, IP = 0x%016lx returning %d\n",
+             c->dwarf.cfa, c->dwarf.ip, ret);

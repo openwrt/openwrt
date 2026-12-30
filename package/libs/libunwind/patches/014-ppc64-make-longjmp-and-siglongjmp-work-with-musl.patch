@@ -1,0 +1,152 @@
+From bfc3444bcd6423264f5b7bf468f4d585211c301c Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 14:05:49 +0100
+Subject: [PATCH] ppc64: make longjmp() and siglongjmp() work with musl
+
+On glibc, libunwind's longjmp() and siglongjmp() defer to glibc's, so
+the ppc64 parts were never filled in: _UI_longjmp_cont and
+_UI_siglongjmp_cont are empty labels that fall through into whatever
+follows, and the jmp_buf indices are placeholders.  With musl, the first
+longjmp() in test-setjmp therefore crashes.
+
+Implement the continuations for ppc64 Linux: return to the target
+address in r3 with the value in r4, and for siglongjmp() also set r16
+from r5, as musl's sigsetjmp() expects (see siglongjmp.c).  Pass the
+arguments in r3-r5 through JB_CONT_ARG.  Use musl's jmp_buf layout on
+Linux without glibc: LR, CR, r1 and r2, then r14-r31, with r16 in slot
+6.
+
+_UI_siglongjmp_cont is only needed without glibc, so on glibc it stays
+the untyped label it was and the ABI of libunwind-setjmp, which the ABI
+checks compare for ppc32 and ppc64, does not change.
+
+Resuming through a signal frame installs the signal mask saved in that
+frame, so let install_resume_sigmask() put the mask that should be in
+effect there on ppc64 Linux too, as on x86_64.
+
+With this, test-setjmp passes on powerpc64le-linux-musl up to its
+siglongjmp() from a signal handler, which fails in the unwind through
+the signal frame under qemu-user, like the other signal tests that the
+glibc CI already skips on ppc64.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/tdep-ppc64/jmpbuf.h | 24 ++++++++++++++++++++++++
+ src/ppc/longjmp.S           |  6 ++++++
+ src/ppc/siglongjmp.S        | 19 ++++++++++++++++++-
+ src/setjmp/setjmp_i.h       |  9 ++++++---
+ 4 files changed, 54 insertions(+), 4 deletions(-)
+
+--- a/include/tdep-ppc64/jmpbuf.h
++++ b/include/tdep-ppc64/jmpbuf.h
+@@ -29,9 +29,33 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER L
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
+ 
++#if defined __linux__ && !defined __GLIBC__
++
++/* musl: lr, cr, r1, r2, r14-r31, ...  in __jmp_buf[32], 16 bytes each,
++   then __fl and __ss; src/setjmp/powerpc64/setjmp.s  */
++#define JB_RP           0
++#define JB_SP           2
++#define JB_MASK_SAVED   64      /* __fl */
++#define JB_MASK         65      /* __ss */
++
++/* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
++   while it calls setjmp(), and setjmp() stores that register in slot
++   JB_MUSL_SIGSETJMP_SLOT; siglongjmp() has _UI_siglongjmp_cont restore
++   it.  */
++#define JB_MUSL_SIGSETJMP_SLOT  6       /* r16 */
++
++#else
++
+ /* Use glibc's jump-buffer indices; NPTL peeks at SP: */
+ 
+ #define JB_SP           6
+ #define JB_RP           7
+ #define JB_MASK_SAVED   8
+ #define JB_MASK         9
++
++#endif
++
++/* The exception-handling registers start at r12 on ppc64, and r13 is the
++   thread pointer, which is not restored on resume.  Pass the arguments of
++   _UI_longjmp_cont and _UI_siglongjmp_cont in r3, r4 and r5 instead.  */
++#define JB_CONT_ARG(n)  (UNW_PPC64_R3 + (n))
+--- a/src/ppc/longjmp.S
++++ b/src/ppc/longjmp.S
+@@ -28,6 +28,12 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ 
+ 	.type _UI_longjmp_cont, @function
+ _UI_longjmp_cont:
++#if defined(__powerpc64__) && defined(__linux__)
++	/* r3 - return address, r4 - return value; see JB_CONT_ARG.  */
++	mtlr	3
++	mr	3, 4
++	blr
++#endif
+ 	.size _UI_longjmp_cont, .-_UI_longjmp_cont
+ 
+ #ifdef __linux__
+--- a/src/ppc/siglongjmp.S
++++ b/src/ppc/siglongjmp.S
+@@ -21,9 +21,26 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER L
+ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
+ 
++#ifdef __linux__
++# include <features.h>
++#endif
++
+ 	.globl _UI_siglongjmp_cont
+ 
+-	_UI_siglongjmp_cont:
++#if defined(__powerpc64__) && defined(__linux__) && !defined(__GLIBC__)
++	/* Only used without glibc, see siglongjmp.c: r3 - return address,
++	   r4 - return value, r5 - value for r16; see JB_CONT_ARG.  */
++	.type _UI_siglongjmp_cont, @function
++_UI_siglongjmp_cont:
++	mtlr	3
++	mr	16, 5
++	mr	3, 4
++	blr
++	.size _UI_siglongjmp_cont, .-_UI_siglongjmp_cont
++#else
++	/* Unused, but part of the ABI as a plain label.  */
++_UI_siglongjmp_cont:
++#endif
+ 
+ #ifdef __linux__
+         /* We do not need executable stack.  */
+--- a/src/setjmp/setjmp_i.h
++++ b/src/setjmp/setjmp_i.h
+@@ -127,7 +127,8 @@ resume_restores_sigmask (unw_cursor_t *c
+ 
+ #endif /* !UNW_TARGET_IA64 */
+ 
+-#if defined(UNW_TARGET_X86_64) && (defined(__FreeBSD__) || defined(__linux__))
++#if (defined(UNW_TARGET_X86_64) && (defined(__FreeBSD__) || defined(__linux__))) \
++    || (defined(UNW_TARGET_PPC64) && defined(__linux__))
+ 
+ #ifdef __FreeBSD__
+ #include <machine/sigframe.h>
+@@ -171,13 +172,15 @@ install_resume_sigmask (unw_cursor_t *c,
+ #endif
+ }
+ 
+-#else /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)) */
++#else /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)
++          || UNW_TARGET_PPC64 && __linux__) */
+ 
+ static inline void
+ install_resume_sigmask (unw_cursor_t *c UNUSED, void *mask UNUSED)
+ {
+ }
+ 
+-#endif /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)) */
++#endif /* !(UNW_TARGET_X86_64 && (__FreeBSD__ || __linux__)
++          || UNW_TARGET_PPC64 && __linux__) */
+ 
+ #endif /* libunwind_setjmp_setjmp_i_h */

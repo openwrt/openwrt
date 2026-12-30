@@ -1,0 +1,163 @@
+From bf8a4146d8c51b20147cade4fa47f25399735c86 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 30 Dec 2026 01:39:52 +0100
+Subject: [PATCH] ppc64: return -UNW_EBADREG for an unknown register
+
+If the CFA of a frame depends on a register that is unknown, unw_step()
+should use the back chain. It checks for -UNW_EBADREG, but in the local
+library dwarf_get() returned -1, so unw_step() stopped with an error.
+
+For example, a backtrace from a callback of qsort() in musl ends there if
+the function that called qsort() uses a frame pointer.
+---
+ include/tdep-ppc64/libunwind_i.h         |  2 +-
+ tests/ppc64-test-prologue-fallback-asm.S | 46 ++++++++++++++++++++++++
+ tests/ppc64-test-prologue-fallback.c     | 46 ++++++++++++++++++++++--
+ 3 files changed, 90 insertions(+), 4 deletions(-)
+
+--- a/include/tdep-ppc64/libunwind_i.h
++++ b/include/tdep-ppc64/libunwind_i.h
+@@ -136,7 +136,7 @@ static inline int
+ dwarf_get (struct dwarf_cursor *c UNUSED, dwarf_loc_t loc, unw_word_t *val)
+ {
+   if (!DWARF_GET_LOC (loc))
+-    return -1;
++    return -UNW_EBADREG;
+   *val = *(unw_word_t *) DWARF_GET_LOC (loc);
+   return 0;
+ }
+--- a/tests/ppc64-test-prologue-fallback-asm.S
++++ b/tests/ppc64-test-prologue-fallback-asm.S
+@@ -122,4 +122,50 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ 	blr
+ 	FUNC_END stored_twice
+ 
++/* void call_not_followed (void)
++
++   Call not_followed() and use r31 as the frame pointer.  */
++	FUNC_BEGIN call_not_followed
++	.cfi_startproc
++	mflr	0
++	std	0, 16(1)
++	std	31, -8(1)
++	stdu	1, -144(1)
++	.cfi_def_cfa_offset 144
++	.cfi_offset 65, 16		/* lr */
++	.cfi_offset 31, -8		/* r31 */
++	mr	31, 1
++	.cfi_def_cfa_register 31
++	bl	not_followed
++	nop
++	addi	1, 31, 144
++	.cfi_def_cfa 1, 0
++	ld	0, 16(1)
++	mtlr	0
++	ld	31, -8(1)
++	blr
++	.cfi_endproc
++	FUNC_END call_not_followed
++
++/* void not_followed (void)
++
++   A function without unwind info that saves CR.  It changes r31 and then
++   calls check_main().  */
++	FUNC_BEGIN not_followed
++	mflr	0
++	mfcr	12
++	std	0, 16(1)
++	std	31, -8(1)
++	stw	12, 8(1)
++	stdu	1, -144(1)
++	li	31, 0
++	bl	check_main
++	nop
++	addi	1, 1, 144
++	ld	0, 16(1)
++	mtlr	0
++	ld	31, -8(1)
++	blr
++	FUNC_END not_followed
++
+ 	.section .note.GNU-stack,"",@progbits
+--- a/tests/ppc64-test-prologue-fallback.c
++++ b/tests/ppc64-test-prologue-fallback.c
+@@ -26,7 +26,11 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+    unw_step() follows the start of such a function to find the registers that
+    it saved there.  stored_twice() in ppc64-test-prologue-fallback-asm.S
+    stores the registers once more after that, when they have values of its
+-   own, which are not the ones of the caller.  */
++   own, which are not the ones of the caller.
++
++   unw_step() does not follow a function that saves CR, like not_followed(),
++   so it does not know the registers of its caller.  This caller uses r31 as
++   its frame pointer, so the next step has to do without it.  */
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -41,7 +45,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #define F31_VAL 31.5
+ 
+ void call_stored_twice (long r30, long r31, double f31);
++void call_not_followed (void);
+ void check_caller (void);
++void check_main (void);
+ 
+ static const char *caller;
+ static int nchecks;
+@@ -63,7 +69,7 @@ check_reg (unw_cursor_t *c, const char *
+     }
+ }
+ 
+-/* The functions without unwind info call this.  */
++/* The functions that store the registers call this.  */
+ void NOINLINE
+ check_caller (void)
+ {
+@@ -103,12 +109,46 @@ check_caller (void)
+     }
+ }
+ 
++/* not_followed() calls this.  */
++void NOINLINE
++check_main (void)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++  unw_word_t off;
++  char name[64] = "";
++  int i, ret;
++
++  ++nchecks;
++  unw_getcontext (&uc);
++  unw_init_local (&c, &uc);
++
++  for (i = 1; i <= 3; ++i)
++    if ((ret = unw_step (&c)) <= 0)
++      {
++        fprintf (stderr, "FAILURE: %s: step %d returned %d\n", caller, i, ret);
++        ++nerrors;
++        return;
++      }
++
++  unw_get_proc_name (&c, name, sizeof (name), &off);
++  if (strcmp (name, "main") != 0)
++    {
++      fprintf (stderr, "FAILURE: %s: found '%s' instead of main()\n", caller,
++               name);
++      ++nerrors;
++    }
++}
++
+ int
+ main (void)
+ {
+   caller = "call_stored_twice";
+   call_stored_twice (R30_VAL, R31_VAL, F31_VAL);
+ 
+-  return nchecks == 1 && nerrors == 0 ? UNW_TEST_EXIT_PASS
++  caller = "call_not_followed";
++  call_not_followed ();
++
++  return nchecks == 2 && nerrors == 0 ? UNW_TEST_EXIT_PASS
+                                       : UNW_TEST_EXIT_FAIL;
+ }

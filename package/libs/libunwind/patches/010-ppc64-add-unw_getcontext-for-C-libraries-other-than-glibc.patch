@@ -1,0 +1,360 @@
+From 6bf9a32be00f9d9ba50d38a90ffd30ecff457fb0 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 14:01:19 +0100
+Subject: [PATCH] ppc64: add unw_getcontext() for C libraries other than glibc
+
+On ppc64, unw_getcontext() is the C library's getcontext().  glibc's
+saves the caller's return address as the PC.  musl has no getcontext()
+and is used with libucontext, whose ppc64 getcontext() is the
+swapcontext syscall, so the saved PC points into libucontext itself.
+Unwinding then starts in code without unwind info and goes wrong
+straight away: most of the test suite fails on powerpc64le-linux-musl,
+starting with test-mem, test-init-remote and Gtest-init.
+
+Add _Uppc64_getcontext() and use it on Linux without glibc.  It still
+has the kernel fill in the context with swapcontext(UCP, NULL), so that
+the context includes what user space cannot read, in particular the
+MSR, whose endianness bit setcontext() implementations that go through
+the kernel restore, and the FP, VMX and VSX state.  It then replaces
+the saved PC with the return address.  The function sets up no stack
+frame and no TOC pointer, so the saved r1, r2 and non-volatile registers
+are the caller's.
+
+The offsets it needs are in a new context_i.h, which Ginit.c checks
+against the C library's ucontext_t.  The function is built only on
+Linux without glibc, for ELFv1 as well as ELFv2, and check-namespace
+expects it to be exported there.  To tell the C libraries apart there,
+the Meson build now passes linux-gnu as the OS for glibc, like configure
+does, instead of just linux.  ppc64-test-altivec calls
+unw_getcontext() and now has to link libunwind as well.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/api/libunwind-ppc64.h |   9 +++
+ src/Makefile.am               |   2 +
+ src/meson.build               |   1 +
+ src/ppc64/Ginit.c             |  26 +++++++++
+ src/ppc64/context_i.h         |  54 ++++++++++++++++++
+ src/ppc64/getcontext.S        | 102 ++++++++++++++++++++++++++++++++++
+ tests/Makefile.am             |   2 +-
+ tests/check-namespace.sh.in   |   9 +++
+ tests/meson.build             |  11 +++-
+ 9 files changed, 213 insertions(+), 3 deletions(-)
+ create mode 100644 src/ppc64/context_i.h
+ create mode 100644 src/ppc64/getcontext.S
+
+--- a/include/api/libunwind-ppc64.h
++++ b/include/api/libunwind-ppc64.h
+@@ -279,6 +279,11 @@ typedef ucontext_t unw_tdep_context_t;
+                            : "=m" ((uc)->uc_mcontext.gp_regs[2]));           \
+      0;                                                                      \
+    })
++#elif defined(__linux__)
++/* Other C libraries, such as musl, have no getcontext(), and the one
++   from libucontext saves the PC inside itself rather than the caller's
++   return address.  Use libunwind's own.  */
++#define unw_tdep_getcontext             UNW_ARCH_OBJ(getcontext)
+ #else
+ #define unw_tdep_getcontext(uc)         getcontext (uc)
+ #endif
+@@ -297,6 +302,10 @@ unw_tdep_proc_info_t;
+ #define unw_tdep_is_fpreg               UNW_ARCH_OBJ(is_fpreg)
+ extern int unw_tdep_is_fpreg (int);
+ 
++#if defined(__linux__) && !defined(__GLIBC__)
++extern int unw_tdep_getcontext (unw_tdep_context_t *);
++#endif
++
+ #if defined(__cplusplus) || defined(c_plusplus)
+ }
+ #endif
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -928,6 +928,7 @@ libunwind_ppc32_la_LIBADD =
+ 
+ # The list of files that go both into libunwind and libunwind-ppc64:
+ noinst_HEADERS +=                              \
++	ppc64/context_i.h                      \
+ 	ppc64/init.h                           \
+ 	ppc64/unwind_i.h                       \
+ 	ppc64/ucontext_i.h
+@@ -943,6 +944,7 @@ libunwind_local_la_SOURCES =
+ 	$(libunwind_la_SOURCES_ppc64_common)   \
+ 	$(libunwind_la_SOURCES_local)          \
+ 	$(libunwind_la_SOURCES_ppc)            \
++	ppc64/getcontext.S                     \
+ 	ppc64/Lapply_reg_state.c               \
+ 	ppc64/Lcreate_addr_space.c             \
+ 	ppc64/Lglobal.c                        \
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -653,6 +653,7 @@ elif target_machine.cpu_family() in ['pp
+             _libunwind_srcs_local,
+             _libunwind_srcs_ppc,
+             files(
++                'ppc64/getcontext.S',
+                 'ppc64/Lapply_reg_state.c',
+                 'ppc64/Lcreate_addr_space.c',
+                 'ppc64/Lglobal.c',
+--- a/src/ppc64/Ginit.c
++++ b/src/ppc64/Ginit.c
+@@ -31,6 +31,32 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #include "ucontext_i.h"
+ #include "unwind_i.h"
+ 
++#if defined(__linux__) && !defined(__GLIBC__)
++#include <stddef.h>
++#include "context_i.h"
++
++/* unw_getcontext() and the setcontext() used by unw_resume() are
++   getcontext.S and setcontext.S here.  The former has the kernel fill
++   in the context, so the C library's ucontext_t must be the kernel's,
++   and both access it through the offsets in context_i.h.  */
++_Static_assert (sizeof (ucontext_t) == PPC64_UC_SIZE,
++                "ucontext_t differs from the kernel's struct ucontext");
++_Static_assert (offsetof (ucontext_t, uc_sigmask) == PPC64_UC_SIGMASK
++                && offsetof (ucontext_t, uc_mcontext.gp_regs) == PPC64_UC_GREGS
++                && offsetof (ucontext_t, uc_mcontext.fp_regs) == PPC64_UC_FPREGS
++                && offsetof (ucontext_t, uc_mcontext.v_regs) == PPC64_UC_VREGS,
++                "unexpected ucontext_t layout");
++_Static_assert (PPC64_UC_NIP == PPC64_UC_GREG (NIP_IDX)
++                && PPC64_UC_MSR == PPC64_UC_GREG (MSR_IDX)
++                && PPC64_UC_CTR == PPC64_UC_GREG (CTR_IDX)
++                && PPC64_UC_LINK == PPC64_UC_GREG (LINK_IDX)
++                && PPC64_UC_XER == PPC64_UC_GREG (XER_IDX)
++                && PPC64_UC_CCR == PPC64_UC_GREG (CCR_IDX),
++                "unexpected gp_regs indices");
++_Static_assert (sizeof (((vrregset_t *) 0)->vrregs) == PPC64_VREGS_VSCR,
++                "unexpected vrregset_t layout");
++#endif
++
+ #ifdef UNW_REMOTE_ONLY
+ 
+ /* unw_local_addr_space is a NULL pointer in this case.  */
+--- /dev/null
++++ b/src/ppc64/context_i.h
+@@ -0,0 +1,54 @@
++/* libunwind - a platform-independent unwind library
++   Copyright (C) 2026 libunwind contributors
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Layout of the Linux kernel's struct ucontext on ppc64, as used by
++   getcontext.S and setcontext.S.  It is usable from assembly; Ginit.c
++   checks it against the C library's ucontext_t where those functions
++   implement unw_getcontext() and unw_resume().  */
++
++#ifndef ppc64_context_i_h
++#define ppc64_context_i_h
++
++#define PPC64_UC_SIZE           1696    /* sizeof (struct ucontext) */
++#define PPC64_UC_SIGMASK        40      /* uc_sigmask */
++#define PPC64_UC_GREGS          232     /* uc_mcontext.gp_regs */
++#define PPC64_UC_FPREGS         616     /* uc_mcontext.fp_regs */
++#define PPC64_UC_VREGS          880     /* uc_mcontext.v_regs */
++
++#define PPC64_UC_GREG(i)        (PPC64_UC_GREGS + 8 * (i))
++#define PPC64_UC_NIP            PPC64_UC_GREG (32)
++#define PPC64_UC_MSR            PPC64_UC_GREG (33)
++#define PPC64_UC_CTR            PPC64_UC_GREG (35)
++#define PPC64_UC_LINK           PPC64_UC_GREG (36)
++#define PPC64_UC_XER            PPC64_UC_GREG (37)
++#define PPC64_UC_CCR            PPC64_UC_GREG (38)
++#define PPC64_UC_FPSCR          (PPC64_UC_FPREGS + 8 * 32)
++
++/* *v_regs: 32 VRs, then VSCR and VRSAVE in a 16-byte slot each.  */
++#define PPC64_VREGS_VSCR        (16 * 32)
++#define PPC64_VREGS_VRSAVE      (16 * 33)
++
++#define PPC64_MSR_VEC_HI        0x0200  /* MSR_VEC >> 16 */
++
++#endif /* ppc64_context_i_h */
+--- /dev/null
++++ b/src/ppc64/getcontext.S
+@@ -0,0 +1,102 @@
++/* libunwind - a platform-independent unwind library
++   Copyright (C) 2026 libunwind contributors
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++#include "context_i.h"
++
++#ifdef __linux__
++#include <features.h>
++#endif
++
++/* glibc has a getcontext() that unw_getcontext() uses instead.  */
++#if defined(__linux__) && !defined(__GLIBC__)
++
++/*  int _Uppc64_getcontext (ucontext_t *ucp)
++
++   Save the caller's machine state in *UCP, as getcontext() does, so that
++   unwinding starts in the caller and resuming the context returns from
++   this call.
++
++   The state is captured by the kernel with swapcontext(UCP, NULL), so
++   that it includes what user space cannot read itself, in particular
++   the MSR, whose endianness bit setcontext() implementations that go
++   through the kernel restore, and the FP, VMX and VSX state.  The
++   syscall preserves the non-volatile registers, and this function does
++   not set up a stack frame or a TOC pointer, so the saved r1, r2,
++   r14-r31, f14-f31, v20-v31 and CR fields are the caller's.  Only the
++   saved PC refers to this function: replace it with the return address.
++
++   The pointer and the return address are kept in the protected zone
++   below the stack pointer, which the kernel leaves alone, so the
++   function needs neither a frame nor a non-volatile register.  */
++
++#define FUNC _Uppc64_getcontext
++
++#if defined(_CALL_ELF) && _CALL_ELF == 2
++	.abiversion 2
++	.text
++	.globl	FUNC
++	.type	FUNC, @function
++	.p2align 4
++FUNC:
++#else
++	/* ELFv1: the symbol names a function descriptor.  */
++	.section ".opd", "aw"
++	.p2align 3
++	.globl	FUNC
++	.type	FUNC, @function
++FUNC:
++	.quad	.L.FUNC, .TOC.@tocbase, 0
++	.text
++	.p2align 4
++.L.FUNC:
++#endif
++	.cfi_startproc
++	mflr	0
++	std	3, -8(1)		/* UCP */
++	std	0, -16(1)		/* return address */
++	li	4, 0			/* no new context */
++	li	5, PPC64_UC_SIZE
++	li	0, 249			/* __NR_swapcontext */
++	sc
++	ld	4, -8(1)
++	ld	0, -16(1)
++	mtlr	0
++	bso-	1f			/* the syscall failed */
++	std	0, PPC64_UC_NIP(4)	/* resume after this call */
++	std	0, PPC64_UC_LINK(4)
++	li	3, 0
++	blr
++1:	li	3, -1
++	blr
++	.cfi_endproc
++#if defined(_CALL_ELF) && _CALL_ELF == 2
++	.size	FUNC, . - FUNC
++#else
++	.size	FUNC, 24
++#endif
++
++#endif /* __linux__ && !__GLIBC__ */
++
++	/* We do not need executable stack.  */
++	.section	.note.GNU-stack,"",@progbits
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -462,7 +462,7 @@ Lia64_test_rbs_LDADD = $(LIBUNWIND_local
+ Lia64_test_readonly_LDADD = $(LIBUNWIND_local)
+ ia64_test_dyn1_LDADD = $(LIBUNWIND)
+ ia64_test_sig_LDADD = $(LIBUNWIND)
+-ppc64_test_altivec_LDADD = $(LIBUNWIND)
++ppc64_test_altivec_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ ppc64_test_plt_LDADD = $(LIBUNWIND)
+ 
+ Gx64_test_dwarf_expressions_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+--- a/tests/check-namespace.sh.in
++++ b/tests/check-namespace.sh.in
+@@ -252,6 +252,15 @@ check_local_unw_abi () {
+ 	    match _U${plat}_setcontext
+ 	    ;;
+ 	ppc*)
++	    if [ ${plat} = ppc64 ]; then
++		case "${os}" in
++		    linux-gnu*)
++		    ;;
++		    linux*)
++			match _U${plat}_getcontext
++		    ;;
++		esac
++	    fi
+ 	    match _U${plat}_get_func_addr
+ 	    match _U${plat}_is_fpreg
+ 	    match _UL${plat}_dwarf_search_unwind_table
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -7,6 +7,13 @@ sh = find_program('/bin/sh', 'sh', nativ
+ # read the libraries.
+ nm = find_program('nm', required: false)
+ 
++# check-namespace.sh tells C libraries apart by configure's target_os, e.g.
++# linux-gnu or linux-musl, while Meson reports only the kernel.
++_check_nms_os = target_machine.system()
++if _check_nms_os == 'linux' and cc.get_define('__GLIBC__', prefix: '#include <features.h>') != ''
++    _check_nms_os = 'linux-gnu'
++endif
++
+ _check_nms = configure_file(
+     output: 'check-namespace.sh',
+     input: 'check-namespace.sh.in',
+@@ -16,7 +23,7 @@ _check_nms = configure_file(
+             host_machine.cpu_family(),
+         ),
+         'arch': archnames[target_machine.cpu_family()],
+-        'target_os': target_machine.system(),
++        'target_os': _check_nms_os,
+         'NM': nm.found() ? nm.full_path() : 'nm',
+         'CONFIG_WEAK_BACKTRACE_TRUE': get_option('weak_backtrace') ? '' : '# ',
+         'enable_cxx_exceptions': support_cxx_exceptions ? 'yes' : 'no',
+@@ -713,7 +720,7 @@ if not unw_remote_only
+             'ppc64-test-altivec.c',
+             'ppc64-test-altivec-utils.c',
+             c_args: ['-maltivec'],
+-            link_with: libunwind_generic_lib,
++            link_with: [libunwind_generic_lib, libunwind_lib],
+             include_directories: _inc,
+             dependencies: [libc_deps],
+             override_options: _opts,

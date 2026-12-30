@@ -1,0 +1,42 @@
+From 08b6b3591ae6aef14c95321cac90352950af9274 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 15:24:24 +0100
+Subject: [PATCH] x86_64: stop at a zero return address in the unw_step()
+ fallback
+
+When the fallback heuristics in unw_step() find a zero return address,
+they report the end of the call chain only if the location of %rbp is
+unknown too.  The %rbp walk always sets it, so when it reaches the
+outermost frame it returns 1 with an IP of 0, and the caller sees one
+more frame than unw_backtrace(), which stops at a zero IP.  dwarf_step()
+returns 0 for a zero return address whatever the other registers are.
+
+With musl, libc_start_main_stage2() has no unwind info and the %rbp walk
+is used for it, so whether Gtest-trace and Ltest-trace fail depends on
+what happens to be in %rbp: on Alpine x86_64 they fail unless run in
+verbose mode.  Treat a zero return address as the end of the chain, as
+dwarf_step() does.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/x86_64/Gstep.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+--- a/src/x86_64/Gstep.c
++++ b/src/x86_64/Gstep.c
+@@ -371,9 +371,10 @@ _unw_step_fallback(struct cursor *c, unw
+         }
+     }
+ 
+-  /* Check for end of call chain */
+-  Debug (2, ".. checking NULL %%rip and %%rbp indicating end of call stack ..\n");
+-  if (ret >= 0 && c->dwarf.ip == 0 && DWARF_IS_NULL_LOC (c->dwarf.loc[RBP]))
++  /* Check for end of call chain: a zero return address marks the
++     outermost frame, as in dwarf_step(), whatever %rbp was found to be.  */
++  Debug (2, ".. checking NULL %%rip indicating end of call stack ..\n");
++  if (c->dwarf.ip == 0)
+     {
+       for (int i = 0; i < DWARF_NUM_PRESERVED_REGS; ++i)
+         c->dwarf.loc[i] = DWARF_NULL_LOC;
