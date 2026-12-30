@@ -1,0 +1,362 @@
+From 19b693d6fd21332ec6403ac213b69b15eab3d4ce Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 23:26:24 -0800
+Subject: [PATCH] mwlwifi: read the device tree properties from the device's
+ own node
+
+mwl_process_of_dts() took the PCIe port's node from
+pci_bus_to_OF_node() and looked for a "mwlwifi" node and its
+"marvell,powertable" node with of_find_node_by_name(). That walks every
+node after the starting one in the whole tree, not just its children,
+and ignores the reg that ties a node to a PCI device: on a board where
+only one port has a "mwlwifi" node, or only one radio has a power
+table, the other radio got the wrong band, chainmask or power table.
+
+The PCI core already attaches a child of the port with a matching reg
+to dev->of_node, as the other PCI wireless drivers use it, so do the
+same as mt76:
+
+	&pcie1 {
+		wifi@0,0 {
+			reg = <0x0000 0 0 0 0>;
+			marvell,chainmask = <2 2>;
+			marvell,powertable { ... };
+		};
+	};
+
+This drops the get_device_node hif op, mwl_hif_device_node() and
+priv->dt_node: the device holds the reference to its node. The
+"marvell,powertable" node is looked up among its children only.
+
+Read the band, chainmask and power table properties through the device
+and fwnode property helpers, which have stubs without CONFIG_OF, so the
+fwnode_property_read_u32_array(), which returns the cells in CPU order,
+and only the entries that fit in the table are read; a malformed table
+leaves the current one in place instead of clearing it. Call
+wiphy_read_of_freq_limits() before registering so the generic
+ieee80211-freq-limit property works too.
+
+The MAC address is still read with of_get_mac_address(): the fwnode
+variant cannot get it from NVMEM, so it never returns -EPROBE_DEFER.
+
+The device trees need the matching change: a "mwlwifi" node is no
+longer looked at.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ core.c          | 118 ++++++++++++++++++++++++------------------------
+ core.h          |   3 +-
+ hif/hif-ops.h   |  10 ----
+ hif/hif.h       |   1 -
+ hif/pcie/pcie.c |  15 ------
+ 5 files changed, 61 insertions(+), 86 deletions(-)
+
+--- a/core.c
++++ b/core.c
+@@ -17,6 +17,7 @@
+ 
+ #include <linux/etherdevice.h>
+ #include <linux/of_net.h>
++#include <linux/property.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -226,32 +227,23 @@ err_load_fw:
+ 	return rc;
+ }
+ 
+-static void mwl_process_of_dts(struct mwl_priv *priv)
++/* The PCI core attaches the device's node, a child of the PCIe port with
++ * a matching reg, to the device's fwnode.
++ */
++static void mwl_process_fw_props(struct mwl_priv *priv)
+ {
+-#ifdef CONFIG_OF
+-	struct property *prop;
++	struct device *dev = priv->dev;
+ 	u32 chainmask[2];
+ 
+-	/* of_find_node_by_name() drops a reference on the node it starts
+-	 * from, so take one for it.
+-	 */
+-	priv->dt_node =
+-		of_find_node_by_name(of_node_get(mwl_hif_device_node(priv->hw)),
+-				     "mwlwifi");
+-	if (!priv->dt_node)
+-		return;
+-
+-	/* look for all matching property names */
+-	for_each_property_of_node(priv->dt_node, prop) {
+-		if (strcmp(prop->name, "marvell,2ghz") == 0)
+-			priv->disable_2g = true;
+-		if (strcmp(prop->name, "marvell,5ghz") == 0)
+-			priv->disable_5g = true;
+-	}
++	/* The value is ignored: the property's presence disables the band. */
++	if (device_property_present(dev, "marvell,2ghz"))
++		priv->disable_2g = true;
++	if (device_property_present(dev, "marvell,5ghz"))
++		priv->disable_5g = true;
+ 
+ 	/* <tx rx>; ignored unless both cells are present */
+-	if (!of_property_read_u32_array(priv->dt_node, "marvell,chainmask",
+-					chainmask, ARRAY_SIZE(chainmask))) {
++	if (!device_property_read_u32_array(dev, "marvell,chainmask",
++					    chainmask, ARRAY_SIZE(chainmask))) {
+ 		if (chainmask[0] == 2)
+ 			priv->antenna_tx = ANTENNA_TX_2;
+ 		else if (chainmask[0] == 3)
+@@ -263,48 +255,45 @@ static void mwl_process_of_dts(struct mw
+ 			priv->antenna_rx = ANTENNA_RX_3;
+ 	}
+ 
+-	priv->pwr_node = of_find_node_by_name(of_node_get(priv->dt_node),
+-					      "marvell,powertable");
+-#endif
++	priv->pwr_node = device_get_named_child_node(dev, "marvell,powertable");
+ }
+ 
+ /* Each power table entry is channel, setcap, the power levels, cdd and
+  * txantenna2, one cell each.
+  */
+-#define MWL_PWR_TBL_ENTRY_SIZE \
+-	((int)sizeof(__be32) * (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2))
++#define MWL_PWR_TBL_ENTRY_CELLS (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2)
+ 
+ /* Pick the power table the way mt76 picks its power-limits node: the
+  * first child of marvell,powertable whose "country" or "regdomain" string
+  * list names the new country or DFS region, else the last child with
+  * neither property.
+  */
+-static struct device_node *mwl_find_pwr_node(struct mwl_priv *priv,
+-					     const char *alpha2)
++static struct fwnode_handle *mwl_find_pwr_node(struct mwl_priv *priv,
++					       const char *alpha2)
+ {
+ 	static const char *const region_names[] = {
+ 		[NL80211_DFS_FCC] = "FCC",
+ 		[NL80211_DFS_ETSI] = "ETSI",
+ 		[NL80211_DFS_JP] = "JP",
+ 	};
+-	struct device_node *cur, *fallback = NULL;
++	struct fwnode_handle *cur, *fallback = NULL;
+ 	const char *region = NULL;
+ 
+ 	if (priv->dfs_region < ARRAY_SIZE(region_names))
+ 		region = region_names[priv->dfs_region];
+ 
+-	for_each_child_of_node(priv->pwr_node, cur) {
+-		if (!of_property_present(cur, "country") &&
+-		    !of_property_present(cur, "regdomain")) {
+-			of_node_put(fallback);
+-			fallback = of_node_get(cur);
++	fwnode_for_each_child_node(priv->pwr_node, cur) {
++		if (!fwnode_property_present(cur, "country") &&
++		    !fwnode_property_present(cur, "regdomain")) {
++			fwnode_handle_put(fallback);
++			fallback = fwnode_handle_get(cur);
+ 			continue;
+ 		}
+ 
+-		if (of_property_match_string(cur, "country", alpha2) >= 0 ||
++		if (fwnode_property_match_string(cur, "country", alpha2) >= 0 ||
+ 		    (region &&
+-		     of_property_match_string(cur, "regdomain", region) >= 0)) {
+-			of_node_put(fallback);
++		     fwnode_property_match_string(cur, "regdomain", region) >= 0)) {
++			fwnode_handle_put(fallback);
+ 			return cur;
+ 		}
+ 	}
+@@ -312,13 +301,13 @@ static struct device_node *mwl_find_pwr_
+ 	return fallback;
+ }
+ 
+-static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct device_node *np,
++static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct fwnode_handle *fw,
+ 			     int entries)
+ {
+ 	char buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
+ 	int i, j, len;
+ 
+-	wiphy_debug(priv->hw->wiphy, "power table: %pOF\n", np);
++	wiphy_debug(priv->hw->wiphy, "power table: %pfw\n", fw);
+ 	for (i = 0; i < entries; i++) {
+ 		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+ 
+@@ -339,40 +328,52 @@ static void mwl_dump_pwr_tbl(struct mwl_
+  */
+ static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
+ {
+-	struct device_node *np;
+-	const __be32 *val;
+-	int len, entries, i, j;
++	struct fwnode_handle *fw;
++	const u32 *val;
++	u32 *cells;
++	int count, entries, i, j;
+ 
+ 	if (!priv->pwr_node)
+ 		return;
+ 
+-	np = mwl_find_pwr_node(priv, alpha2);
+-	if (!np)
++	fw = mwl_find_pwr_node(priv, alpha2);
++	if (!fw)
+ 		return;
+ 
+-	val = of_get_property(np, "table", &len);
+-	if (!val)
++	count = fwnode_property_count_u32(fw, "table");
++	entries = min_t(int, count / MWL_PWR_TBL_ENTRY_CELLS,
++			SYSADPT_MAX_NUM_CHANNELS);
++	if (entries <= 0)
++		goto out;
++
++	count = entries * MWL_PWR_TBL_ENTRY_CELLS;
++	cells = kmalloc_array(count, sizeof(*cells), GFP_KERNEL);
++	if (!cells)
+ 		goto out;
+ 
++	if (fwnode_property_read_u32_array(fw, "table", cells, count))
++		goto free;
++
+ 	for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++)
+ 		memset(&priv->tx_pwr_tbl[i], 0, sizeof(struct mwl_tx_pwr_tbl));
+ 
+-	entries = min_t(int, len / MWL_PWR_TBL_ENTRY_SIZE,
+-			SYSADPT_MAX_NUM_CHANNELS);
++	val = cells;
+ 	for (i = 0; i < entries; i++) {
+ 		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+ 
+-		tbl->channel = be32_to_cpup(val++);
+-		tbl->setcap = be32_to_cpup(val++);
++		tbl->channel = *val++;
++		tbl->setcap = *val++;
+ 		for (j = 0; j < SYSADPT_TX_POWER_LEVEL_TOTAL; j++)
+-			tbl->tx_power[j] = be32_to_cpup(val++);
+-		tbl->cdd = !!be32_to_cpup(val++);
+-		tbl->txantenna2 = be32_to_cpup(val++);
++			tbl->tx_power[j] = *val++;
++		tbl->cdd = !!*val++;
++		tbl->txantenna2 = *val++;
+ 	}
+ 
+-	mwl_dump_pwr_tbl(priv, np, entries);
++	mwl_dump_pwr_tbl(priv, fw, entries);
++free:
++	kfree(cells);
+ out:
+-	of_node_put(np);
++	fwnode_handle_put(fw);
+ }
+ 
+ static void mwl_reg_notifier(struct wiphy *wiphy,
+@@ -976,6 +977,8 @@ static int mwl_wl_init(struct mwl_priv *
+ 
+ 	vendor_cmd_register(hw->wiphy);
+ 
++	wiphy_read_of_freq_limits(hw->wiphy);
++
+ 	/* Install the handler before mac80211 can call start(), which
+ 	 * unmasks the device's interrupts: when the module loads after
+ 	 * userspace is up, an interface can come up right away. The
+@@ -1120,8 +1123,7 @@ void mwl_free_hw(struct ieee80211_hw *hw
+ {
+ 	struct mwl_priv *priv = hw->priv;
+ 
+-	of_node_put(priv->pwr_node);
+-	of_node_put(priv->dt_node);
++	fwnode_handle_put(priv->pwr_node);
+ 
+ 	kfree(priv->stnid);
+ 	kfree(priv->ampdu);
+@@ -1158,7 +1160,7 @@ int mwl_init_hw(struct ieee80211_hw *hw,
+ 	/* firmware is loaded to H/W, it can be released now */
+ 	release_firmware(priv->fw_ucode);
+ 
+-	mwl_process_of_dts(priv);
++	mwl_process_fw_props(priv);
+ 
+ 	rc = mwl_wl_init(priv);
+ 	if (rc) {
+--- a/core.h
++++ b/core.h
+@@ -216,8 +216,7 @@ struct mwl_priv {
+ 		void *priv;
+ 	} hif;
+ 
+-	struct device_node *dt_node;
+-	struct device_node *pwr_node;
++	struct fwnode_handle *pwr_node;
+ 	bool disable_2g;
+ 	bool disable_5g;
+ 	int antenna_tx;
+--- a/hif/hif-ops.h
++++ b/hif/hif-ops.h
+@@ -238,16 +238,6 @@ static inline void mwl_hif_tx_return_pkt
+ 		priv->hif.ops->tx_return_pkts(hw);
+ }
+ 
+-static inline struct device_node *mwl_hif_device_node(struct ieee80211_hw *hw)
+-{
+-	struct mwl_priv *priv = hw->priv;
+-
+-	if (priv->hif.ops->get_device_node)
+-		return priv->hif.ops->get_device_node(hw);
+-	else
+-		return NULL;
+-}
+-
+ static inline void mwl_hif_get_survey(struct ieee80211_hw *hw,
+ 				      struct mwl_survey_info *survey_info)
+ {
+--- a/hif/hif.h
++++ b/hif/hif.h
+@@ -69,7 +69,6 @@ struct mwl_hif_ops {
+ 	void (*tx_del_sta_amsdu_pkts)(struct ieee80211_hw *hw,
+ 				      struct ieee80211_sta *sta);
+ 	void (*tx_return_pkts)(struct ieee80211_hw *hw);
+-	struct device_node *(*get_device_node)(struct ieee80211_hw *hw);
+ 	void (*get_survey)(struct ieee80211_hw *hw,
+ 			   struct mwl_survey_info *survey_info);
+ 	int (*reg_access)(struct ieee80211_hw *hw, bool write);
+--- a/hif/pcie/pcie.c
++++ b/hif/pcie/pcie.c
+@@ -524,19 +524,6 @@ static void pcie_8864_tx_return_pkts(str
+ 	pcie_tx_purge_queues(hw);
+ }
+ 
+-static struct device_node *pcie_get_device_node(struct ieee80211_hw *hw)
+-{
+-	struct mwl_priv *priv = hw->priv;
+-	struct pcie_priv *pcie_priv = priv->hif.priv;
+-	struct device_node *dev_node;
+-
+-	dev_node = pci_bus_to_OF_node(pcie_priv->pdev->bus);
+-	if (dev_node)
+-		wiphy_info(priv->hw->wiphy, "device node: %s\n", dev_node->full_name);
+-
+-	return dev_node;
+-}
+-
+ static void pcie_get_survey(struct ieee80211_hw *hw,
+ 			    struct mwl_survey_info *survey_info)
+ {
+@@ -660,7 +647,6 @@ static struct mwl_hif_ops pcie_hif_ops_8
+ 	.tx_del_ampdu_pkts     = pcie_8864_tx_del_ampdu_pkts,
+ 	.tx_del_sta_amsdu_pkts = pcie_8864_tx_del_sta_amsdu_pkts,
+ 	.tx_return_pkts        = pcie_8864_tx_return_pkts,
+-	.get_device_node       = pcie_get_device_node,
+ 	.get_survey            = pcie_get_survey,
+ 	.reg_access            = pcie_reg_access,
+ };
+@@ -1581,7 +1567,6 @@ static const struct mwl_hif_ops pcie_hif
+ 	.timer_routine         = pcie_timer_routine_ndp,
+ 	.tx_xmit               = pcie_tx_xmit_ndp,
+ 	.tx_return_pkts        = pcie_tx_return_pkts_ndp,
+-	.get_device_node       = pcie_get_device_node,
+ 	.get_survey            = pcie_get_survey,
+ 	.reg_access            = pcie_reg_access,
+ 	.set_sta_id            = pcie_set_sta_id,
