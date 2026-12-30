@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: take the receive buffers of a poll at once
+
+ath11k_dp_process_rx() takes the lock of the buffer table for each frame,
+and waits for the entry of each buffer from memory: the ids are spread
+over a table that does not fit into the first level cache. That is a third
+of the time of the function in a TCP upload at 938 Mbit/s on IPQ8074.
+
+The ids of all frames of a poll are known before the first one is needed.
+Take their buffers in one go, under the lock once, and fetch the entries
+three ahead.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp.h    |  5 +-
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 81 ++++++++++++++++++++++---------
+ 2 files changed, 61 insertions(+), 25 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -87,11 +87,13 @@ struct dp_rxdma_ring {
+ /* What the reap of a REO ring keeps of a buffer until its frame is processed */
+ struct ath11k_dp_rx_item {
+ 	void *buf;
++	u32 buf_id;
+ 	u32 msdu_info;
+ 	u16 peer_id;
+ 	u16 seq_no;
+ 	u8 mac_id;
+ 	u8 tid;
++	bool error;
+ };
+ 
+ /* The length of an MSDU has 14 bits, which is ten buffers at most. */
+@@ -100,7 +102,8 @@ struct ath11k_dp_rx_item {
+ /* More than a NAPI poll takes, as a long MSDU has several buffers */
+ #define DP_RX_ITEMS	(128 + DP_RX_MSDU_BUFS)
+ 
+-#define ATH11K_TX_COMPL_NEXT(x)	(((x) + 1) % DP_TX_COMP_RING_SIZE)
++/* What one interrupt brings at the most as long as the CPU keeps up */
++#define DP_TX_COMPL_BATCH	128
+ 
+ struct dp_tx_ring {
+ 	u8 tcl_data_ring_id;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -3394,6 +3394,54 @@ static void ath11k_dp_rx_process_receive
+ 	rcu_read_unlock();
+ }
+ 
++/*
++ * Take the buffers of received frames out of the table. Returns the number of frames that
++ * are left, and in reaped how many buffers each radio has to get back.
++ */
++static int ath11k_dp_rx_items_claim(struct ath11k_base *ab, int ring_id,
++				    struct ath11k_dp_rx_item *items, int num,
++				    int *reaped)
++{
++	struct dp_rxdma_ring *rx_ring = NULL, *r;
++	struct ath11k_dp_rx_item *item;
++	int i, n = 0;
++	void *buf;
++
++	for (i = 0; i < num; i++) {
++		item = &items[i];
++		r = &ab->pdevs[item->mac_id].ar->dp.rx_refill_buf_ring;
++		if (r != rx_ring) {
++			if (rx_ring)
++				spin_unlock_bh(&rx_ring->idr_lock);
++			rx_ring = r;
++			spin_lock_bh(&rx_ring->idr_lock);
++		}
++		if (i + DP_RX_AHEAD < num)
++			prefetchw(&r->bufs[item[DP_RX_AHEAD].buf_id]);
++
++		buf = ath11k_dp_rx_id_put(r, item->buf_id);
++		if (unlikely(!buf)) {
++			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
++				    item->buf_id);
++			continue;
++		}
++		reaped[item->mac_id]++;
++
++		if (unlikely(item->error)) {
++			ath11k_dp_rx_buf_free(ab, r, buf);
++			ab->soc_stats.hal_reo_error[ring_id]++;
++			continue;
++		}
++
++		items[n] = *item;
++		items[n++].buf = buf;
++	}
++	if (rx_ring)
++		spin_unlock_bh(&rx_ring->idr_lock);
++
++	return n;
++}
++
+ int ath11k_dp_process_rx(struct ath11k_base *ab, int ring_id,
+ 			 struct napi_struct *napi, int budget)
+ {
+@@ -3410,7 +3458,6 @@ int ath11k_dp_process_rx(struct ath11k_b
+ 	enum hal_reo_dest_ring_push_reason push_reason;
+ 	u32 cookie;
+ 	int i, num = 0;
+-	void *buf;
+ 
+ 	srng = &ab->hal.srng_list[dp->reo_dst_ring[ring_id].ring_id];
+ 
+@@ -3431,30 +3478,13 @@ try_again:
+ 		if (unlikely(buf_id == 0))
+ 			continue;
+ 
+-		ar = ab->pdevs[mac_id].ar;
+-		rx_ring = &ar->dp.rx_refill_buf_ring;
+-		spin_lock(&rx_ring->idr_lock);
+-		buf = ath11k_dp_rx_id_put(rx_ring, buf_id);
+-		spin_unlock(&rx_ring->idr_lock);
+-		if (unlikely(!buf)) {
+-			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
+-				    buf_id);
+-			continue;
+-		}
+-
+-		num_buffs_reaped[mac_id]++;
+-
+ 		push_reason = FIELD_GET(HAL_REO_DEST_RING_INFO0_PUSH_REASON,
+ 					desc->info0);
+-		if (unlikely(push_reason !=
+-			     HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION)) {
+-			ath11k_dp_rx_buf_free(ab, rx_ring, buf);
+-			ab->soc_stats.hal_reo_error[ring_id]++;
+-			continue;
+-		}
+ 
+ 		item = &items[num++];
+-		item->buf = buf;
++		item->buf_id = buf_id;
++		item->error = push_reason !=
++			      HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION;
+ 		item->msdu_info = desc->rx_msdu_info.info0;
+ 		item->peer_id = FIELD_GET(RX_MPDU_DESC_META_DATA_PEER_ID,
+ 					  desc->rx_mpdu_info.meta_data);
+@@ -3463,9 +3493,11 @@ try_again:
+ 		item->tid = FIELD_GET(HAL_REO_DEST_RING_INFO0_RX_QUEUE_NUM,
+ 				      desc->info0);
+ 		item->mac_id = mac_id;
+-
+-		partial = item->msdu_info & RX_MSDU_DESC_INFO0_MSDU_CONTINUATION;
+-		total_msdu_reaped += !partial;
++		if (likely(!item->error)) {
++			partial = item->msdu_info &
++				  RX_MSDU_DESC_INFO0_MSDU_CONTINUATION;
++			total_msdu_reaped += !partial;
++		}
+ 
+ 		/* Stop only between two MSDUs, and come back for the rest. */
+ 		if (!partial && num > DP_RX_ITEMS - DP_RX_MSDU_BUFS)
+@@ -3491,6 +3523,7 @@ try_again:
+ 
+ 	spin_unlock_bh(&srng->lock);
+ 
++	num = ath11k_dp_rx_items_claim(ab, ring_id, items, num, num_buffs_reaped);
+ 	ath11k_dp_rx_process_received_packets(ab, napi, items, num);
+ 
+ 	for (i = 0; i < ab->num_radios; i++) {

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: mac80211: do not turn a list with one flow
+
+A flow that has used up its quantum of 300 bytes goes to the end of the
+list of flows and gets another one when its turn comes. If it is the only
+flow, that is at once, and a frame of 1500 bytes takes five turns through
+the list. They are half of the time that dequeueing takes from the CPU in
+a TCP download at 915 Mbit/s on IPQ8074.
+
+Give a flow that is alone the quanta it needs without moving it. The order
+of frames is the same.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/fq_impl.h | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+--- a/include/net/fq_impl.h
++++ b/include/net/fq_impl.h
+@@ -143,10 +143,17 @@ begin:
+ 	flow = list_first_entry(head, struct fq_flow, flowchain);
+ 
+ 	if (flow->deficit <= 0) {
+-		flow->deficit += fq->quantum;
+-		list_move_tail(&flow->flowchain,
+-			       &tin->old_flows);
+-		goto begin;
++		/* A flow that is alone gets its turn after each round. */
++		if (head == &tin->old_flows && list_is_singular(head)) {
++			do {
++				flow->deficit += fq->quantum;
++			} while (flow->deficit <= 0);
++		} else {
++			flow->deficit += fq->quantum;
++			list_move_tail(&flow->flowchain,
++				       &tin->old_flows);
++			goto begin;
++		}
+ 	}
+ 
+ 	pkt = dequeue_func(fq, tin, flow);
