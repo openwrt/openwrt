@@ -114,6 +114,7 @@ initvalmapping = {
 	"a0g1bsinitvals5.fw"	: ( (5,6,7,8,9,10,),	("AG",), ),
 	"a0g0bsinitvals5.fw"	: ( (5,6,7,8,9,10,),	("A", "AG"), ),
 	"b0g0bsinitvals5.fw"	: ( (5,6,7,8,9,10,),	("G",), ),
+	"b0g0bsinitvals13.fw"	: ( (13,),		("G",), ),
 	"n0bsinitvals11.fw"	: ( (11,12,),		("N",), ),
 	"n0bsinitvals16.fw"	: ( (16,17,18,23,),	("N",), ),
 	"n0bsinitvals22.fw"	: ( (22,),		("N",), ),
