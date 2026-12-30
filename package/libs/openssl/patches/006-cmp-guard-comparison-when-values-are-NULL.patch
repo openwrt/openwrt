@@ -1,0 +1,42 @@
+From 9eb2a8a9b86136cdb39d6d7d50644dd66941cdc3 Mon Sep 17 00:00:00 2001
+From: Norbert Pocs <norbertp@openssl.org>
+Date: Thu, 27 Aug 2026 13:58:20 +0200
+Subject: [PATCH] Guard comparision when values are NULL
+
+Fixes: CVE-2026-75805
+
+Signed-off-by: Norbert Pocs <norbertp@openssl.org>
+Reviewed-by: Milan Broz <mbroz@openssl.org>
+Reviewed-by: Tomas Mraz <tomas@openssl.foundation>
+Merge-date: Tue Sep 29 11:04:17 2026
+---
+--- a/crypto/cmp/cmp_client.c
++++ b/crypto/cmp/cmp_client.c
+@@ -850,16 +850,23 @@
+             ret = 0;
+             goto err;
+         }
+-        if (X509_NAME_cmp(issuer, OSSL_CRMF_CERTID_get0_issuer(cid)) != 0) {
++        /*
++         * The issuer and serial number are absent if the certificate to be
++         * revoked was given as a PKCS#10 CSR, in which case there is nothing
++         * to check the CertId of the response against.
++         */
++        if (issuer != NULL
++            && X509_NAME_cmp(issuer, OSSL_CRMF_CERTID_get0_issuer(cid)) != 0) {
+ #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+             ERR_raise(ERR_LIB_CMP, CMP_R_WRONG_CERTID_IN_RP);
+             ret = 0;
+             goto err;
+ #endif
+         }
+-        if (ASN1_INTEGER_cmp(serial,
+-                OSSL_CRMF_CERTID_get0_serialNumber(cid))
+-            != 0) {
++        if (serial != NULL
++            && ASN1_INTEGER_cmp(serial,
++                   OSSL_CRMF_CERTID_get0_serialNumber(cid))
++                != 0) {
+ #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+             ERR_raise(ERR_LIB_CMP, CMP_R_WRONG_SERIAL_IN_RP);
+             ret = 0;
