@@ -232,6 +232,7 @@ struct otto_l3_ctrl {
 	struct otto_pie_set gate_traps;	/* of the other frames */
 	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
 	struct list_head routes_list;
+	struct otto_l3_route *prefix_routes[MAX_ROUTES];	/* by row, see otto_l3_prefix_scan() */
 	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
 	struct list_head rmac_devs;	/* devices router MACs follow */
@@ -244,7 +245,7 @@ struct otto_l3_ctrl {
 	u64 switch_macs[MAX_SWITCH_MACS];	/* MAC of each switch MAC entry */
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
 	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
-	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
+	bool prefix_rows_stale;	/* a move failed, the block may have a gap */
 	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
 	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
 	bool v4_rules_off;	/* because of the policy rules */
