@@ -76,6 +76,7 @@ struct otto_l3_nexthop {
 struct otto_l3_route {
 	struct fib6_info *f6i;		/* FIB entry to report the offload on */
 	struct in6_addr gw_ip;		/* Gateway of the route, IPv4 v4-mapped */
+	bool gw_ipv6;			/* It is an IPv6 one, an IPv4 route can have it too */
 	int gw_ifindex;			/* Device the gateway is reached on */
 	int gw_port;			/* Port that device is, or is a VLAN of, else < 0 */
 	u32 dst_ip;			/* IP of the destination net */
@@ -233,7 +234,7 @@ struct otto_l3_ctrl {
 	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
 	struct list_head routes_list;
 	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
-	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
+	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by gateway, its neighbour table and device */
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
 	DECLARE_BITMAP(host_route_use_bm, MAX_HOST_ROUTES);

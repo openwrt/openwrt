@@ -141,7 +141,7 @@ struct otto_l3_net_event_work {
 	struct in6_addr gw_addr;
 	int ifindex;
 	bool valid;
-	u8 type;
+	bool ipv6;	/* which table n is in */
 };
 
 struct otto_l3_fib_event_work {
@@ -768,7 +768,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 
 	if (ctrl->cfg->smac_per_route && otto_l3pie_l2_entry_conflicts(ctrl, r, &key)) {
 		if (!r->l2_taken) {
-			if (r->attr.type == ROUTE_TYPE_IP4UC)
+			if (!r->gw_ipv6)
 				dev_info(ctrl->dev, "gateway %pI4 also reached from another MAC on VLAN %d, routing %s in software\n",
 					 &r->gw_ip.s6_addr32[3], r->nh.fdb.rvid,
 					 otto_l3_route_dst(r, dst, sizeof(dst)));
@@ -813,7 +813,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	no_port = ctrl->cfg->use_l3_tables &&
 		  r->nh.fdb.port == priv->r->port_ignore;
 	if ((no_port || no_l2) && (first || !trapped)) {
-		if (r->attr.type == ROUTE_TYPE_IP4UC)
+		if (!r->gw_ipv6)
 			dev_dbg(ctrl->dev, "no port for %pI4, routing %s in software\n",
 				&r->gw_ip.s6_addr32[3], otto_l3_route_dst(r, dst, sizeof(dst)));
 		else
@@ -908,7 +908,7 @@ static void otto_l3_route_trap_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_rout
 	if (slot < 0)
 		return;
 
-	if (r->attr.type == ROUTE_TYPE_IP4UC)
+	if (!r->gw_ipv6)
 		dev_dbg(ctrl->dev, "no valid neighbour for %pI4, routing %s in software\n",
 			&r->gw_ip.s6_addr32[3], otto_l3_route_dst(r, dst, sizeof(dst)));
 	else
@@ -938,9 +938,9 @@ void otto_l3_fib6_flags_report(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 /* An IPv4 gateway is stored as a v4-mapped address, so even 0.0.0.0
  * has a nonzero prefix. For IPv6 all 128 bits count.
  */
-static bool otto_l3_gateway_present(u8 type, const struct in6_addr *gw)
+static bool otto_l3_gateway_present(bool ipv6, const struct in6_addr *gw)
 {
-	if (type == ROUTE_TYPE_IP4UC)
+	if (!ipv6)
 		return gw->s6_addr32[3] != 0;
 
 	return !ipv6_addr_any(gw);
@@ -949,7 +949,7 @@ static bool otto_l3_gateway_present(u8 type, const struct in6_addr *gw)
 /* Whether a route goes through a gateway; an IPv4 one is kept v4-mapped */
 bool otto_l3_route_has_gateway(const struct otto_l3_route *r)
 {
-	return otto_l3_gateway_present(r->attr.type, &r->gw_ip);
+	return otto_l3_gateway_present(r->gw_ipv6, &r->gw_ip);
 }
 
 static void otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
@@ -961,7 +961,7 @@ static void otto_l3_port_gw_resolve(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	const void *key;
 	u64 mac;
 
-	if (r->attr.type == ROUTE_TYPE_IP4UC) {
+	if (!r->gw_ipv6) {
 		/* ARP uses only the last word of the v4-mapped address. */
 		tbl = &arp_tbl;
 		key = &gw->s6_addr32[3];
@@ -1011,34 +1011,34 @@ void otto_l3_route_refresh_gateway(struct otto_l3_ctrl *ctrl, struct otto_l3_rou
 		otto_l3_port_gw_resolve(ctrl, r, dev);
 }
 
-static u32 otto_l3_gw_hash(u8 type, int ifindex, const struct in6_addr *gw)
+static u32 otto_l3_gw_hash(bool ipv6, int ifindex, const struct in6_addr *gw)
 {
-	return jhash_3words(ipv6_addr_hash(gw), ifindex, type, 0);
+	return jhash_3words(ipv6_addr_hash(gw), ifindex, ipv6, 0);
 }
 
-/* Have the updates of its gateway find @r, whose type, gateway and device are known by now */
+/* Have the updates of its gateway find @r, whose gateway and device are known by now */
 static void otto_l3_route_hash_gw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	hash_del(&r->gw_node);
 	hash_add(ctrl->gw_routes, &r->gw_node,
-		 otto_l3_gw_hash(r->attr.type, r->gw_ifindex, &r->gw_ip));
+		 otto_l3_gw_hash(r->gw_ipv6, r->gw_ifindex, &r->gw_ip));
 }
 
 /* An IPv4 gateway written v4-mapped is a valid IPv6 one, so the address alone
- * does not say whose route this is.
+ * does not say whose neighbour this is.
  */
-static bool otto_l3_route_is_via(const struct otto_l3_route *r, u8 type, int ifindex,
+static bool otto_l3_route_is_via(const struct otto_l3_route *r, bool ipv6, int ifindex,
 				 const struct in6_addr *gw)
 {
-	return r->attr.type == type && r->gw_ifindex == ifindex &&
+	return r->gw_ipv6 == ipv6 && r->gw_ifindex == ifindex &&
 	       ipv6_addr_equal(&r->gw_ip, gw);
 }
 
 /* Updates an L3 next hop entry in the ROUTING table */
-static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifindex,
+static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, bool ipv6, int ifindex,
 				  const struct in6_addr *gw, u64 mac, bool valid)
 {
-	u32 hash = otto_l3_gw_hash(type, ifindex, gw);
+	u32 hash = otto_l3_gw_hash(ipv6, ifindex, gw);
 	struct otto_l3_route *r;
 	bool known = false;
 
@@ -1047,11 +1047,11 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	 * gateway of no route, and must not turn the row of one that traps
 	 * into a row forwarding to its MAC.
 	 */
-	if (!otto_l3_gateway_present(type, gw))
+	if (!otto_l3_gateway_present(ipv6, gw))
 		return -ENOENT;
 
 	hash_for_each_possible(ctrl->gw_routes, r, gw_node, hash) {
-		if (!otto_l3_route_is_via(r, type, ifindex, gw))
+		if (!otto_l3_route_is_via(r, ipv6, ifindex, gw))
 			continue;
 
 		known = true;
@@ -1069,8 +1069,8 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	if (!known)
 		return -ENOENT;
 
-	/* Only an IPv6 route has a FIB entry to report on from here */
-	if (type != ROUTE_TYPE_IP6UC)
+	/* An ARP neighbour is the gateway of no IPv6 route, and only those report from here */
+	if (!ipv6)
 		return 0;
 
 	/* Reporting the offload allocates and can send a netlink message. It
@@ -1079,7 +1079,7 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, u8 type, int ifinde
 	 * every route here comes from.
 	 */
 	hash_for_each_possible(ctrl->gw_routes, r, gw_node, hash) {
-		if (otto_l3_route_is_via(r, type, ifindex, gw))
+		if (otto_l3_route_is_via(r, ipv6, ifindex, gw))
 			otto_l3_fib6_flags_report(ctrl, r);
 	}
 
@@ -1617,9 +1617,11 @@ static int otto_l3_fib_check_v4(struct otto_l3_ctrl *ctrl,
 	struct net_device *ndev = fib_info_nh(info->fi, 0)->fib_nh_dev;
 	int vlan = is_vlan_dev(ndev) ? vlan_dev_vlan_id(ndev) : 0;
 	struct fib_nh *nh = fib_info_nh(info->fi, 0);
-	char gw_message[32] = "";
+	char gw_message[INET6_ADDRSTRLEN + 5] = "";
 
-	if (nh->fib_nh_gw4)
+	if (nh->fib_nh_gw_family == AF_INET6)
+		snprintf(gw_message, sizeof(gw_message), "via %pI6c ", &nh->fib_nh_gw6);
+	else if (nh->fib_nh_gw4)
 		snprintf(gw_message, sizeof(gw_message), "via %pI4 ", &nh->fib_nh_gw4);
 
 	dev_dbg(ctrl->dev, "%s IPv4 route %pI4/%d %s(VLAN %d, MAC %pM)\n",
@@ -1690,8 +1692,7 @@ static struct otto_l3_route *otto_l3_fib_trap_v4(struct otto_l3_ctrl *ctrl,
  * blackhole, unreachable or prohibit route has no device behind its
  * nexthop, a route with a lightweight tunnel (seg6, MPLS) needs the
  * CPU to encapsulate what the hardware would forward bare, a multipath
- * route would be forwarded through its first next hop alone, an IPv6
- * gateway cannot be resolved with ARP like the others, and a route
+ * route would be forwarded through its first next hop alone, and a route
  * for one DSCP value would carry every other value too, since the entry
  * matches on the destination only. The MTU of a route limits what Linux
  * forwards through it, and the hardware does not look at it. None is
@@ -1702,7 +1703,7 @@ static bool otto_l3_fib_v4_requires_cpu(const struct fib_entry_notifier_info *in
 	struct fib_info *fi = info->fi;
 
 	return fi->nh || !fib_info_nh(fi, 0)->fib_nh_dev || fib_info_nh(fi, 0)->fib_nh_lws ||
-	       fib_info_num_path(fi) > 1 || fi->fib_nh_is_v6 || info->dscp || fi->fib_mtu;
+	       fib_info_num_path(fi) > 1 || info->dscp || fi->fib_mtu;
 }
 
 /* A link-scope /32 has just one ARP neighbour. Keep connected prefixes and
@@ -1753,7 +1754,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	/* A route left out can replace one that is offloaded */
 	if (otto_l3_fib_v4_requires_cpu(info)) {
 		dev_dbg(ctrl->dev,
-			"route not offloaded: no device, nexthop object, tunnel, ECMP, IPv6 gateway, DSCP or MTU\n");
+			"route not offloaded: no device, nexthop object, tunnel, ECMP, DSCP or MTU\n");
 		route = otto_l3_route_find(ctrl, info->tb_id, ROUTE_TYPE_IP4UC, info->dst,
 					   NULL, info->dst_len);
 		if (route) {
@@ -1821,16 +1822,18 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	}
 
 	/* Allocate route or host-route entry (if hardware supports this) */
-	ipv6_addr_set_v4mapped(nh->fib_nh_gw4, &gw);
+	if (nh->fib_nh_gw_family == AF_INET6)
+		gw = nh->fib_nh_gw6;
+	else
+		ipv6_addr_set_v4mapped(nh->fib_nh_gw4, &gw);
 	route = otto_l3_route_alloc(ctrl, &gw,
 				    info->dst_len == 32 && ctrl->cfg->host_route_write ?
 				    ROUTE_HOST : ROUTE_PREFIX);
 
 	if (route)
-		dev_dbg(ctrl->dev, "route allocated for gw %pI4\n", &nh->fib_nh_gw4);
+		dev_dbg(ctrl->dev, "route allocated for gw %pI6c\n", &gw);
 	else {
-		dev_err(ctrl->dev, "could not allocate a route for gw %pI4\n",
-			&nh->fib_nh_gw4);
+		dev_err(ctrl->dev, "could not allocate a route for gw %pI6c\n", &gw);
 		otto_l3_fib4_info_failed(ctrl, info);
 		return -ENOSPC;
 	}
@@ -1844,6 +1847,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	route->dscp = info->dscp;
 	route->fib_type = info->type;
 	route->nh.fdb.rvid = vlan;
+	route->gw_ipv6 = nh->fib_nh_gw_family == AF_INET6;
 	route->gw_ifindex = ndev->ifindex;
 	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 	otto_l3_route_hash_gw(ctrl, route);
@@ -1875,7 +1879,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	 * A failed placement or write must not let an ARP notification
 	 * turn this route into a forwarding entry.
 	 */
-	if (!nh->fib_nh_gw4 && !err) {
+	if (!nh->fib_nh_gw_family && !err) {
 		route->gw_ip.s6_addr32[3] = otto_l3_fib_v4_nexthop(info, nh);
 		otto_l3_route_hash_gw(ctrl, route);
 	}
@@ -1928,11 +1932,14 @@ static bool otto_l3_fib_del_v4(struct otto_l3_ctrl *ctrl,
 		return true;
 	}
 
-	ipv6_addr_set_v4mapped(otto_l3_fib_v4_nexthop(info, nh), &gw);
+	if (nh->fib_nh_gw_family == AF_INET6)
+		gw = nh->fib_nh_gw6;
+	else
+		ipv6_addr_set_v4mapped(otto_l3_fib_v4_nexthop(info, nh), &gw);
 
 	if (!route || !ipv6_addr_equal(&route->gw_ip, &gw)) {
-		dev_err(ctrl->dev, "no route %pI4/%d via %pI4\n",
-			&info->dst, info->dst_len, &gw.s6_addr32[3]);
+		dev_err(ctrl->dev, "no route %pI4/%d via %pI6c\n",
+			&info->dst, info->dst_len, &gw);
 		return !route && (ctrl->prefix_full & FIB_GUARD_V4);
 	}
 
@@ -2363,6 +2370,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->tb_id = rt->fib6_table->tb6_id;
 	route->attr.type = ROUTE_TYPE_IP6UC;
 	route->nh.fdb.rvid = vlan;
+	route->gw_ipv6 = true;
 	route->gw_ifindex = ndev->ifindex;
 	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
 	otto_l3_route_hash_gw(ctrl, route);
@@ -3244,7 +3252,7 @@ static void otto_l3_net_event_work_do(struct work_struct *work)
 	int err;
 
 	mutex_lock(&net_work->ctrl->resource_lock);
-	err = otto_l3_nexthop_update(net_work->ctrl, net_work->type, net_work->ifindex,
+	err = otto_l3_nexthop_update(net_work->ctrl, net_work->ipv6, net_work->ifindex,
 				     &net_work->gw_addr, net_work->mac, net_work->valid);
 	mutex_unlock(&net_work->ctrl->resource_lock);
 
@@ -3306,7 +3314,10 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 
 		net_work = kzalloc(sizeof(*net_work), GFP_ATOMIC);
 		if (!net_work) {
-			otto_l3pie_lookup_lost(ctrl, otto_l3_is_nd_tbl(n->tbl));
+			/* An IPv4 route can have a gateway of either table */
+			otto_l3pie_lookup_lost(ctrl, false);
+			if (otto_l3_is_nd_tbl(n->tbl))
+				otto_l3pie_lookup_lost(ctrl, true);
 			otto_l3_resync_request(ctrl, 0);
 			return NOTIFY_BAD;
 		}
@@ -3326,10 +3337,9 @@ static int otto_l3_netevent_notifier(struct notifier_block *this, unsigned long 
 		if (n->tbl == &arp_tbl) {
 			ipv6_addr_set_v4mapped(*(__be32 *)n->primary_key,
 					       &net_work->gw_addr);
-			net_work->type = ROUTE_TYPE_IP4UC;
 		} else {
 			net_work->gw_addr = *(struct in6_addr *)n->primary_key;
-			net_work->type = ROUTE_TYPE_IP6UC;
+			net_work->ipv6 = true;
 		}
 
 		dev_dbg(ctrl->dev, "updating neighbour on port %d, mac %016llx\n",
