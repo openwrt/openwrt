@@ -1,0 +1,84 @@
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 22 Dec 2026 07:53:37 +0100
+Subject: [PATCH] Revert "types: fix regexp `/.../s` flag inversion"
+
+This reverts commit 8a8b4d12a867f8cbf1f890fe0029b67aefaa15dd.
+
+It compiles every regexp without the s flag with REG_NEWLINE, so ^ and $
+match at each line of the subject and an anchored pattern accepts a value
+as soon as one of its lines matches.
+
+Upstream fixed this in bbf56302ebf7 ("lexer,types: keep the regexp dot
+operator independent of anchoring"), which builds on changes made after
+2026-07-09. Go back to the behaviour from before the commit instead. The
+dot matches a newline again unless the s flag is given.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ tests/custom/03_stdlib/43_regexp | 7 ++-----
+ tests/custom/run_tests.uc        | 8 ++++----
+ types.c                          | 2 +-
+ 3 files changed, 7 insertions(+), 10 deletions(-)
+
+--- a/tests/custom/03_stdlib/43_regexp
++++ b/tests/custom/03_stdlib/43_regexp
+@@ -18,7 +18,7 @@ Returns the compiled regexp object.
+ 	printf("%.J\n", [
+ 		match("BEGIN this is some text END", re1),
+ 		match("This is a group of words", re2),
+-		match("Dots now\nmatch\ntext\nwith newlines", re3)
++		match("Dots now\ndon't\nmatch\ntext\nwith newlines", re3)
+ 	]);
+ %}
+ -- End --
+@@ -49,10 +49,7 @@ Returns the compiled regexp object.
+ 			"words"
+ 		]
+ 	],
+-	[
+-		"Dots now\nmatch\ntext\nwith newlines",
+-		"now\nmatch\ntext\nwith"
+-	]
++	null
+ ]
+ -- End --
+ 
+--- a/tests/custom/run_tests.uc
++++ b/tests/custom/run_tests.uc
+@@ -56,13 +56,13 @@ function parse_testcases(file, dir) {
+ 		else if (line == '-- Testcase --\n') {
+ 			section = [ 'code', '' ];
+ 		}
+-		else if ((m = match(line, /^-- Expect (stdout|stderr|exitcode) --$/)) != null) {
++		else if ((m = match(line, /^-- Expect (stdout|stderr|exitcode) --$/s)) != null) {
+ 			section = [ m[1], '' ];
+ 		}
+-		else if ((m = match(line, /^-- File (.*)--$/)) != null) {
++		else if ((m = match(line, /^-- File (.*)--$/s)) != null) {
+ 			section = [ 'file', `${dir}/files/${trim(m[1]) || 'file'}`, '' ];
+ 		}
+-		else if ((m = match(line, /^-- End( \(no-eol\))? --$/)) != null) {
++		else if ((m = match(line, /^-- End( \(no-eol\))? --$/s)) != null) {
+ 			if (m[1] != null && type(section[-1]) == 'string')
+ 				section[-1] = substr(section[-1], 0, -1);
+ 
+@@ -100,7 +100,7 @@ function parse_testcases(file, dir) {
+ 				break;
+ 
+ 			case 'env':
+-				if ((m = match(line, /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/)) != null)
++				if ((m = match(line, /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s)) != null)
+ 					section[1][m[1]] = m[2];
+ 				break;
+ 
+--- a/types.c
++++ b/types.c
+@@ -1482,7 +1482,7 @@ ucv_regexp_new(const char *pattern, bool icase, bool newline, bool global, char
+ 	if (icase)
+ 		cflags |= REG_ICASE;
+ 
+-	if (!newline)
++	if (newline)
+ 		cflags |= REG_NEWLINE;
+ 
+ 	res = regcomp(&re->regexp, pattern, cflags);
