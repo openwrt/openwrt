@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+#
+# Installs the per-unit NVRAM that 05_r8000p_factory generated in /tmp
+# into /lib/firmware, where brcmfmac finds it by board name
+# (brcmfmac4366c-pcie.netgear,r8000p.txt).
+#
+# Writing /lib/firmware is only possible once the overlay is up, so this
+# runs after 80_mount_root - still well before kmodloader loads
+# brcmfmac.
+
+r8000p_nvram() {
+	local src=/tmp/r8000p_nvram
+	local nvram="/lib/firmware/brcm/brcmfmac4366c-pcie.netgear,r8000p.txt"
+
+	[ -s "$src" ] || return 0
+
+	mkdir -p /lib/firmware/brcm
+
+	# Only replace when something actually changed: this runs on every
+	# boot, and mv always lands a fresh copy in the overlay upper layer.
+	if cmp -s "$src" "$nvram"; then
+		return 0
+	fi
+	mv "$src" "$nvram"
+}
+
+# 70_initramfs_test stops preinit_main early on a RAM boot.
+boot_hook_add initramfs r8000p_nvram
+boot_hook_add preinit_main r8000p_nvram

@@ -1,0 +1,150 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+#
+# Reads the per-unit factory NVRAM out of the JFFS2 "data" partition
+# (mtd10) and stashes it in /tmp for the later boot stages to pick up.
+#
+# The factory calibration is NOT in misc1 - on this board misc1 holds UBI
+# headers. The real factory NVRAM is the file `.kernel_nvram.setting` on the
+# JFFS2 "data" partition (mtd10, 40 MB), stored zlib-compressed per chunk
+# (JFFS2 compr type 0x06). CONFIG_JFFS2_ZLIB is enabled in the bcm4908
+# target kernel config so the kernel can decode it; we mount the partition
+# read-only and read the decoded plain text.
+#
+# The brcmnand driver is built in, so the mtd device exists well before
+# preinit runs. The file is newline-separated Broadcom NVRAM text with the
+# three radio blocks keyed "1:"/"2:"/"3:" (stock wl0/wl1/wl2), contiguous,
+# followed by ~1,970 unprefixed global lines.
+#
+# brcmfmac looks up per-radio data by PCI domain: the lookup key is
+# "pcie/<domain+1>/1/<key>", and each BCM4908 PCIe controller is its own
+# PCI domain (pcie0=0000, pcie1=0001, pcie2=0002).
+#
+# MAPPING (established by transmit measurement): the stock factory blocks
+# are NOT in PCI order. The physical RF paths were derived from transmit
+# measurement (a radio strong on band X proves that domain's filter passes
+# band X):
+#
+#   domain0000 (pcie0) = 5 GHz-low  radio  <- block 2
+#   domain0001 (pcie1) = 2.4 GHz    radio  <- block 1
+#   domain0002 (pcie2) = 5 GHz-high radio  <- block 3
+#
+# Block 1 and block 2 are swapped relative to the positional "block N sits
+# behind controller N" assumption. With the positional mapping the 2.4 GHz
+# and 5 GHz-low radios transmitted through the wrong band's filter
+# (-75..-88 dBm at near-field instead of -18..-25).
+#
+# This has to run before 10_indicate_preinit: that hook calls
+# board_detect, which runs /etc/board.d/* and 03_wireless reads
+# /tmp/r8000p_country from here. Writing /lib/firmware is not possible
+# this early, so the NVRAM install is left to 81_r8000p_nvram.
+
+r8000p_factory() {
+	. /lib/functions.sh
+	. /lib/functions/system.sh
+
+	[ "$(board_name)" = "netgear,r8000p" ] || return 0
+
+	local mtdnum mountpoint src domain
+	mtdnum="$(find_mtd_index data)"
+	[ -n "$mtdnum" ] || return 0
+
+	# Mount the JFFS2 data partition read-only. The kernel decodes the
+	# zlib-compressed chunks (CONFIG_JFFS2_ZLIB); a dirty filesystem from
+	# an interrupted stock-FW write still mounts read-only and serves the
+	# newest valid node per offset.
+	#
+	# Mount by mtd NUMBER ("mtd$mtdnum"), NOT the /dev/mtdX char-device
+	# path: the kernel mtd superblock handler (get_tree_mtd in
+	# drivers/mtd/mtdsuper.c) only resolves "mtd:<name>", "mtd<N>" or
+	# "/dev/mtdblock<N>". A /dev/mtdX path falls through to lookup_bdev(),
+	# which demands a block device and fails with -ENOTBLK ("Block device
+	# required").
+	mountpoint=/tmp/r8000p-data-mnt
+	src="$mountpoint/.kernel_nvram.setting"
+	mkdir -p "$mountpoint"
+	if ! mount -t jffs2 -o ro "mtd$mtdnum" "$mountpoint" 2>/dev/null; then
+		rmdir "$mountpoint" 2>/dev/null
+		return 0
+	fi
+	if [ ! -s "$src" ]; then
+		umount "$mountpoint" 2>/dev/null
+		rmdir "$mountpoint" 2>/dev/null
+		return 0
+	fi
+
+	# Newline-separated here (unlike the old NUL-separated misc1 layout),
+	# so no tr needed. Convert each radio block line to brcmfmac's
+	# per-radio lookup key; global (unprefixed) lines are skipped.
+	awk '
+		/^[0-9]+:/ {
+			n = substr($0, 1, 1) + 0
+			sub(/^[0-9]+:/, "")
+			if (n == 1)
+				print "pcie/2/1/" $0
+			else if (n == 2)
+				print "pcie/1/1/" $0
+			else if (n == 3)
+				print "pcie/3/1/" $0
+		}
+	' "$src" > /tmp/r8000p_nvram 2>/dev/null
+
+	umount "$mountpoint" 2>/dev/null
+	rmdir "$mountpoint" 2>/dev/null
+
+	# Require all three radio blocks to carry real content.
+	for domain in 1 2 3; do
+		[ "$(grep -c "^pcie/$domain/1/" /tmp/r8000p_nvram 2>/dev/null)" -ge 50 ] || {
+			rm -f /tmp/r8000p_nvram
+			return 0
+		}
+	done
+
+	# Regulatory country for the firmware AND for 03_wireless. The BCM4366
+	# firmware only brings up its 5 GHz channels for a country its CLM data
+	# actually covers; this unit's factory ccode (CA on block 1, the Q2
+	# placeholder on blocks 2/3) is not one it accepts, so the country is
+	# set explicitly rather than derived from the factory blocks. US (FCC)
+	# is what this firmware build accepts and is also correct for the
+	# unit's operating location. See the normalization block below.
+	country="US"
+
+	# Force every radio block to ccode=US / regrev=0. Why: the BCM4366 firmware
+	# (2021 build 10.10.122.303, FWID 01-ccd91e51) only enables its 5 GHz
+	# channels for a country its CLM data covers. The factory blocks carry
+	# ccode=CA (block 1) and ccode=Q2 (blocks 2/3, a vendor placeholder) with
+	# factory regrev 923/905; that combination leaves the radios in the world
+	# regulatory domain (iw reg get shows "country 99: DFS-UNSET", 5 GHz clamped
+	# to 20 dBm) and 5 GHz AP startup is refused - first "brcmf_cfg80211_
+	# start_ap: Set Channel failed ... -52", and once regrev is zeroed,
+	# "nl80211: (extension) channel is disabled". The "no clm_blob available"
+	# line in dmesg is a red herring: the clm blob is optional (the driver logs
+	# "limited channels" and carries on). The working combination is
+	# ccode=US, regrev=0: with it all three radios come up at full power
+	# (31 dBm) and 5 GHz runs VHT80 (verified: 2.4G ch1 HT20, 5G-low ch36 VHT80,
+	# 5G-high ch153 VHT80, all AP-ENABLED). The wireless-config country set by
+	# 03_wireless does NOT rescue this on its own - it only feeds cfg80211,
+	# which the firmware overrides with the NVRAM ccode.
+	awk -v c="$country" '
+		/^pcie\/[0-9]+\/1\/ccode=/ { sub(/ccode=.*$/, "ccode=" c) }
+		/^pcie\/[0-9]+\/1\/regrev=/ { sub(/regrev=.*$/, "regrev=0") }
+		{ print }
+	' /tmp/r8000p_nvram > /tmp/r8000p_nvram.norm 2>/dev/null \
+		&& mv /tmp/r8000p_nvram.norm /tmp/r8000p_nvram
+
+	# Prepend a top-level ccode line as the first "ccode=" in the file.
+	# brcmfmac only intercepts a *standalone* top-level ccode into
+	# saved_ccode (brcmf_fw_request_nvram_done in the brcmfmac driver does
+	# strnstr for the first "ccode=" and bails unless the preceding byte is
+	# whitespace or start-of-data, then comments the line out). A per-radio
+	# "pcie/N/1/ccode=" is preceded by "/" so it is never intercepted; the
+	# top-level line is what feeds the cfg80211 reg_notifier. LF ending, to
+	# match the NVRAM.
+	{ printf 'ccode=%s\n' "$country"; cat /tmp/r8000p_nvram; } \
+		> /tmp/r8000p_nvram.tmp 2>/dev/null \
+		&& mv /tmp/r8000p_nvram.tmp /tmp/r8000p_nvram
+
+	echo "$country" > /tmp/r8000p_country
+}
+
+boot_hook_add preinit_main r8000p_factory

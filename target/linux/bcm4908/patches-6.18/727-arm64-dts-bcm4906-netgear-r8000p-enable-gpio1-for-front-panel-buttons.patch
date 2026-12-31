@@ -1,0 +1,30 @@
+From: Markvis <mf_github@mfavis.com>
+Subject: [PATCH] arm64: dts: bcm4906: netgear r8000p: enable gpio1 for front-panel buttons
+
+The WiFi on/off button, the WPS button and the WiFi-button triangle all sit
+on gpio1 (ff800504, GPIOs 32-63):
+  WPS button    = gpio1 pin 22 (OpenWrt gpio566, stock BP_GPIO_54)
+  WiFi button   = gpio1 pin 23 (OpenWrt gpio567, stock BP_GPIO_55)
+  WiFi triangle = gpio1 pin 24 (OpenWrt gpio568, stock BP_GPIO_56, boardparms 56_AL)
+Decoded from the stock firmware. Enable the gpio1 controller so the
+r8000p-leds daemon can read the buttons and drive the triangle. gpio0 (the LED
+engine) is deliberately left untouched.
+
+Signed-off-by: Markvis <mf_github@mfavis.com>
+---
+
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts
+@@ -368,3 +368,12 @@
+ 
+ 	/* engine-19..31: unused on this board -- left undefined */
+ };
++
++/* Enable gpio1 (ff800504, GPIOs 32-63) for the front-panel buttons and the
++   WiFi-button triangle. WPS = gpio1 pin 22 (gpio566), WiFi = pin 23 (gpio567),
++   triangle = pin 24 (gpio568, stock BP_GPIO_56, boardparms 56_AL). Decoded from
++   the stock firmware (swresetd = button daemon; acos_service drives
++   the triangle). gpio0 -- the BCM63138 LED engine -- is deliberately untouched. */
++&gpio1 {
++	status = "okay";
++};

@@ -1,0 +1,270 @@
+#!/bin/sh
+# r8000p-leds — panel-LED state bindings + front-panel buttons for this board.
+#
+# LED bindings (engine-driven, DTS patch 726):
+#   lan1..lan4 pairs   white die = 1000 Mbit link, amber die = 100 Mbit (or any
+#                      non-1000 linked speed); both dark when no carrier
+#   internet           wan carrier (link)
+#   internet-amber     wan rx activity (short pulse per polling cycle with new rx)
+#   wifi-2g            2.4 GHz AP interface up (band resolved by channel <= 14)
+#   wifi-5g-1/2        the two 5 GHz AP interfaces, resolved by channel (> 14)
+#                      and lit in sorted interface-name order
+#   wifi-guest         any *guest* interface with carrier (none defined yet -> dark)
+#   usb                USB device presence polling
+#   wps                WPS enabled state (re-derived every cycle, like the triangle)
+#
+# Power boot indication: the DTS gives power-amber default-on, so the panel
+# shows amber from kernel probe; this daemon takes over at start, holds amber
+# until a radio is up (or a 90 s cap), then switches power to white.
+#
+# Front-panel buttons — both on gpio1 (ff800504), active-low momentary:
+#   WiFi button  = gpio567 (gpio1 pin 23, stock BP_GPIO_55)
+#   WPS  button  = gpio566 (gpio1 pin 22, stock BP_GPIO_54)
+#   WiFi triangle= gpio568 (gpio1 pin 24, stock BP_GPIO_56, boardparms 56_AL)
+# Buttons are polled with falling-edge detect + debounce. NOTE: only gpio1 is
+# ever exported — gpio0 IS the LED engine (leds@800); touching it disconnects
+# the panel.
+#   WiFi press  -> toggle all three radios (uci disabled + wifi reload);
+#                  triangle mirrors the wifi state (synced every cycle).
+#   WPS  press  -> toggle WPS (uci wps_pushbutton + wifi reload, the supported
+#                  OpenWrt path — hostapd wps_start is 'not supported' unless
+#                  WPS is configured); the 'wps' LED mirrors it (synced every
+#                  cycle, so it is also correct at boot and after out-of-band
+#                  WPS changes, not just button presses).
+#
+# uci note: `uci set` binds the value with '=' (uci set x.y=1). The space-
+# delimited form is rejected by uci (usage error, rc 255), so toggles would
+# never persist. State-mirroring indicators (triangle, wps LED) are re-derived
+# from live state every cycle, not only inside their toggle handlers.
+#
+# Steady-state LED writes are change-detected. Manual sysfs writes are
+# overridden on the next state change — this script owns the bindings.
+
+PORTS="lan1 lan2 lan3 lan4"
+RADIOS="radio0 radio1 radio2"
+POLL=1
+
+# --- gpio1 button + triangle pins (OpenWrt global numbers; gpio1 base = 544) ---
+BTN_WIFI=567
+BTN_WPS=566
+TRI=568
+# Triangle polarity: boardparms says 56_AL (active-low). Stock drives it
+# logically (gpio 56 1 = on); raw sysfs has no polarity layer, so 0 = on here.
+# If the triangle is inverted on real hardware, swap these two values.
+TRI_ON=0
+TRI_OFF=1
+
+led() { # led-name value
+	[ -n "$1" ] || return 0
+	echo "$2" > "/sys/class/leds/$1/brightness" 2>/dev/null
+}
+
+gpio_export() { # number direction
+	[ -d "/sys/class/gpio/gpio$1" ] || echo "$1" > /sys/class/gpio/export 2>/dev/null
+	echo "$2" > "/sys/class/gpio/gpio$1/direction" 2>/dev/null
+}
+
+tri_set() { # on|off
+	if [ "$1" = "on" ]; then
+		echo "$TRI_ON" > "/sys/class/gpio/gpio$TRI/value" 2>/dev/null
+	else
+		echo "$TRI_OFF" > "/sys/class/gpio/gpio$TRI/value" 2>/dev/null
+	fi
+}
+
+gpio_init() {
+	gpio_export "$BTN_WIFI" in
+	gpio_export "$BTN_WPS" in
+	gpio_export "$TRI" out
+	tri_set off
+}
+
+usb_present() {
+	ls /sys/bus/usb/devices/ 2>/dev/null | grep -qE '^[0-9]+-[1-9]'
+}
+
+wifi_enabled() { # returns 0 if any radio is enabled (not disabled)
+	local r d
+	for r in $RADIOS; do
+		d=$(uci -q get "wireless.$r.disabled" 2>/dev/null)
+		[ "$d" = "1" ] || return 0
+	done
+	return 1
+}
+
+wps_enabled() { # returns 0 if WPS pushbutton is set to 1 on any iface
+	local i v
+	for i in $(uci -q show wireless 2>/dev/null | sed -nE 's/^wireless\.([^.]+)\.wps_pushbutton=.*/\1/p'); do
+		v=$(uci -q get "wireless.$i.wps_pushbutton" 2>/dev/null)
+		[ "$v" = "1" ] && return 0
+	done
+	return 1
+}
+
+toggle_wifi() {
+	local target on
+	if wifi_enabled; then target=1; else target=0; fi   # 1 = disable, 0 = enable
+	for r in $RADIOS; do uci -q set "wireless.$r.disabled=$target"; done
+	uci -q commit wireless
+	wifi reload >/dev/null 2>&1
+	# triangle mirrors the new state (also re-synced every cycle below)
+	if [ "$target" = "0" ]; then on=on; else on=off; fi
+	tri_set "$on"
+	logger -t r8000p-leds "wifi button: radios $([ "$target" = 1 ] && echo disabled || echo enabled)"
+}
+
+toggle_wps() {
+	local target
+	if wps_enabled; then target=0; else target=1; fi
+	for i in default_radio0 default_radio1 default_radio2; do
+		uci -q set "wireless.$i.wps_pushbutton=$target"
+	done
+	uci -q commit wireless
+	wifi reload >/dev/null 2>&1
+	if [ "$target" = "1" ]; then led wps 9; else led wps 0; fi
+	logger -t r8000p-leds "wps button: wps $([ "$target" = 1 ] && echo enabled || echo disabled)"
+}
+
+boot_power() {
+	# Boot indication: power-amber carries the DTS default-on trigger (lights at
+	# kernel probe). Take it over, hold amber while the system boots, and switch
+	# to white once a radio is actually up — or after a 90 s cap so a radio-less
+	# boot never strands the panel on amber.
+	echo none > /sys/class/leds/power-amber/trigger 2>/dev/null
+	led power-amber 9
+	led power 0
+	t=0
+	up=0
+	while [ "$t" -lt 45 ]; do
+		for a in /sys/class/net/*-ap0; do
+			[ -e "$a" ] || continue
+			[ "$(cat "$a/carrier" 2>/dev/null)" = "1" ] && up=1
+		done
+		[ "$up" = "1" ] && break
+		t=$((t + 1))
+	sleep 2
+	done
+	led power 9
+	led power-amber 0
+}
+
+run_loop() {
+	local prev_st="" prev_rx="" st fiveg n i c ch w2 w51 w52 wg tri_prev=""
+	local pw pwp cw cwp last_act=0
+
+	# seed button state (idle = high, active-low)
+	cw=$(cat "/sys/class/gpio/gpio$BTN_WIFI/value" 2>/dev/null || echo 1)
+	cwp=$(cat "/sys/class/gpio/gpio$BTN_WPS/value" 2>/dev/null || echo 1)
+	pw=$cw
+	pwp=$cwp
+
+	while :; do
+		st=""
+
+		# --- front-panel buttons: falling-edge detect + 3 s debounce ---
+		cw=$(cat "/sys/class/gpio/gpio$BTN_WIFI/value" 2>/dev/null || echo 1)
+		cwp=$(cat "/sys/class/gpio/gpio$BTN_WPS/value" 2>/dev/null || echo 1)
+		now=$(date +%s)
+		if [ "$pw" = "1" ] && [ "$cw" = "0" ] && [ "$((now - last_act))" -ge 3 ]; then
+			toggle_wifi
+			last_act=$now
+		fi
+		if [ "$pwp" = "1" ] && [ "$cwp" = "0" ] && [ "$((now - last_act))" -ge 3 ]; then
+			toggle_wps
+			last_act=$now
+		fi
+		pw=$cw
+		pwp=$cwp
+
+		# --- WiFi triangle: mirror the live wifi state (on if any radio enabled) ---
+		if wifi_enabled; then tri_set on; else tri_set off; fi
+
+		# --- WPS LED: mirror the live WPS state (re-derived every cycle, like
+		# the triangle, so it is correct at boot and after out-of-band changes) ---
+		if wps_enabled; then st="${st}wps=9 "; else st="${st}wps=0 "; fi
+
+		# --- LAN port bi-color pairs: carrier + negotiated speed ---
+		for n in $PORTS; do
+			c=$(cat "/sys/class/net/$n/carrier" 2>/dev/null || echo 0)
+			if [ "$c" = "1" ]; then
+				ch=$(cat "/sys/class/net/$n/speed" 2>/dev/null || echo 0)
+				if [ "$ch" = "1000" ]; then
+					st="$st$n-1000=9 $n-100=0 "
+				else
+					st="$st$n-1000=0 $n-100=9 "
+				fi
+			else
+				st="$st$n-1000=0 $n-100=0 "
+			fi
+		done
+
+		# --- internet: wan link; amber: rx activity pulse ---
+		c=$(cat /sys/class/net/wan/carrier 2>/dev/null || echo 0)
+		if [ "$c" = "1" ]; then
+			st="$st internet=9 "
+			prev_rx_now=$(cat /sys/class/net/wan/statistics/rx_packets 2>/dev/null || echo 0)
+			if [ -n "$prev_rx" ] && [ "$prev_rx_now" -gt "$prev_rx" ] 2>/dev/null; then
+				led internet-amber 9
+				( sleep 1; led internet-amber 0 ) &
+			fi
+			prev_rx=$prev_rx_now
+		else
+			st="$st internet=0 "
+			prev_rx=""
+		fi
+
+		# --- WiFi LEDs: resolve band per AP interface from its channel ---
+		w2=0; w51=0; w52=0; wg=0; fiveg=""
+		for i in /sys/class/net/*-ap0; do
+			[ -e "$i" ] || continue
+			n=${i#/sys/class/net/}
+			c=$(cat "$i/carrier" 2>/dev/null || echo 0)
+			[ "$c" = "1" ] || continue
+			ch=$(iw dev "$n" info 2>/dev/null | awk '/channel/ { for (f=1; f<=NF; f++) if ($f == "channel") { print $(f+1); exit } }')
+			case "$ch" in
+				""|*[!0-9]*) continue ;;
+			esac
+			if [ "$ch" -le 14 ] 2>/dev/null; then
+				w2=9
+			else
+				fiveg="$fiveg $n"
+			fi
+		done
+		for i in /sys/class/net/*guest*; do
+			[ -e "$i" ] || continue
+			c=$(cat "$i/carrier" 2>/dev/null || echo 0)
+			[ "$c" = "1" ] && wg=9
+		done
+		set -- $fiveg
+		[ $# -ge 1 ] && w51=9
+		[ $# -ge 2 ] && w52=9
+		st="$st wifi-2g=$w2 wifi-5g-1=$w51 wifi-5g-2=$w52 wifi-guest=$wg"
+
+		# --- USB: the usbport trigger owns the LED when bound; otherwise poll presence ---
+		if ! grep -q '\[usbport\]' /sys/class/leds/usb/trigger 2>/dev/null; then
+			if usb_present; then st="$st usb=1"; else st="$st usb=0"; fi
+		fi
+
+		# --- apply on change only ---
+		if [ "$st" != "$prev_st" ]; then
+			oldIFS=$IFS
+			IFS=' '
+			for pair in $st; do
+				[ -n "$pair" ] || continue
+				led "${pair%%=*}" "${pair##*=}"
+			done
+			IFS=$oldIFS
+			prev_st="$st"
+		fi
+
+		sleep "$POLL"
+	done
+}
+
+case "$1" in
+	loop) gpio_init; boot_power; run_loop ;;
+	*)
+		echo "usage: $0 loop" >&2
+		exit 1
+		;;
+esac

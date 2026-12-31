@@ -1,0 +1,317 @@
+From: Markvis <mf_github@mfavis.com>
+Subject: [PATCH] arm64: dts: bcm4906: netgear r8000p: R7960P model name + panel LEDs
+
+Panel LEDs belong to the BCM4908 parallel LED engine (leds@800,
+brcm,bcm63138-leds), not native gpio0 pins. The old gpio-leds node guessed
+gpio0 pins, referenced an out-of-range GPIO and missing USB phandles, and
+failed its probe -- /sys/class/leds came up empty and every panel LED stayed
+dark.
+
+Replace the provisional engine-N lines with the decoded panel map.
+Source: the stock firmware's /etc/boardparms table (authoritative),
+cross-checked against the CFE board id
+("R8000P"; the boardparms table is g_r8000p).
+
+  LAN4/eth4 = engine-0 (1000M) + engine-1 (100M)   boardparms BP_GPIO_0/1
+  LAN3/eth3 = engine-2 (1000M) + engine-3 (100M)   boardparms BP_GPIO_2/3
+  LAN2/eth2 = engine-4 (1000M) + engine-5 (100M)   boardparms BP_GPIO_4/5
+  LAN1/eth1 = engine-6 (1000M) + engine-7 (100M)   boardparms BP_GPIO_6/7
+  power = engine-8/9, WPS = engine-10, internet = engine-12/13,
+  wifi 2.4/5g-1/5g-2/guest = engine-14..17, usb = engine-18
+
+Polarity follows boardparms (_AL active-low, _AH active-high). The LAN3/LAN1
+pairs and LAN2's amber die are _AH and were held by the PHY driver, so their
+polarity is flagged unverified in-node. WAN, aggregate,
+SES and VoIP LEDs sit on a serial GPIO expander, not on this engine.
+
+The power-amber die carries the only DTS trigger (default-on) — amber from
+kernel probe as a boot indication; the r8000p-leds daemon switches power to
+white once boot completes. Port link/activity,
+WiFi-band and USB triggers belong in the OpenWrt LED config: this kernel has
+no phyteled/hostport LED trigger, and the netdev trigger takes its netdev
+name at runtime, not from device tree. Speed-colour selection (which die
+lights at 100 vs 1000 Mbit) is a switch/PHY-driver or hotplug concern.
+
+Also sets the model name to Netgear R7960P.
+
+Signed-off-by: Markvis <mf_github@mfavis.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts
+@@ -8,74 +8,13 @@
+ 
+ / {
+ 	compatible = "netgear,r8000p", "brcm,bcm4906", "brcm,bcm4908", "brcm,bcmbca";
+-	model = "Netgear R8000P";
++	model = "Netgear R7960P";
+ 
+ 	memory@0 {
+ 		device_type = "memory";
+ 		reg = <0x00 0x00 0x00 0x20000000>;
+ 	};
+ 
+-	leds {
+-		compatible = "gpio-leds";
+-
+-		led-power-white {
+-			function = LED_FUNCTION_POWER;
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-power-amber {
+-			function = LED_FUNCTION_POWER;
+-			color = <LED_COLOR_ID_AMBER>;
+-			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-wps {
+-			function = LED_FUNCTION_WPS;
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-2ghz {
+-			function = "2ghz";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-5ghz-1 {
+-			function = "5ghz-1";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-5ghz-2 {
+-			function = "5ghz-2";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 16 GPIO_ACTIVE_LOW>;
+-		};
+-
+-		led-usb2 {
+-			function = "usb2";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 17 GPIO_ACTIVE_LOW>;
+-			trigger-sources = <&ohci_port1>, <&ehci_port1>;
+-			linux,default-trigger = "usbport";
+-		};
+-
+-		led-usb3 {
+-			function = "usb3";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 18 GPIO_ACTIVE_LOW>;
+-			trigger-sources = <&ohci_port2>, <&ehci_port2>, <&xhci_port2>;
+-			linux,default-trigger = "usbport";
+-		};
+-
+-		led-wifi {
+-			function = "wifi";
+-			color = <LED_COLOR_ID_WHITE>;
+-			gpios = <&gpio0 56 GPIO_ACTIVE_LOW>;
+-		};
+-	};
+ };
+ 
+ &enet {
+@@ -232,3 +171,200 @@
+ &pcie2 {
+ 	status = "okay";
+ };
++
++/*
++ * Panel LEDs -- BCM4908 parallel LED engine (leds@800, brcm,bcm63138-leds).
++ *
++ * Mapping decoded from the stock firmware's /etc/boardparms table (the
++ * authoritative source) and cross-checked against the CFE board id
++ * ("R8000P"; the boardparms table is literally g_r8000p). Per-LED
++ * engine assignments are listed below.
++ *
++ * LAN port LEDs are bi-color speed indicators -- two engine lines per port,
++ * a white die for 1000 Mbit and an amber die for 100 Mbit:
++ *   LAN4/eth4 = engine-0 (1000M) + engine-1 (100M)   boardparms BP_GPIO_0/1
++ *   LAN3/eth3 = engine-2 (1000M) + engine-3 (100M)   boardparms BP_GPIO_2/3
++ *   LAN2/eth2 = engine-4 (1000M) + engine-5 (100M)   boardparms BP_GPIO_4/5
++ *   LAN1/eth1 = engine-6 (1000M) + engine-7 (100M)   boardparms BP_GPIO_6/7
++ * This matches the DSA &ports labels (port@0=lan4 ... port@3=lan1).
++ *
++ * Polarity follows boardparms: _AL = active-low, _AH = active-high. The LAN4
++ * pair and every panel indicator are active-low (video-confirmed). The LAN3
++ * and LAN1 pairs and LAN2's amber die are boardparms _AH; those ports were
++ * held by the PHY driver during the video probe, so their polarity is not yet
++ * hardware-confirmed -- if one comes up inverted or dark, toggle "active-low"
++ * on that node.
++ *
++ * WAN, aggregate-uplink, SES and VoIP LEDs sit on a serial GPIO expander
++ * (BP_SERIAL_GPIO_*), not on this engine, so they are not defined here.
++ *
++ * Triggers: power-amber carries default-on (boot indication: amber from probe
++ * until the daemon confirms boot, then power-white). The rest are unbound:
++ *   - This kernel has no phyteled/hostport LED trigger, so WiFi-band and USB
++ *     LEDs cannot be triggered from the DTS at all.
++ *   - The netdev trigger takes its netdev name at runtime (sysfs), not from a
++ *     device-tree property, so "netdev" here would load but never bind.
++ * Port link/activity, WiFi-band and USB behaviour therefore belong in the
++ * OpenWrt LED config (/etc/config/system ledger sections or board.json), where
++ * each label can be bound to its trigger + device. Speed-colour selection
++ * (which die lights at 100 vs 1000 Mbit) is a switch/PHY-driver or hotplug
++ * concern -- it is not a native LED trigger. Engine line 11 drove no panel
++ * LED and is left undefined as a spare.
++ */
++&leds {
++	status = "okay";
++
++	/* ---- LAN4 / eth4 : boardparms BP_GPIO_0 (1000M) / BP_GPIO_1 (100M) ---- */
++	led_lan4_1000: led@0 {
++		label = "lan4-1000";
++		reg = <0>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_0_a>;
++		active-low;
++	};
++
++	led_lan4_100: led@1 {
++		label = "lan4-100";
++		reg = <1>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_1_a>;
++		active-low;
++	};
++
++	/* ---- LAN3 / eth3 : boardparms BP_GPIO_2 (1000M) / BP_GPIO_3 (100M) ---- */
++	led_lan3_1000: led@2 {
++		label = "lan3-1000";
++		reg = <2>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_2_a>;
++		/* boardparms _AH -> active-high (no "active-low"); unverified */
++	};
++
++	led_lan3_100: led@3 {
++		label = "lan3-100";
++		reg = <3>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_3_a>;
++		/* boardparms _AH -> active-high (no "active-low"); unverified */
++	};
++
++	/* ---- LAN2 / eth2 : boardparms BP_GPIO_4 (1000M, _AL) / BP_GPIO_5 (100M, _AH) ---- */
++	led_lan2_1000: led@4 {
++		label = "lan2-1000";
++		reg = <4>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_4_a>;
++		active-low;
++	};
++
++	led_lan2_100: led@5 {
++		label = "lan2-100";
++		reg = <5>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_5_a>;
++		/* boardparms _AH -> active-high (no "active-low"); unverified */
++	};
++
++	/* ---- LAN1 / eth1 : boardparms BP_GPIO_6 (1000M) / BP_GPIO_7 (100M) ---- */
++	led_lan1_1000: led@6 {
++		label = "lan1-1000";
++		reg = <6>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_6_a>;
++		/* boardparms _AH -> active-high (no "active-low"); unverified */
++	};
++
++	led_lan1_100: led@7 {
++		label = "lan1-100";
++		reg = <7>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_7_a>;
++		/* boardparms _AH -> active-high (no "active-low"); unverified */
++	};
++
++	/* ---- panel indicators (video-confirmed, active-low) ---- */
++	led_power: led@8 {
++		label = "power";
++		reg = <8>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_8_a>;
++		active-low;
++	};
++
++	led_power_amber: led@9 {
++		label = "power-amber";
++		reg = <9>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_9_a>;
++		active-low;
++		linux,default-trigger = "default-on";
++	};
++
++	led_wps: led@10 {
++		label = "wps";
++		reg = <10>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_10_a>;
++		active-low;
++	};
++
++	/* engine-11: boardparms assigns it to UART2 RTS (serial, not an LED) -- spare */
++
++	led_internet: led@12 {
++		label = "internet";
++		reg = <12>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_12_a>;
++		active-low;
++	};
++
++	led_internet_amber: led@13 {
++		label = "internet-amber";
++		reg = <13>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_13_a>;
++		active-low;
++	};
++
++	led_wifi_2g: led@14 {
++		label = "wifi-2g";
++		reg = <14>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_14_a>;
++		active-low;
++	};
++
++	led_wifi_5g_1: led@15 {
++		label = "wifi-5g-1";
++		reg = <15>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_15_a>;
++		active-low;
++	};
++
++	led_wifi_5g_2: led@16 {
++		label = "wifi-5g-2";
++		reg = <16>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_16_a>;
++		active-low;
++	};
++
++	led_wifi_guest: led@17 {
++		label = "wifi-guest";
++		reg = <17>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_17_a>;
++		active-low;
++	};
++
++	led_usb: led@18 {
++		label = "usb";
++		reg = <18>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&pins_led_18_a>;
++		active-low;
++	};
++
++	/* engine-19..31: unused on this board -- left undefined */
++};

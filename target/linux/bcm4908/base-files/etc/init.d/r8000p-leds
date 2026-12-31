@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# r8000p-leds — panel-LED state bindings. See /usr/bin/r8000p-leds.
+
+START=99
+STOP=10
+
+start() {
+	/usr/bin/r8000p-leds loop </dev/null >/dev/null 2>&1 &
+	echo $! > /var/run/r8000p-leds.pid
+}
+
+stop() {
+	[ -f /var/run/r8000p-leds.pid ] && kill "$(cat /var/run/r8000p-leds.pid)" 2>/dev/null
+	rm -f /var/run/r8000p-leds.pid
+}

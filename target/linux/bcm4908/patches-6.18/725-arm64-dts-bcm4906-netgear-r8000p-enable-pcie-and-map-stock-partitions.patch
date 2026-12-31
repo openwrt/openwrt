@@ -1,0 +1,98 @@
+From: Markvis <mf_github@mfavis.com>
+Subject: [PATCH] arm64: dts: broadcom: netgear-r8000p: enable PCIe + map stock tail partitions
+
+Enable the three PCIe controllers on the Netgear R8000P (stock DHD
+stack shows three radios, DHD0/1/2; TechInfoDepot lists all three as
+the same BCM4366-class part, PCIe id 14e4:4365).
+
+Map the stock firmware's tail partitions (offsets from the stock boot
+log "Creating 14 MTD partitions on brcmnand.0" map) read-only so the
+per-unit factory calibration in misc1 stays reachable from userspace
+and can never be written:
+
+  misc1  0x4500000-0x4900000  (4 MiB)  factory NVRAM (nvram.nvm)
+  misc2  0x4900000-0x4a00000  (1 MiB)
+  misc3  0x4a00000-0x4e00000  (4 MiB)
+  misc5  0x4e00000-0x5200000  (4 MiB)
+  misc6  0x5200000-0x5300000  (1 MiB)
+  misc7  0x5300000-0x5700000  (4 MiB)
+  data   0x5700000-0x7f00000  (40 MiB)
+
+The stock "nvram" partition (0x0-0x100000) is already mapped as
+"cferom", and the stock image/bootfs/rootfs region (0x100000-0x4500000)
+is already covered by the "firmware" container.
+
+Signed-off-by: Markvis <mf_github@mfavis.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts	2026-12-29 11:05:19.700008766 +0000
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-netgear-r8000p.dts	2026-12-29 11:05:58.156944503 +0000
+@@ -166,5 +166,69 @@
+ 			label = "firmware";
+ 			reg = <0x100000 0x4400000>;
+ 		};
++
++		/*
++		 * Stock tail partitions (offsets from the stock boot log
++		 * "Creating 14 MTD partitions on brcmnand.0" map), mapped
++		 * read-only so the per-unit factory calibration in misc1 can
++		 * be read by the preinit NVRAM hook but never written.
++		 */
++		partition@4500000 {
++			label = "misc1";
++			reg = <0x4500000 0x400000>;
++			read-only;
++		};
++
++		partition@4900000 {
++			label = "misc2";
++			reg = <0x4900000 0x100000>;
++			read-only;
++		};
++
++		partition@4a00000 {
++			label = "misc3";
++			reg = <0x4a00000 0x400000>;
++			read-only;
++		};
++
++		partition@4e00000 {
++			label = "misc5";
++			reg = <0x4e00000 0x400000>;
++			read-only;
++		};
++
++		partition@5200000 {
++			label = "misc6";
++			reg = <0x5200000 0x100000>;
++			read-only;
++		};
++
++		partition@5300000 {
++			label = "misc7";
++			reg = <0x5300000 0x400000>;
++			read-only;
++		};
++
++		partition@5700000 {
++			label = "data";
++			reg = <0x5700000 0x2800000>;
++			read-only;
++		};
+ 	};
+ };
++
++/*
++ * Three BCM4366-class radios (stock DHD0/1/2) - all three PCIe
++ * controllers are populated on this board.
++ */
++&pcie0 {
++	status = "okay";
++};
++
++&pcie1 {
++	status = "okay";
++};
++
++&pcie2 {
++	status = "okay";
++};

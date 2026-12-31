@@ -1,0 +1,64 @@
+From: Markvis <mf_github@mfavis.com>
+Subject: [PATCH] brcmfmac: treat an empty firmware object as not-found
+
+A firmware request can complete with an empty object (no data/size) -- for
+example when the kernel's usermode-helper fallback finishes a failed direct
+load. Treat that as not-found (-ENOENT) and release the empty object so the
+board-type / fallback chain runs, instead of proceeding with null firmware.
+
+Signed-off-by: Markvis <mf_github@mfavis.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/firmware.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/firmware.c
+@@ -622,10 +622,13 @@
+ 		ret = brcmf_fw_request_nvram_done(fw, fwctx);
+ 		break;
+ 	case BRCMF_FW_TYPE_BINARY:
+-		if (fw)
++		if (fw && fw->data && fw->size)
+ 			cur->binary = fw;
+-		else
++		else {
++			if (fw)
++				release_firmware(fw);
+ 			ret = -ENOENT;
++		}
+ 		break;
+ 	default:
+ 		/* something fishy here so bail out early */
+@@ -684,8 +687,15 @@
+ 
+ 		ret = firmware_request_nowarn(fw, alt_path, fwctx->dev);
+ 		kfree(alt_path);
+-		if (ret == 0)
+-			return ret;
++		if (ret == 0) {
++			if (*fw && (*fw)->data && (*fw)->size)
++				return ret;
++			/* empty-object quirk: treat as not-found */
++			if (*fw)
++				release_firmware(*fw);
++			*fw = NULL;
++			ret = -ENOENT;
++		}
+ 	}
+ 
+ fallback:
+@@ -723,8 +733,15 @@
+ 	int ret = 0;
+ 
+ 	if (fw) {
+-		brcmf_fw_request_done(fw, ctx);
+-		return;
++		if (fw->data && fw->size) {
++			brcmf_fw_request_done(fw, ctx);
++			return;
++		}
++		/* The kernel's usermode-helper fallback can complete a failed
++		 * direct load with an empty firmware object (no data). Treat it
++		 * as not-found so the board-type / fallback chain below runs.
++		 */
++		release_firmware(fw);
+ 	}
+ 
+ 	/* Try next board firmware */

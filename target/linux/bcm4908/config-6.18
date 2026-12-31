@@ -281,3 +281,29 @@ CONFIG_ZONE_DMA32=y
 CONFIG_ZSTD_COMMON=y
 CONFIG_ZSTD_COMPRESS=y
 CONFIG_ZSTD_DECOMPRESS=y
+
+#
+# PCIe + reset controller support for the three BCM4366-class radios on
+# the R8000P. Symbol set proven by the EA9300 / C2300 bring-ups
+# (OpenWrt PR #24902, kernel 6.18).
+#
+CONFIG_PCI=y
+CONFIG_PCI_DOMAINS=y
+CONFIG_PCI_DOMAINS_GENERIC=y
+CONFIG_PCI_MSI=y
+CONFIG_PCIEPORTBUS=y
+CONFIG_PCIE_BRCMSTB=y
+CONFIG_PCI_LABEL=y
+CONFIG_RESET_CONTROLLER=y
+CONFIG_RESET_SIMPLE=y
+
+#
+# JFFS2 zlib decompression for the factory NVRAM. The R7960P's factory
+# radio calibration (.kernel_nvram.setting on the JFFS2 "data" partition,
+# mtd10) is stored zlib-compressed per chunk (JFFS2 compr type 0x06). The
+# generic fragment disables JFFS2_ZLIB; enable it here (target fragment
+# overrides generic, same as ZLIB_DEFLATE/INFLATE above) so the preinit
+# factory hook can mount the partition read-only and read the calibration
+# at boot.
+#
+CONFIG_JFFS2_ZLIB=y
