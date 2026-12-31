@@ -1218,8 +1218,7 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 
 	if (port >= 0)
-		ctrl->cfg->create_tx_header(frag, port, ctrl->cfg->tx_queue_from_priority ?
-					    min_t(u32, skb->priority, 7) : 0);
+		ctrl->cfg->create_tx_header(frag, port, min_t(u32, skb->priority, 7));
 
 	/* Hand frag over to switch */
 	dma_wmb();
@@ -1729,7 +1728,6 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_930X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_930X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_930X_RST_GLB_CTRL_0,
-	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_930X_MAC_L2_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
@@ -1767,7 +1765,6 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.l2_ntfy_if_intr_msk	= RTETH_931X_L2_NTFY_IF_INTR_MSK,
 	.mac_force_mode_ctrl	= RTETH_931X_MAC_FORCE_MODE_CTRL,
 	.rst_glb_ctrl		= RTETH_931X_RST_GLB_CTRL,
-	.tx_queue_from_priority	= true,
 	.mac_reg		= { RTETH_931X_MAC_L2_ADDR_CTRL },
 	.confirm_disable_irqs	= rteth_93xx_confirm_disable_irqs,
 	.enable_rx_irq		= rteth_93xx_enable_rx_irq,
