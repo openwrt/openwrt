@@ -345,6 +345,13 @@ define Device/linksys_ea6500-v2
 endef
 TARGET_DEVICES += linksys_ea6500-v2
 
+define Device/linksys_ea6700
+  DEVICE_VENDOR := Linksys
+  DEVICE_MODEL := EA6700
+  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+endef
+TARGET_DEVICES += linksys_ea6700
+
 define Device/linksys_ea6900
   DEVICE_VENDOR := Linksys
   DEVICE_MODEL := EA6900
