@@ -1316,6 +1316,15 @@ config KERNEL_ETHTOOL_NETLINK
 	bool "Enable ethtool netlink interface"
 	default y if !SMALL_FLASH
 
+config KERNEL_BRIDGE_IGMP_SNOOPING
+	bool "Enable bridge IGMP/MLD snooping"
+	default y
+	help
+	  This enables IGMP/MLD multicast snooping and MDB support in the
+	  Linux bridge driver. Disabling this option also removes bridge
+	  multicast_to_unicast and querier support (note that netifd sets
+	  hairpin_mode=1 on AP bridge ports expecting multicast_to_unicast).
+
 config KERNEL_DCB
 	bool "Data Center Bridging support"
 	default y if TARGET_armsr_armv8
