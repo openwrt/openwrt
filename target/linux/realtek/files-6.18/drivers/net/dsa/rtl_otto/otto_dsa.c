@@ -1123,6 +1123,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	/* The error path cancels it even if setup() never queued it */
+	INIT_DELAYED_WORK(&priv->counters_work, otto_stats_poll_counters);
+
 	err = dsa_register_switch(priv->ds);
 	if (err) {
 		dev_err(dev, "Error registering switch: %d\n", err);
@@ -1197,9 +1200,9 @@ err_register_l3:
 	otto_dsa_switch_irq_disable(priv);
 	if (priv->link_state_irq_requested)
 		free_irq(priv->link_state_irq, priv->ds);
-	cancel_delayed_work_sync(&priv->counters_work);
 	dsa_unregister_switch(priv->ds);
 err_register_switch:
+	cancel_delayed_work_sync(&priv->counters_work);
 	otto_tc_cleanup(priv);
 	destroy_workqueue(priv->wq);
 

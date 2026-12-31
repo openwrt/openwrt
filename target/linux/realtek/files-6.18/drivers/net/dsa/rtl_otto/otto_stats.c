@@ -689,7 +689,7 @@ static void otto_stats_counters_unlock(struct otto_dsa_priv *priv, int port)
 	priv->stats->counters_unlock(priv, port);
 }
 
-static void otto_stats_poll_counters(struct work_struct *work)
+void otto_stats_poll_counters(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
 							struct otto_dsa_priv,
@@ -723,7 +723,6 @@ void otto_stats_init_counters(struct otto_dsa_priv *priv)
 		spin_lock_init(&counters->link_stat_lock);
 	}
 
-	INIT_DELAYED_WORK(&priv->counters_work, otto_stats_poll_counters);
 	queue_delayed_work(priv->wq, &priv->counters_work,
 			   priv->stats->counter_poll_interval);
 }

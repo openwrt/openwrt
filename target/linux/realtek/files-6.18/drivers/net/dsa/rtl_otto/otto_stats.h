@@ -9,6 +9,7 @@
 #include <linux/netdevice.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 /* Packet statistics */
 #define RTL930X_STAT_PRVTE_DROP_COUNTER0	(0xB5B8)
@@ -181,6 +182,7 @@ extern const struct otto_stats_cfg otto_stats_931x_cfg;
 
 void otto_stats_init(struct otto_dsa_priv *priv);
 void otto_stats_init_counters(struct otto_dsa_priv *priv);
+void otto_stats_poll_counters(struct work_struct *work);
 void otto_stats_dbgfs_init(struct otto_dsa_priv *priv);
 void otto_stats_dbgfs_remove(struct otto_dsa_priv *priv);
 
