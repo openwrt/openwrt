@@ -117,7 +117,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  	int cpu_port_index, ret, port;
 --- a/drivers/net/dsa/realtek/rtl8365mb_main.c
 +++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
-@@ -1308,7 +1308,7 @@ static int rtl8365mb_sds_raise_rate_limi
+@@ -1588,7 +1588,7 @@ static int rtl8365mb_sds_raise_rate_limi
  static int rtl8365mb_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
  				phy_interface_t interface,
  				const unsigned long *advertising,
@@ -125,7 +125,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
 +				bool permit_pause_to_mac, const struct phylink_media *media)
  {
  	const struct rtl8365mb_jam_tbl_entry *sds_jam;
- 	const int id = RTL8365MB_SDS_EXT_INTERFACE_ID;
+ 	struct rtl8365mb *mb = pcs_to_rtl8365mb(pcs);
 --- a/drivers/net/ethernet/cadence/macb_main.c
 +++ b/drivers/net/ethernet/cadence/macb_main.c
 @@ -585,7 +585,7 @@ static int macb_usx_pcs_config(struct ph
