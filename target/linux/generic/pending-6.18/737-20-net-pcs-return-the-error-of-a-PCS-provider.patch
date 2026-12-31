@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 09:10:00 +0100
+Subject: [PATCH] net: pcs: return the error of a PCS provider
+
+fwnode_pcs_get() returns -ENODEV when a PCS has no provider yet, and also
+when its provider refuses it. A MAC driver that waits for its PCS cannot
+tell the two apart, and defers its probe for ever.
+
+A provider that refuses with -EINVAL gave its consumer this on an IPQ8074,
+before and after this change:
+
+  -ENODEV
+  -EINVAL
+
+Return what the provider says, and -ENODEV if there is none, as the
+description of the function has it.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/pcs/pcs.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/pcs/pcs.c
++++ b/drivers/net/pcs/pcs.c
+@@ -165,21 +165,24 @@ __fwnode_pcs_get_from_pcsspec_provider(s
+ static struct phylink_pcs *
+ fwnode_pcs_get_from_pcsspec(struct fwnode_reference_args *pcsspec)
+ {
++	struct phylink_pcs *pcs = ERR_PTR(-ENODEV);
+ 	struct fwnode_pcs_provider *provider;
+-	struct phylink_pcs *pcs = NULL;
+ 
+ 	if (!pcsspec)
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	mutex_lock(&fwnode_pcs_mutex);
+ 	list_for_each_entry(provider, &fwnode_pcs_providers, link) {
+-		pcs = __fwnode_pcs_get_from_pcsspec_provider(pcsspec, provider);
+-		if (!IS_ERR(pcs))
++		if (provider->fwnode != pcsspec->fwnode)
++			continue;
++
++		pcs = provider->fwnode_xlate(pcsspec, provider->data);
++		if (!IS_ERR_OR_NULL(pcs))
+ 			break;
+ 	}
+ 	mutex_unlock(&fwnode_pcs_mutex);
+ 
+-	return !IS_ERR_OR_NULL(pcs) ? pcs : ERR_PTR(-ENODEV);
++	return pcs ?: ERR_PTR(-ENODEV);
+ }
+ 
+ static struct phylink_pcs *__fwnode_pcs_get(const struct fwnode_handle *fwnode,
