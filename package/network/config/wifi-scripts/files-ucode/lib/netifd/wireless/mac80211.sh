@@ -145,10 +145,13 @@ function iw_htmode(config) {
 	case "VHT80":
 	case "HE80":
 	case "EHT80":
+		return "80MHz";
+	case "VHT160":
 	case "HE160":
 	case "EHT160":
+		return "160MHz";
 	case "EHT320":
-		return "80MHZ";
+		return "320MHz";
 	case "NONE":
 	case "NOHT":
 		return "NOHT";
