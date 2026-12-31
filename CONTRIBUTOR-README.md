@@ -123,7 +123,7 @@ fast route, a big series is the slow one.
 | `base-files/lib/preinit/05_r8000p_factory` | Factory-NVRAM clean path (block→domain repack) |
 | `base-files/lib/preinit/81_r8000p_nvram` | Install the NVRAM for brcmfmac |
 | `base-files/etc/board.d/03_wireless` | Per-board wireless setup |
-| `base-files/usr/bin/r8000p-leds` + `etc/init.d/r8000p-leds` | Panel-LED state daemon + buttons |
+| `base-files/usr/bin/r8000p-leds` + `etc/init.d/r8000p-leds` | Panel-LED state daemon + buttons + rear-panel LED on/off slider (gpio564) |
 | `config-6.18`, `Makefile`, `image/Makefile` | Build config |
 
 **C. Package / driver fixes:**
@@ -185,7 +185,8 @@ make -j$(nproc)
 
 Flash via CFE TFTP or sysupgrade. **Verified on hardware:** boots; all three
 BCM4366 radios up (2.4 + 5G-low + 5G-high, VHT80); panel LEDs correct; WiFi/WPS
-buttons + triangle work; sysupgrade works.
+buttons + triangle work; the rear-panel LED on/off slider blanks and restores
+the whole panel; sysupgrade works.
 
 ## Recommended PR strategy
 
