@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+START=95
+
+boot() {
+	case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+	apple,airport-time-capsule-a1470)
+		for h in /sys/class/hwmon/hwmon*; do
+			if [ "$(cat "$h/name" 2>/dev/null)" = "pwmfan" ]; then
+				echo 1 > "$h/pwm1_enable"
+				echo 51 > "$h/pwm1"
+			fi
+		done
+		;;
+	esac
+}

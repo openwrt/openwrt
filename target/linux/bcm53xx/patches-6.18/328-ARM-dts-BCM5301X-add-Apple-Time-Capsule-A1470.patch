@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TimeCapsule OpenWrt Port <openwrt@local>
+Subject: [PATCH] ARM: dts: BCM5301X: add Apple AirPort Time Capsule 5th Gen (A1470)
+
+Apple AirPort Time Capsule 5th Gen (A1470 / TimeCapsule8,119 / J28):
+BCM53018A0 (dual-core 1 GHz Cortex-A9), 256 MiB RAM, 32 MiB Macronix
+MX25L25635 SPI NOR flash, two single-band BCM4360 radios on PCIe
+(14e4:43a2 5 GHz on pcie0, 14e4:43a1 2.4 GHz on pcie1), ASMedia ASM1061
+SATA 6 Gbps on pcie2, 3x GbE LAN (ports 0-2) + 1x GbE WAN (port 3),
+EMC1413 thermal sensor @ I2C 0x7c, DS1307 RTC @ 0x68, 4-pin PWM fan
+(channel 0 @ 25 kHz, tach GPIO 7), HDD power enable GPIO 6 (active low).
+---
+ arch/arm/boot/dts/broadcom/Makefile | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -51,6 +51,7 @@ dtb-$(CONFIG_ARCH_BCM_2835) += \
+ 	bcm2837-rpi-zero-2-w.dtb
+ dtb-$(CONFIG_ARCH_BCM_5301X) += \
+ 	bcm4708-asus-rt-ac56u.dtb \
++	bcm4708-apple-timecapsule-a1470.dtb \
+ 	bcm4708-asus-rt-ac68u.dtb \
+ 	bcm4708-buffalo-wzr-1750dhp.dtb \
+ 	bcm4708-buffalo-wzr-1166dhp.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm4708-apple-timecapsule-a1470.dts
+@@ -0,0 +1,269 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Broadcom BCM470X / BCM5301X ARM platform code.
++ * DTS for Apple AirPort Time Capsule 5th Gen (A1470 / TimeCapsule8,119 / J28)
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/thermal/thermal.h>
++
++#include "bcm4708.dtsi"
++
++/ {
++	compatible = "apple,airport-time-capsule-a1470", "brcm,bcm4708";
++	model = "Apple AirPort Time Capsule 5th Gen (A1470)";
++
++	chosen {
++		bootargs = "console=ttyS0,115200";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x08000000>,
++		      <0x88000000 0x08000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		ramoops@8ff00000 {
++			compatible = "ramoops";
++			reg = <0x8ff00000 0x00100000>;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++			pmsg-size = <0x20000>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led_green: led-green {
++			function = LED_FUNCTION_STATUS;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&chipcommon 10 GPIO_ACTIVE_HIGH>;
++			linux,default-trigger = "default-on";
++		};
++
++		led_amber: led-amber {
++			function = LED_FUNCTION_FAULT;
++			color = <LED_COLOR_ID_AMBER>;
++			gpios = <&chipcommon 11 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			label = "Reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&chipcommon 22 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	fan0: pwm-fan {
++		compatible = "pwm-fan";
++		pwms = <&pwm 0 40000 0>;
++		pulses-per-revolution = <2>;
++		interrupt-parent = <&chipcommon>;
++		interrupts = <7 IRQ_TYPE_EDGE_FALLING>;
++		cooling-min-state = <0>;
++		cooling-max-state = <4>;
++		#cooling-cells = <2>;
++		cooling-levels = <51 96 144 192 255>;
++	};
++
++	thermal-zones {
++		chassis-thermal {
++			polling-delay-passive = <2000>;
++			polling-delay = <5000>;
++			thermal-sensors = <&emc1413 1>;
++
++			trips {
++				fan_idle: trip-idle {
++					temperature = <0>;
++					hysteresis = <0>;
++					type = "active";
++				};
++				fan_low: trip-low {
++					temperature = <48000>;
++					hysteresis = <3000>;
++					type = "active";
++				};
++				fan_med: trip-med {
++					temperature = <54000>;
++					hysteresis = <3000>;
++					type = "active";
++				};
++				fan_high: trip-high {
++					temperature = <60000>;
++					hysteresis = <3000>;
++					type = "active";
++				};
++				fan_max: trip-max {
++					temperature = <65000>;
++					hysteresis = <3000>;
++					type = "active";
++				};
++			};
++
++			cooling-maps {
++				map_idle {
++					trip = <&fan_idle>;
++					cooling-device = <&fan0 0 0>;
++				};
++				map0 {
++					trip = <&fan_low>;
++					cooling-device = <&fan0 1 1>;
++				};
++				map1 {
++					trip = <&fan_med>;
++					cooling-device = <&fan0 2 2>;
++				};
++				map2 {
++					trip = <&fan_high>;
++					cooling-device = <&fan0 3 3>;
++				};
++				map3 {
++					trip = <&fan_max>;
++					cooling-device = <&fan0 4 4>;
++				};
++			};
++		};
++	};
++};
++
++&cpu_thermal {
++	status = "disabled";
++};
++
++&chipcommon {
++	hdd-power-hog {
++		gpio-hog;
++		gpios = <6 GPIO_ACTIVE_LOW>;
++		output-high;
++		line-name = "hdd-power-enable";
++	};
++};
++
++&pwm {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&pinmux_pwm>;
++};
++
++&i2c0 {
++	status = "okay";
++
++	eeprom@50 {
++		compatible = "atmel,24c02";
++		reg = <0x50>;
++		read-only;
++	};
++
++	rtc@68 {
++		compatible = "dallas,ds1307";
++		reg = <0x68>;
++	};
++
++	emc1413: thermal-sensor@7c {
++		compatible = "smsc,emc1403";
++		reg = <0x7c>;
++		#thermal-sensor-cells = <1>;
++	};
++};
++
++&spi_nor {
++	status = "okay";
++
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "cfe";
++			reg = <0x00000000 0x00080000>;
++			read-only;
++		};
++
++		partition@80000 {
++			label = "nvram";
++			reg = <0x00080000 0x00020000>;
++			read-only;
++		};
++
++		partition@a0000 {
++			label = "apple-nvram";
++			reg = <0x000a0000 0x00060000>;
++			read-only;
++		};
++
++		partition@100000 {
++			label = "firmware";
++			reg = <0x00100000 0x00e00000>;
++		};
++
++		partition@f00000 {
++			label = "firmware-backup";
++			reg = <0x00f00000 0x00e00000>;
++			read-only;
++		};
++
++		partition@1d00000 {
++			label = "apple-flash";
++			reg = <0x01d00000 0x00300000>;
++			read-only;
++		};
++	};
++};
++
++&gmac2 {
++	status = "okay";
++};
++
++&srab {
++	status = "okay";
++
++	ports {
++		port@0 {
++			label = "lan1";
++		};
++
++		port@1 {
++			label = "lan2";
++		};
++
++		port@2 {
++			label = "lan3";
++		};
++
++		port@3 {
++			label = "wan";
++		};
++
++		port@4 {
++			status = "disabled";
++		};
++
++		port@5 {
++			status = "disabled";
++		};
++
++		port@7 {
++			status = "disabled";
++		};
++
++		port@8 {
++			label = "cpu";
++			phy-mode = "internal";
++		};
++	};
++};

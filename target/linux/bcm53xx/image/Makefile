@@ -163,6 +163,35 @@ define Device/Default
   IMAGE/trx := append-ubi | trx-nand
 endef
 
+
+define Build/apple-airboot-bin
+	python3 -c 'import struct, sys, zlib; \
+		BANK = 0x00e00000; \
+		FOOTER_OFF = 0x00dfffe0; \
+		data = open(sys.argv[1], "rb").read(); \
+		stub = bytearray(struct.pack("<68I", 0xf10e00d3, 0xe3a00000, 0xe3a01000, 0xe1a02f00, 0xe1822281, 0xee072f5e, 0xe2811001, 0xe3510c01, 0xbafffff9, 0xe2800001, 0xe3500004, 0xbafffff5, 0xf57ff04f, 0xee110f10, 0xe3c00005, 0xe3c00a01, 0xee010f10, 0xf57ff04f, 0xf57ff06f, 0xe59f00a0, 0xe3a01000, 0xe5801000, 0xe59f0098, 0xe5801000, 0xe59f0094, 0xe5901100, 0xe3110001, 0x0a00000b, 0xe59f2088, 0xe58027fc, 0xe59017fc, 0xe1110002, 0x1afffffc, 0xe3a01000, 0xe5801730, 0xe5901730, 0xe3110001, 0x1afffffc, 0xe5801100, 0xf57ff04f, 0xe28f1068, 0xe3a00301, 0xe59f2040, 0xe1a04000, 0xe3520000, 0x0a000003, 0xe4913004, 0xe4803004, 0xe2522001, 0x1afffff9, 0xe3a00000, 0xee070f15, 0xee070fd5, 0xee080f17, 0xf57ff04f, 0xf57ff06f, 0xe3a00000, 0xe3e01000, 0xe3a02000, 0xe12fff14, 0x00000000, 0x19021000, 0x19020100, 0x19022000, 0x0000ffff, 0xe320f000, 0xe320f000, 0xe320f000)); \
+		struct.pack_into("<I", stub, 0xf0, (len(data) + 3) // 4); \
+		payload = bytes(stub) + data; \
+		assert len(payload) <= FOOTER_OFF, f"image too large: {len(payload)} > {FOOTER_OFF}"; \
+		adler = zlib.adler32(payload) & 0xffffffff; \
+		buf = bytearray(b"\xff" * BANK); \
+		buf[:len(payload)] = payload; \
+		struct.pack_into(">II", buf, FOOTER_OFF, adler, len(payload)); \
+		open(sys.argv[2], "wb").write(buf)' $@ $@.new
+	mv $@.new $@
+endef
+
+define Device/apple_airport-time-capsule-a1470
+  DEVICE_VENDOR := Apple
+  DEVICE_MODEL := AirPort Time Capsule
+  DEVICE_VARIANT := 5th Gen (A1470)
+  DEVICE_DTS := bcm4708-apple-timecapsule-a1470
+  DEVICE_PACKAGES := $(USB2_PACKAGES) kmod-ata-ahci kmod-hwmon-pwmfan kmod-hwmon-emc1403 kmod-rtc-ds1307
+  IMAGES := airboot.bin trx
+  IMAGE/airboot.bin := append-kernel | append-rootfs | pad-rootfs | apple-airboot-bin
+endef
+TARGET_DEVICES += apple_airport-time-capsule-a1470
+
 define Device/asus
   DEVICE_VENDOR := ASUS
   IMAGES := trx
