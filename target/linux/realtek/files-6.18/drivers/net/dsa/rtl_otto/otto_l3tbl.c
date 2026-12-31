@@ -6,6 +6,7 @@
 
 /* Table-based IPv4 and IPv6 routing on RTL93xx. */
 
+#include <linux/bitfield.h>
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
@@ -45,6 +46,8 @@
 #define RTL930X_L3_HW_LU_KEY_IP_CTRL		(0xACA0)
 #define RTL930X_L3_HW_LU_CTRL			(0xACC0)
 #define RTL930X_L3_IP_ROUTE_CTRL		0xab44
+#define RTL930X_L3_IP_ROUTE_CTRL_NH_AGE_OUT_ACT	GENMASK(6, 4)
+#define RTL930X_L3_NH_AGE_OUT_ACT_TRAP		1
 
 /* Words 0 and 6 of an L3_ROUTER_MAC entry */
 #define RTL930X_ROUTER_MAC_VALID		BIT(20)
@@ -1206,6 +1209,13 @@ int otto_l3tbl_930x_setup(struct otto_l3_ctrl *ctrl)
 
 	/* Trap non-ip traffic to the CPU-port (e.g. ARP so we stay reachable) */
 	err = regmap_write_bits(priv->map, RTL930X_L3_IP_ROUTE_CTRL, 0x3 << 8, 0x1 << 8);
+	if (err)
+		return err;
+
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP_ROUTE_CTRL,
+				RTL930X_L3_IP_ROUTE_CTRL_NH_AGE_OUT_ACT,
+				FIELD_PREP(RTL930X_L3_IP_ROUTE_CTRL_NH_AGE_OUT_ACT,
+					   RTL930X_L3_NH_AGE_OUT_ACT_TRAP));
 	if (err)
 		return err;
 	regmap_read(priv->map, RTL930X_L3_IP_ROUTE_CTRL, &v);
