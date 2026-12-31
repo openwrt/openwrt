@@ -535,6 +535,7 @@ static int gpio_keys_button_probe(struct platform_device *pdev,
 			if (button->irq && error == -ENOENT) {
 				dev_err(dev, "skipping button %s (only gpio buttons supported)\n",
 					button->desc);
+				bdata->gpiod = NULL;
 				continue;
 			}
 
