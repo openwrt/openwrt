@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 22 Dec 2026 02:30:00 +0100
+Subject: [PATCH] wifi: mt76: mt7925: return the init error on a hung bus
+
+mt7925_init_hardware() stops trying once the bus is marked hung, but it
+returns the error only when it has used up all the tries. A hung bus
+then counts as success, and mt7925_init_work() goes on and registers a
+device that does not answer.
+
+Return the error whenever the last try failed.
+
+Fixes: 7e87dc3b2157 ("wifi: mt76: mt7925: stop init retries on hung bus")
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ mt7925/init.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/mt7925/init.c
++++ b/mt7925/init.c
+@@ -143,7 +143,7 @@ static int mt7925_init_hardware(struct m
+ 		mt792x_init_reset(dev);
+ 	}
+ 
+-	if (i == MT792x_MCU_INIT_RETRY_COUNT) {
++	if (ret) {
+ 		dev_err(dev->mt76.dev, "hardware init failed\n");
+ 		return ret;
+ 	}
