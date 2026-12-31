@@ -840,9 +840,12 @@ static void otto_fdb_uc_copy_sync(struct otto_dsa_priv *priv, struct net_device 
 	}
 }
 
-/* The uppers of a bridge with VLAN filtering receive in the VLAN of their own */
+/* The VLAN uppers of @dev, a bridge with VLAN filtering or one of its ports, receive in
+ * the VLAN of their own. The bridge enters its own address in its VLANs, so of its own
+ * uppers only those with another address need an entry.
+ */
 static bool otto_fdb_upper_macs_keep(struct otto_dsa_priv *priv, struct net_device *br,
-				     u16 proto)
+				     struct net_device *dev, u16 proto)
 {
 	struct net_device *upper;
 	struct list_head *iter;
@@ -850,14 +853,17 @@ static bool otto_fdb_upper_macs_keep(struct otto_dsa_priv *priv, struct net_devi
 	u16 vid;
 	int err;
 
-	netdev_for_each_upper_dev_rcu(br, upper, iter) {
+	netdev_for_each_upper_dev_rcu(dev, upper, iter) {
 		if (!is_vlan_dev(upper) || !(upper->flags & IFF_UP) ||
 		    vlan_dev_vlan_proto(upper) != htons(proto))
 			continue;
 
 		vid = vlan_dev_vlan_id(upper);
-		if (!vid || ether_addr_equal(upper->dev_addr, br->dev_addr) ||
-		    !otto_fdb_bridge_has_vid(priv->ds, br, vid))
+		if (!vid || vid >= OTTO_VLAN_RSV_START)
+			continue;
+
+		if (dev == br && (ether_addr_equal(upper->dev_addr, br->dev_addr) ||
+				  !otto_fdb_bridge_has_vid(priv->ds, br, vid)))
 			continue;
 
 		err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid);
@@ -875,7 +881,8 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
 						  struct otto_dsa_priv, vlan_mac_work);
-	struct net_device *br;
+	struct net_device *br, *lower;
+	struct list_head *iter;
 	struct dsa_port *dp;
 	bool retry = false;
 	u16 proto;
@@ -892,7 +899,11 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 		if (!br_vlan_enabled(br) || br_vlan_get_proto(br, &proto))
 			continue;
 
-		retry |= otto_fdb_upper_macs_keep(priv, br, proto);
+		retry |= otto_fdb_upper_macs_keep(priv, br, br, proto);
+		netdev_for_each_lower_dev(br, lower, iter) {
+			if (dsa_tree_offloads_bridge_port(priv->ds->dst, lower))
+				retry |= otto_fdb_upper_macs_keep(priv, br, lower, proto);
+		}
 	}
 	otto_fdb_vlan_macs_prune(priv);
 
