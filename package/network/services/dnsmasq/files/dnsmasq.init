@@ -147,6 +147,17 @@ dhcp_probe_running() {
 	[ "$(($(dhcp_probe_now) - start))" -le "$DHCPPROBEMAX" ]
 }
 
+# For a process which outlives this run. It is started in the cgroup of the
+# caller, and when that is an instance of another service, procd kills what
+# is left in it when the process of the instance exits. So it goes to the
+# root cgroup, where procd runs the triggers. The run which starts it moves
+# it, as the caller may exit before it is scheduled. And it moves itself
+# before it starts anything, as that may be before the run has moved it.
+dnsmasq_leave_cgroup() {
+	[ -w /sys/fs/cgroup/cgroup.procs ] || return 0
+	echo "${1:-0}" > /sys/fs/cgroup/cgroup.procs
+} 2>/dev/null
+
 # The probe itself runs without the lock of the service, and writes nothing
 # but the file of its own token. Its result is taken here, by a run which
 # has the lock, and only for the probe which the marker names. So a probe
@@ -191,6 +202,7 @@ dhcp_probe_start() {
 
 	# Not with the lock of the service, which is file descriptor 1000
 	(
+		dnsmasq_leave_cgroup
 		udhcpc -n -q -s /bin/true -t 1 -i "$ifname" && rv=1 || rv=0
 		echo "$rv" > "$stamp.res.$token"
 
@@ -200,6 +212,7 @@ dhcp_probe_start() {
 		export DNSMASQ_PROBE="$ifname $token"
 		exec /etc/init.d/dnsmasq reload
 	) </dev/null >/dev/null 2>&1 1000>&- &
+	dnsmasq_leave_cgroup "$!"
 
 	echo "$now $! $token" > "$stamp.probing"
 }
@@ -313,6 +326,7 @@ dnsmasq_boot_hold() {
 		# a result. Nothing else does when a probe was killed, or
 		# when the time is up. Not with the lock of the service.
 		(
+			dnsmasq_leave_cgroup
 			network_flush_cache
 			n=0
 			while [ "$n" -lt "$DHCPBOOTMAX" ]; do
@@ -325,6 +339,7 @@ dnsmasq_boot_hold() {
 					/etc/init.d/dnsmasq reload
 			done
 		) </dev/null >/dev/null 2>&1 1000>&- &
+		dnsmasq_leave_cgroup "$!"
 	}
 
 	[ "$((now - first))" -lt "$DHCPBOOTMAX" ] || return 1
