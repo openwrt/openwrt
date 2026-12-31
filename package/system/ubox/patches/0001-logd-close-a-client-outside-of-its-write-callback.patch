@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 14:28:31 +0100
+Subject: [PATCH] logd: close a client outside of its write callback
+
+client_notify_write() frees the client as soon as the whole log is
+written. ustream.h says that this callback must not free the stream, and
+ustream_write_pending() and __ustream_fd_poll() do use it afterwards.
+The freed memory is often still mapped, so this goes unnoticed. When
+musl has unmapped it by then, logd dies with a segmentation fault.
+
+Request a state change instead. libubox then calls client_notify_state()
+from a timer, where nothing uses the stream any more, and the client is
+closed there.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ log/logd.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/log/logd.c
++++ b/log/logd.c
+@@ -79,7 +79,8 @@ static void client_notify_write(struct u
+ 	if (ustream_pending_data(s, true))
+ 		return;
+ 
+-	client_close(s);
++	/* the caller still uses the stream, client_notify_state() closes it */
++	ustream_state_change(s);
+ }
+ 
+ static void
