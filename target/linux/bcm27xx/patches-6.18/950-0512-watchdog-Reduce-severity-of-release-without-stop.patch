@@ -14,7 +14,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
 
 --- a/drivers/watchdog/watchdog_dev.c
 +++ b/drivers/watchdog/watchdog_dev.c
-@@ -945,7 +945,7 @@ static int watchdog_release(struct inode
+@@ -955,7 +955,7 @@ static int watchdog_release(struct inode
  {
  	struct watchdog_core_data *wd_data = file->private_data;
  	struct watchdog_device *wdd;
@@ -23,7 +23,7 @@ Signed-off-by: Phil Elwell <phil@raspberrypi.com>
  	bool running;
  
  	mutex_lock(&wd_data->lock);
-@@ -969,6 +969,9 @@ static int watchdog_release(struct inode
+@@ -979,6 +979,9 @@ static int watchdog_release(struct inode
  	if (err < 0) {
  		pr_crit("watchdog%d: watchdog did not stop!\n", wdd->id);
  		watchdog_ping(wdd);
