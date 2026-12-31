@@ -133,7 +133,6 @@
 #define RTETH_930X_L2_NTFY_IF_INTR_MSK		(0xe04C)
 #define RTETH_930X_L2_NTFY_IF_INTR_STS		(0xe050)
 
-/* TODO: RTL931X_DMA_IF_CTRL has different bits meanings */
 #define RTETH_931X_L2_NTFY_IF_INTR_MSK		(0x09E4)
 #define RTETH_931X_L2_NTFY_IF_INTR_STS		(0x09E8)
 
@@ -205,8 +204,6 @@
 #define RTETH_TX_TIMER_DELAY			msecs_to_jiffies(10)
 #define RTETH_TX_TRIGGER(ctrl, ring)		((0x16 >> ring) & ctrl->cfg->tx_trigger_mask)
 
-#define RTETH_RX_TRUNCATE_EN_93XX		BIT(6)
-#define RTETH_RX_TRUNCATE_EN_83XX		BIT(4)
 #define RTETH_TX_PAD_EN_838X			BIT(5)
 
 /* Ethernet header, two stacked VLAN tags (802.1ad QinQ) and FCS */
@@ -323,7 +320,7 @@ struct rteth_cfg {
 	int cpu_port;
 	int max_mtu;
 	int rx_rings;
-	int tx_rx_enable;
+	int tx_rx_enable;	/* what stays set in dma_if_ctrl */
 	int tx_trigger_mask;
 	int mac_l2_port_ctrl;
 	u32 rma_ctrl_base;
