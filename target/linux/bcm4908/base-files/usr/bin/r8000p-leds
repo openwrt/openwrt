@@ -21,6 +21,11 @@
 #   WiFi button  = gpio567 (gpio1 pin 23, stock BP_GPIO_55)
 #   WPS  button  = gpio566 (gpio1 pin 22, stock BP_GPIO_54)
 #   WiFi triangle= gpio568 (gpio1 pin 24, stock BP_GPIO_56, boardparms 56_AL)
+# Rear-panel LED on/off slider = gpio564 (gpio1 pin 20, stock BP_GPIO_52):
+#   a level switch, not momentary. Idle-high like the buttons, so 1 = LEDs on
+#   (normal), 0 = LEDs off. Flipping it to 0 blanks every panel LED (power,
+#   bands, internet, LAN, USB, WPS, triangle) and holds them dark until it is
+#   flipped back or the software override below is cleared.
 # Buttons are polled with falling-edge detect + debounce. NOTE: only gpio1 is
 # ever exported — gpio0 IS the LED engine (leds@800); touching it disconnects
 # the panel.
@@ -48,6 +53,11 @@ POLL=1
 BTN_WIFI=567
 BTN_WPS=566
 TRI=568
+# Rear-panel LED on/off slider (gpio1 pin 20, stock BP_GPIO_52). Level switch:
+# idle-high, so 1 = LEDs on (normal), 0 = LEDs off. If your slider reads
+# backwards (dark in the idle position), swap LED_SW_ON to 0.
+LED_SW=564
+LED_SW_ON=1
 # Triangle polarity: boardparms says 56_AL (active-low). Stock drives it
 # logically (gpio 56 1 = on); raw sysfs has no polarity layer, so 0 = on here.
 # If the triangle is inverted on real hardware, swap these two values.
@@ -72,10 +82,24 @@ tri_set() { # on|off
 	fi
 }
 
+leds_on() { # physical slider in ON position AND no software override forcing off
+	local sw
+	sw=$(cat "/sys/class/gpio/gpio$LED_SW/value" 2>/dev/null)
+	# Only the explicit OFF level blanks the panel. An unreadable slider (empty
+	# read) is treated as ON, so a glitch never darkens the panel.
+	if [ -n "$sw" ] && [ "$sw" != "$LED_SW_ON" ]; then
+		return 1
+	fi
+	# software override: system.@system[0].leds_enabled=0 forces the panel dark
+	[ "$(uci -q get system.@system[0].leds_enabled 2>/dev/null)" = "0" ] && return 1
+	return 0
+}
+
 gpio_init() {
 	gpio_export "$BTN_WIFI" in
 	gpio_export "$BTN_WPS" in
 	gpio_export "$TRI" out
+	gpio_export "$LED_SW" in
 	tri_set off
 }
 
@@ -131,6 +155,13 @@ boot_power() {
 	# to white once a radio is actually up — or after a 90 s cap so a radio-less
 	# boot never strands the panel on amber.
 	echo none > /sys/class/leds/power-amber/trigger 2>/dev/null
+	# slider off (or software override) at boot -> keep the panel dark, skip the
+	# boot indication entirely
+	if ! leds_on; then
+		led power-amber 0
+		led power 0
+		return
+	fi
 	led power-amber 9
 	led power 0
 	t=0
@@ -176,6 +207,16 @@ run_loop() {
 		pw=$cw
 		pwp=$cwp
 
+		# --- LED slider / software override gate the whole panel. When off (slider
+		# flipped, or system.@system[0].leds_enabled=0), blank every LED and hold
+		# dark; the buttons above still work, they just show no light. ---
+		if ! leds_on; then
+			tri_set off
+			st="power=0 power-amber=0 wps=0 internet=0 internet-amber=0"
+			for n in $PORTS; do st="$st $n-1000=0 $n-100=0"; done
+			st="$st wifi-2g=0 wifi-5g-1=0 wifi-5g-2=0 wifi-guest=0 usb=0"
+			prev_rx=""
+		else
 		# --- WiFi triangle: mirror the live wifi state (on if any radio enabled) ---
 		if wifi_enabled; then tri_set on; else tri_set off; fi
 
@@ -243,6 +284,11 @@ run_loop() {
 		# --- USB: the usbport trigger owns the LED when bound; otherwise poll presence ---
 		if ! grep -q '\[usbport\]' /sys/class/leds/usb/trigger 2>/dev/null; then
 			if usb_present; then st="$st usb=1"; else st="$st usb=0"; fi
+		fi
+
+		# power stays solid white while the panel is enabled — set here (not only in
+		# boot_power) so flipping the slider back on re-lights it
+		st="$st power=9 power-amber=0"
 		fi
 
 		# --- apply on change only ---
