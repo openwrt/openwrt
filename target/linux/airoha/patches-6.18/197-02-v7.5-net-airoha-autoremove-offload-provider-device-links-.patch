@@ -1,0 +1,49 @@
+From f3c90fdda1eae4766265e6d86b559c107285cfc6 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Thu, 10 Dec 2026 17:48:51 -0800
+Subject: [PATCH 09/10] net: airoha: autoremove offload provider device links
+ on consumer unbind
+
+airoha_npu_get() and airoha_ppe_get_dev() create managed device links
+between an Ethernet or Wi-Fi offload consumer and the NPU/PPE provider
+(for example during mt76 PCI probe or lazily from Ethernet
+airoha_ppe_setup_tc_block_cb()). Using DL_FLAG_AUTOREMOVE_SUPPLIER
+keeps the managed consumer dependency alive after consumer probe
+failure or unbind until the supplier itself unbinds.
+
+Use DL_FLAG_AUTOREMOVE_CONSUMER so the driver core tears down each link
+automatically whenever the consumer unbinds or fails to probe.
+
+Fixes: 23290c7bc190 ("net: airoha: Introduce Airoha NPU support")
+Fixes: f45fc18b6de0 ("net: airoha: Add airoha_ppe_dev struct definition")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261211014852.2956651-3-yyh94306@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/airoha/airoha_npu.c | 2 +-
+ drivers/net/ethernet/airoha/airoha_ppe.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -630,7 +630,7 @@ struct airoha_npu *airoha_npu_get(struct
+ 		goto error_module_put;
+ 	}
+ 
+-	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
++	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_CONSUMER)) {
+ 		dev_err(&pdev->dev,
+ 			"failed to create device link to consumer %s\n",
+ 			dev_name(dev));
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1571,7 +1571,7 @@ struct airoha_ppe_dev *airoha_ppe_get_de
+ 	if (!eth)
+ 		goto error_module_put;
+ 
+-	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
++	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_CONSUMER)) {
+ 		dev_err(&pdev->dev,
+ 			"failed to create device link to consumer %s\n",
+ 			dev_name(dev));
