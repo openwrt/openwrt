@@ -664,9 +664,19 @@ config KERNEL_KPROBE_EVENTS
 	bool
 	default y if KERNEL_KPROBES
 
+config KERNEL_BPF_SYSCALL
+	bool "Enable bpf() system call"
+	default y if !SMALL_FLASH
+	default n
+
+config KERNEL_BPF_JIT
+	bool "Enable BPF Just In Time compiler"
+	default y if !SMALL_FLASH
+
 config KERNEL_BPF_EVENTS
 	bool "Compile the kernel with BPF event support"
 	select KERNEL_KPROBES
+	depends on KERNEL_BPF_SYSCALL
 	help
 	  Allows to attach BPF programs to kprobe, uprobe and tracepoint events.
 	  This is required to use BPF maps of type BPF_MAP_TYPE_PERF_EVENT_ARRAY
@@ -999,6 +1009,7 @@ if KERNEL_CGROUPS
 
 	config KERNEL_CGROUP_BPF
 		bool "Support for eBPF programs attached to cgroups"
+		depends on KERNEL_BPF_SYSCALL
 		default y
 
 	config KERNEL_CPUSETS
@@ -1341,6 +1352,7 @@ config KERNEL_DCB
 
 config KERNEL_XDP_SOCKETS
 	bool "XDP sockets support"
+	depends on KERNEL_BPF_SYSCALL
 	help
 	  XDP sockets allows a channel between XDP programs and
 	  userspace applications.

@@ -40,6 +40,7 @@ define Package/unetd/config
 	config UNETD_VXLAN_SUPPORT
 		bool "VXLAN support"
 		depends on PACKAGE_unetd
+		depends on KERNEL_BPF_SYSCALL
 		depends on HAS_BPF_TOOLCHAIN
 		select NEED_BPF_TOOLCHAIN
 		default y

@@ -34,7 +34,7 @@ define Package/bpftool/Default
   TITLE:=bpftool - eBPF subsystem utility
   LICENSE:=GPL-2.0-only OR BSD-2-Clause
   URL:=https://www.kernel.org
-  DEPENDS:=+libelf
+  DEPENDS:=@KERNEL_BPF_SYSCALL +libelf
 endef
 
 define Package/bpftool-minimal
