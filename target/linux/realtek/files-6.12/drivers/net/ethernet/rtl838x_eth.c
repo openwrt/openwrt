@@ -94,7 +94,8 @@ struct notify_b {
 static void rtl838x_create_tx_header(struct p_hdr *h, unsigned int dest_port, int prio)
 {
 	/* cpu_tag[0] is reserved on the RTL83XX SoCs */
-	h->cpu_tag[1] = 0x0400;  /* BIT 10: RTL8380_CPU_TAG */
+	/* BIT 10: RTL8380_CPU_TAG, BIT 4: BP_FLTR2 (bypass egress STP and VLAN filter) */
+	h->cpu_tag[1] = 0x0400 | BIT(4);
 	h->cpu_tag[2] = 0x0200;  /* Set only AS_DPM, to enable DPM settings below */
 	h->cpu_tag[3] = 0x0000;
 	h->cpu_tag[4] = BIT(dest_port) >> 16;
