@@ -1,0 +1,42 @@
+From 36ddd856823d65fc99d80ad839c00e3b65eb9804 Mon Sep 17 00:00:00 2001
+From: Florian Maurer <fmaurer@disroot.org>
+Date: Sun, 22 Nov 2026 00:18:05 +0000
+Subject: [PATCH] wifi: mac80211: mesh: drop frames received on another channel
+
+Frames from a known station are only passed to it if they were received
+on the channel of its link. Frames without a matching station, such as
+beacons and peering frames of a new neighbour, reach every interface
+regardless of the channel they were received on.
+
+On a wiphy with multiple radios, a mesh interface therefore peers with
+mesh points on the channels of the other radios. With mac80211_hwsim
+(multi_radio=1), a 2.4 GHz mesh interface ends up with an established
+peering to the 5 GHz mesh interface of another wiphy, and no traffic
+gets through it. As mesh_matches_local() requires matching basic rates,
+this only happens if the 2.4 GHz mesh does not use the 802.11b rates.
+
+Drop these frames in ieee80211_mesh_rx_queued_mgmt() unless they were
+received on the channel of the mesh. No other frames are accepted from
+a neighbour without an established peering. A mesh interface is never
+an MLD, so bss_conf holds its channel.
+
+Suggested-by: Benjamin Berg <benjamin@sipsolutions.net>
+Signed-off-by: Florian Maurer <fmaurer@disroot.org>
+Link: https://patch.msgid.link/20261122001805.3288390-1-fmaurer@disroot.org
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+--- a/net/mac80211/mesh.c
++++ b/net/mac80211/mesh.c
+@@ -1685,6 +1685,12 @@ void ieee80211_mesh_rx_queued_mgmt(struct ieee80211_sub_if_data *sdata,
+ 		return;
+ 
+ 	rx_status = IEEE80211_SKB_RXCB(skb);
++
++	/* a mesh only peers on its own channel, not via other radios */
++	if (rx_status->freq !=
++	    sdata->vif.bss_conf.chanreq.oper.chan->center_freq)
++		return;
++
+ 	mgmt = (struct ieee80211_mgmt *) skb->data;
+ 	stype = le16_to_cpu(mgmt->frame_control) & IEEE80211_FCTL_STYPE;
+ 
