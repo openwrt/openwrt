@@ -819,3 +819,18 @@ define KernelPackage/polynomial
 endef
 
 $(eval $(call KernelPackage,polynomial))
+
+
+define KernelPackage/hwmon-emc1403
+  TITLE:=SMSC EMC1403/1413 thermal sensor support
+  KCONFIG:=CONFIG_SENSORS_EMC1403
+  FILES:=$(LINUX_DIR)/drivers/hwmon/emc1403.ko
+  AUTOLOAD:=$(call AutoProbe,emc1403)
+  $(call AddDepends/hwmon,+kmod-i2c-core +kmod-regmap-i2c)
+endef
+
+define KernelPackage/hwmon-emc1403/description
+ Kernel module for SMSC/Microchip EMC1403/1413/1414 thermal monitor chips
+endef
+
+$(eval $(call KernelPackage,hwmon-emc1403))
