@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 17 Jun 2026 05:13:48 +0100
+Subject: [PATCH 1/4] jail: retry pipe sync reads interrupted by a signal
+
+post_jail_fs() reads a one-byte synchronisation token from the parent over a
+pipe and treats any short read as fatal. A signal delivered while blocked in
+read() returns -1 with EINTR, which the old check counted as failure, aborting
+the jail setup spuriously whenever a signal arrived at that moment.
+
+Loop on the read while it fails with EINTR so a benign interruption is retried,
+and only treat a genuine short or failed read as the parent going away.
+
+Fixes: 6f3dbd283bbd ("jail: add support for userns and cgroupsns")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+(cherry picked from commit 33f270f91b0ceb7937bf1f1bc1a4b0cd0eb65c6f)
+---
+ jail/jail.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/jail/jail.c b/jail/jail.c
+index 2326ce7..2b2779b 100644
+--- a/jail/jail.c
++++ b/jail/jail.c
+@@ -1170,6 +1170,7 @@ int pipes[4];
+ static int exec_jail(void *arg)
+ {
+ 	char buf[1];
++	ssize_t n;
+ 
+ 	exit_from_child = true;
+ 	prctl(PR_SET_SECUREBITS, 0);
+@@ -1192,7 +1193,10 @@ static int exec_jail(void *arg)
+ 		return EXIT_FAILURE;
+ 	}
+ 	close(pipes[1]);
+-	if (read(pipes[2], buf, 1) < 1) {
++	do {
++		n = read(pipes[2], buf, 1);
++	} while (n < 0 && errno == EINTR);
++	if (n < 1) {
+ 		ERROR("can't read from parent\n");
+ 		return EXIT_FAILURE;
+ 	}
+@@ -1248,8 +1252,12 @@ static void post_start_hook(void);
+ static void post_jail_fs(void)
+ {
+ 	char buf[1];
++	ssize_t n;
+ 
+-	if (read(pipes[2], buf, 1) < 1) {
++	do {
++		n = read(pipes[2], buf, 1);
++	} while (n < 0 && errno == EINTR);
++	if (n < 1) {
+ 		ERROR("can't read from parent\n");
+ 		free_and_exit(EXIT_FAILURE);
+ 	}

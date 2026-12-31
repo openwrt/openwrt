@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joshua Covington <joshuacov@gmail.com>
+Date: Sat, 1 Aug 2026 08:50:47 +0000
+Subject: [PATCH 2/4] jail: clear cgroup_path and initialized in cgroups_free
+
+cgroups_free() frees cgroup_path but leaves both it and the
+initialized flag holding their stale values. A second call to
+cgroups_free() without an intervening cgroups_init() frees
+cgroup_path again, a double free.
+
+cgroups_free() is called from three separate places in jail.c
+(error-path cleanup, normal cgroup teardown, and process exit), so
+a path that reaches it twice for the same jail is reachable in
+practice, not just a theoretical concern.
+
+Reset cgroup_path to NULL and initialized to false immediately after
+the free, so a repeat call is a safe no-op instead of a double free.
+This mirrors the guard already at the top of the function, which
+checks initialized before doing any work.
+
+Signed-off-by: Joshua Covington <joshuacov@gmail.com>
+(cherry picked from commit ae36d7cfa785f40b78d580f9bf62cb2c65213173)
+---
+ jail/cgroups.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/jail/cgroups.c b/jail/cgroups.c
+index c2f93ea..198b5a2 100644
+--- a/jail/cgroups.c
++++ b/jail/cgroups.c
+@@ -96,6 +96,8 @@ void cgroups_free(void)
+ 			free(valp);
+ 		}
+ 		free(cgroup_path);
++		cgroup_path = NULL;
++		initialized = false;
+ 	}
+ }
+ 
