@@ -121,6 +121,33 @@ endif
 		$(INSTALL_DIR) $(IB_LDIR)/scripts/dtc; \
 		$(INSTALL_BIN) $(LINUX_DIR)/scripts/dtc/dtc $(IB_LDIR)/scripts/dtc/dtc; \
 	fi
+	# fdtoverlay is needed to flatten user-supplied .dtbo overlays into the
+	# device base DTB at image-build time (the DTBO knob on devices that do
+	# not get fit-<name> nodes).  It is built alongside dtc by the kernel.
+	if [ -x $(LINUX_DIR)/scripts/dtc/fdtoverlay ]; then \
+		$(INSTALL_DIR) $(IB_LDIR)/scripts/dtc; \
+		$(INSTALL_BIN) $(LINUX_DIR)/scripts/dtc/fdtoverlay $(IB_LDIR)/scripts/dtc/fdtoverlay; \
+	fi
+	# Bundle the device-tree helper headers needed to compile user-supplied
+	# .dtso overlays (ImageBuilder DTBO="name:file,...") inside the IB:
+	#  - include/dt-bindings: referenced by <dt-bindings/...> includes
+	#  - scripts/dtc/include-prefixes: arch-relative include search root
+	if [ -d $(LINUX_DIR)/include/dt-bindings ]; then \
+		mkdir -p $(IB_LDIR)/include; \
+		$(CP) -R $(LINUX_DIR)/include/dt-bindings $(IB_LDIR)/include/dt-bindings; \
+	fi
+	if [ -d $(LINUX_DIR)/scripts/dtc/include-prefixes ]; then \
+		mkdir -p $(IB_LDIR)/scripts/dtc; \
+		$(CP) -R $(LINUX_DIR)/scripts/dtc/include-prefixes $(IB_LDIR)/scripts/dtc/include-prefixes; \
+	fi
+	# Bundle the cross cpp used to preprocess user-supplied .dtso overlays.
+	# It lives in the toolchain dir as a symlink to the real gnu cpp; copy the
+	# dereferenced binary so the IB is self-contained.
+	if [ -e $(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)cpp ]; then \
+		$(INSTALL_DIR) $(PKG_BUILD_DIR)/staging_dir/host/bin; \
+		$(INSTALL_BIN) `readlink -f $(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)cpp` \
+			$(PKG_BUILD_DIR)/staging_dir/host/bin/$(TARGET_CROSS)cpp; \
+	fi
 	if [ -d $(LINUX_DIR)/arch/$(LINUX_KARCH)/boot/dts ]; then \
 		$(CP) -L $(LINUX_DIR)/arch/$(LINUX_KARCH)/boot/dts/* $(IB_DTSDIR); \
 	fi

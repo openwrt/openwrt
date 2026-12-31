@@ -338,6 +338,37 @@ menu "Target Images"
 
 	comment "Image Options"
 
+	config DTBO
+		string "User-supplied DTBO overlays (name:file, comma-separated)"
+		default ""
+		depends on USES_DEVICETREE || HAS_DT_OVERLAY_SUPPORT
+		help
+		  Append user-supplied device-tree overlays to device images.
+		  This is the same knob the ImageBuilder exposes as
+		  DTBO="name:file,..." but reachable from the buildroot menuconfig
+		  instead of the make command line.
+
+		  The value is a comma-separated list of "name:file" entries:
+
+		    name  - a unique identifier ([A-Za-z0-9_-]+); on FIT-capable
+		            boards it becomes the fdt-<name> node and a matching
+		            named FIT configuration.
+		    file  - a host-absolute path ending in .dtso (compiled with
+		            cpp+dtc) or .dtbo (copied verbatim). Commas are not
+		            allowed in the path.
+
+		  Example:
+
+		    myled:/abs/path/led.dtso,gpiodev:/abs/path/gpiodev.dtbo
+
+		  Devices that build a uImage.FIT image and opt in to this feature
+		  expose each overlay as a separate fit-<name> node with a matching
+		  named configuration (runtime-selectable).  Every other device-tree
+		  platform flattens the overlays directly into the device base DTB
+		  at image-build time, so there is no runtime toggle for those
+		  boards.  Devices that do not produce a base device tree cannot
+		  apply overlays and cause the build to fail.  Leave empty to disable.
+
 	source "target/linux/*/image/Config.in"
 	source "target/linux/*/*/image/Config.in"
 

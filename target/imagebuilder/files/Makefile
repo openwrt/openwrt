@@ -55,6 +55,11 @@ image:
 	make image ADD_LOCAL_KEY=1 # store locally generated signing key in built images
 	make image ROOTFS_PARTSIZE="<size>" # override the default rootfs partition size in MegaBytes
 	make image ROOTFS_FILESYSTEM="<fs>" # restrict images to one filesystem (e.g. squashfs, ext4, jffs2)
+	make image DTBO="<name>:<file>[,<name>:<file> ...]" # append user device-tree overlays.
+	  <name> must match [A-Za-z0-9_-]+ and be unique (also against the board's built-in overlays).
+	  <file> must be an absolute path to a .dtso (compiled) or .dtbo (copied as-is) overlay.
+	  FIT-capable Filogic boards expose each overlay as a selectable config; other DT platforms
+	  flatten them into the base DTB. Commas inside <file> are not supported.
 
 manifest:
 	List "all" packages which get installed into the image.
@@ -298,10 +303,14 @@ build_image: FORCE
 	rm -rf $(BUILD_DIR)/json_info_files/
 	if [ -d "target/linux/feeds/$(BOARD)" ]; then \
 		$(NO_TRACE_MAKE) -C target/linux/feeds/$(BOARD)/image install TARGET_BUILD=1 IB=1 EXTRA_IMAGE_NAME="$(EXTRA_IMAGE_NAME)" \
-			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
+			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") \
+			$(if $(DTBO),DTBO="$(DTBO)") \
+			IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
 	else \
 		$(NO_TRACE_MAKE) -C target/linux/$(BOARD)/image install TARGET_BUILD=1 IB=1 EXTRA_IMAGE_NAME="$(EXTRA_IMAGE_NAME)" \
-			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
+			$(if $(USER_PROFILE),PROFILE="$(USER_PROFILE)") \
+			$(if $(DTBO),DTBO="$(DTBO)") \
+			IB_PACKAGES="$$(cut -d' ' -f1 $(IMAGE_MANIFEST) | tr '\n' ' ')"; \
 	fi
 
 $(BIN_DIR)/profiles.json: FORCE
@@ -375,10 +384,55 @@ else
 endif
 endif
 
+# Validate the user-supplied DTBO list (NAME:FILE[,...]) before any image is
+# built. Each entry must have a valid name and an existing, readable,
+# host-absolute .dtso/.dtbo file. Malformed or duplicate entries abort the
+# invocation; they never fall back to a silent default.
+_check_dtbo: FORCE
+ifneq ($(DTBO),)
+	@dtbo_list='$(DTBO)'; \
+	seen=''; \
+	IFS=','; \
+	for entry in $$dtbo_list; do \
+		entry="$$(printf '%s' "$$entry" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$$//')"; \
+		name="$${entry%%:*}"; \
+		file="$${entry#*:}"; \
+		if [ -z "$$name" ] || [ -z "$$file" ] || [ "$$name" = "$$entry" ]; then \
+			echo 'DTBO entry "'"$$entry"'" is malformed (expected NAME:FILE)'; \
+			exit 1; \
+		fi; \
+		case "$$name" in \
+			"" | *[!A-Za-z0-9_-]*) \
+				echo 'DTBO name "'"$$name"'" must match [A-Za-z0-9_-]+'; \
+				exit 1; \
+				;; \
+		esac; \
+		case "$$file" in \
+			/*.dtso | /*.dtbo) ;; \
+			*) \
+				echo 'DTBO file "'"$$file"'" must be an absolute path ending in .dtso or .dtbo'; \
+				exit 1; \
+				;; \
+		esac; \
+		if [ ! -f "$$file" ] || [ ! -r "$$file" ]; then \
+			echo 'DTBO file "'"$$file"'" does not exist or is not readable'; \
+			exit 1; \
+		fi; \
+		case "$$seen" in \
+			*"|$$name|"*) \
+				echo 'DTBO name "'"$$name"'" is used more than once'; \
+				exit 1; \
+				;; \
+		esac; \
+		seen="$$seen|$$name|"; \
+	done
+endif
+
 image:
 	$(MAKE) -s _check_profile
 	$(MAKE) -s _check_rootfs_filesystem
 	$(MAKE) -s _check_keys
+	$(MAKE) -s _check_dtbo
 	(unset PROFILE FILES PACKAGES MAKEFLAGS; \
 	$(MAKE) -s _call_image \
 		$(if $(PROFILE),USER_PROFILE="$(PROFILE_FILTER)") \
@@ -387,7 +441,8 @@ image:
 		$(if $(BIN_DIR),BIN_DIR="$(BIN_DIR)") \
 		$(if $(DISABLED_SERVICES),DISABLED_SERVICES="$(DISABLED_SERVICES)") \
 		$(if $(ROOTFS_PARTSIZE),CONFIG_TARGET_ROOTFS_PARTSIZE="$(ROOTFS_PARTSIZE)") \
-		$(if $(ROOTFS_FILESYSTEM),ROOTFS_FILESYSTEM="$(ROOTFS_FILESYSTEM)"))
+		$(if $(ROOTFS_FILESYSTEM),ROOTFS_FILESYSTEM="$(ROOTFS_FILESYSTEM)") \
+		$(if $(DTBO),DTBO="$(DTBO)"))
 
 manifest: FORCE
 	$(MAKE) -s _check_profile
