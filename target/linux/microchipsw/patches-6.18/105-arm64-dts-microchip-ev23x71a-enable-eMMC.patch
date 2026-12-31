@@ -1,7 +1,7 @@
-From 6e4f685e6d97033d5fc0e3d4325a94ce430c5306 Mon Sep 17 00:00:00 2001
+From 48da8bb8ca28945fd0c2fc6d81597238086ab54a Mon Sep 17 00:00:00 2001
 From: Robert Marko <robert.marko@sartura.hr>
 Date: Mon, 24 Aug 2026 12:52:09 +0200
-Subject: [PATCH 105/105] arm64: dts: microchip: ev23x71a: enable eMMC
+Subject: [PATCH] arm64: dts: microchip: ev23x71a: enable eMMC
 
 Enable the non-removable eMMC connected to SDMMC0.
 
@@ -9,12 +9,12 @@ Signed-off-by: Robert Marko <robert.marko@sartura.hr>
 Reviewed-by: Aubin Constans <aubin.constans@microchip.com>
 Reviewed-by: Claudiu Beznea <claudiu.beznea@tuxon.dev>
 ---
- arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
 
 --- a/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
 +++ b/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
-@@ -476,6 +476,18 @@
+@@ -476,6 +476,17 @@
  	};
  };
  
@@ -26,7 +26,6 @@ Reviewed-by: Claudiu Beznea <claudiu.beznea@tuxon.dev>
 +	non-removable;
 +	no-sd;
 +	no-sdio;
-+	disable-wp;
 +	status = "okay";
 +};
 +
