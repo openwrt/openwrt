@@ -1156,7 +1156,7 @@ static int rteth_get_dsa_port(struct sk_buff *skb, struct net_device *dev)
 
 static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
-	int port, val, slot, len = skb->len, ring = skb_get_queue_mapping(skb);
+	int port, slot, len = skb->len, ring = skb_get_queue_mapping(skb);
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 	struct sk_buff **packet_skb;
 	struct rteth_frag *frag;
@@ -1219,20 +1219,11 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		mod_timer(&ctrl->tx_timer, jiffies + RTETH_TX_TIMER_DELAY);
 	wmb();
 
-	spin_lock(&ctrl->tx_lock);
-
-	/*
-	 * Issue send for 1 or 2 triggers. On some SoCs (especially RTL838x) there is a known
-	 * bug, where the hardware sometimes reads empty values from the register. Work around
-	 * that with a poll that checks if TX/RX is enabled in the register.
+	/* Do not read the register, on RTL838x that can return wrong data. RTL93xx have a bit to
+	 * start each ring: set both, not to clear the other one before the engine has seen it.
 	 */
-	if (regmap_read_poll_timeout(ctrl->map, ctrl->cfg->dma_if_ctrl,
-				     val, val & ctrl->cfg->tx_rx_enable, 0, 5000))
-		netdev_warn_once(dev, "DMA interface ctrl register read failed\n");
-
-	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, val | RTETH_TX_TRIGGER(ctrl, ring));
-
-	spin_unlock(&ctrl->tx_lock);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl,
+		     ctrl->cfg->tx_rx_enable | ctrl->cfg->tx_trigger_mask);
 
 	dev_sw_netstats_tx_add(dev, 1, len - ETH_FCS_LEN);
 

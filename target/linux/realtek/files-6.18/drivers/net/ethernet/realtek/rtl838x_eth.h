@@ -202,7 +202,6 @@
 #define RTETH_TX_RING_SIZE			16
 #define RTETH_TX_RINGS				2
 #define RTETH_TX_TIMER_DELAY			msecs_to_jiffies(10)
-#define RTETH_TX_TRIGGER(ctrl, ring)		((0x16 >> ring) & ctrl->cfg->tx_trigger_mask)
 
 #define RTETH_TX_PAD_EN_838X			BIT(5)
 
