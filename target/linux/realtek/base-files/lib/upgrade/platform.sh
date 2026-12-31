@@ -78,6 +78,7 @@ platform_check_image() {
 	case "$board" in
 	alphion,asee-1447|\
 	bananapi,bpi-rt2|\
+	elecom,wrc-x1800gs2|\
 	eltex,rg-5520)
 		platform_check_image_rtl9607c_oneslot || return 1
 		;;
@@ -112,6 +113,7 @@ platform_do_upgrade() {
 	case "$board" in
 	alphion,asee-1447|\
 	bananapi,bpi-rt2|\
+	elecom,wrc-x1800gs2|\
 	eltex,rg-5520)
 		platform_do_upgrade_rtl9607c_oneslot "$1"
 		;;

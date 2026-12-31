@@ -30,7 +30,8 @@ realtek_setup_interfaces()
 		ucidef_set_interface_lan "$lan_list"
 		;;
 	bananapi,bpi-rt2|\
-	buffalo,wsr-1500ax2s)
+	buffalo,wsr-1500ax2s|\
+	elecom,wrc-x1800gs2)
 		ucidef_set_interfaces_lan_wan "$lan_list" "wan"
 		;;
 	*)
@@ -284,6 +285,20 @@ realtek_setup_macs()
 	zyxel,xgs1250-12-b1)
 		lan_mac=$(get_mac_label)
 		lan_mac_start=$lan_mac
+		;;
+	elecom,wrc-x1800gs2)
+		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
+			ELAN_MAC_ADDR)
+		[ -n "$lan_mac" ] || \
+			logger -t 02_network "$board: LAN MAC not found in ubi_Config"
+		eth0_mac=$lan_mac
+		for port in $lan_list; do
+			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
+		done
+		# The label only has the WAN address, which is the LAN address + 3
+		[ -n "$lan_mac" ] && label_mac=$(macaddr_add $lan_mac 3)
+		[ -n "$label_mac" ] && \
+			ucidef_set_network_device_mac wan $label_mac
 		;;
 	eltex,rg-5520)
 		lan_mac=$(mtd_get_mac_text factory 0x64)
