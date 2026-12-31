@@ -1,6 +1,6 @@
-From 37f1ed4e8bf5833cc249ab4df6953de84b247432 Mon Sep 17 00:00:00 2001
+From f1ac0d69c4a25dbe4eac162d6114faa5b620fe7f Mon Sep 17 00:00:00 2001
 From: Robert Marko <robert.marko@sartura.hr>
-Date: Mon, 24 Aug 2026 15:18:13 +0200
+Date: Wed, 11 Nov 2026 17:12:48 +0100
 Subject: [PATCH] arm64: dts: microchip: lan969x: add fan controller
 
 LAN969x provides a PWM fan output and tachometer input in a register
@@ -12,6 +12,8 @@ Connect the EV23X71A fan to the controller and route its pins. Use a
 levels so the fan starts at full speed.
 
 Signed-off-by: Robert Marko <robert.marko@sartura.hr>
+Link: https://lore.kernel.org/r/20261111161619.232141-4-robert.marko@sartura.hr
+Signed-off-by: Claudiu Beznea <claudiu.beznea@tuxon.dev>
 ---
  arch/arm64/boot/dts/microchip/lan9691.dtsi         | 7 +++++++
  arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts | 8 +++++++-
@@ -19,7 +21,7 @@ Signed-off-by: Robert Marko <robert.marko@sartura.hr>
 
 --- a/arch/arm64/boot/dts/microchip/lan9691.dtsi
 +++ b/arch/arm64/boot/dts/microchip/lan9691.dtsi
-@@ -520,6 +520,13 @@
+@@ -498,6 +498,13 @@
  			};
  		};
  
@@ -35,7 +37,7 @@ Signed-off-by: Robert Marko <robert.marko@sartura.hr>
  			reg = <0xe2020100 0xc>;
 --- a/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
 +++ b/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
-@@ -762,9 +762,15 @@
+@@ -751,9 +751,15 @@
  	};
  };
  
