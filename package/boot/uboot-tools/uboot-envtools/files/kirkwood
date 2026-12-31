@@ -16,8 +16,7 @@ checkpoint,l-50|\
 cloudengines,pogoe02|\
 cloudengines,pogoplugv4|\
 dlink,dns320l|\
-dlink,dns-325-a1\
-globalscale,sheevaplug|\
+dlink,dns-325-a1|\
 iom,ix2-200|\
 iom,ix4-200d|\
 linksys,e4200-v2|\
@@ -29,6 +28,9 @@ zyxel,nsa310b|\
 zyxel,nsa310s|\
 zyxel,nsa325)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x20000" "0x20000"
+	;;
+globalscale,sheevaplug)
+	ubootenv_add_uci_config "/dev/mtd0" "0x80000" "0x20000" "0x20000"
 	;;
 linksys,ea3500)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x4000" "0x4000"
