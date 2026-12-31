@@ -164,9 +164,6 @@ struct otto_lag_93xx_entry {
 #define RTL931X_LAG_TRK_DEV0			GENMASK_MOD(9, 6)
 #define RTL931X_LAG_TRK_PORT0			GENMASK_MOD(5, 0)
 
-#define RTL93XX_HASH_MASK_INDEX_L2	(0)
-#define RTL93XX_HASH_MASK_INDEX_L23	(1)
-
 #define RTL93XX_TRK_CTRL_NON_TMN_TUNNEL_HASH_SEL	BIT(0)
 #define RTL93XX_TRK_CTRL_TRK_STAND_ALONE_MODE		BIT(2)
 #define RTL93XX_TRK_CTRL_LOCAL_FIRST			BIT(4)
@@ -208,7 +205,6 @@ static bool otto_lag_83xx_can_offload(struct dsa_switch *ds,
 				      struct net_device *lag,
 				      struct netdev_lag_upper_info *info)
 {
-	struct otto_dsa_priv *priv = ds->priv;
 	struct dsa_port *dp;
 	int id;
 
@@ -231,9 +227,6 @@ static bool otto_lag_83xx_can_offload(struct dsa_switch *ds,
 
 	if (info->hash_type != NETDEV_LAG_HASH_L2 && info->hash_type != NETDEV_LAG_HASH_L23 &&
 	    info->hash_type != NETDEV_LAG_HASH_L34)
-		return false;
-
-	if (info->hash_type == NETDEV_LAG_HASH_L34 && !priv->lag->offload_l34)
 		return false;
 
 	return true;
@@ -555,37 +548,75 @@ out:
 
 /* The switch hashes known unicast by the L3 part of the mask if it is IP, else by the L2
  * part. With an empty part all frames of that kind leave through the same member.
+ *
+ * There are two hash slots. Pick one by mask: keep or share a slot an active LAG already
+ * runs with this mask, else take one no other active LAG uses. If both are taken with other
+ * masks, refuse, so no LAG changes its hashing: with -EOPNOTSUPP a new LAG runs in software.
+ * A LAG with members in hardware, whose policy changed since they joined, gets -EBUSY, else
+ * only the new member would run in software.
+ *
+ * Caller must hold priv->reg_mutex and the LAG table @tbl. Returns the slot or an error.
  */
-static int otto_lag_93xx_set_distribution_algorithm(struct otto_dsa_priv *priv,
-						    int group, int algoidx, u32 algomsk)
+static int otto_lag_93xx_get_hash_slot(struct otto_dsa_priv *priv, int tbl, int group,
+				       enum netdev_lag_hash hash_type)
 {
-	u32 newmask = 0;
+	bool used[2] = { false, false };
+	struct otto_lag_93xx_entry e;
+	u32 data[3], cur, newmask;
+	int i, slot, err;
 
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_SPA_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L2_SPA_BIT |
-			   TRUNK_DISTRIBUTION_ALGO_L3_SPA_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_SMAC_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L2_SMAC_BIT |
-			   TRUNK_DISTRIBUTION_ALGO_L3_SMAC_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_DMAC_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L2_DMAC_BIT |
+	/* Frames other than IP are hashed by MAC address with every policy */
+	newmask = TRUNK_DISTRIBUTION_ALGO_L2_SMAC_BIT | TRUNK_DISTRIBUTION_ALGO_L2_DMAC_BIT;
+
+	switch (hash_type) {
+	case NETDEV_LAG_HASH_L34:
+		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_SIP_BIT |
+			   TRUNK_DISTRIBUTION_ALGO_L3_DIP_BIT |
+			   TRUNK_DISTRIBUTION_ALGO_L3_SRC_L4PORT_BIT |
+			   TRUNK_DISTRIBUTION_ALGO_L3_DST_L4PORT_BIT;
+		break;
+	case NETDEV_LAG_HASH_L23:
+		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_SIP_BIT |
+			   TRUNK_DISTRIBUTION_ALGO_L3_DIP_BIT;
+		fallthrough;
+	case NETDEV_LAG_HASH_L2:
+		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_SMAC_BIT |
 			   TRUNK_DISTRIBUTION_ALGO_L3_DMAC_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_VLAN_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L2_VLAN_BIT |
-			   TRUNK_DISTRIBUTION_ALGO_L3_VLAN_BIT;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
 
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_SIP_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_SIP_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_DIP_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_DIP_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_SRC_L4PORT_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_SRC_L4PORT_BIT;
-	if (algomsk & TRUNK_DISTRIBUTION_ALGO_DST_L4PORT_BIT)
-		newmask |= TRUNK_DISTRIBUTION_ALGO_L3_DST_L4PORT_BIT;
+	for (i = 0; i < priv->ds->num_lag_ids; i++) {
+		if (!priv->lags_port_members[i])
+			continue;
 
-	regmap_write(priv->map, priv->lag->trk_hash_ctrl + (algoidx << 2), newmask);
+		/* A failed read gives zeroes, which would look like slot 0 */
+		err = __otto_table_read(tbl, i, &data);
+		if (err)
+			return err;
 
-	return 0;
+		/* The L2, IPv4 and IPv6 index of a LAG are always the same */
+		priv->lag->fill_data(data, &e);
+		slot = e.l2_hash_mask_idx;
+
+		err = regmap_read(priv->map, priv->lag->trk_hash_ctrl + (slot << 2), &cur);
+		if (err)
+			return err;
+		if (cur == newmask)
+			return slot;
+
+		if (i != group)
+			used[slot] = true;
+	}
+
+	if (used[0] && used[1])
+		return priv->lags_port_members[group] ? -EBUSY : -EOPNOTSUPP;
+
+	slot = used[0] ? 1 : 0;
+	err = regmap_write(priv->map, priv->lag->trk_hash_ctrl + (slot << 2), newmask);
+
+	return err ? err : slot;
 }
 
 static int otto_lag_83xx_setup_algomask(struct otto_dsa_priv *priv, int group,
@@ -630,12 +661,16 @@ static int otto_lag_93xx_set_group2ports(struct otto_dsa_priv *priv, int group,
 	u8 num_of_lag_ports = 0;
 	u8 group_ports[8];
 	u32 data[3];
-	int i;
+	int i, err;
 
 	/* Read lag table using Table control register 2 */
 	int tbl = priv->lag->table();
 
-	__otto_table_read(tbl, group, &data);
+	err = __otto_table_read(tbl, group, &data);
+	if (err) {
+		otto_table_release(tbl);
+		return err;
+	}
 
 	bitmap_clear(ports, 0, ARRAY_SIZE(priv->ports));
 	bitmap_from_arr64(ports, &members, ARRAY_SIZE(priv->ports));
@@ -684,28 +719,26 @@ static int otto_lag_93xx_set_group2ports(struct otto_dsa_priv *priv, int group,
 
 	e.num_tx_candi = num_of_lag_ports;
 
-	/* set hash_mask_idx to 0 if we are deleting lag group */
+	/* Without info only the members change, the LAG keeps its hash slot */
 	if (info) {
-		if (info->hash_type == NETDEV_LAG_HASH_L2) {
-			e.l2_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L2;
-			e.ip4_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L2;
-			e.ip6_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L2;
-		} else if (info->hash_type == NETDEV_LAG_HASH_L23) {
-			e.l2_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L23;
-			e.ip4_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L23;
-			e.ip6_hash_mask_idx = RTL93XX_HASH_MASK_INDEX_L23;
-		} else {
+		int slot = otto_lag_93xx_get_hash_slot(priv, tbl, group, info->hash_type);
+
+		if (slot < 0) {
 			otto_table_release(tbl);
-			return -EOPNOTSUPP;
+			return slot;
 		}
+
+		e.l2_hash_mask_idx = slot;
+		e.ip4_hash_mask_idx = slot;
+		e.ip6_hash_mask_idx = slot;
 	}
 
 	priv->lag->write_data(data, &e);
 
-	__otto_table_write(tbl, group, &data);
+	err = __otto_table_write(tbl, group, &data);
 	otto_table_release(tbl);
 
-	return 0;
+	return err;
 }
 
 static inline void otto_lag_93xx_set_local_group2ports(struct otto_dsa_priv *priv, int group,
@@ -724,19 +757,27 @@ static int otto_lag_93xx_set_port_members(struct otto_dsa_priv *priv, int group,
 					  u64 members, struct netdev_lag_upper_info *info)
 {
 	DECLARE_BITMAP(affected_members, ARRAY_SIZE(priv->ports));
+	u64 old_members = priv->lags_port_members[group];
 	bool valid_group;
-	u64 old_members;
 	u64 affected;
 	size_t port;
 	int ret;
 
 	/* apply global group and port settings */
 	ret = otto_lag_93xx_set_group2ports(priv, group, members, info);
-	if (ret)
-		return ret;
+	if (ret) {
+		/* A join or a TX state change can fail, but a port that leaves is gone
+		 * from the bond in any case. Take it out of everything else then. The
+		 * next successful update of this LAG rewrites all ports of its entry.
+		 */
+		if (!(old_members & ~members))
+			return ret;
+
+		dev_err(priv->dev, "cannot update table entry of LAG %d on leave: %d\n",
+			group, ret);
+	}
 
 	/* calculate modifications of the LAG group */
-	old_members = priv->lags_port_members[group];
 	priv->lags_port_members[group] = members;
 
 	affected = old_members | members;
@@ -770,25 +811,12 @@ static int otto_lag_93xx_set_port_members(struct otto_dsa_priv *priv, int group,
 static void otto_lag_93xx_switch_init(struct otto_dsa_priv *priv)
 {
 	u32 trk_ctrlmask = 0;
-	u32 algomask;
 
 	trk_ctrlmask |= RTL93XX_TRK_CTRL_NON_TMN_TUNNEL_HASH_SEL;
 	trk_ctrlmask |= RTL93XX_TRK_CTRL_TRK_STAND_ALONE_MODE;
 	trk_ctrlmask |= RTL93XX_TRK_CTRL_LOCAL_FIRST;
 
 	regmap_write(priv->map, priv->lag->trk_ctrl, trk_ctrlmask);
-
-	/* Setup NETDEV_LAG_HASH_L2 on slot 0 */
-	algomask = TRUNK_DISTRIBUTION_ALGO_SMAC_BIT |
-		   TRUNK_DISTRIBUTION_ALGO_DMAC_BIT;
-	priv->lag->set_distribution_algorithm(priv, 0, RTL93XX_HASH_MASK_INDEX_L2, algomask);
-
-	/* Setup NETDEV_LAG_HASH_L23 on slot 1 */
-	algomask = TRUNK_DISTRIBUTION_ALGO_SMAC_BIT |
-		   TRUNK_DISTRIBUTION_ALGO_DMAC_BIT |
-		   TRUNK_DISTRIBUTION_ALGO_SIP_BIT |
-		   TRUNK_DISTRIBUTION_ALGO_DIP_BIT;
-	priv->lag->set_distribution_algorithm(priv, 0, RTL93XX_HASH_MASK_INDEX_L23, algomask);
 }
 
 static int otto_lag_838x_trk_mbr_ctr(int group)
@@ -1120,7 +1148,6 @@ static int otto_lag_931x_table(void)
 
 const struct otto_lag_cfg otto_lag_838x_cfg = {
 	.num_lag_ids = 8,
-	.offload_l34 = true,
 	.tx_uses_member_mask = true,
 
 	.set_distribution_algorithm = otto_lag_838x_set_distribution_algorithm,
@@ -1131,7 +1158,6 @@ const struct otto_lag_cfg otto_lag_838x_cfg = {
 
 const struct otto_lag_cfg otto_lag_839x_cfg = {
 	.num_lag_ids = 16,
-	.offload_l34 = true,
 	.tx_uses_member_mask = true,
 
 	.set_distribution_algorithm = otto_lag_839x_set_distribution_algorithm,
@@ -1147,7 +1173,6 @@ const struct otto_lag_cfg otto_lag_930x_cfg = {
 
 	.fill_data = otto_lag_930x_fill_data,
 	.prepare_fdb = otto_lag_93xx_prepare_fdb,
-	.set_distribution_algorithm = otto_lag_93xx_set_distribution_algorithm,
 	.set_local_group_id = otto_lag_930x_set_local_group_id,
 	.set_local_port2group = otto_lag_930x_set_local_port2group,
 	.set_port2group = otto_lag_930x_set_port2group,
@@ -1166,7 +1191,6 @@ const struct otto_lag_cfg otto_lag_931x_cfg = {
 
 	.fill_data = otto_lag_931x_fill_data,
 	.prepare_fdb = otto_lag_93xx_prepare_fdb,
-	.set_distribution_algorithm = otto_lag_93xx_set_distribution_algorithm,
 	.set_local_group_id = otto_lag_931x_set_local_group_id,
 	.set_local_port2group = otto_lag_931x_set_local_port2group,
 	.set_port2group = otto_lag_931x_set_port2group,
