@@ -36,15 +36,16 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 52 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
 		};
 	};
 
-	led_spi {
+	spi {
 		compatible = "spi-gpio";
+		num-chipselects = <1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -65,17 +66,17 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_system_red: system-red {
+		led_system_red: led-system-red {
 			label = "system:red";
 			gpios = <&tlmm 54 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_system_green: system-green {
+		led_system_green: led-system-green {
 			label = "system:green";
 			gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			label = "system:blue";
 			gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
 		};
@@ -149,15 +150,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;

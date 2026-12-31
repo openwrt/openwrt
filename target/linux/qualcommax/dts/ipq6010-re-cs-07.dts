@@ -23,7 +23,7 @@
 		pinctrl-0 = <&button_pins>;
 		pinctrl-names = "default";
 
-		reset {
+		button-reset {
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
@@ -32,8 +32,8 @@
 };
 
 &tlmm {
-	button_pins: button-pins {
-		mux {
+	button_pins: button-state {
+		mux-pins {
 			pins = "gpio56";
 			function = "gpio";
 			drive-strength = <8>;

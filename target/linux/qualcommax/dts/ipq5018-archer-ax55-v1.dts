@@ -5,6 +5,7 @@
 #include "ipq5018.dtsi"
 #include "ipq5018-ess.dtsi"
 #include "ipq5018-qcn6122.dtsi"
+#include "ipq5018-usb-phy.dtsi"
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
@@ -132,10 +133,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -152,7 +149,6 @@
 		nand-ecc-engine = <&qpic_nand>;
 		nand-ecc-strength = <4>; /* Vendor use ECC4 on both ESMT (64B OOB) and GigaDevice (128B OOB) flash */
 		nand-ecc-step-size = <512>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "fixed-partitions";

@@ -1,12 +1,16 @@
 #include <dt-bindings/clock/qcom,ipq6018-cmn-pll.h>
 
-&soc {
-	cmn_pll_ref_clk: cmn-pll-ref-clk {
-		compatible = "fixed-clock";
-		clock-frequency = <48000000>;
-		#clock-cells = <0>;
+/ {
+	clocks {
+		cmn_pll_ref_clk: cmn-pll-ref-clk {
+			compatible = "fixed-clock";
+			clock-frequency = <48000000>;
+			#clock-cells = <0>;
+		};
 	};
+};
 
+&soc {
 	cmn_pll: clock-controller@9b000 {
 		compatible = "qcom,ipq6018-cmn-pll";
 		reg = <0x0 0x0009b000 0x0 0x800>;
@@ -20,10 +24,9 @@
 	};
 
 	uniphy0: ethernet-pcs@7a00000 {
-		compatible = "qualcomm,ipq6018-uniphy";
+		compatible = "qcom,ipq6018-uniphy", "qualcomm,ipq6018-uniphy";
 		reg = <0x0 0x07a00000 0x0 0x10000>;
 		#pcs-cells = <1>;
-		qcom,psgmii;
 		clocks = <&gcc GCC_UNIPHY0_AHB_CLK>,
 			 <&gcc GCC_UNIPHY0_SYS_CLK>,
 			 <&gcc GCC_UNIPHY0_PORT1_RX_CLK>,
@@ -59,7 +62,7 @@
 	};
 
 	uniphy1: ethernet-pcs@7a10000 {
-		compatible = "qualcomm,ipq6018-uniphy";
+		compatible = "qcom,ipq6018-uniphy", "qualcomm,ipq6018-uniphy";
 		reg = <0x0 0x07a10000 0x0 0x10000>;
 		#pcs-cells = <1>;
 		clocks = <&gcc GCC_UNIPHY1_AHB_CLK>,
@@ -78,7 +81,7 @@
 	};
 
 	edma: edma@3ab00000 {
-		compatible = "qualcomm,ipq6018-edma";
+		compatible = "qcom,ipq6018-edma", "qualcomm,ipq6018-edma";
 		reg = <0x0 0x3ab00000 0x0 0xb0000>;
 		interrupts = <GIC_SPI 378 IRQ_TYPE_LEVEL_HIGH>,
 			     <GIC_SPI 354 IRQ_TYPE_LEVEL_HIGH>,
@@ -112,8 +115,8 @@
 		status = "disabled";
 	};
 
-	switch: ppe@3a000000 {
-		compatible = "qualcomm,ipq6018-ppe";
+	switch: ethernet-switch@3a000000 {
+		compatible = "qcom,ipq6018-ppe", "qualcomm,ipq6018-ppe";
 		reg = <0x0 0x3a000000 0x0 0xa00000>;
 		clocks = <&gcc GCC_CMN_12GPLL_AHB_CLK>,
 			 <&gcc GCC_CMN_12GPLL_SYS_CLK>,

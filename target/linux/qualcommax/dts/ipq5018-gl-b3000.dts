@@ -23,7 +23,7 @@
 	};
 
 	chosen {
-		bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M";
+		bootargs-append = " root=/dev/ubiblock0_1 coherent_pool=2M";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -44,13 +44,13 @@
 		pinctrl-0 = <&leds_pins>;
 		pinctrl-names = "default";
 
-		led_system_blue: system-blue {
+		led_system_blue: led-system-blue {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 24 GPIO_ACTIVE_HIGH>;
 		};
 
-		led_status_white: status-white {
+		led_status_white: led-status-white {
 			color = <LED_COLOR_ID_WHITE>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
@@ -109,8 +109,6 @@
 	switch0: ethernet-switch@17 {
 		compatible = "qca,qca8337";
 		reg = <17>;
-		#address-cells = <1>;
-		#size-cells = <0>;
 
 		ethernet-ports {
 			#address-cells = <1>;
@@ -178,10 +176,6 @@
 	status = "okay";
 };
 
-&qfprom {
-	status = "okay";
-};
-
 &qpic_bam {
 	status = "okay";
 };
@@ -195,7 +189,6 @@
 		compatible = "spi-nand";
 		reg = <0>;
 		nand-ecc-engine = <&qpic_nand>;
-		nand-bus-width = <8>;
 
 		partitions {
 			compatible = "qcom,smem-part";
@@ -237,14 +230,14 @@
 		};
 	};
 
-	leds_pins: leds-pins {
+	leds_pins: leds-state {
 		pins = "gpio23", "gpio24";
 		function = "gpio";
 		drive-strength = <8>;
 		bias-pull-down;
 	};
 
-	button_pins: button-pins {
+	button_pins: button-state {
 		pins = "gpio27";
 		function = "gpio";
 		drive-strength = <8>;

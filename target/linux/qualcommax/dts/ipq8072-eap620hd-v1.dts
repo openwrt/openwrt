@@ -30,7 +30,7 @@
 	keys {
 		compatible = "gpio-keys";
 
-		reset {
+		button-reset {
 			label = "reset";
 			gpios = <&tlmm 50 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
@@ -40,7 +40,7 @@
 	leds {
 		compatible = "gpio-leds";
 
-		led_status_blue: status-blue {
+		led_status_blue: led-status-blue {
 			function = LED_FUNCTION_STATUS;
 			gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
 			color = <LED_COLOR_ID_BLUE>;
@@ -53,15 +53,15 @@
 };
 
 &tlmm {
-	mdio_pins: mdio-pins {
-		mdc {
+	mdio_pins: mdio-state {
+		mdc-pins {
 			pins = "gpio68";
 			function = "mdc";
 			drive-strength = <8>;
 			bias-pull-up;
 		};
 
-		mdio {
+		mdio-pins {
 			pins = "gpio69";
 			function = "mdio";
 			drive-strength = <8>;
