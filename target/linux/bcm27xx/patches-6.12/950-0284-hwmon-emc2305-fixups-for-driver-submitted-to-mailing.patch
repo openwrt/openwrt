@@ -85,7 +85,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  	struct emc2305_cdev_data cdev_data[EMC2305_PWM_MAX];
  };
  
-@@ -272,7 +284,7 @@ static int emc2305_set_pwm(struct device
+@@ -274,7 +286,7 @@ static int emc2305_set_pwm(struct device
  	struct i2c_client *client = data->client;
  	int ret;
  
@@ -94,7 +94,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  		return -EINVAL;
  
  	ret = i2c_smbus_write_byte_data(client, EMC2305_REG_FAN_DRIVE(channel), val);
-@@ -283,6 +295,49 @@ static int emc2305_set_pwm(struct device
+@@ -285,6 +297,49 @@ static int emc2305_set_pwm(struct device
  	return 0;
  }
  
@@ -144,7 +144,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  static int emc2305_set_single_tz(struct device *dev, int idx)
  {
  	struct emc2305_data *data = dev_get_drvdata(dev);
-@@ -292,9 +347,17 @@ static int emc2305_set_single_tz(struct
+@@ -294,9 +349,17 @@ static int emc2305_set_single_tz(struct
  	cdev_idx = (idx) ? idx - 1 : 0;
  	pwm = data->pwm_min[cdev_idx];
  
@@ -165,7 +165,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  
  	if (IS_ERR(data->cdev_data[cdev_idx].cdev)) {
  		dev_err(dev, "Failed to register cooling device %s\n", emc2305_fan_name[idx]);
-@@ -353,9 +416,11 @@ static void emc2305_unset_tz(struct devi
+@@ -355,9 +418,11 @@ static void emc2305_unset_tz(struct devi
  	int i;
  
  	/* Unregister cooling device. */
@@ -180,7 +180,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  }
  
  static umode_t
-@@ -577,11 +642,18 @@ static int emc2305_probe(struct i2c_clie
+@@ -579,11 +644,18 @@ static int emc2305_probe(struct i2c_clie
  		data->pwm_separate = pdata->pwm_separate;
  		for (i = 0; i < EMC2305_PWM_MAX; i++)
  			data->pwm_min[i] = pdata->pwm_min[i];
@@ -199,7 +199,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  	}
  
  	data->hwmon_dev = devm_hwmon_device_register_with_info(dev, "emc2305", data,
-@@ -602,6 +674,12 @@ static int emc2305_probe(struct i2c_clie
+@@ -604,6 +676,12 @@ static int emc2305_probe(struct i2c_clie
  			return ret;
  	}
  
@@ -212,7 +212,7 @@ Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
  	return 0;
  }
  
-@@ -616,6 +694,7 @@ static void emc2305_remove(struct i2c_cl
+@@ -618,6 +696,7 @@ static void emc2305_remove(struct i2c_cl
  static struct i2c_driver emc2305_driver = {
  	.driver = {
  		.name = "emc2305",

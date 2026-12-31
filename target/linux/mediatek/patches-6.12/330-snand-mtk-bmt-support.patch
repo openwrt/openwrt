@@ -18,7 +18,7 @@ flash as well.
  
  static int spinand_read_reg_op(struct spinand_device *spinand, u8 reg, u8 *val)
  {
-@@ -1609,6 +1610,7 @@ static int spinand_probe(struct spi_mem
+@@ -1611,6 +1612,7 @@ static int spinand_probe(struct spi_mem
  	if (ret)
  		return ret;
  
@@ -26,7 +26,7 @@ flash as well.
  	ret = mtd_device_register(mtd, NULL, 0);
  	if (ret)
  		goto err_spinand_cleanup;
-@@ -1616,6 +1618,7 @@ static int spinand_probe(struct spi_mem
+@@ -1618,6 +1620,7 @@ static int spinand_probe(struct spi_mem
  	return 0;
  
  err_spinand_cleanup:
@@ -34,7 +34,7 @@ flash as well.
  	spinand_cleanup(spinand);
  
  	return ret;
-@@ -1634,6 +1637,7 @@ static int spinand_remove(struct spi_mem
+@@ -1636,6 +1639,7 @@ static int spinand_remove(struct spi_mem
  	if (ret)
  		return ret;
  

@@ -22,7 +22,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
 
 --- a/drivers/net/ethernet/microchip/sparx5/sparx5_fdma.c
 +++ b/drivers/net/ethernet/microchip/sparx5/sparx5_fdma.c
-@@ -183,7 +183,7 @@ static bool sparx5_fdma_rx_get_frame(str
+@@ -189,7 +189,7 @@ static bool sparx5_fdma_rx_get_frame(str
  	return true;
  }
  
@@ -31,7 +31,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  {
  	struct sparx5_rx *rx = container_of(napi, struct sparx5_rx, napi);
  	struct sparx5 *sparx5 = container_of(rx, struct sparx5, rx);
-@@ -213,7 +213,8 @@ static int sparx5_fdma_napi_callback(str
+@@ -219,7 +219,8 @@ static int sparx5_fdma_napi_callback(str
  	return counter;
  }
  
@@ -41,7 +41,7 @@ Signed-off-by: Jakub Kicinski <kuba@kernel.org>
  {
  	struct sparx5_tx *tx = &sparx5->tx;
  	struct fdma *fdma = &tx->fdma;
-@@ -451,12 +452,13 @@ static u32 sparx5_fdma_port_ctrl(struct
+@@ -457,12 +458,13 @@ static u32 sparx5_fdma_port_ctrl(struct
  
  int sparx5_fdma_start(struct sparx5 *sparx5)
  {
