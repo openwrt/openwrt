@@ -1,0 +1,59 @@
+#
+# Copyright (c) 2015 The Linux Foundation. All rights reserved.
+# Copyright (c) 2011-2015 OpenWrt.org
+#
+
+. /lib/functions/uci-defaults.sh
+. /lib/functions/system.sh
+
+ipq53xx_setup_interfaces()
+{
+	local board="$1"
+	local lan_mac wan_mac
+
+	case "$board" in
+	tplink,archer-be550-v2)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
+		# Factory MAC: 6 raw bytes in tp_data/default-mac, mounted read-only
+		# by lib/preinit/09_mount_tp_data. LAN uses it, WAN the next one,
+		# as on the stock firmware.
+		lan_mac=$(get_mac_binary "/tmp/tp_data/default-mac" 0)
+		if [ -n "$lan_mac" ]; then
+			wan_mac=$(macaddr_add "$lan_mac" 1)
+			ucidef_set_interface_macaddr "lan" "$lan_mac"
+			ucidef_set_interface_macaddr "wan" "$wan_mac"
+			ucidef_set_label_macaddr "$lan_mac"
+		fi
+		;;
+	*)
+		echo "Unsupported hardware. Network interfaces not initialized"
+		;;
+	esac
+}
+
+ipq53xx_setup_wlan()
+{
+	local board="$1"
+	local art country
+
+	case "$board" in
+	tplink,archer-be550-v2)
+		# Factory country from tp_data/product-info (mounted by
+		# lib/preinit/09_mount_tp_data). Only two letters are accepted,
+		# otherwise the country stays unset. It is a default for new
+		# radio sections, a value set by the user is never overwritten.
+		country=$(sed -n 's/^country:\([A-Za-z][A-Za-z]\)[[:space:]]*$/\1/p' \
+			/tmp/tp_data/product-info 2>/dev/null | head -n 1 |
+			tr '[:lower:]' '[:upper:]')
+		[ "${#country}" = 2 ] && ucidef_set_country "$country"
+		;;
+	esac
+}
+
+board_config_update
+board=$(board_name)
+ipq53xx_setup_interfaces $board
+ipq53xx_setup_wlan $board
+board_config_flush
+
+exit 0
