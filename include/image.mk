@@ -353,6 +353,24 @@ define Device/Build/flatten-dtbo
 		-o "$(KDIR)/image-$(1).dtb.flatten.tmp" \
 		$(foreach e,$(DTBO_ENTRIES),$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo)
 	mv "$(KDIR)/image-$(1).dtb.flatten.tmp" "$(KDIR)/image-$(1).dtb"
+# Record the applied overlays in the device tree itself so the running OS can
+# discover them without scanning the rootfs: add a /chosen/openwrt,dtbo node
+# carrying the list of overlay names.  The bootloader knows nothing about
+# build-time flattening, so this is the only channel that tells Linux (and
+# upgrade clients such as owut / luci-app-attendedsysupgrade) which DTBOs were
+# applied.  The FIT path needs no such node: there the active configuration is
+# exposed via /chosen/u-boot,bootconf and the overlays live in the FIT itself.
+	{ printf '%s\n' '/dts-v1/;' '/plugin/;' '&{/chosen} {' \
+		'    openwrt,dtbo {' \
+		'        overlays = $(subst $(space),$(comma),$(strip $(patsubst %, "%", $(DTBO_NAMES))));' \
+		'    };' \
+		'};' ; } > "$(KDIR)/image-$(1).dtbo.chosen.dts"
+	$(LINUX_DIR)/scripts/dtc/dtc $(DTCO_FLAGS) $(DEVICE_DTCO_FLAGS) -O dtb \
+		-o "$(KDIR)/image-$(1).dtbo.chosen.dtbo" "$(KDIR)/image-$(1).dtbo.chosen.dts"
+	$(LINUX_DIR)/scripts/dtc/fdtoverlay -i "$(KDIR)/image-$(1).dtb" \
+		-o "$(KDIR)/image-$(1).dtb.flatten.tmp" \
+		"$(KDIR)/image-$(1).dtbo.chosen.dtbo"
+	mv "$(KDIR)/image-$(1).dtb.flatten.tmp" "$(KDIR)/image-$(1).dtb"
 	@mkdir -p "$(TARGET_DIR)/usr/lib/dtbo"
 	$(foreach e,$(DTBO_ENTRIES),$(CP) "$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo" "$(TARGET_DIR)/usr/lib/dtbo/$(firstword $(subst :, ,$(e))).dtbo";)
 	@mkdir -p "$(TARGET_DIR_ORIG)/usr/lib/dtbo"
