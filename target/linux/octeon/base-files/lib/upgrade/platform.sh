@@ -7,6 +7,7 @@ if [ -x /usr/sbin/blkid ]; then
 fi
 
 if [ "$(board_name)" = "paloaltonetworks,pa-220" ]; then
+	REQUIRE_IMAGE_METADATA=1
 	RAMFS_COPY_BIN="$RAMFS_COPY_BIN resize2fs"
 fi
 
@@ -180,7 +181,20 @@ platform_check_image() {
 	[ -n "$board_dir" ] || return 1
 
 	case "$board" in
-	paloaltonetworks,pa-220 | \
+	paloaltonetworks,pa-220)
+		# procd waits synchronously during validation. Streaming a large
+		# ext4 image through wc can outlast the watchdog timeout.
+		tar -tvf "$tar_file" "$board_dir/kernel" "$board_dir/root" | \
+			awk -v dir="$board_dir" '
+				$1 ~ /^-/ && $3 > 0 && $NF == dir "/kernel" { kernel++ }
+				$1 ~ /^-/ && $3 > 0 && $NF == dir "/root" { root++ }
+				END { exit !(kernel == 1 && root == 1) }
+			' || {
+			echo "The upgrade image is corrupt."
+			return 1
+		}
+		return 0
+		;;
 	er | \
 	itus,shield-router | \
 	ubnt,edgerouter-4 | \
