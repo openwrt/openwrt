@@ -1,0 +1,79 @@
+From 9774fdf52b02092f101421668d5bf13b7f2e14a5 Mon Sep 17 00:00:00 2001
+From: Seppe Heyvaert <heyvaertseppe@gmail.com>
+Date: Fri, 1 Jan 2027 21:45:27 +0000
+Subject: [PATCH] ath10k-ct: fix 80 MHz transmit on the QCA9982
+
+The QCA9982 of the TP-Link EAP245 v3 transmits 40 MHz wide at most on a
+channel of 80 MHz.
+
+The driver gives the firmware a table of the rates that are allowed. The
+place of a rate in it depends on the number of streams that the firmware was
+made for: four for the QCA99X0. The driver takes the number of RF chains,
+which is three on a QCA9982. The bits for VHT80 then land where the firmware
+looks for other rates, so it finds no rate of 80 MHz.
+
+Use four streams for this chip, as is done for the QCA988X and QCA9887 when
+they have fewer chains than their firmware has streams. And send no table
+when no rate was excluded: then the firmware makes its own, as with ath10k of
+Linux.
+
+Link: https://lists.openwrt.org/pipermail/openwrt-bugs/2020-October/000827.html
+Signed-off-by: Seppe Heyvaert <heyvaertseppe@gmail.com>
+---
+ ath10k-7.4/mac.c | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+--- a/ath10k-7.4/mac.c
++++ b/ath10k-7.4/mac.c
+@@ -2615,6 +2615,22 @@ static void ath10k_set_rate_enabled(int
+ 	}
+ }
+ 
++/* Nothing was asked for with "iw set bitrates" or ct_special */
++static bool ath10k_all_rates_wanted(struct ath10k *ar, struct ath10k_vif *arvif,
++				    enum nl80211_band band, u32 legacy)
++{
++	int i;
++
++	if (ar->eeprom_overrides.rate_bw_disable_mask ||
++	    (arvif->bitrate_mask.control[band].legacy & legacy) != legacy)
++		return false;
++	for (i = 0; i < 4; i++)
++		if (arvif->bitrate_mask.control[band].ht_mcs[i] != 0xff ||
++		    (arvif->bitrate_mask.control[band].vht_mcs[i] & 0x3ff) != 0x3ff)
++			return false;
++	return true;
++}
++
+ static void ath10k_peer_assoc_h_rate_overrides(struct ath10k *ar,
+ 					       struct ieee80211_vif *vif,
+ 					       struct ieee80211_sta *sta,
+@@ -2677,6 +2693,13 @@ static void ath10k_peer_assoc_h_rate_ove
+ 		}
+ 	}
+ 
++	/* The firmware of the QCA99X0 has the table for four streams, also on a
++	 * QCA9982 with three antennas (TP-Link EAP245 v3). With 3 here all rates
++	 * of 80 MHz were left out of it, so such a radio sent 40 MHz at most.
++	 */
++	if (ar->dev_id == QCA99X0_2_0_DEVICE_ID)
++		hw_nss = 4;
++
+ 	lockdep_assert_held(&ar->conf_mutex);
+ 
+ 	if (WARN_ON_ONCE(ath10k_mac_vif_chan(vif, &def)))
+@@ -2684,6 +2707,14 @@ static void ath10k_peer_assoc_h_rate_ove
+ 
+ 	band = def.chan->band;
+ 	sband = ar->hw->wiphy->bands[band];
++
++	/* Then there is no need for a table: the firmware makes its own, as with
++	 * the driver of Linux.
++	 */
++	if (ar->dev_id == QCA99X0_2_0_DEVICE_ID &&
++	    ath10k_all_rates_wanted(ar, arvif, band, BIT(sband->n_bitrates) - 1))
++		return;
++
+ 	ratemask = arvif->bitrate_mask.control[band].legacy;
+ 	rates = sband->bitrates;
+ 
