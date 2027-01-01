@@ -45,7 +45,7 @@ $(call Package/ethtool/Default)
   TITLE += (full)
   VARIANT:=full
   PROVIDES:=ethtool
-  DEPENDS:=+libmnl
+  DEPENDS:=+libmnl +@KERNEL_ETHTOOL_NETLINK
 endef
 
 define Package/ethtool/description
