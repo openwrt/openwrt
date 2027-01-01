@@ -114,6 +114,7 @@
 			color = <LED_COLOR_ID_RED>;
 			function = LED_FUNCTION_FAULT;
 			gpios = <&GPIO1 4 GPIO_ACTIVE_HIGH>;
+			retain-state-suspended; /* for the standby trigger */
 			panic-indicator;
 		};
 
@@ -121,12 +122,14 @@
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
 			gpios = <&GPIO1 5 GPIO_ACTIVE_HIGH>;
+			retain-state-suspended; /* for the standby trigger */
 		};
 
 		led-2 {
 			color = <LED_COLOR_ID_BLUE>;
 			function = LED_FUNCTION_DISK;
 			gpios = <&GPIO1 6 GPIO_ACTIVE_HIGH>;
+			retain-state-suspended; /* for the standby trigger */
 			linux,default-trigger = "disk-activity";
 		};
 	};
