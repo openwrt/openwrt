@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Irzak <victor.irzak@zomp.com>
+Date: Fri, 01 Jan 2027 00:00:00 +0000
+Subject: [PATCH] net: pcs: qcom-ipq9574: set SGMII MAC mode for 2500BASE-X
+
+2500BASE-X only programs the mode select field of PCS_MODE_CTRL and
+leaves the SGMII sub-mode field (bits 6:4) as the previous mode left
+it. 1000BASE-X sets that field to 1000BASE-X, so a port that changes
+from 1000BASE-X to 2500BASE-X keeps the 1000BASE-X sub-mode and never
+links. 2500BASE-X only works from the power-on value, which has MAC
+mode there.
+
+Program MAC mode for 2500BASE-X, as for SGMII and as the vendor SSDK
+does.
+
+Signed-off-by: Victor Irzak <victor.irzak@zomp.com>
+---
+ drivers/net/pcs/pcs-qcom-ipq9574.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/pcs/pcs-qcom-ipq9574.c
++++ b/drivers/net/pcs/pcs-qcom-ipq9574.c
+@@ -360,7 +360,8 @@ static int ipq_pcs_config_mode(struct ip
+ 		misc2 = PCS_MISC2_MODE_SGMII;
+ 		break;
+ 	case PHY_INTERFACE_MODE_2500BASEX:
+-		val = PCS_MODE_2500BASEX;
++		mask |= PCS_MODE_SGMII_MODE_MASK;
++		val = PCS_MODE_2500BASEX | PCS_MODE_SGMII_MODE_MAC;
+ 		misc2 = PCS_MISC2_MODE_SGMII_PLUS;
+ 		rate = 312500000;
+ 		break;
