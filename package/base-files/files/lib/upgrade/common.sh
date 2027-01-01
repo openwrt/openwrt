@@ -347,40 +347,49 @@ find_dtbo_fit() {
 }
 
 # Recover the DTBO overlays of a DEVICE_DTBO_SUPPORT=1 build from the running
-# system.  Each overlay is staged by mkits.sh's -O option as an fdt-<name> image
-# plus a FIT configuration named after the bare overlay name (e.g. "myled");
-# selecting that configuration makes U-Boot report it in /chosen/u-boot,bootconf
-# (the base configuration is "config-1" and carries no overlay).  The overlay
-# blob is extracted from the on-disk FIT with dumpimage and emitted as
-# "name:file".  Best effort: returns 1 (no output) when the FIT or dumpimage is
-# unavailable, or when no overlay configuration is active.  A "config-" prefix
-# on the reported configuration name is tolerated in case a target renames it.
+# system.  Every overlay is staged by mkits.sh's -O option as an fdt-<name> FIT
+# image (the base device tree is always fdt-1, produced by -d).  The runtime
+# helper must recover *all* overlays the bootloader can apply -- not just the
+# single configuration reported in /chosen/u-boot,bootconf -- so a board whose
+# overlays live in the FIT can re-create a generated image that still offers
+# every one of them.  Each stored fdt-<name> overlay (everything but fdt-1) is
+# extracted from the on-disk FIT with dumpimage and emitted as "name:file",
+# comma-joined into a single DTBO="..." assignment.  Best effort: returns 1 (no
+# output) when the FIT, dumpimage or any overlay blob is unavailable.
 get_dtbo_list_fit() {
-	local conf ovname fit idx tmp
-
-	conf="$(dt_read_prop /chosen/u-boot,bootconf 2>/dev/null | head -1)"
-	[ -n "$conf" ] || return 1
-	# The bare overlay name is the FIT configuration name; strip a defensive
-	# "config-" prefix.  The base configuration resolves to "1" and is rejected
-	# because overlays named "1" collide with it at build time.
-	ovname="${conf#config-}"
-	[ -n "$ovname" ] || return 1
-	[ "$ovname" != "1" ] || return 1
+	local fit list out= idx name ovname tmp
 
 	fit="$(find_dtbo_fit)" || return 1
 	command -v dumpimage >/dev/null 2>&1 || return 1
 
-	# Locate the fdt-<ovname> image index in the FIT listing.
-	idx="$(dumpimage -l "$fit" 2>/dev/null | awk -v n="fdt-$ovname" '
-		$1 == "Image" && $3 == "("n")" { sub(/\(/,"",$2); sub(/\)/,"",$2); print $2; exit }')"
-	[ -n "$idx" ] || return 1
+	# Enumerate every fdt-<name> overlay image stored in the FIT.  dumpimage -l
+	# renders each as " Image <idx> (fdt-<name>)"; the base is fdt-1, so every
+	# other fdt-* image is an overlay the upgrade client can re-request.  Print
+	# "<idx> <fdt-name>" pairs for the overlays so both the extraction index
+	# and the bare overlay name survive into the loop below.
+	list="$(dumpimage -l "$fit" 2>/dev/null | awk '
+		$1 == "Image" && $3 ~ /^\(fdt-/ {
+			n = $3; gsub(/[()]/, "", n)
+			if (n != "fdt-1") print $2" "n
+		}')"
+	[ -n "$list" ] || return 1
 
-	tmp="$(mktemp -t dtbo.XXXXXX.dtbo 2>/dev/null)" || return 1
-	if ! dumpimage -T flat_dt -p "$idx" -o "$tmp" "$fit" >/dev/null 2>&1 || [ ! -s "$tmp" ]; then
-		rm -f "$tmp"
-		return 1
-	fi
-	echo "DTBO=\"$ovname:$tmp\""
+	while read -r idx name; do
+		[ -n "$idx" ] || continue
+		ovname="${name#fdt-}"
+		[ -n "$ovname" ] || continue
+		tmp="$(mktemp -t dtbo.XXXXXX.dtbo 2>/dev/null)" || continue
+		if dumpimage -T flat_dt -p "$idx" -o "$tmp" "$fit" >/dev/null 2>&1 && [ -s "$tmp" ]; then
+			out="${out:+$out,}$ovname:$tmp"
+		else
+			rm -f "$tmp"
+		fi
+	done <<EOF
+$list
+EOF
+
+	[ -n "$out" ] && echo "DTBO=\"$out\"" && return 0
+	return 1
 }
 
 # Emit a DTBO="name:file,..." assignment describing the device-tree overlays
@@ -395,9 +404,9 @@ get_dtbo_list_fit() {
 #    file.
 #
 #  * FIT mode (devices with DEVICE_DTBO_SUPPORT=1): every overlay is an
-#    fdt-<name> FIT image plus a configuration named after the bare overlay
-#    name; the active configuration is reported in /chosen/u-boot,bootconf and
-#    the blob is recovered from the on-disk FIT (see get_dtbo_list_fit).
+#    fdt-<name> FIT image (the base tree is fdt-1).  The helper recovers all
+#    such overlay images from the on-disk FIT, so the generated image can keep
+#    offering every overlay the bootloader can apply (see get_dtbo_list_fit).
 #
 # Prints nothing and returns 1 when no overlays are in effect.
 get_dtbo_list() {
