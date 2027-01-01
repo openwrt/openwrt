@@ -124,7 +124,6 @@ define Device/paloaltonetworks_pa-220
   DEVICE_VENDOR := Palo Alto Networks
   DEVICE_MODEL := PA-220
   DEVICE_DTS := cn7130_paloaltonetworks_pa-220
-  SUPPORTED_DEVICES += pan,pa-220
   DEVICE_PACKAGES += kmod-hwmon-tmp421 kmod-rtc-ds1307 resize2fs sfdisk
   KERNEL := kernel-bin | strip-kernel | patch-cmdline | append-dtb-to-elf
   KERNEL_DEPENDS := $$(wildcard $(DTS_DIR)/$(DEVICE_DTS).dts)
