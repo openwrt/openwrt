@@ -45,8 +45,10 @@ fwtool_check_image() {
 	# Step 1. check if oem_name file exist and is not empty
 	# If the above is true store the contents (b3000) in $oem value for later
 	[ -s /tmp/sysinfo/oem_name ] && oem="$(cat /tmp/sysinfo/oem_name)"
-	device="$(cat /tmp/sysinfo/board_name)"
+	device="${IMAGE_BOARD_NAME:-$(cat /tmp/sysinfo/board_name)}"
 	devicecompat="$(uci -q get system.@system[0].compat_version)"
+	# A config restored from another device can carry a foreign version
+	[ -n "$IMAGE_BOARD_NAME" ] && devicecompat=
 	[ -n "$devicecompat" ] || devicecompat="1.0"
 
 	json_get_var imagecompat compat_version
