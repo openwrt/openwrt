@@ -1,0 +1,39 @@
+From 26eed3d38b7361b3929b08178406ac327c250fb4 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:19:04 -0800
+Subject: [PATCH] crypto: bcm - fix the check of the AAD length for ESP
+
+The check compares the length of the IV with that of RFC4106, but iv_ctr_len
+includes the salt, so it's never true. Requests with an invalid length of
+the AAD are then processed instead of rejected by the fallback. Use is_esp,
+which also covers RFC4309.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -2643,14 +2643,11 @@ static int aead_need_fallback(struct aea
+ 	}
+ 
+ 	/*
+-	 * RFC4106 and RFC4543 cannot handle the case where AAD is other than
+-	 * 16 or 20 bytes long. So use fallback in this case.
++	 * RFC4106, RFC4309 and RFC4543 cannot handle the case where AAD is other
++	 * than 16 or 20 bytes long. So use fallback in this case.
+ 	 */
+-	if (ctx->cipher.mode == CIPHER_MODE_GCM &&
+-	    ctx->cipher.alg == CIPHER_ALG_AES &&
+-	    rctx->iv_ctr_len == GCM_RFC4106_IV_SIZE &&
+-	    req->assoclen != 16 && req->assoclen != 20) {
+-		flow_log("RFC4106/RFC4543 needs fallback for assoclen"
++	if (ctx->is_esp && req->assoclen != 16 && req->assoclen != 20) {
++		flow_log("RFC4106/RFC4309/RFC4543 needs fallback for assoclen"
+ 			 " other than 16 or 20 bytes\n");
+ 		return 1;
+ 	}

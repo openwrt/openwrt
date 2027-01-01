@@ -1,0 +1,37 @@
+From 6cc9364eb0809565bd80fbe3db8c2ffa2d90e7ef Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] crypto: bcm - fix chunks that end with a scatterlist entry
+
+If a chunk of a request ends exactly at the end of a scatterlist entry,
+spu_msg_sg_add() resets the offset but stays at the same entry, so the next
+chunk processes its data again. Continue with the next entry instead.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/util.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+--- a/drivers/crypto/bcm/util.c
++++ b/drivers/crypto/bcm/util.c
+@@ -163,11 +163,14 @@ u32 spu_msg_sg_add(struct scatterlist **
+ 			break;
+ 	}
+ 	*to_sg = to;
+-	*from_sg = sg;
+-	if (frag_len < entry_len)
++	if (frag_len < entry_len) {
++		*from_sg = sg;
+ 		*from_skip = skip + frag_len;
+-	else
++	} else {
++		/* used up this entry, so continue with the next one */
++		*from_sg = sg ? sg_next(sg) : NULL;
+ 		*from_skip = 0;
++	}
+ 
+ 	return copied;
+ }

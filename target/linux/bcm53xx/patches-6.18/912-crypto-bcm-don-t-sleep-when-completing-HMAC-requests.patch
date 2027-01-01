@@ -1,0 +1,130 @@
+From 2a42d612978d0467a6cb044f5a8ff2de75c3688b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] crypto: bcm - don't sleep when completing HMAC requests
+
+With SPU-M, the driver computes the outer hash of an HMAC in software when
+the response for the inner hash arrives. It uses do_shash() for that, which
+allocates a transform and a descriptor with GFP_KERNEL. However, the
+response is handled in the receive callback of the mailbox, which runs in
+softirq context.
+
+Use the library functions instead. They don't need to allocate anything and
+can't fail.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/Kconfig      |  4 +++
+ drivers/crypto/bcm/cipher.c | 57 ++++++++++++++++++++++++-------------
+ 2 files changed, 42 insertions(+), 19 deletions(-)
+
+--- a/drivers/crypto/Kconfig
++++ b/drivers/crypto/Kconfig
+@@ -768,6 +768,10 @@ config CRYPTO_DEV_BCM_SPU
+ 	default m
+ 	select CRYPTO_AUTHENC
+ 	select CRYPTO_LIB_DES
++	select CRYPTO_LIB_MD5
++	select CRYPTO_LIB_SHA1
++	select CRYPTO_LIB_SHA256
++	select CRYPTO_LIB_SHA512
+ 	select CRYPTO_MD5
+ 	select CRYPTO_SHA1
+ 	select CRYPTO_SHA256
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -885,14 +885,13 @@ static int handle_ahash_req(struct iproc
+ }
+ 
+ /**
+- * spu_hmac_outer_hash() - Request synchonous software compute of the outer hash
+- * for an HMAC request.
++ * spu_hmac_outer_hash() - Compute the outer hash for an HMAC request in
++ * software. Called from the mailbox receive callback, so this must not sleep.
+  * @req:  The HMAC request from the crypto API
+  * @ctx:  The session context
+  *
+- * Return: 0 if synchronous hash operation successful
++ * Return: 0 if successful
+  *         -EINVAL if the hash algo is unrecognized
+- *         any other value indicates an error
+  */
+ static int spu_hmac_outer_hash(struct ahash_request *req,
+ 			       struct iproc_ctx_s *ctx)
+@@ -900,38 +899,58 @@ static int spu_hmac_outer_hash(struct ah
+ 	struct crypto_ahash *ahash = crypto_ahash_reqtfm(req);
+ 	unsigned int blocksize =
+ 		crypto_tfm_alg_blocksize(crypto_ahash_tfm(ahash));
+-	int rc;
++	union {
++		struct md5_ctx md5;
++		struct sha1_ctx sha1;
++		struct sha224_ctx sha224;
++		struct sha256_ctx sha256;
++		struct sha384_ctx sha384;
++		struct sha512_ctx sha512;
++	} hash;
+ 
+ 	switch (ctx->auth.alg) {
+ 	case HASH_ALG_MD5:
+-		rc = do_shash("md5", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		md5_init(&hash.md5);
++		md5_update(&hash.md5, ctx->opad, blocksize);
++		md5_update(&hash.md5, req->result, ctx->digestsize);
++		md5_final(&hash.md5, req->result);
+ 		break;
+ 	case HASH_ALG_SHA1:
+-		rc = do_shash("sha1", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		sha1_init(&hash.sha1);
++		sha1_update(&hash.sha1, ctx->opad, blocksize);
++		sha1_update(&hash.sha1, req->result, ctx->digestsize);
++		sha1_final(&hash.sha1, req->result);
+ 		break;
+ 	case HASH_ALG_SHA224:
+-		rc = do_shash("sha224", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		sha224_init(&hash.sha224);
++		sha224_update(&hash.sha224, ctx->opad, blocksize);
++		sha224_update(&hash.sha224, req->result, ctx->digestsize);
++		sha224_final(&hash.sha224, req->result);
+ 		break;
+ 	case HASH_ALG_SHA256:
+-		rc = do_shash("sha256", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		sha256_init(&hash.sha256);
++		sha256_update(&hash.sha256, ctx->opad, blocksize);
++		sha256_update(&hash.sha256, req->result, ctx->digestsize);
++		sha256_final(&hash.sha256, req->result);
+ 		break;
+ 	case HASH_ALG_SHA384:
+-		rc = do_shash("sha384", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		sha384_init(&hash.sha384);
++		sha384_update(&hash.sha384, ctx->opad, blocksize);
++		sha384_update(&hash.sha384, req->result, ctx->digestsize);
++		sha384_final(&hash.sha384, req->result);
+ 		break;
+ 	case HASH_ALG_SHA512:
+-		rc = do_shash("sha512", req->result, ctx->opad, blocksize,
+-			      req->result, ctx->digestsize, NULL, 0);
++		sha512_init(&hash.sha512);
++		sha512_update(&hash.sha512, ctx->opad, blocksize);
++		sha512_update(&hash.sha512, req->result, ctx->digestsize);
++		sha512_final(&hash.sha512, req->result);
+ 		break;
+ 	default:
+ 		pr_err("%s() Error : unknown hmac type\n", __func__);
+-		rc = -EINVAL;
++		return -EINVAL;
+ 	}
+-	return rc;
++
++	return 0;
+ }
+ 
+ /**

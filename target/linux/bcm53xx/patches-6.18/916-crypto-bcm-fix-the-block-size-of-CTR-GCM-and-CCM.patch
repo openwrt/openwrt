@@ -1,0 +1,88 @@
+From f08b77e1c67956ecd526dc0e22f4b36bff1629a9 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] crypto: bcm - fix the block size of CTR, GCM and CCM
+
+These modes turn AES into a stream cipher, so their block size has to be 1.
+With the block size of AES, the self-tests fail as it doesn't match the
+generic implementation, and IPsec pads packets more than necessary.
+
+The maximum payload still has to be a multiple of the AES block size, as
+only the last chunk of a request can have a partial block.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -3075,7 +3075,7 @@ static struct iproc_alg_s driver_algs[]
+ 		 .base = {
+ 			.cra_name = "gcm(aes)",
+ 			.cra_driver_name = "gcm-aes-iproc",
+-			.cra_blocksize = AES_BLOCK_SIZE,
++			.cra_blocksize = 1,
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = aead_gcm_ccm_setkey,
+@@ -3098,7 +3098,7 @@ static struct iproc_alg_s driver_algs[]
+ 		 .base = {
+ 			.cra_name = "ccm(aes)",
+ 			.cra_driver_name = "ccm-aes-iproc",
+-			.cra_blocksize = AES_BLOCK_SIZE,
++			.cra_blocksize = 1,
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = aead_gcm_ccm_setkey,
+@@ -3121,7 +3121,7 @@ static struct iproc_alg_s driver_algs[]
+ 		 .base = {
+ 			.cra_name = "rfc4106(gcm(aes))",
+ 			.cra_driver_name = "gcm-aes-esp-iproc",
+-			.cra_blocksize = AES_BLOCK_SIZE,
++			.cra_blocksize = 1,
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = aead_gcm_esp_setkey,
+@@ -3144,7 +3144,7 @@ static struct iproc_alg_s driver_algs[]
+ 		 .base = {
+ 			.cra_name = "rfc4309(ccm(aes))",
+ 			.cra_driver_name = "ccm-aes-esp-iproc",
+-			.cra_blocksize = AES_BLOCK_SIZE,
++			.cra_blocksize = 1,
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = aead_ccm_esp_setkey,
+@@ -3167,7 +3167,7 @@ static struct iproc_alg_s driver_algs[]
+ 		 .base = {
+ 			.cra_name = "rfc4543(gcm(aes))",
+ 			.cra_driver_name = "gmac-aes-esp-iproc",
+-			.cra_blocksize = AES_BLOCK_SIZE,
++			.cra_blocksize = 1,
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = rfc4543_gcm_esp_setkey,
+@@ -3680,7 +3680,8 @@ static struct iproc_alg_s driver_algs[]
+ 	 .alg.skcipher = {
+ 			.base.cra_name = "ctr(aes)",
+ 			.base.cra_driver_name = "ctr-aes-iproc",
+-			.base.cra_blocksize = AES_BLOCK_SIZE,
++			.base.cra_blocksize = 1,
++			.chunksize = AES_BLOCK_SIZE,
+ 			.min_keysize = AES_MIN_KEY_SIZE,
+ 			.max_keysize = AES_MAX_KEY_SIZE,
+ 			.ivsize = AES_BLOCK_SIZE,
+@@ -4144,6 +4145,10 @@ static int generic_cra_init(struct crypt
+ 	ctx->cipher = cipher_alg->cipher_info;
+ 	ctx->auth = cipher_alg->auth_info;
+ 	ctx->auth_first = cipher_alg->auth_first;
++
++	/* Chunks must end on a block boundary, even in the stream modes */
++	if (ctx->cipher.alg == CIPHER_ALG_AES)
++		blocksize = AES_BLOCK_SIZE;
+ 	ctx->max_payload = spu->spu_ctx_max_payload(ctx->cipher.alg,
+ 						    ctx->cipher.mode,
+ 						    blocksize);

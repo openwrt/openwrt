@@ -1,0 +1,28 @@
+From 8a4d297af78b014eee21fa2d10ac6c638de5eeb5 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:21:04 -0800
+Subject: [PATCH] crypto: bcm - make the padding buffer large enough for CCM
+
+For CCM, the padding of the data in a response can be 15 bytes, plus up to
+3 to align the ICV, but the buffer has only 16 bytes.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/bcm/cipher.h
++++ b/drivers/crypto/bcm/cipher.h
+@@ -164,7 +164,8 @@ struct spu_msg_buf {
+ 		/* Buffers only used for aead */
+ 		struct {
+ 			/* SPU response pad for GCM data */
+-			u8 gcmpad[ALIGN(AES_BLOCK_SIZE, SPU_MSG_ALIGN)];
++			u8 gcmpad[ALIGN(AES_BLOCK_SIZE + SPU_STAT_PAD_MAX,
++					SPU_MSG_ALIGN)];
+ 
+ 			/* SPU request msg padding for GCM AAD */
+ 			u8 req_aad_pad[ALIGN(SPU_PAD_LEN_MAX, SPU_MSG_ALIGN)];

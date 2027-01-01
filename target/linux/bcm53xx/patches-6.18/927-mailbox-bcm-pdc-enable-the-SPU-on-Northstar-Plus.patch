@@ -1,0 +1,89 @@
+From 70e80634aaf753e34817bdb77a5a077fa728e8dc Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] mailbox: bcm-pdc: enable the SPU on Northstar Plus
+
+The SPU of the Northstar Plus is behind the flow accelerator, which has a
+bit to enable it. It's off by default, and holds the SPU in reset. All
+messages are then returned without changes, which also overruns the buffers
+for the shorter response, so the requests never complete.
+
+Set the bit. The name is from the register definitions in Broadcom's kernel
+for the chip (CTF_CONTROL__SPU_ENABLE).
+
+Fail the probe if the device tree doesn't have the register, as the SPU
+can't work then.
+
+With this, and the right address of the mailbox in the device tree, the SPU
+of a Meraki MX65W (BCM58625) works.
+
+Fixes: a24532f8d17b ("mailbox: Add Broadcom PDC mailbox driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/mailbox/bcm-pdc-mailbox.c | 41 +++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+--- a/drivers/mailbox/bcm-pdc-mailbox.c
++++ b/drivers/mailbox/bcm-pdc-mailbox.c
+@@ -153,6 +153,9 @@
+ /* Maximum size buffer the DMA engine can handle */
+ #define PDC_DMA_BUF_MAX 16384
+ 
++/* Control register of the flow accelerator, which the SPU is behind */
++#define FA_CONTROL_SPU_ENABLE BIT(6)
++
+ /* Size of the lines that the FA2 DMA engine writes */
+ #define PDC_FA_LINE_SIZE 32
+ 
+@@ -1586,6 +1589,38 @@ static int pdc_dt_read(struct platform_d
+ }
+ 
+ /**
++ * pdc_fa_enable_spu() - Enable the SPU behind the flow accelerator.
++ * @pdcs: PDC state
++ *
++ * It is held in reset by default, and the flow accelerator then returns every
++ * message without changes.
++ *
++ * Return: 0 if successful, < 0 otherwise
++ */
++static int pdc_fa_enable_spu(struct pdc_state *pdcs)
++{
++	struct platform_device *pdev = pdcs->pdev;
++	struct resource *res;
++	void __iomem *ctrl;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++	if (!res) {
++		dev_err(&pdev->dev, "no FA control register, can't enable SPU\n");
++		return -EINVAL;
++	}
++
++	/* Don't request it, it's shared with the flow accelerator */
++	ctrl = ioremap(res->start, resource_size(res));
++	if (!ctrl)
++		return -ENOMEM;
++
++	iowrite32(ioread32(ctrl) | FA_CONTROL_SPU_ENABLE, ctrl);
++	iounmap(ctrl);
++
++	return 0;
++}
++
++/**
+  * pdc_probe() - Probe function for PDC driver.
+  * @pdev:   PDC platform device
+  *
+@@ -1651,6 +1686,12 @@ static int pdc_probe(struct platform_dev
+ 	/* Init work for deferred DMA rx processing */
+ 	INIT_WORK(&pdcs->rx_work, pdc_work_cb);
+ 
++	if (pdcs->hw_type == FA_HW) {
++		err = pdc_fa_enable_spu(pdcs);
++		if (err)
++			goto cleanup_buf_pool;
++	}
++
+ 	err = pdc_interrupts_init(pdcs);
+ 	if (err)
+ 		goto cleanup_buf_pool;

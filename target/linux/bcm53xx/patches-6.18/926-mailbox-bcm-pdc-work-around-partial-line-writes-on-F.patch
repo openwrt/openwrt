@@ -1,0 +1,161 @@
+From dace1a483eb6418f764b68a10bddd1281937fd80 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] mailbox: bcm-pdc: work around partial line writes on FA2
+
+The DMA engine of the Northstar Plus writes in lines of 32 bytes. If a write
+covers only a part of a line, but includes some of its first 4 and of its
+last 8 bytes, the engine overwrites the whole line, and corrupts the data
+next to the buffer. A test with all offsets and lengths up to 72 bytes shows
+this for every such buffer. Larger buffers are affected if the engine writes
+their first or last line separately, for example at a 4 KiB boundary.
+
+Use separate descriptors for the two halves of such a line.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: a24532f8d17b ("mailbox: Add Broadcom PDC mailbox driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/mailbox/bcm-pdc-mailbox.c | 91 ++++++++++++++++++++++++++++---
+ 1 file changed, 84 insertions(+), 7 deletions(-)
+
+--- a/drivers/mailbox/bcm-pdc-mailbox.c
++++ b/drivers/mailbox/bcm-pdc-mailbox.c
+@@ -153,6 +153,9 @@
+ /* Maximum size buffer the DMA engine can handle */
+ #define PDC_DMA_BUF_MAX 16384
+ 
++/* Size of the lines that the FA2 DMA engine writes */
++#define PDC_FA_LINE_SIZE 32
++
+ enum pdc_hw {
+ 	FA_HW,		/* FA2/FA+ hardware (i.e. Northstar Plus) */
+ 	PDC_HW		/* PDC/MDE hardware (i.e. Northstar 2, Pegasus) */
+@@ -853,6 +856,43 @@ static int pdc_rx_list_init(struct pdc_s
+ }
+ 
+ /**
++ * pdc_rx_buf_len() - Get the length of the next receive buffer.
++ * @pdcs: PDC state for SPU that will process this request
++ * @addr: DMA address to receive to
++ * @len:  Number of bytes left to receive
++ *
++ * If the DMA engine of the FA2 writes only a part of a 32 byte line, but that
++ * part includes some of the first 4 and of the last 8 bytes, it overwrites the
++ * whole line. Use separate buffers for the halves of such a line.
++ *
++ * Return: Number of bytes for one descriptor
++ */
++static u32 pdc_rx_buf_len(struct pdc_state *pdcs, dma_addr_t addr, u32 len)
++{
++	u32 start = addr & (PDC_FA_LINE_SIZE - 1);
++	u32 end;
++
++	if (pdcs->hw_type != FA_HW)
++		return min(len, PDC_DMA_BUF_MAX);
++
++	/* Continue at the start of a line */
++	if (len > PDC_DMA_BUF_MAX)
++		len = PDC_DMA_BUF_MAX - start;
++
++	/* The first line */
++	if (start > 0 && start < 4 && start + len > PDC_FA_LINE_SIZE - 8)
++		return PDC_FA_LINE_SIZE / 2 - start;
++
++	/* The last line, unless it's also the first one and starts later */
++	end = (start + len) & (PDC_FA_LINE_SIZE - 1);
++	if (end > PDC_FA_LINE_SIZE - 8 &&
++	    (start < 4 || start + len > PDC_FA_LINE_SIZE))
++		return len - (end - PDC_FA_LINE_SIZE / 2);
++
++	return len;
++}
++
++/**
+  * pdc_rx_list_sg_add() - Add the buffers in a scatterlist to the receive
+  * descriptors for a given SPU. The caller must have already DMA mapped the
+  * scatterlist.
+@@ -869,6 +909,7 @@ static int pdc_rx_list_init(struct pdc_s
+ static int pdc_rx_list_sg_add(struct pdc_state *pdcs, struct scatterlist *sg)
+ {
+ 	u32 flags = 0;
++	u32 len;
+ 	u32 rx_avail;
+ 
+ 	/*
+@@ -896,16 +937,16 @@ static int pdc_rx_list_sg_add(struct pdc
+ 			flags = 0;
+ 
+ 		/*
+-		 * If sg buffer larger than PDC limit, split across
+-		 * multiple descriptors
++		 * If one descriptor can't be used for the sg buffer, split
++		 * across multiple descriptors
+ 		 */
+ 		bufcnt = sg_dma_len(sg);
+ 		databufptr = sg_dma_address(sg);
+-		while (bufcnt > PDC_DMA_BUF_MAX) {
+-			pdc_build_rxd(pdcs, databufptr, PDC_DMA_BUF_MAX, flags);
++		while ((len = pdc_rx_buf_len(pdcs, databufptr, bufcnt)) < bufcnt) {
++			pdc_build_rxd(pdcs, databufptr, len, flags);
+ 			desc_w++;
+-			bufcnt -= PDC_DMA_BUF_MAX;
+-			databufptr += PDC_DMA_BUF_MAX;
++			bufcnt -= len;
++			databufptr += len;
+ 			if (unlikely(pdcs->rxout == (pdcs->nrxd - 1)))
+ 				flags = D64_CTRL1_EOT;
+ 			else
+@@ -1108,6 +1149,42 @@ static u32 pdc_desc_count(struct scatter
+ }
+ 
+ /**
++ * pdc_rx_desc_count() - Count the number of DMA descriptors that will be
++ * required to receive into a given scatterlist.
++ * @pdcs: PDC state
++ * @sg:   Start of scatterlist
++ *
++ * Return: Number of descriptors required
++ */
++static u32 pdc_rx_desc_count(struct pdc_state *pdcs, struct scatterlist *sg)
++{
++	u32 cnt = 0;
++	u32 addr;
++	u32 len;
++	u32 n;
++
++	for (; sg; sg = sg_next(sg)) {
++		/*
++		 * Not mapped yet, but only FA_HW depends on the address. That's
++		 * 32-bit ARM without swiotlb, where mapping a buffer doesn't
++		 * change its alignment.
++		 */
++		addr = sg->offset;
++		len = sg->length;
++
++		/* An empty entry uses a descriptor too */
++		do {
++			n = pdc_rx_buf_len(pdcs, addr, len);
++			addr += n;
++			len -= n;
++			cnt++;
++		} while (len);
++	}
++
++	return cnt;
++}
++
++/**
+  * pdc_rings_full() - Check whether the tx ring has room for tx_cnt descriptors
+  * and the rx ring has room for rx_cnt descriptors.
+  * @pdcs:  PDC state
+@@ -1212,7 +1289,7 @@ static int pdc_send_data(struct mbox_cha
+ 	 */
+ 
+ 	tx_desc_req = pdc_desc_count(mssg->spu.src);
+-	rx_desc_req = pdc_desc_count(mssg->spu.dst);
++	rx_desc_req = pdc_rx_desc_count(pdcs, mssg->spu.dst);
+ 	if (unlikely(pdc_rings_full(pdcs, tx_desc_req, rx_desc_req + 1)))
+ 		return -ENOSPC;
+ 

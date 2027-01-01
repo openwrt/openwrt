@@ -1,0 +1,42 @@
+From cd9aea8230160f4d97cf8ba558b545e5547545ba Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 1 Jan 2027 01:59:11 -0800
+Subject: [PATCH] crypto: bcm - don't log an error if the mailbox isn't ready
+
+If the SPU driver probes before the mailbox driver, it prints two errors,
+although the probe is only deferred:
+
+  Mbox channel 0 request failed with err -517
+  bcm_spu_probe failed with error -517.
+
+Use dev_err_probe() for the first one and skip the second one in this case.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -4448,9 +4448,8 @@ static int spu_mb_init(struct device *de
+ 		iproc_priv.mbox[i] = mbox_request_channel(mcl, i);
+ 		if (IS_ERR(iproc_priv.mbox[i])) {
+ 			err = PTR_ERR(iproc_priv.mbox[i]);
+-			dev_err(dev,
+-				"Mbox channel %d request failed with err %d",
+-				i, err);
++			dev_err_probe(dev, err,
++				      "Mbox channel %d request failed\n", i);
+ 			iproc_priv.mbox[i] = NULL;
+ 			goto free_channels;
+ 		}
+@@ -4795,7 +4794,8 @@ fail_reg:
+ 	spu_free_debugfs();
+ failure:
+ 	spu_mb_release(pdev);
+-	dev_err(dev, "%s failed with error %d.\n", __func__, err);
++	if (err != -EPROBE_DEFER)
++		dev_err(dev, "%s failed with error %d.\n", __func__, err);
+ 
+ 	return err;
+ }

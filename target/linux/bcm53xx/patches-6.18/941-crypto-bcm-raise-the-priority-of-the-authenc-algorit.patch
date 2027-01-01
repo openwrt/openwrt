@@ -1,0 +1,38 @@
+From c5322f00c88ea5a033df884ff4920686856e96a6 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:48:47 -0800
+Subject: [PATCH] crypto: bcm - raise the priority of the authenc algorithms
+
+The authenc template sets its priority to ten times the one of the cipher
+plus the one of the hash, which is at least 1100 with the generic
+implementations. The authenc algorithms of this driver have a priority of
+150, so they are never used, and IPsec with AES-CBC and HMAC-SHA256 runs
+in software.
+
+Multiply their priority by 20. 3000 is above the template with the generic
+ciphers or with the ones of this driver, but below the template with the
+ciphers that use the ARMv8 crypto extensions.
+
+Tested on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -4596,6 +4596,12 @@ static int spu_register_aead(struct ipro
+ 
+ 	aead->base.cra_module = THIS_MODULE;
+ 	aead->base.cra_priority = aead_pri;
++	/*
++	 * The authenc template multiplies the priority of the cipher by 10 and
++	 * adds the one of the hash. Stay above that.
++	 */
++	if (driver_alg->auth_info.mode == HASH_MODE_HMAC)
++		aead->base.cra_priority *= 20;
+ 	aead->base.cra_alignmask = 0;
+ 	aead->base.cra_ctxsize = sizeof(struct iproc_ctx_s);
+ 

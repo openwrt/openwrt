@@ -1,0 +1,164 @@
+From a3435c375b46f4d13a14f45141085e58612b1be8 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:11:12 -0800
+Subject: [PATCH] crypto: bcm - use a fallback for XTS requests the SPU can't
+ handle
+
+The SPU returns a wrong result if the length of an XTS request isn't a
+multiple of the block size, which needs ciphertext stealing. Requests that
+are longer than the maximum payload are wrong too, because every chunk
+starts with the tweak of the request.
+
+Use a software fallback for both. The first one was found with the crypto
+self-tests on a Meraki MX65W (BCM58625), the second one by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 65 ++++++++++++++++++++++++++++++++++---
+ drivers/crypto/bcm/cipher.h |  7 +++-
+ 2 files changed, 67 insertions(+), 5 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1733,6 +1733,23 @@ cb_finish:
+ 
+ /* ==================== Kernel Cryptographic API ==================== */
+ 
++static int skcipher_do_fallback(struct skcipher_request *req, bool encrypt)
++{
++	struct iproc_ctx_s *ctx =
++	    crypto_skcipher_ctx(crypto_skcipher_reqtfm(req));
++	struct iproc_reqctx_s *rctx = skcipher_request_ctx(req);
++	struct skcipher_request *subreq = &rctx->skreq;
++
++	skcipher_request_set_tfm(subreq, ctx->fallback_skcipher);
++	skcipher_request_set_callback(subreq, skcipher_request_flags(req),
++				      req->base.complete, req->base.data);
++	skcipher_request_set_crypt(subreq, req->src, req->dst, req->cryptlen,
++				   req->iv);
++
++	return encrypt ? crypto_skcipher_encrypt(subreq) :
++			 crypto_skcipher_decrypt(subreq);
++}
++
+ /**
+  * skcipher_enqueue() - Handle skcipher encrypt or decrypt request.
+  * @req:	Crypto API request
+@@ -1755,6 +1772,16 @@ static int skcipher_enqueue(struct skcip
+ 	    req->cryptlen < AES_BLOCK_SIZE)
+ 		return -EINVAL;
+ 
++	/*
++	 * The SPU doesn't support ciphertext stealing. It also can't continue
++	 * with the tweak of the previous chunk.
++	 */
++	if (ctx->cipher.mode == CIPHER_MODE_XTS &&
++	    (!IS_ALIGNED(req->cryptlen, AES_BLOCK_SIZE) ||
++	     (ctx->max_payload != SPU_MAX_PAYLOAD_INF &&
++	      req->cryptlen > ctx->max_payload)))
++		return skcipher_do_fallback(req, encrypt);
++
+ 	if (!req->cryptlen)
+ 		return 0;
+ 
+@@ -1890,6 +1917,18 @@ static int skcipher_setkey(struct crypto
+ 	if (err)
+ 		return err;
+ 
++	if (ctx->fallback_skcipher) {
++		crypto_skcipher_clear_flags(ctx->fallback_skcipher,
++					    CRYPTO_TFM_REQ_MASK);
++		crypto_skcipher_set_flags(ctx->fallback_skcipher,
++					  crypto_skcipher_get_flags(cipher) &
++					  CRYPTO_TFM_REQ_MASK);
++		err = crypto_skcipher_setkey(ctx->fallback_skcipher, key,
++					     keylen);
++		if (err)
++			return err;
++	}
++
+ 	memcpy(ctx->enckey, key, keylen);
+ 	ctx->enckeylen = keylen;
+ 
+@@ -3716,6 +3755,7 @@ static struct iproc_alg_s driver_algs[]
+ 			.base.cra_name = "xts(aes)",
+ 			.base.cra_driver_name = "xts-aes-iproc",
+ 			.base.cra_blocksize = AES_BLOCK_SIZE,
++			.base.cra_flags = CRYPTO_ALG_NEED_FALLBACK,
+ 			.min_keysize = 2 * AES_MIN_KEY_SIZE,
+ 			.max_keysize = 2 * AES_MAX_KEY_SIZE,
+ 			.ivsize = AES_BLOCK_SIZE,
+@@ -4182,11 +4222,25 @@ static int skcipher_init_tfm(struct cryp
+ {
+ 	struct crypto_tfm *tfm = crypto_skcipher_tfm(skcipher);
+ 	struct skcipher_alg *alg = crypto_skcipher_alg(skcipher);
++	struct iproc_ctx_s *ctx = crypto_skcipher_ctx(skcipher);
++	unsigned int reqsize = sizeof(struct iproc_reqctx_s);
++	struct crypto_skcipher *fallback = NULL;
+ 	struct iproc_alg_s *cipher_alg;
+ 
+ 	flow_log("%s()\n", __func__);
+ 
+-	crypto_skcipher_set_reqsize(skcipher, sizeof(struct iproc_reqctx_s));
++	if (alg->base.cra_flags & CRYPTO_ALG_NEED_FALLBACK) {
++		fallback = crypto_alloc_skcipher(alg->base.cra_name, 0,
++						 CRYPTO_ALG_ASYNC |
++						 CRYPTO_ALG_NEED_FALLBACK);
++		if (IS_ERR(fallback))
++			return PTR_ERR(fallback);
++
++		reqsize += crypto_skcipher_reqsize(fallback);
++	}
++
++	ctx->fallback_skcipher = fallback;
++	crypto_skcipher_set_reqsize(skcipher, reqsize);
+ 
+ 	cipher_alg = container_of(alg, struct iproc_alg_s, alg.skcipher);
+ 	return generic_cra_init(tfm, cipher_alg);
+@@ -4269,6 +4323,9 @@ static void generic_cra_exit(struct cryp
+ 
+ static void skcipher_exit_tfm(struct crypto_skcipher *tfm)
+ {
++	struct iproc_ctx_s *ctx = crypto_skcipher_ctx(tfm);
++
++	crypto_free_skcipher(ctx->fallback_skcipher);
+ 	generic_cra_exit(crypto_skcipher_tfm(tfm));
+ }
+ 
+@@ -4442,9 +4499,9 @@ static int spu_register_skcipher(struct
+ 	crypto->base.cra_priority = cipher_pri;
+ 	crypto->base.cra_alignmask = 0;
+ 	crypto->base.cra_ctxsize = sizeof(struct iproc_ctx_s);
+-	crypto->base.cra_flags = CRYPTO_ALG_ASYNC |
+-				 CRYPTO_ALG_ALLOCATES_MEMORY |
+-				 CRYPTO_ALG_KERN_DRIVER_ONLY;
++	crypto->base.cra_flags |= CRYPTO_ALG_ASYNC |
++				  CRYPTO_ALG_ALLOCATES_MEMORY |
++				  CRYPTO_ALG_KERN_DRIVER_ONLY;
+ 
+ 	crypto->init = skcipher_init_tfm;
+ 	crypto->exit = skcipher_exit_tfm;
+--- a/drivers/crypto/bcm/cipher.h
++++ b/drivers/crypto/bcm/cipher.h
+@@ -209,6 +209,7 @@ struct iproc_ctx_s {
+ 	unsigned int max_payload;
+ 
+ 	struct crypto_aead *fallback_cipher;
++	struct crypto_skcipher *fallback_skcipher;	/* only for XTS */
+ 
+ 	/* auth_type is determined during processing of request */
+ 
+@@ -344,7 +345,11 @@ struct iproc_reqctx_s {
+ 	/* Buffers used to build SPU request and response messages */
+ 	struct spu_msg_buf msg_buf;
+ 
+-	struct aead_request req;
++	/* Request for the fallback. Must be last, its context follows */
++	union {
++		struct aead_request req;
++		struct skcipher_request skreq;
++	};
+ };
+ 
+ /*

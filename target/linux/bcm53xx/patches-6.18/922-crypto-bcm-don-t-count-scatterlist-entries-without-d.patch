@@ -1,0 +1,163 @@
+From 5a3afa6dedb2a06565aaf68dfcc0f4baa9cd6f92 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] crypto: bcm - don't count scatterlist entries without data
+
+spu_sg_count() counts empty entries, but spu_msg_sg_add() skips them, so the
+scatterlist for the mailbox ends with entries that were never set. Mapping
+those fails:
+
+  DMA addr 0x52000000+0 overflow (mask ffffffff, bus limit 0).
+
+Only count the entries with data. spu_msg_sg_add() then can't use that count
+to limit the entries it looks at, but it stops at the requested length
+anyway.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 16 +++++++---------
+ drivers/crypto/bcm/util.c   | 10 +++++-----
+ drivers/crypto/bcm/util.h   |  2 +-
+ 3 files changed, 13 insertions(+), 15 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -159,7 +159,7 @@ spu_skcipher_rx_sg_create(struct brcm_me
+ 
+ 	/* Copy in each dst sg entry from request, up to chunksize */
+ 	datalen = spu_msg_sg_add(&sg, &rctx->dst_sg, &rctx->dst_skip,
+-				 rctx->dst_nents, chunksize);
++				 chunksize);
+ 	if (datalen < chunksize) {
+ 		pr_err("%s(): failed to copy dst sg to mbox msg. chunksize %u, datalen %u",
+ 		       __func__, chunksize, datalen);
+@@ -223,7 +223,7 @@ spu_skcipher_tx_sg_create(struct brcm_me
+ 
+ 	/* Copy in each src sg entry from request, up to chunksize */
+ 	datalen = spu_msg_sg_add(&sg, &rctx->src_sg, &rctx->src_skip,
+-				 rctx->src_nents, chunksize);
++				 chunksize);
+ 	if (unlikely(datalen < chunksize)) {
+ 		pr_err("%s(): failed to copy src sg to mbox msg",
+ 		       __func__);
+@@ -613,7 +613,7 @@ spu_ahash_tx_sg_create(struct brcm_messa
+ 	if (new_data_len) {
+ 		/* Copy in each src sg entry from request, up to chunksize */
+ 		datalen = spu_msg_sg_add(&sg, &rctx->src_sg, &rctx->src_skip,
+-					 rctx->src_nents, new_data_len);
++					 new_data_len);
+ 		if (datalen < new_data_len) {
+ 			pr_err("%s(): failed to copy src sg to mbox msg",
+ 			       __func__);
+@@ -1130,7 +1130,7 @@ static int spu_aead_rx_sg_create(struct
+ 		 * dst sg catches just the data. digest caught in separate buf.
+ 		 */
+ 		datalen = spu_msg_sg_add(&sg, &rctx->dst_sg, &rctx->dst_skip,
+-					 rctx->dst_nents, resp_len);
++					 resp_len);
+ 		if (datalen < (resp_len)) {
+ 			pr_err("%s(): failed to copy dst sg to mbox msg. expected len %u, datalen %u",
+ 			       __func__, resp_len, datalen);
+@@ -1170,7 +1170,6 @@ static int spu_aead_rx_sg_create(struct
+  * @spu_hdr_len: length of SPU message header in bytes
+  * @assoc:	crypto API associated data scatterlist
+  * @assoc_len:	length of associated data
+- * @assoc_nents: number of scatterlist entries containing assoc data
+  * @aead_iv_len: length of AEAD IV, if included
+  * @chunksize:	Number of bytes of request data
+  * @aad_pad_len: Number of bytes of padding at end of AAD. For GCM/CCM.
+@@ -1192,7 +1191,6 @@ static int spu_aead_tx_sg_create(struct
+ 				 u32 spu_hdr_len,
+ 				 struct scatterlist *assoc,
+ 				 unsigned int assoc_len,
+-				 int assoc_nents,
+ 				 unsigned int aead_iv_len,
+ 				 unsigned int chunksize,
+ 				 u32 aad_pad_len, u32 pad_len, bool incl_icv)
+@@ -1220,7 +1218,7 @@ static int spu_aead_tx_sg_create(struct
+ 	if (assoc_len) {
+ 		/* Copy in each associated data sg entry from request */
+ 		written = spu_msg_sg_add(&sg, &assoc_sg, &assoc_offset,
+-					 assoc_nents, assoc_len);
++					 assoc_len);
+ 		if (written < assoc_len) {
+ 			pr_err("%s(): failed to copy assoc sg to mbox msg",
+ 			       __func__);
+@@ -1242,7 +1240,7 @@ static int spu_aead_tx_sg_create(struct
+ 	if (datalen) {
+ 		/* For aead, a single msg should consume the entire src sg */
+ 		written = spu_msg_sg_add(&sg, &rctx->src_sg, &rctx->src_skip,
+-					 rctx->src_nents, datalen);
++					 datalen);
+ 		if (written < datalen) {
+ 			pr_err("%s(): failed to copy src sg to mbox msg",
+ 			       __func__);
+@@ -1537,7 +1535,7 @@ static int handle_aead_req(struct iproc_
+ 		tx_frag_num++;
+ 	err = spu_aead_tx_sg_create(mssg, rctx, tx_frag_num, spu_hdr_len,
+ 				    rctx->assoc, aead_parms.assoc_size,
+-				    assoc_nents, aead_parms.iv_len, chunksize,
++				    aead_parms.iv_len, chunksize,
+ 				    aead_parms.aad_pad_len, pad_len, incl_icv);
+ 	if (err)
+ 		return err;
+--- a/drivers/crypto/bcm/util.c
++++ b/drivers/crypto/bcm/util.c
+@@ -103,7 +103,9 @@ int spu_sg_count(struct scatterlist *sg_
+ 		return 0;
+ 
+ 	while (sg && (nbytes > 0)) {
+-		sg_nents++;
++		/* spu_msg_sg_add() skips entries without data */
++		if (sg->length > offset)
++			sg_nents++;
+ 		nbytes -= (sg->length - offset);
+ 		offset = 0;
+ 		sg = sg_next(sg);
+@@ -119,7 +121,6 @@ int spu_sg_count(struct scatterlist *sg_
+  * @from_skip:   number of bytes to skip in from_sg. Non-zero when previous
+  *		 request included part of the buffer in entry in from_sg.
+  *		 Assumes from_skip < from_sg->length.
+- * @from_nents:  number of entries in from_sg
+  * @length:      number of bytes to copy. may reach this limit before exhausting
+  *		 from_sg.
+  *
+@@ -132,14 +133,13 @@ int spu_sg_count(struct scatterlist *sg_
+  */
+ u32 spu_msg_sg_add(struct scatterlist **to_sg,
+ 		   struct scatterlist **from_sg, u32 *from_skip,
+-		   u8 from_nents, u32 length)
++		   u32 length)
+ {
+ 	struct scatterlist *sg;	/* an entry in from_sg */
+ 	struct scatterlist *to = *to_sg;
+ 	struct scatterlist *from = *from_sg;
+ 	u32 skip = *from_skip;
+ 	u32 offset;
+-	int i;
+ 	u32 entry_len = 0;
+ 	u32 frag_len = 0;	/* length of entry added to to_sg */
+ 	u32 copied = 0;		/* number of bytes copied so far */
+@@ -147,7 +147,7 @@ u32 spu_msg_sg_add(struct scatterlist **
+ 	if (length == 0)
+ 		return 0;
+ 
+-	for_each_sg(from, sg, from_nents, i) {
++	for (sg = from; sg; sg = sg_next(sg)) {
+ 		/* number of bytes in this from entry not yet used */
+ 		entry_len = sg->length - skip;
+ 		frag_len = min(entry_len, length - copied);
+--- a/drivers/crypto/bcm/util.h
++++ b/drivers/crypto/bcm/util.h
+@@ -94,7 +94,7 @@ void sg_copy_part_from_buf(struct scatte
+ int spu_sg_count(struct scatterlist *sg_list, unsigned int skip, int nbytes);
+ u32 spu_msg_sg_add(struct scatterlist **to_sg,
+ 		   struct scatterlist **from_sg, u32 *skip,
+-		   u8 from_nents, u32 tot_len);
++		   u32 tot_len);
+ 
+ void add_to_ctr(u8 *ctr_pos, unsigned int increment);
+ 

@@ -1,0 +1,155 @@
+From 217248cfe27ecd6c7c1ff4fd2bedb1db73bbd5f8 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] crypto: bcm - don't sleep when sending the next chunk of a
+ request
+
+A request that exceeds the maximum payload is split into chunks. All but
+the first one are sent from the receive callback of the mailbox, which
+runs in softirq context. If the request has CRYPTO_TFM_REQ_MAY_SLEEP set,
+this allocates memory with GFP_KERNEL, and sleeps if the mailbox queue is
+full.
+
+Switch the request to GFP_ATOMIC in the callback, and use the same flags to
+decide if it's possible to wait for the mailbox.
+
+CRYPTO_TFM_REQ_MAY_BACKLOG doesn't say anything about the context, so don't
+use GFP_KERNEL because of it either.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 41 ++++++++++++++++++++-----------------
+ 1 file changed, 22 insertions(+), 19 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -241,7 +241,7 @@ spu_skcipher_tx_sg_create(struct brcm_me
+ 	return 0;
+ }
+ 
+-static int mailbox_send_message(struct brcm_message *mssg, u32 flags,
++static int mailbox_send_message(struct brcm_message *mssg, gfp_t gfp,
+ 				u8 chan_idx)
+ {
+ 	int err;
+@@ -249,11 +249,11 @@ static int mailbox_send_message(struct b
+ 	struct device *dev = &(iproc_priv.pdev->dev);
+ 
+ 	err = mbox_send_message(iproc_priv.mbox[chan_idx], mssg);
+-	if (flags & CRYPTO_TFM_REQ_MAY_SLEEP) {
++	if (gfpflags_allow_blocking(gfp)) {
+ 		while ((err == -ENOBUFS) && (retry_cnt < SPU_MB_RETRY_MAX)) {
+ 			/*
+-			 * Mailbox queue is full. Since MAY_SLEEP is set, assume
+-			 * not in atomic context and we can wait and try again.
++			 * Mailbox queue is full. Since blocking is allowed, we
++			 * can wait and try again.
+ 			 */
+ 			retry_cnt++;
+ 			usleep_range(MBOX_SLEEP_MIN, MBOX_SLEEP_MAX);
+@@ -456,7 +456,7 @@ static int handle_skcipher_req(struct ip
+ 	if (err)
+ 		return err;
+ 
+-	err = mailbox_send_message(mssg, req->base.flags, rctx->chan_idx);
++	err = mailbox_send_message(mssg, rctx->gfp, rctx->chan_idx);
+ 	if (unlikely(err < 0))
+ 		return err;
+ 
+@@ -877,7 +877,7 @@ static int handle_ahash_req(struct iproc
+ 	if (err)
+ 		return err;
+ 
+-	err = mailbox_send_message(mssg, req->base.flags, rctx->chan_idx);
++	err = mailbox_send_message(mssg, rctx->gfp, rctx->chan_idx);
+ 	if (unlikely(err < 0))
+ 		return err;
+ 
+@@ -1533,7 +1533,7 @@ static int handle_aead_req(struct iproc_
+ 	if (err)
+ 		return err;
+ 
+-	err = mailbox_send_message(mssg, req->base.flags, rctx->chan_idx);
++	err = mailbox_send_message(mssg, rctx->gfp, rctx->chan_idx);
+ 	if (unlikely(err < 0))
+ 		return err;
+ 
+@@ -1688,6 +1688,9 @@ static void spu_rx_callback(struct mbox_
+ 		/* Deallocate anything specific to previous chunk */
+ 		spu_chunk_cleanup(rctx);
+ 
++		/* The caller may have allowed sleeping, but this can't */
++		rctx->gfp = GFP_ATOMIC;
++
+ 		switch (rctx->ctx->alg->type) {
+ 		case CRYPTO_ALG_TYPE_SKCIPHER:
+ 			err = handle_skcipher_req(rctx);
+@@ -1737,8 +1740,8 @@ static int skcipher_enqueue(struct skcip
+ 
+ 	flow_log("%s() enc:%u\n", __func__, encrypt);
+ 
+-	rctx->gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++	rctx->gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 	rctx->parent = &req->base;
+ 	rctx->is_encrypt = encrypt;
+ 	rctx->bd_suppress = false;
+@@ -1928,8 +1931,8 @@ static int ahash_enqueue(struct ahash_re
+ 
+ 	flow_log("ahash_enqueue() nbytes:%u\n", req->nbytes);
+ 
+-	rctx->gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++	rctx->gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 	rctx->parent = &req->base;
+ 	rctx->ctx = ctx;
+ 	rctx->bd_suppress = true;
+@@ -2054,8 +2057,8 @@ static int ahash_init(struct ahash_reque
+ 			goto err;
+ 		}
+ 
+-		gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++		gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 		ctx->shash = kmalloc(sizeof(*ctx->shash) +
+ 				     crypto_shash_descsize(hash), gfp);
+ 		if (!ctx->shash) {
+@@ -2126,8 +2129,8 @@ static int ahash_update(struct ahash_req
+ 			return -EINVAL;
+ 
+ 		/* Copy data from req scatterlist to tmp buffer */
+-		gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++		gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 		tmpbuf = kmalloc(req->nbytes, gfp);
+ 		if (!tmpbuf)
+ 			return -ENOMEM;
+@@ -2222,8 +2225,8 @@ static int ahash_finup(struct ahash_requ
+ 		}
+ 
+ 		/* Copy data from req scatterlist to tmp buffer */
+-		gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++		gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 		tmpbuf = kmalloc(req->nbytes, gfp);
+ 		if (!tmpbuf) {
+ 			ret = -ENOMEM;
+@@ -2633,8 +2636,8 @@ static int aead_enqueue(struct aead_requ
+ 		return -EINVAL;
+ 	}
+ 
+-	rctx->gfp = (req->base.flags & (CRYPTO_TFM_REQ_MAY_BACKLOG |
+-		       CRYPTO_TFM_REQ_MAY_SLEEP)) ? GFP_KERNEL : GFP_ATOMIC;
++	rctx->gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
++		    GFP_KERNEL : GFP_ATOMIC;
+ 	rctx->parent = &req->base;
+ 	rctx->is_encrypt = is_encrypt;
+ 	rctx->bd_suppress = false;

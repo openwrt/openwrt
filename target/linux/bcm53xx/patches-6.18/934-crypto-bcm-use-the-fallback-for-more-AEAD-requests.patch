@@ -1,0 +1,56 @@
+From d8f40169111e7f9a02001d9ef63b852b8de8d5f8 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:21:04 -0800
+Subject: [PATCH] crypto: bcm - use the fallback for more AEAD requests
+
+Requests with more than 512 bytes of associated data are valid, but
+aead_enqueue() rejects them. On the other hand, CCM requests with an invalid
+size of the length field in the IV have to be rejected, but are processed.
+Use the fallback for both.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 22 +++++++++++++++-------
+ 1 file changed, 15 insertions(+), 7 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -2620,6 +2620,21 @@ static int aead_need_fallback(struct aea
+ 		}
+ 	}
+ 
++	/* The buffer for the associated data in the response is limited */
++	if (req->assoclen > MAX_ASSOC_SIZE) {
++		flow_log("%s() needs fallback for %u bytes of AAD\n",
++			 __func__, req->assoclen);
++		return 1;
++	}
++
++	/* Let the fallback reject an invalid length field size in the IV */
++	if (ctx->cipher.mode == CIPHER_MODE_CCM && !ctx->is_esp &&
++	    (req->iv[0] < 1 || req->iv[0] > 7)) {
++		flow_log("%s() AES CCM needs fallback for invalid IV\n",
++			 __func__);
++		return 1;
++	}
++
+ 	/* SPU-M hardware only supports CCM digest size of 8, 12, or 16 bytes */
+ 	if ((ctx->cipher.mode == CIPHER_MODE_CCM) &&
+ 	    (spu->spu_type == SPU_TYPE_SPUM) &&
+@@ -2698,13 +2713,6 @@ static int aead_enqueue(struct aead_requ
+ 
+ 	flow_log("%s() enc:%u\n", __func__, is_encrypt);
+ 
+-	if (req->assoclen > MAX_ASSOC_SIZE) {
+-		pr_err
+-		    ("%s() Error: associated data too long. (%u > %u bytes)\n",
+-		     __func__, req->assoclen, MAX_ASSOC_SIZE);
+-		return -EINVAL;
+-	}
+-
+ 	rctx->gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
+ 		    GFP_KERNEL : GFP_ATOMIC;
+ 	rctx->parent = &req->base;

@@ -1,0 +1,23 @@
+From e112c0cc44da9736d18f49608cfbbb0376fd908c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] ARM: dts: NSP: add the FA control register to the mailbox
+
+The mailbox driver needs it to enable the crypto engine.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm-nsp.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/arm/boot/dts/broadcom/bcm-nsp.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm-nsp.dtsi
+@@ -262,7 +262,7 @@
+ 
+ 		mailbox: mailbox@25000 {
+ 			compatible = "brcm,iproc-fa2-mbox";
+-			reg = <0x25000 0x445>;
++			reg = <0x25000 0x445>, <0x25c00 0x4>;
+ 			interrupts = <GIC_SPI 150 IRQ_TYPE_LEVEL_HIGH>;
+ 			#mbox-cells = <1>;
+ 			brcm,rx-status-len = <32>;

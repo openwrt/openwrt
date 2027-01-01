@@ -1,0 +1,29 @@
+From e7d4c4f64c10230d4f67d24b10d08d45102a1992 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:54:41 -0800
+Subject: [PATCH] crypto: bcm - initialize all the state when importing a hash
+
+ahash_import() leaves is_final and src_sent as they were in the request
+context, which isn't initialized if the request is new. If is_final happens
+to be set, the next update is padded like the end of the message, and
+overwrites the result buffer.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -2353,6 +2353,8 @@ static int ahash_import(struct ahash_req
+ 
+ 	rctx->total_todo = spu_exp->total_todo;
+ 	rctx->total_sent = spu_exp->total_sent;
++	rctx->src_sent = 0;
++	rctx->is_final = 0;
+ 	rctx->is_sw_hmac = spu_exp->is_sw_hmac;
+ 	memcpy(rctx->hash_carry, spu_exp->hash_carry, sizeof(rctx->hash_carry));
+ 	rctx->hash_carry_len = spu_exp->hash_carry_len;

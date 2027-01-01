@@ -1,0 +1,39 @@
+From 37e436e29ff6305d6b81635f7ece1c718991caf4 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:21:04 -0800
+Subject: [PATCH] crypto: bcm - fix the IV size of rfc4309(ccm(aes))
+
+The size of the IV in RFC 4309 is 8 bytes, but the driver advertises the
+size for plain CCM. It also reads 12 bytes of the IV of a request. The last
+4 are then replaced by the length of the data, so this doesn't change the
+result.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -2816,8 +2816,7 @@ static int aead_enqueue(struct aead_requ
+ 			memcpy(rctx->msg_buf.iv_ctr + ctx->salt_offset,
+ 			       ctx->salt, ctx->salt_len);
+ 		memcpy(rctx->msg_buf.iv_ctr + ctx->salt_offset + ctx->salt_len,
+-		       req->iv,
+-		       rctx->iv_ctr_len - ctx->salt_len - ctx->salt_offset);
++		       req->iv, crypto_aead_ivsize(aead));
+ 	}
+ 
+ 	rctx->chan_idx = select_channel();
+@@ -3214,7 +3213,7 @@ static struct iproc_alg_s driver_algs[]
+ 			.cra_flags = CRYPTO_ALG_NEED_FALLBACK
+ 		 },
+ 		 .setkey = aead_ccm_esp_setkey,
+-		 .ivsize = CCM_AES_IV_SIZE,
++		 .ivsize = CCM_ESP_IV_SIZE,
+ 		 .maxauthsize = AES_BLOCK_SIZE,
+ 	 },
+ 	 .cipher_info = {
