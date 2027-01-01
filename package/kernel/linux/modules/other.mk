@@ -1316,6 +1316,7 @@ $(eval $(call KernelPackage,mhi-pci-generic))
 define KernelPackage/regulator-userspace-consumer
   SUBMENU:=$(OTHER_MENU)
   TITLE:=Userspace regulator consumer support
+  DEPENDS:=+@KERNEL_REGULATOR
   KCONFIG:=CONFIG_REGULATOR_USERSPACE_CONSUMER
   FILES:=$(LINUX_DIR)/drivers/regulator/userspace-consumer.ko
   AUTOLOAD:=$(call AutoLoad,10,userspace-consumer,1)

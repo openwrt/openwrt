@@ -947,6 +947,19 @@ config KERNEL_BIG_KEYS
 	depends on KERNEL_KEYS
 
 #
+# Regulator support
+#
+
+config KERNEL_REGULATOR
+	bool "Enable voltage and current regulator support"
+	default y if REGULATOR_SUPPORT
+	help
+	  Enables the Linux kernel voltage and current regulator framework
+	  (drivers/regulator). Disable this on single-device configurations
+	  for boards without controllable voltage or current regulators to
+	  save flash space and RAM.
+
+#
 # CGROUP support symbols
 #
 
