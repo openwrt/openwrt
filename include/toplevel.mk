@@ -232,11 +232,15 @@ printdb: FORCE
 
 ifndef SDK
   DOWNLOAD_DIRS = tools/download toolchain/download package/download target/download
+  DOWNLOAD_TOOL_DEPS = \
+	$(if $(wildcard $(STAGING_DIR_HOST)/stamp/.flock_installed),,tools/flock/compile) \
+	$(if $(wildcard $(STAGING_DIR_HOST)/stamp/.tar_installed),,tools/tar/compile) \
+	$(if $(wildcard $(STAGING_DIR_HOST)/stamp/.zstd_installed),,tools/zstd/compile)
 else
   DOWNLOAD_DIRS = package/download
 endif
 
-download: .config FORCE $(if $(wildcard $(STAGING_DIR_HOST)/bin/flock),,tools/flock/compile) $(if $(wildcard $(STAGING_DIR_HOST)/bin/zstd),,tools/zstd/compile)
+download: .config FORCE $(DOWNLOAD_TOOL_DEPS)
 	@+$(foreach dir,$(DOWNLOAD_DIRS),$(SUBMAKE) $(dir);)
 
 clean dirclean: .config
