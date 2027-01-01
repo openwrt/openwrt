@@ -52,6 +52,35 @@ define Build/combined
 		256
 endef
 
+# Older releases match the DMI board name, so they refuse the image without
+# -F and print the supported devices, which is where the reason goes.
+layout_disk_size = $(shell expr $(CONFIG_TARGET_KERNEL_PARTSIZE) + $(CONFIG_TARGET_ROOTFS_PARTSIZE) + 2)
+layout_message = - NOTE: the boot partition is now $(CONFIG_TARGET_KERNEL_PARTSIZE) MiB. \
+	Unless your disk already has this layout, upgrading rewrites all of it: \
+	settings are kept, partitions you added are erased. \
+	The disk must have at least $(layout_disk_size) MiB or it will not boot. \
+	Make a backup and turn off swap, then use sysupgrade -F (Force upgrade in LuCI).
+
+layout_metadata_json = \
+	'{ "metadata_version": "1.1", \
+		"compat_version": "1.0", \
+		"supported_devices": ["x86", "$(call json_quote,$(layout_message))"], \
+		"version": { \
+			"dist": "$(call json_quote,$(VERSION_DIST))", \
+			"version": "$(call json_quote,$(VERSION_NUMBER))", \
+			"revision": "$(call json_quote,$(REVISION))", \
+			"target": "$(call json_quote,$(TARGETID))", \
+			"board": "$(call json_quote,$(DEVICE_NAME))" \
+		} \
+	}'
+
+# Padded to 1000 bytes, fwtool adds 24, so the image stays sector aligned
+define Build/layout-metadata
+	$(if $(filter-out 16,$(CONFIG_TARGET_KERNEL_PARTSIZE)),
+		printf '%-1000s' $(layout_metadata_json) | fwtool -I - $@
+	)
+endef
+
 define Build/grub-config
 	rm -fR $@.boot
 	$(INSTALL_DIR) $@.boot/boot/grub
@@ -128,16 +157,16 @@ endef
 DEVICE_VARS += GRUB2_VARIANT
 define Device/Default
   ARTIFACT/image.iso := grub-config iso | iso
-  IMAGE/combined.img := grub-config pc | combined | grub-install | append-metadata
-  IMAGE/combined.img.gz := grub-config pc | combined | grub-install | libdeflate-gzip | append-metadata
+  IMAGE/combined.img := grub-config pc | combined | grub-install | layout-metadata | append-metadata
+  IMAGE/combined.img.gz := grub-config pc | combined | grub-install | layout-metadata | libdeflate-gzip | layout-metadata | append-metadata
   IMAGE/combined.vdi := grub-config pc | combined | grub-install | qemu-image vdi
   IMAGE/combined.vmdk := grub-config pc | combined | grub-install | qemu-image vmdk
   IMAGE/combined.vhdx := grub-config pc | combined | grub-install | qemu-image vhdx -o subformat=dynamic
   IMAGE/rootfs.img := append-rootfs | pad-to $(ROOTFS_PARTSIZE)
   IMAGE/rootfs.img.gz := append-rootfs | pad-to $(ROOTFS_PARTSIZE) | libdeflate-gzip
   ARTIFACT/image-efi.iso := grub-config iso | iso efi
-  IMAGE/combined-efi.img := grub-config efi | combined efi | grub-install efi | append-metadata
-  IMAGE/combined-efi.img.gz := grub-config efi | combined efi | grub-install efi | libdeflate-gzip | append-metadata
+  IMAGE/combined-efi.img := grub-config efi | combined efi | grub-install efi | layout-metadata | append-metadata
+  IMAGE/combined-efi.img.gz := grub-config efi | combined efi | grub-install efi | layout-metadata | libdeflate-gzip | layout-metadata | append-metadata
   IMAGE/combined-efi.vdi := grub-config efi | combined efi | grub-install efi | qemu-image vdi
   IMAGE/combined-efi.vmdk := grub-config efi | combined efi | grub-install efi | qemu-image vmdk
   IMAGE/combined-efi.vhdx := grub-config efi | combined efi | grub-install efi | qemu-image vhdx -o subformat=dynamic
