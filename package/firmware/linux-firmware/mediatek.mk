@@ -78,6 +78,18 @@ define Package/mt7925bt-firmware/install
 endef
 $(eval $(call BuildPackage,mt7925bt-firmware))
 
+Package/mt7928-firmware = $(call Package/firmware-default,MediaTek MT7928/MT7935 firmware)
+define Package/mt7928-firmware/install
+	$(INSTALL_DIR) $(1)/lib/firmware/mediatek/mt7928
+	$(INSTALL_DATA) \
+		$(PKG_BUILD_DIR)/mediatek/mt7928/CBMCU_CODE_MT7935_1_1.bin \
+		$(PKG_BUILD_DIR)/mediatek/mt7928/WIFI_MT7935_PATCH_MCU_1_1_hdr.bin \
+		$(PKG_BUILD_DIR)/mediatek/mt7928/WIFI_MT7935_PHY_RAM_CODE_1_1.bin \
+		$(PKG_BUILD_DIR)/mediatek/mt7928/WIFI_RAM_CODE_MT7935_1_1.bin \
+		$(1)/lib/firmware/mediatek/mt7928
+endef
+$(eval $(call BuildPackage,mt7928-firmware))
+
 Package/mt7981-wo-firmware = $(call Package/firmware-default,MT7981 offload firmware)
 define Package/mt7981-wo-firmware/install
 	$(INSTALL_DIR) $(1)/lib/firmware/mediatek

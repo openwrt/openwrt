@@ -50,11 +50,25 @@ define Package/ath11k-firmware-wcn6750/install
 endef
 $(eval $(call BuildPackage,ath11k-firmware-wcn6750))
 
+# 3.6510.45 fails to start on many machines, use 3.6510.41 from 20261124
+WCN6855_AMSS_FILE:=wcn6855-hw2.0-amss-20261124.bin
+
+define Download/wcn6855-amss
+  URL:=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath11k/WCN6855/hw2.0
+  URL_FILE:=amss.bin?h=20261124
+  FILE:=$(WCN6855_AMSS_FILE)
+  HASH:=e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd
+endef
+$(eval $(call Download,wcn6855-amss))
+
 Package/ath11k-firmware-wcn6855 = $(call Package/firmware-default,WCN6855 ath11k firmware)
 define Package/ath11k-firmware-wcn6855/install
 	$(INSTALL_DIR) $(1)/lib/firmware/ath11k/WCN6855/hw2.0
 	$(INSTALL_DATA) \
 		$(PKG_BUILD_DIR)/ath11k/WCN6855/hw2.0/*.bin $(1)/lib/firmware/ath11k/WCN6855/hw2.0/
+	$(INSTALL_DATA) \
+		$(DL_DIR)/$(WCN6855_AMSS_FILE) \
+		$(1)/lib/firmware/ath11k/WCN6855/hw2.0/amss.bin
 	$(INSTALL_DATA) \
 		$(PKG_BUILD_DIR)/ath11k/WCN6855/hw2.0/*.txt $(1)/lib/firmware/ath11k/WCN6855/hw2.0/
 	$(LN) ./hw2.0 $(1)/lib/firmware/ath11k/WCN6855/hw2.1
