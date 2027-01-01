@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ugps
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/ugps.git
 PKG_SOURCE_PROTO:=git
@@ -14,7 +14,7 @@ PKG_SOURCE_VERSION:=9a351d4111138aa13f957fa82cec818812e7b0ea
 PKG_MIRROR_HASH:=9aa3fd8178a922557fcd3fd34f3c9d4c3d4a31ecb3c94ad9fffcb29c4bb8b50a
 
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
-PKG_LICENSE:=GPL-2.0+
+PKG_LICENSE:=GPL-2.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk

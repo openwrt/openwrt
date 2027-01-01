@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mtd-utils
 PKG_VERSION:=2.3.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.bz2
 PKG_SOURCE_URL:=https://infraroot.at/pub/mtd/
@@ -21,7 +21,7 @@ PKG_FIXUP:=autoreconf
 
 PKG_BUILD_DEPENDS:=util-linux
 
-PKG_LICENSE:=GPLv2
+PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=
 PKG_CPE_ID:=cpe:/a:mtd-utils_project:mtd-utils
 

@@ -6,8 +6,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=thc-ipv6
 PKG_VERSION:=3.8
-PKG_RELEASE:=1
-PKG_LICENSE:=GPL-3.0
+PKG_RELEASE:=2
+PKG_LICENSE:=GPL-3.0-only
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=@GITHUB/vanhauser-thc/THC-Archive/master/Tools

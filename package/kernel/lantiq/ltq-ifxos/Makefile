@@ -7,7 +7,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ifxos
 PKG_VERSION:=1.7.1
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 UGW_VERSION=8.5.2.10
 UGW_BASENAME=$(PKG_NAME)-ugw_$(UGW_VERSION)
@@ -17,7 +17,7 @@ PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(UGW_BASENAME)
 PKG_SOURCE_URL:=https://gitlab.com/prpl-foundation/intel/$(PKG_NAME)/-/archive/ugw_$(UGW_VERSION)/
 PKG_HASH:=055a1f5eab0abfaac34ac7b1613b93ec341fe9ae8462cb11c36c2b0989ce0ca7
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
-PKG_LICENSE:=GPL-2.0 BSD-2-Clause
+PKG_LICENSE:=GPL-2.0-only BSD-2-Clause
 PKG_LICENSE_FILES:=LICENSE
 PKG_EXTMOD_SUBDIRS:=src
 

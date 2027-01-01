@@ -8,7 +8,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ltq-vdsl-vr9-mei
 PKG_VERSION:=1.5.17.6
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 PKG_BUILD_DEPENDS:=ltq-dsl-headers
 
 PKG_BASE_NAME:=drv_mei_cpe
@@ -19,7 +19,7 @@ PKG_HASH:=94f6904364348b7f74087e721968abc28b2564fb9bd8899aa930d36490387662
 PKG_FIXUP:=autoreconf
 PKG_FLAGS:=nonshared
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
-PKG_LICENSE:=GPL-2.0 BSD-2-Clause
+PKG_LICENSE:=GPL-2.0-only BSD-2-Clause
 PKG_LICENSE_FILES:=LICENSE
 PKG_EXTMOD_SUBDIRS:=src
 

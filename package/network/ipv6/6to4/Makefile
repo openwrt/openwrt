@@ -5,8 +5,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=6to4
-PKG_RELEASE:=13
-PKG_LICENSE:=GPL-2.0
+PKG_RELEASE:=14
+PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
 

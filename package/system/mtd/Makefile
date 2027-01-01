@@ -6,12 +6,12 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtd
-PKG_RELEASE:=30
+PKG_RELEASE:=31
 
 PKG_BUILD_DIR := $(KERNEL_BUILD_DIR)/$(PKG_NAME)
 STAMP_PREPARED := $(STAMP_PREPARED)_$(call confvar,CONFIG_MTD_REDBOOT_PARTS)
 
-PKG_LICENSE:=GPL-2.0+
+PKG_LICENSE:=GPL-2.0-or-later
 PKG_LICENSE_FILES:=
 
 PKG_FLAGS:=nonshared
@@ -27,7 +27,7 @@ define Package/mtd
 endef
 
 define Package/mtd/description
- This package contains an utility useful to upgrade from other firmware or 
+ This package contains an utility useful to upgrade from other firmware or
  older OpenWrt releases.
 endef
 

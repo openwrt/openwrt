@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * DSA support for the switch embedded in the MediaTek MT7620 SoC.
  */

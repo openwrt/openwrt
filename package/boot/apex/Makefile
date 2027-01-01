@@ -9,7 +9,7 @@ PKG_NAME:=apex
 # This version was created from the stalled and unreleased v1.6.10
 # with some patches on top.
 PKG_VERSION:=1.6.10-openwrt
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/linusw/apex.git
@@ -18,7 +18,7 @@ PKG_MIRROR_HASH:=75e0be55e779a6c1f582bf12f5f98ac175404be9172750c1c1015ad78aa8aa3
 
 PKG_TARGETS:=bin
 PKG_FLAGS:=nonshared
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=COPYING
 
 include $(INCLUDE_DIR)/package.mk

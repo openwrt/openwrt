@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xdp-tools
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_VERSION:=1.6.3
 PKG_HASH:=78da363ff7dcf1a586f47800f16d644022bd33f3844864061a44616fce854fd8
 
@@ -24,7 +24,7 @@ define Package/libxdp
   SECTION:=libs
   CATEGORY:=Libraries
   TITLE:=libxdp - Library for use with XDP
-  LICENSE:=LGPL-2.1 OR BSD-2-Clause
+  LICENSE:=LGPL-2.1-only OR BSD-2-Clause
   ABI_VERSION:=$(PKG_ABI_VERSION)
   URL:=https://github.com/xdp-project/xdp-tools/
   DEPENDS:=+libbpf $(BPF_DEPENDS)

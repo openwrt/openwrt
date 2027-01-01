@@ -4,10 +4,10 @@
 
 include $(TOPDIR)/rules.mk
 PKG_NAME:=toolchain
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
-PKG_LICENSE:=GPL-3.0-with-GCC-exception
+PKG_LICENSE:=GPL-3.0-only WITH GCC-exception-3.1
 
 PKG_FLAGS:=hold essential nonshared
 

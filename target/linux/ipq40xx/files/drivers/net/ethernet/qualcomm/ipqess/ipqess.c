@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0 OR ISC
+// SPDX-License-Identifier: GPL-2.0-only OR ISC
 /* Copyright (c) 2014 - 2017, The Linux Foundation. All rights reserved.
  * Copyright (c) 2017 - 2018, John Crispin <john@phrozen.org>
  * Copyright (c) 2018 - 2019, Christian Lamparter <chunkeey@gmail.com>

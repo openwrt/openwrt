@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /* FILE NAME:  en8801sc.c
  * PURPOSE:
  *      EN8801SC phy driver for Linux

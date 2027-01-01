@@ -5,8 +5,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=px5g-mbedtls
-PKG_RELEASE:=14
-PKG_LICENSE:=LGPL-2.1
+PKG_RELEASE:=15
+PKG_LICENSE:=LGPL-2.1-only
 
 PKG_BUILD_FLAGS:=no-mips16
 

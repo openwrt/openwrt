@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=umbim
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/umbim.git
@@ -10,7 +10,7 @@ PKG_SOURCE_VERSION:=2939b7d019abc2be0b77eda95f66a28128cadafb
 PKG_MIRROR_HASH:=6ffee42dbde6d73fde1aef80b6ef14074fbf1a2e8d86a1cce487db09b4ba3cab
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
 
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=
 
 PKG_FLAGS:=nonshared
