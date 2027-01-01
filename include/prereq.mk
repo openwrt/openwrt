@@ -121,5 +121,6 @@ define SetupHostCommand
 	exit 1
   endef
 
+  PREREQ_HOST_LINKS += $(strip $(1))
   $$(eval $$(call Require,$(1),$(if $(2),$(2),Missing $(1) command)))
 endef

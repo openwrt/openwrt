@@ -251,3 +251,9 @@ prereq: $(STAGING_DIR_HOST)/bin/mkhash $(STAGING_DIR_HOST)/bin/xxd
 # Install ldconfig stub
 $(eval $(call TestHostCommand,ldconfig-stub,Failed to install stub, \
 	$(LN) $(SCRIPT_DIR)/noop.sh $(STAGING_DIR_HOST)/bin/ldconfig))
+
+PREREQ_HOST_LINKS += ldconfig xxd
+
+# Print the working links set up by the check, for the .prereq-build stamp
+host-links: FORCE
+	@echo $(foreach l,$(sort $(PREREQ_HOST_LINKS)),$(if $(realpath $(STAGING_DIR_HOST)/bin/$(l)),$(l)))
