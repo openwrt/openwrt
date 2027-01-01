@@ -1,0 +1,136 @@
+From 97f05b37e18c347340056066e3a1d0237b529f9a Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 22:00:00 +0200
+Subject: [PATCH] ata: sata_dwc_460ex: start the disks one after another
+
+Both disks of a WD My Book Live Duo start at the same moment when resuming
+from standby, which can be too much for the power supply. Then they lose their
+links about two seconds later, and libata has to recover them:
+
+  sata_dwc_error_intr SCR_ERROR=0x04050000 [...]
+  ata2.00: VERIFY failed (err_mask=0x20)
+
+Let each disk wait on resume until the one before is running, for 15 seconds
+at most. libata sends a VERIFY command then, which completes after the disk
+has spun up. SSDs neither wait nor make others wait. Only the disks that start
+later are delayed, not the rest of the resume.
+
+Tested on a My Book Live Duo: the second disk starts 4.2 seconds after the
+first one. The links stay up, and the highest power at the DC input is 24.6 W
+instead of 28.4 W.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/ata/sata_dwc_460ex.c
++++ b/drivers/ata/sata_dwc_460ex.c
+@@ -14,6 +14,7 @@
+  *          COPYRIGHT (C) 2005  SYNOPSYS, INC.  ALL RIGHTS RESERVED
+  */
+ 
++#include <linux/bitops.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/device.h>
+@@ -23,6 +24,7 @@
+ #include <linux/phy/phy.h>
+ #include <linux/libata.h>
+ #include <linux/slab.h>
++#include <linux/wait.h>
+ #include <trace/events/libata.h>
+ 
+ #include "libata.h"
+@@ -1030,11 +1032,6 @@ static unsigned int sata_dwc_qc_issue(st
+ 	return 0;
+ }
+ 
+-static void sata_dwc_error_handler(struct ata_port *ap)
+-{
+-	ata_sff_error_handler(ap);
+-}
+-
+ static int sata_dwc_hardreset(struct ata_link *link, unsigned int *class,
+ 			      unsigned long deadline)
+ {
+@@ -1083,6 +1080,71 @@ static const struct scsi_host_template s
+ 	.dma_boundary		= 0x1fff /* ATA_DMA_BOUNDARY */,
+ };
+ 
++#ifdef CONFIG_PM
++static unsigned int spinup_wait = 15000;
++module_param(spinup_wait, uint, 0644);
++MODULE_PARM_DESC(spinup_wait,
++		 "Longest wait for the disk before on resume, in ms (default=15000, 0=don't wait)");
++
++/* Ports whose hard disk has to be started on resume, by their number. Every
++ * port is a device of its own here, so libata resumes them at the same time.
++ */
++static unsigned long sata_dwc_starting;
++static DECLARE_WAIT_QUEUE_HEAD(sata_dwc_started);
++
++static unsigned int sata_dwc_port_nr(struct ata_port *ap)
++{
++	return ap->print_id % BITS_PER_LONG;
++}
++
++static int sata_dwc_port_suspend(struct ata_port *ap, pm_message_t mesg)
++{
++	struct ata_device *dev = ap->link.device;
++
++	if (dev->class == ATA_DEV_ATA && !ata_id_is_ssd(dev->id))
++		set_bit(sata_dwc_port_nr(ap), &sata_dwc_starting);
++
++	return 0;
++}
++
++/* Disks need several times their normal power for spinning up, which can be too
++ * much for the power supply if all start at once. So start one after another.
++ * This runs in the error handler thread, and nobody else waits for it.
++ */
++static int sata_dwc_port_resume(struct ata_port *ap)
++{
++	unsigned int nr = sata_dwc_port_nr(ap);
++
++	if (test_bit(nr, &sata_dwc_starting))
++		wait_event_timeout(sata_dwc_started,
++				   !(READ_ONCE(sata_dwc_starting) &
++				     (BIT(nr) - 1)),
++				   msecs_to_jiffies(spinup_wait));
++
++	return 0;
++}
++
++/* The disk runs at full speed (or failed). libata reads from it on resume, which
++ * it only answers then.
++ */
++static void sata_dwc_disk_started(struct ata_port *ap)
++{
++	if (!(ap->pflags & ATA_PFLAG_SUSPENDED) &&
++	    test_and_clear_bit(sata_dwc_port_nr(ap), &sata_dwc_starting))
++		wake_up_all(&sata_dwc_started);
++}
++#else
++static void sata_dwc_disk_started(struct ata_port *ap)
++{
++}
++#endif
++
++static void sata_dwc_error_handler(struct ata_port *ap)
++{
++	ata_sff_error_handler(ap);
++	sata_dwc_disk_started(ap);
++}
++
+ static struct ata_port_operations sata_dwc_ops = {
+ 	.inherits		= &ata_sff_port_ops,
+ 
+@@ -1096,6 +1158,10 @@ static struct ata_port_operations sata_d
+ 
+ 	.port_start		= sata_dwc_port_start,
+ 	.port_stop		= sata_dwc_port_stop,
++#ifdef CONFIG_PM
++	.port_suspend		= sata_dwc_port_suspend,
++	.port_resume		= sata_dwc_port_resume,
++#endif
+ 
+ 	.sff_dev_select		= sata_dwc_dev_select,
+ 
