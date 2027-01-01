@@ -1,9 +1,7 @@
-# 
 # Copyright (C) 2006 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
+
 RAMSTART = 0x80000000
 RAMSIZE = 0x00100000		# 1MB
 LOADADDR = 0x80400000		# RAM start + 4M

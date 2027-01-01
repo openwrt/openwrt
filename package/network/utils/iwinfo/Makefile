@@ -1,8 +1,6 @@
-#
 # Copyright (C) 2010-2016 Jo-Philipp Wich <jo@mein.io>
 #
-# This is free software, licensed under the GPL 2 license.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 

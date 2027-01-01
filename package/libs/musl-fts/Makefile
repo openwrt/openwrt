@@ -1,8 +1,7 @@
-#
 # Copyright (C) 2017 Lucian Cristian <lucian.cristian@gmail.com>
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
+# SPDX-License-Identifier: GPL-2.0-only
+#
 # updated to work with latest source from abrasive
 #
 

@@ -7,9 +7,7 @@
  *
  *  Parts of this file are based on Atheros' 2.6.15/2.6.31 BSP
  *
- *  This program is free software; you can redistribute it and/or modify it
- *  under the terms of the GNU General Public License version 2 as published
- *  by the Free Software Foundation.
+ *  SPDX-License-Identifier: GPL-2.0-only
  */
 
 #ifndef __ASM_MACH_AR71XX_REGS_H

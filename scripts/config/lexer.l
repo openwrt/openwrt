@@ -1,6 +1,7 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (C) 2002 Roman Zippel <zippel@linux-m68k.org>
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 %option nostdinit noyywrap never-interactive full ecs
 %option 8bit nodefault yylineno

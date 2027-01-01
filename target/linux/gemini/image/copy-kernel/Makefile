@@ -3,10 +3,7 @@
 #
 # Copyright (C) 2019 Linus Walleij <linus.walleij@linaro.org>
 #
-# This program is free software; you can redistribute it and/or modify it
-# under the terms of the GNU General Public License version 2 as published
-# by the Free Software Foundation.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 AS		:= $(CROSS_COMPILE)as
 OBJCOPY		:= $(CROSS_COMPILE)objcopy

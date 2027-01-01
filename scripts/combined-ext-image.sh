@@ -2,9 +2,7 @@
 #
 # Copyright (C) 2011 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 # Write image header followed by all specified files
 # The header is padded to 64k, format is:

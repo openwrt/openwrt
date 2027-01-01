@@ -1,12 +1,9 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  *  MTD splitter for ELF loader firmware partitions
  *
  *  Copyright (C) 2020 Sander Vanheule <sander@svanheule.net>
  *
- *  This program is free software; you can redistribute it and/or modify it
- *  under the terms of the GNU General Public License as published by the Free
- *  Software Foundation; version 2.
+ *  SPDX-License-Identifier: GPL-2.0-only
  *
  *  To parse the ELF kernel loader, a small ELF parser is used that can
  *  handle both ELF32 or ELF64 class loaders. The splitter assumes that the

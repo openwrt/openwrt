@@ -1,7 +1,5 @@
 /*
- *  This program is free software; you can redistribute it and/or modify it
- *  under the terms of the GNU General Public License version 2 as published
- *  by the Free Software Foundation.
+ *  SPDX-License-Identifier: GPL-2.0-only
  *
  *  Copyright (C) 2009 Lei Chuanhua <chuanhua.lei@infineon.com>
  *  Copyright (C) 2013 John Crispin <blogic@openwrt.org>

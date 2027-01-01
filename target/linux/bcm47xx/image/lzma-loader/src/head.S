@@ -2,7 +2,7 @@
 /* cache manipulation adapted from Broadcom code 	*/
 /* idea taken from original bunzip2 decompressor code	*/
 /* Copyright 2004 Manuel Novoa III (mjn3@codepoet.org)	*/
-/* Licensed under the linux kernel's version of the GPL.*/
+/* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <asm/asm.h>
 #include <asm/regdef.h>

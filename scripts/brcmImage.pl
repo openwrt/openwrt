@@ -2,20 +2,7 @@
 #
 #    Copyright (C) 2009	Henk Vergonet <Henk.Vergonet@gmail.com>
 #
-#    This program is free software; you can redistribute it and/or modify
-#    it under the terms of the GNU General Public License as published by
-#    the Free Software Foundation; either version 2 of the License, or
-#    (at your option) any later version.
-#
-#    This program is distributed in the hope that it will be useful,
-#    but WITHOUT ANY WARRANTY; without even the implied warranty of
-#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#    GNU General Public License for more details.
-#
-#    You should have received a copy of the GNU General Public License
-#    along with this program; if not, write to the Free Software
-#    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
-#
+#    SPDX-License-Identifier: GPL-2.0-or-later
 
 # Description:
 #   Replacement for brcmImagebuilder
@@ -52,9 +39,9 @@ die "usage: $prog ~opts~
   -k <file>	: input kernel file
   -o <file>	: output image file, default $arg{o}
   -l		: littleendian system, default ".($arg{l} ? 'yes' : 'no')."
-  -c <chipid>	: default $arg{c} 
-  -b <boardid>	: default $arg{b} 
-  -s <size_kb>	: erase sise flash, default $arg{s} 
+  -c <chipid>	: default $arg{c}
+  -b <boardid>	: default $arg{b}
+  -s <size_kb>	: erase sise flash, default $arg{s}
   -f <baseaddr>	: flash base, default ".sprintf('0x%x', $arg{f})."
   -x <cfelen>	: length of cfe, default ".sprintf('0x%x', $arg{x})."
   -i		: 2=dual image, default $arg{i}
@@ -63,7 +50,7 @@ die "usage: $prog ~opts~
   -e <entryaddr>: Kernel entry address, default ".sprintf('0x%x', $arg{e})."
   -t		: Prefix kernel with load,entry,size
 
-  -p		: Add a 'gOtO' partition 
+  -p		: Add a 'gOtO' partition
 
   -v		: be more verbose
   -h		: help, version $version
@@ -98,7 +85,7 @@ sub bcmImage
 {
 	my ($k, $f) = @_[0..1];
 	my $tmp = $arg{x} + 0x100 + $arg{f};
-	
+
 	# regular: rootfs+kernel
 	my ($img, $fa, $ka) = ( $f.$k, $tmp, $tmp + length($f) );
 
@@ -109,8 +96,8 @@ sub bcmImage
 
 	my $hdr = pack("a4a20a14a6a16a2a10a12a10a12a10a12a10a2a2a74Na16",
 		'6',
-		'LinuxInside', 
-		'ver. 2.0', 
+		'LinuxInside',
+		'ver. 2.0',
 		$arg{c},
 		$arg{b},
 		($arg{l} ? '0' : '1'),
@@ -159,4 +146,3 @@ if ($arg{p}) {
 }
 
 bcmImage($kern, $root);
-

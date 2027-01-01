@@ -10,10 +10,7 @@
 #	Copyright (C) 2005 Mineharu Takahara <mtakahar@yahoo.com>
 #	Copyright (C) 2005 by Oleg I. Vdovikin <oleg@cs.msu.su>
 #
-# This program is free software; you can redistribute it and/or modify it
-# under the terms of the GNU General Public License version 2 as published
-# by the Free Software Foundation.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 LOADADDR	:=
 LZMA_TEXT_START	:= 0x80a00000

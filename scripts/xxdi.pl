@@ -5,7 +5,7 @@
 # Copyright 2013 Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 # Copyright 2013 Linux Foundation
 #
-# Released under the GPLv2.
+# SPDX-License-Identifier: GPL-2.0-only
 #
 # Implements the "basic" functionality of 'xxd -i' in perl to keep build
 # systems from having to build/install/rely on vim-core, which not all
