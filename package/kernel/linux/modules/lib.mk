@@ -383,3 +383,14 @@ define KernelPackage/lib-parman
 endef
 
 $(eval $(call KernelPackage,lib-parman))
+
+
+define KernelPackage/dimlib
+  SUBMENU:=$(LIB_MENU)
+  TITLE:=Dynamic Interrupt Moderation library
+  HIDDEN:=1
+  KCONFIG:=CONFIG_DIMLIB
+  FILES:=$(LINUX_DIR)/lib/dim/dimlib.ko
+endef
+
+$(eval $(call KernelPackage,dimlib))
