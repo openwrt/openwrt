@@ -101,10 +101,15 @@ static int mtdsplit_parse_tplink(struct mtd_info *master,
 	if (retlen != hdr_len)
 		return -EIO;
 
+	/*
+	 * Return -ENOENT if this is not a valid image, e.g. because the stock
+	 * firmware is still installed. Any other error makes the MTD core
+	 * delete all partitions of the flash.
+	 */
 	switch (le32_to_cpu(hdr.version)) {
 	case 1:
 		if (be32_to_cpu(hdr.v1.kernel_ofs) != sizeof(hdr))
-			return -EINVAL;
+			return -ENOENT;
 
 		kernel_size = sizeof(hdr) + be32_to_cpu(hdr.v1.kernel_len);
 		rootfs_offset = be32_to_cpu(hdr.v1.rootfs_ofs);
@@ -112,17 +117,17 @@ static int mtdsplit_parse_tplink(struct mtd_info *master,
 	case 2:
 	case 3:
 		if (be32_to_cpu(hdr.v2.kernel_ofs) != sizeof(hdr))
-			return -EINVAL;
+			return -ENOENT;
 
 		kernel_size = sizeof(hdr) + be32_to_cpu(hdr.v2.kernel_len);
 		rootfs_offset = be32_to_cpu(hdr.v2.rootfs_ofs);
 		break;
 	default:
-		return -EINVAL;
+		return -ENOENT;
 	}
 
 	if (kernel_size > master->size)
-		return -EINVAL;
+		return -ENOENT;
 
 	/* Find the rootfs */
 	err = mtd_check_rootfs_magic(master, rootfs_offset, NULL);
