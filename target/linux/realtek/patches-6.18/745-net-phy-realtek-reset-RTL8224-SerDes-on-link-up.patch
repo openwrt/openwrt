@@ -1,0 +1,261 @@
+From 01f6abcf6b9b67ba9d312ee3cd0f4908485c9dc8 Mon Sep 17 00:00:00 2001
+From: Tommy Botten <tommy@x13.no>
+Date: Fri, 1 Jan 2027 14:31:54 +0100
+Subject: [PATCH] net: phy: realtek: reset RTL8224 SerDes if its receiver does
+ not lock
+
+The four ports of an RTL8224 share one 10G-QXGMII SerDes. After some boots
+its receiver does not lock onto the signal of the MAC. The ports then link up
+on the media side as usual but pass no traffic, and since the SerDes is only
+set up in config_init, only a reboot recovers them.
+
+Check the SerDes receiver when a port links up and pulse the SerDes reset
+until it locks, like it is done for the RTL8261N.
+
+Signed-off-by: Tommy Botten <tommy@x13.no>
+---
+ drivers/net/phy/realtek/realtek_main.c | 196 ++++++++++++++++++++++++-
+ 1 file changed, 194 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -229,6 +229,15 @@
+ #define RTL8224_SDS_REG0_TX_REG			0x7
+ #define RTL8224_SDS_REG0_TX_Z0_REG		0xb
+ 
++#define RTL8224_SDS_LINK_PAGE			0x5
++#define RTL8224_SDS_LINK_REG			0x0
++#define RTL8224_SDS_LINK_UP			BIT(12)
++#define RTL8224_SDS_RESET_PAGE			0x20
++#define RTL8224_SDS_RESET_REG			0x0
++#define RTL8224_SDS_RESET_MASK			GENMASK(5, 4)
++
++#define RTL8224_SDS_POLL_MS			100
++#define RTL8224_SDS_MAX_RESETS			20
+ 
+ #define RTL8221B_PHYCR1				0xa430
+ #define RTL8221B_PHYCR1_ALDPS_EN		BIT(2)
+@@ -3232,8 +3241,171 @@ static int rtl8224_mdi_config_polarity(s
+ 					  polarity << offset);
+ }
+ 
++/* Shared by the four ports of a package, which have one SerDes in common */
++struct rtl8224_shared {
++	struct mutex sds_lock; /* serializes the indirect SerDes accesses */
++	unsigned long sds_reset_time;
++};
++
++struct rtl8224_priv {
++	struct phy_device *phydev;
++	struct delayed_work sds_work;
++	unsigned int sds_resets;
++};
++
++/* The SerDes registers are only reachable through the first port. */
++static int rtl8224_package_sds_cmd(struct phy_device *phydev, u16 cmd)
++{
++	int i, ret;
++
++	ret = __phy_package_write_mmd(phydev, 0, MDIO_MMD_VEND1,
++				      RTL8224_VND1_SERDES_CMD, cmd);
++	if (ret < 0)
++		return ret;
++
++	for (i = 0; i < 100; i++) {
++		ret = __phy_package_read_mmd(phydev, 0, MDIO_MMD_VEND1,
++					     RTL8224_VND1_SERDES_CMD);
++		if (ret < 0)
++			return ret;
++		if (!(ret & BIT(15)))
++			return 0;
++	}
++
++	return -ETIMEDOUT;
++}
++
++static int rtl8224_package_sds_read(struct phy_device *phydev, int page, int reg)
++{
++	int ret;
++
++	phy_lock_mdio_bus(phydev);
++	ret = rtl8224_package_sds_cmd(phydev, RTL8224_SDS_CMD_READ |
++				      (reg << 7) | (page << 1));
++	if (!ret)
++		ret = __phy_package_read_mmd(phydev, 0, MDIO_MMD_VEND1,
++					     RTL8224_VND1_SERDES_READ);
++	phy_unlock_mdio_bus(phydev);
++
++	return ret;
++}
++
++static int rtl8224_package_sds_write(struct phy_device *phydev, int page, int reg,
++				     u16 val)
++{
++	int ret;
++
++	phy_lock_mdio_bus(phydev);
++	ret = __phy_package_write_mmd(phydev, 0, MDIO_MMD_VEND1,
++				      RTL8224_VND1_SERDES_WRITE, val);
++	if (ret >= 0)
++		ret = rtl8224_package_sds_cmd(phydev, RTL8224_SDS_CMD_WRITE |
++					      (reg << 7) | (page << 1));
++	phy_unlock_mdio_bus(phydev);
++
++	return ret;
++}
++
++static int rtl8224_package_sds_reset(struct phy_device *phydev)
++{
++	static const u16 seq[] = { 0x30, 0x10, 0x30, 0x00 };
++	int i, ret, val;
++
++	val = rtl8224_package_sds_read(phydev, RTL8224_SDS_RESET_PAGE,
++				       RTL8224_SDS_RESET_REG);
++	if (val < 0)
++		return val;
++
++	val &= ~RTL8224_SDS_RESET_MASK;
++	for (i = 0; i < ARRAY_SIZE(seq); i++) {
++		ret = rtl8224_package_sds_write(phydev, RTL8224_SDS_RESET_PAGE,
++						RTL8224_SDS_RESET_REG, val | seq[i]);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++/* The SerDes receiver does not always lock onto the signal of the MAC. The
++ * media side then links up as usual, but none of the four ports passes any
++ * traffic. Check the receiver once a port is up and reset it until it locks.
++ */
++static void rtl8224_sds_work(struct work_struct *work)
++{
++	struct rtl8224_priv *priv = container_of(to_delayed_work(work),
++						 struct rtl8224_priv, sds_work);
++	struct phy_device *phydev = priv->phydev;
++	struct rtl8224_shared *shared = phy_package_get_priv(phydev);
++	unsigned long delay = msecs_to_jiffies(RTL8224_SDS_POLL_MS);
++	int val;
++
++	guard(mutex)(&shared->sds_lock);
++
++	if (!phydev->link)
++		return;
++
++	val = rtl8224_package_sds_read(phydev, RTL8224_SDS_LINK_PAGE,
++				       RTL8224_SDS_LINK_REG);
++	if (val < 0)
++		goto err;
++
++	if (val & RTL8224_SDS_LINK_UP) {
++		if (priv->sds_resets)
++			phydev_info(phydev, "SerDes receiver locked after %u reset(s)\n",
++				    priv->sds_resets);
++		return;
++	}
++
++	/* Another port of the package has just reset it, give it time to lock */
++	if (time_in_range(jiffies, shared->sds_reset_time,
++			  shared->sds_reset_time + delay))
++		goto again;
++
++	if (priv->sds_resets >= RTL8224_SDS_MAX_RESETS) {
++		phydev_warn(phydev, "SerDes receiver does not lock (0x%04x)\n", val);
++		return;
++	}
++
++	priv->sds_resets++;
++	val = rtl8224_package_sds_reset(phydev);
++	if (val < 0)
++		goto err;
++
++	shared->sds_reset_time = jiffies;
++again:
++	schedule_delayed_work(&priv->sds_work, delay);
++	return;
++
++err:
++	phydev_warn(phydev, "SerDes access failed: %pe\n", ERR_PTR(val));
++}
++
++static void rtl8224_link_change_notify(struct phy_device *phydev)
++{
++	struct rtl8224_priv *priv = phydev->priv;
++
++	if (phydev->state != PHY_RUNNING) {
++		/* If it is running already, it stops at the next check of the link */
++		cancel_delayed_work(&priv->sds_work);
++		return;
++	}
++
++	priv->sds_resets = 0;
++	mod_delayed_work(system_wq, &priv->sds_work,
++			 msecs_to_jiffies(RTL8224_SDS_POLL_MS));
++}
++
++static void rtl8224_cancel_sds_work(void *data)
++{
++	struct rtl8224_priv *priv = data;
++
++	cancel_delayed_work_sync(&priv->sds_work);
++}
++
+ static int rtl8224_config_init(struct phy_device *phydev)
+ {
++	struct rtl8224_shared *shared = phy_package_get_priv(phydev);
+ 	u32 base_addr;
+ 	u8 port_offset;
+ 	int ret;
+@@ -3243,7 +3415,8 @@ static int rtl8224_config_init(struct ph
+ 		return ret;
+ 
+ 	port_offset = phydev->mdio.addr - base_addr;
+-	ret = rtl8224_serdes_config(phydev, port_offset);
++	scoped_guard(mutex, &shared->sds_lock)
++		ret = rtl8224_serdes_config(phydev, port_offset);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -3257,6 +3430,8 @@ static int rtl8224_config_init(struct ph
+ static int rtl8224_probe(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
++	struct rtl8224_shared *shared;
++	struct rtl8224_priv *priv;
+ 	u32 base_addr;
+ 	int ret;
+ 
+@@ -3264,7 +3439,23 @@ static int rtl8224_probe(struct phy_devi
+ 	if (ret)
+ 		return ret;
+ 
+-	return devm_phy_package_join(dev, phydev, base_addr, 0);
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	ret = devm_phy_package_join(dev, phydev, base_addr, sizeof(*shared));
++	if (ret)
++		return ret;
++
++	shared = phy_package_get_priv(phydev);
++	if (phy_package_probe_once(phydev))
++		mutex_init(&shared->sds_lock);
++
++	priv->phydev = phydev;
++	phydev->priv = priv;
++	INIT_DELAYED_WORK(&priv->sds_work, rtl8224_sds_work);
++
++	return devm_add_action_or_reset(dev, rtl8224_cancel_sds_work, priv);
+ }
+ 
+ static bool rtlgen_supports_2_5gbps(struct phy_device *phydev)
+@@ -4573,6 +4764,7 @@ static struct phy_driver realtek_drvs[]
+ 		.flags		= PHY_POLL_CABLE_TEST,
+ 		.probe		= rtl8224_probe,
+ 		.config_init	= rtl8224_config_init,
++		.link_change_notify = rtl8224_link_change_notify,
+ 		.get_features	= rtl822x_c45_get_features,
+ 		.config_aneg	= rtl822x_c45_config_aneg,
+ 		.read_status	= rtl822x_c45_read_status,
