@@ -1,0 +1,34 @@
+From d2f3315bc6fc6df662b3ae2db496dd86049b0724 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Wed, 23 Dec 2026 21:19:43 +0200
+Subject: [PATCH] SAE: Fix PMKSA caching with tagged VLANs
+
+The VLAN ID that was stored in the PMKSA cache entry for SAE was the
+locally selected VLAN ID if the STA was assigned to tagged VLANs based on
+its MAC address or if per_sta_vif=1 was used. That value was rejected as
+an invalid VLAN ID when trying to use PMKSA caching and the STA had to go
+through full SAE authentication.
+
+Store only the VLAN ID from the used SAE password entry. VLAN assignment
+based on the MAC address is done separately for each association.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit d2f3315bc6fc6df662b3ae2db496dd86049b0724)
+[ap_sta_is_mld() is ap_sta_peer_is_mld() here]
+---
+ src/ap/ieee802_11.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -2045,7 +2045,8 @@ void sae_accept_sta(struct hostapd_data
+ 	wpa_auth_pmksa_add_sae(hapd->wpa_auth, sta->addr,
+ 			       sta->sae->pmk, sta->sae->pmk_len,
+ 			       sta->sae->pmkid, sta->sae->akmp,
+-			       ap_sta_peer_is_mld(hapd, sta), sta->vlan_id);
++			       ap_sta_peer_is_mld(hapd, sta),
++			       sta->sae->tmp ? sta->sae->tmp->vlan_id : 0);
+ 	sae_sme_send_external_auth_status(hapd, sta, WLAN_STATUS_SUCCESS);
+ 	if (sta->sae->tmp) {
+ 		struct sae_temporary_data *tmp = sta->sae->tmp;
