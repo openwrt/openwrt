@@ -372,18 +372,20 @@ for_each_vlan() {
 }
 
 for_each_station() {
-	local _w_stas _w_sta
+	local _w_stas _w_sta _w_ret=0
 
 	json_get_keys _w_stas stas
 	json_select stas
 	for _w_sta in $_w_stas; do
 		json_select "$_w_sta"
 		json_select config
-		"$@" "$_w_sta"
+		"$@" "$_w_sta" || _w_ret=1
 		json_select ..
 		json_select ..
+		[ "$_w_ret" -eq 0 ] || break
 	done
 	json_select ..
+	return "$_w_ret"
 }
 
 _wdev_common_device_config() {

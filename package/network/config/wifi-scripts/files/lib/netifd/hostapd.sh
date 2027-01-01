@@ -147,6 +147,11 @@ hostapd_common_add_device_config() {
 	hostapd_add_log_config
 }
 
+hostapd_config_file() {
+	(umask 077; touch "$1") &&
+		chown root:network "$1" && chmod 0640 "$1" || return 1
+}
+
 hostapd_prepare_device_config() {
 	local config="$1"
 	local driver="$2"
@@ -273,6 +278,7 @@ hostapd_prepare_device_config() {
 		append base_cfg "$val" "$N"
 	done
 
+	hostapd_config_file "$config" || return 1
 	cat > "$config" <<EOF
 driver=$driver
 $base_cfg
@@ -441,19 +447,20 @@ hostapd_set_psk_file() {
 	set_default mac_list "00:00:00:00:00:00"
 	[ -n "$vid" ] && vlan_id="vlanid=$vid "
 	for mac in $mac_list; do
-		echo "${vlan_id} ${mac} ${key}" >> /var/run/hostapd-${ifname}.psk
+		echo "${vlan_id} ${mac} ${key}" >> "/var/run/hostapd-${ifname}.psk" || return 1
 	done
 }
 
 hostapd_set_psk() {
 	local ifname="$1"
 
-	rm -f /var/run/hostapd-${ifname}.psk
+	rm -f "/var/run/hostapd-${ifname}.psk" || return 1
 	case "$auth_type" in
 		psk|psk-sae) ;;
-		*) return ;;
+		*) return 0 ;;
 	esac
-	for_each_station hostapd_set_psk_file ${ifname}
+	hostapd_config_file "/var/run/hostapd-${ifname}.psk" || return 1
+	for_each_station hostapd_set_psk_file "$ifname"
 }
 
 hostapd_set_sae_file() {
@@ -467,19 +474,20 @@ hostapd_set_sae_file() {
 	[ -n "$vid" ] && vlan_id="|vlanid=$vid"
 	for mac in $mac_list; do
 		mac="|mac=$mac"
-		printf '%s%s%s\n' "${key}" "${mac}" "${vlan_id}" >> /var/run/hostapd-${ifname}.sae
+		printf '%s%s%s\n' "${key}" "${mac}" "${vlan_id}" >> "/var/run/hostapd-${ifname}.sae" || return 1
 	done
 }
 
 hostapd_set_sae() {
 	local ifname="$1"
 
-	rm -f /var/run/hostapd-${ifname}.sae
+	rm -f "/var/run/hostapd-${ifname}.sae" || return 1
 	case "$auth_type" in
 		sae|psk-sae) ;;
-		*) return ;;
+		*) return 0 ;;
 	esac
-	for_each_station hostapd_set_sae_file ${ifname}
+	hostapd_config_file "/var/run/hostapd-${ifname}.sae" || return 1
+	for_each_station hostapd_set_sae_file "$ifname"
 }
 
 append_iw_roaming_consortium() {
@@ -708,12 +716,19 @@ hostapd_set_bss_options() {
 			fi
 			[ -z "$wpa_psk_file" ] && set_default wpa_psk_file /var/run/hostapd-$ifname.psk
 			[ -n "$wpa_psk_file" ] && [ "$auth_type" = "psk" -o "$auth_type" = "psk-sae" ] && {
-				[ -e "$wpa_psk_file" ] || touch "$wpa_psk_file"
+				[ -e "$wpa_psk_file" ] || hostapd_config_file "$wpa_psk_file" || {
+					wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+					return 1
+				}
 				append bss_conf "wpa_psk_file=$wpa_psk_file" "$N"
 			}
 			[ -z "$sae_password_file" ] && set_default sae_password_file /var/run/hostapd-$ifname.sae
 			[ -n "$sae_password_file" ] && [ "$auth_type" = "sae" -o "$auth_type" = "psk-sae" ] && {
-				[ -e "$sae_password_file" ] || touch "$sae_password_file"
+				[ -e "$sae_password_file" ] ||
+					hostapd_config_file "$sae_password_file" || {
+						wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+						return 1
+					}
 				append bss_conf "sae_password_file=$sae_password_file" "$N"
 			}
 			[ "$eapol_version" -ge "1" -a "$eapol_version" -le "2" ] && append bss_conf "eapol_version=$eapol_version" "$N"
@@ -989,8 +1004,10 @@ hostapd_set_bss_options() {
 
 				if [ -z "$rxkh_file" ]; then
 					set_default rxkh_file /var/run/hostapd-$ifname.rxkh
-					[ -e "$rxkh_file" ] && rm -f "$rxkh_file"
-					touch "$rxkh_file"
+					rm -f "$rxkh_file" && hostapd_config_file "$rxkh_file" || {
+						wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+						return 1
+					}
 
 					for kh in $r0kh; do
 						append rxkhs "r0kh=${kh//,/ }" "$N"
@@ -998,7 +1015,10 @@ hostapd_set_bss_options() {
 					for kh in $r1kh; do
 						append rxkhs "r1kh=${kh//,/ }" "$N"
 					done
-					echo "$rxkhs" > "$rxkh_file"
+					echo "$rxkhs" > "$rxkh_file" || {
+						wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+						return 1
+					}
 				fi
 				append bss_conf "rxkh_file=$rxkh_file" "$N"
 			fi
@@ -1318,6 +1338,7 @@ wpa_supplicant_prepare_interface() {
 		[ -e "$multiap_flag_file" ] && rm "$multiap_flag_file"
 	fi
 	wpa_supplicant_teardown_interface "$ifname"
+	hostapd_config_file "$_config" || return 1
 	cat > "$_config" <<EOF
 ctrl_interface=$_rpath
 ${scan_list:+freq_list=$scan_list}
