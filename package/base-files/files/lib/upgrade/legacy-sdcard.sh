@@ -17,7 +17,7 @@ legacy_sdcard_extra_partitions() {
 
 legacy_sdcard_check_image() {
 	local file="$1"
-	local diskdev diff extra
+	local diskdev diff extra need have
 
 	export_bootdevice && export_partdevice diskdev 0 || {
 		v "Unable to determine upgrade device"
@@ -29,8 +29,16 @@ legacy_sdcard_check_image() {
 	#compare tables
 	diff="$(grep -F -x -v -f /tmp/partmap.bootdisk /tmp/partmap.image)"
 	extra="$(legacy_sdcard_extra_partitions)"
+	need="$(awk '$2 + $3 > end { end = $2 + $3 } END { print end + 0 }' /tmp/partmap.image)"
+	have="$(cat "/sys/class/block/$diskdev/size")"
 
 	rm -f /tmp/partmap.bootdisk /tmp/partmap.image
+
+	# Running out of space while writing leaves an unbootable disk
+	if [ -n "$diff" ] && [ "$need" -gt "${have:-0}" ]; then
+		echo "The image needs a disk of $((need / 2048 + 1)) MiB, /dev/$diskdev has $((${have:-0} / 2048)) MiB." >&2
+		return 74
+	fi
 
 	# Writing the full image erases the extra partitions, so
 	# legacy_sdcard_do_upgrade refuses that without sysupgrade -p. Report
