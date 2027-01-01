@@ -1,0 +1,44 @@
+From 0c83d82bf75386b30913fd93711dec281657a32f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 1 Jan 2027 16:46:09 +0000
+Subject: [PATCH 1/5] arm64: dts: allwinner: a733: Add SPI3 pins on port E
+
+Add the port E pin groups that carry the clock, data and two chip
+select signals of SPI3, so that boards and overlays can route the
+controller to the pins they bring out.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -440,6 +440,27 @@
+ 				drive-strength = <20>;
+ 			};
+ 
++			/omit-if-no-ref/
++			spi3_pe_pins: spi3-pe-pins {
++				pins = "PE1", "PE2", "PE3";
++				function = "spi3";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
++			spi3_pe_cs0_pin: spi3-pe-cs0-pin {
++				pins = "PE12";
++				function = "spi3";
++				allwinner,pinmux = <3>;
++			};
++
++			/omit-if-no-ref/
++			spi3_pe_cs1_pin: spi3-pe-cs1-pin {
++				pins = "PE4";
++				function = "spi3";
++				allwinner,pinmux = <5>;
++			};
++
+ 			uart0_pb_pins: uart0-pb-pins {
+ 				pins = "PB9", "PB10";
+ 				function = "uart0";

@@ -1,0 +1,37 @@
+From 8d0fca23e5203eeb743831772fe9210604ce903c Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 1 Jan 2027 16:46:40 +0000
+Subject: [PATCH 2/5] arm64: dts: allwinner: a733: Add R_SPI pins on port L
+
+Add the port L pin groups that carry the clock, data and chip select
+signals of the SPI controller of the standby domain, so that boards
+and overlays can route it to the pins they bring out.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1491,6 +1491,20 @@
+ 				function = "r_i2c2";
+ 				allwinner,pinmux = <3>;
+ 			};
++
++			/omit-if-no-ref/
++			r_spi_pl_pins: r-spi-pl-pins {
++				pins = "PL5", "PL6", "PL7";
++				function = "r_spi0";
++				allwinner,pinmux = <4>;
++			};
++
++			/omit-if-no-ref/
++			r_spi_pl_cs0_pin: r-spi-pl-cs0-pin {
++				pins = "PL4";
++				function = "r_spi0";
++				allwinner,pinmux = <4>;
++			};
+ 		};
+ 
+ 		pck600: power-controller@7060000 {

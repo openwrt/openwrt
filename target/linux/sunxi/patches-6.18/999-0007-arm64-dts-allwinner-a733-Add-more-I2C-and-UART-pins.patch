@@ -1,0 +1,143 @@
+From ade6aabd1d138ade03b24b400a69fd3568b0a152 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 1 Jan 2027 16:48:06 +0000
+Subject: [PATCH 5/5] arm64: dts: allwinner: a733: Add more I2C and UART pins
+
+Add the pin groups for I2C0 and I2C1 on port B, I2C2 and I2C3 on port
+E, the standby domain I2C controllers on their port L alternatives, and
+R_UART0 and R_UART1 on port L, so that boards and overlays can route
+these controllers to the pins they bring out.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 84 +++++++++++++++++++
+ 1 file changed, 84 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -372,6 +372,13 @@
+ 			#interrupt-cells = <3>;
+ 
+ 			/omit-if-no-ref/
++			i2c0_pb_pins: i2c0-pb-pins {
++				pins = "PB2", "PB3";
++				function = "i2c0";
++				allwinner,pinmux = <8>;
++			};
++
++			/omit-if-no-ref/
+ 			i2c0_pg_pins: i2c0-pg-pins {
+ 				pins = "PG8", "PG9";
+ 				function = "i2c0";
+@@ -379,6 +386,27 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			i2c1_pb_pins: i2c1-pb-pins {
++				pins = "PB4", "PB5";
++				function = "i2c1";
++				allwinner,pinmux = <8>;
++			};
++
++			/omit-if-no-ref/
++			i2c2_pe_pins: i2c2-pe-pins {
++				pins = "PE1", "PE2";
++				function = "i2c2";
++				allwinner,pinmux = <2>;
++			};
++
++			/omit-if-no-ref/
++			i2c3_pe_pins: i2c3-pe-pins {
++				pins = "PE3", "PE4";
++				function = "i2c3";
++				allwinner,pinmux = <2>;
++			};
++
++			/omit-if-no-ref/
+ 			i2c7_pj_pins: i2c7-pj-pins {
+ 				pins = "PJ22", "PJ23";
+ 				function = "i2c7";
+@@ -1501,6 +1529,13 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			r_i2c0_pl8_pins: r-i2c0-pl8-pins {
++				pins = "PL8", "PL9";
++				function = "r_i2c0";
++				allwinner,pinmux = <4>;
++			};
++
++			/omit-if-no-ref/
+ 			r_i2c1_pl_pins: r-i2c1-pl-pins {
+ 				pins = "PL12", "PL13";
+ 				function = "r_i2c1";
+@@ -1508,6 +1543,13 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			r_i2c1_pl8_pins: r-i2c1-pl8-pins {
++				pins = "PL8", "PL9";
++				function = "r_i2c1";
++				allwinner,pinmux = <2>;
++			};
++
++			/omit-if-no-ref/
+ 			r_i2c2_pl_pins: r-i2c2-pl-pins {
+ 				pins = "PL10", "PL11";
+ 				function = "r_i2c2";
+@@ -1515,6 +1557,27 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			r_i2c2_pl4_pins: r-i2c2-pl4-pins {
++				pins = "PL4", "PL5";
++				function = "r_i2c2";
++				allwinner,pinmux = <3>;
++			};
++
++			/omit-if-no-ref/
++			r_i2c2_pl8_pins: r-i2c2-pl8-pins {
++				pins = "PL8", "PL9";
++				function = "r_i2c2";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
++			r_i2c2_pl12_pins: r-i2c2-pl12-pins {
++				pins = "PL12", "PL13";
++				function = "r_i2c2";
++				allwinner,pinmux = <4>;
++			};
++
++			/omit-if-no-ref/
+ 			r_ir_rx_pl4_pin: r-ir-rx-pl4-pin {
+ 				pins = "PL4";
+ 				function = "r_ir_rx";
+@@ -1548,6 +1611,27 @@
+ 				function = "r_spi0";
+ 				allwinner,pinmux = <4>;
+ 			};
++
++			/omit-if-no-ref/
++			r_uart0_pl_pins: r-uart0-pl-pins {
++				pins = "PL6", "PL7";
++				function = "r_uart0";
++				allwinner,pinmux = <3>;
++			};
++
++			/omit-if-no-ref/
++			r_uart1_pl8_pins: r-uart1-pl8-pins {
++				pins = "PL8", "PL9";
++				function = "r_uart1";
++				allwinner,pinmux = <3>;
++			};
++
++			/omit-if-no-ref/
++			r_uart1_pl12_pins: r-uart1-pl12-pins {
++				pins = "PL12", "PL13";
++				function = "r_uart1";
++				allwinner,pinmux = <2>;
++			};
+ 		};
+ 
+ 		r_ir: ir@7040000 {

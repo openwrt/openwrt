@@ -1,0 +1,48 @@
+From 96cd41eac1f59d4fc04ac267ddfe5537518c0898 Mon Sep 17 00:00:00 2001
+From: Justin Suess <utilityemal77@gmail.com>
+Date: Mon, 27 Jul 2026 22:49:13 -0400
+Subject: [PATCH] media: dt-bindings: allwinner,sun4i-a10-ir: add A523
+ compatible
+
+The A523 (sun55i) contains a newer revision of the sunxi CIR receiver.
+The reset defaults match the fixed behaviour of the older IP, so the
+device works fine when driven as an A31 CIR receiver.
+
+Add the A523 compatible, with allwinner,sun6i-a31-ir as the fallback.
+
+While at it, merge the standalone compatible entries into a single
+enum.
+
+Cc: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Signed-off-by: Justin Suess <utilityemal77@gmail.com>
+Link: https://patch.msgid.link/20260728024916.993224-2-utilityemal77@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ .../devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml
++++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml
+@@ -16,9 +16,10 @@ allOf:
+ properties:
+   compatible:
+     oneOf:
+-      - const: allwinner,sun4i-a10-ir
+-      - const: allwinner,sun5i-a13-ir
+-      - const: allwinner,sun6i-a31-ir
++      - enum:
++          - allwinner,sun4i-a10-ir
++          - allwinner,sun5i-a13-ir
++          - allwinner,sun6i-a31-ir
+       - items:
+           - enum:
+               - allwinner,suniv-f1c100s-ir
+@@ -27,6 +28,7 @@ properties:
+               - allwinner,sun50i-a64-ir
+               - allwinner,sun50i-h6-ir
+               - allwinner,sun50i-h616-ir
++              - allwinner,sun55i-a523-ir
+           - const: allwinner,sun6i-a31-ir
+ 
+   reg:
