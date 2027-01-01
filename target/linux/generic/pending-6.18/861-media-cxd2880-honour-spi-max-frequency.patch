@@ -1,0 +1,41 @@
+From 1f2ae5582ab87350bd77913b4a7b2edcc0aed053 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 1 Jan 2027 01:38:52 +0000
+Subject: [PATCH] media: cxd2880: honour spi-max-frequency
+
+cxd2880_attach() sets the SPI bus speed to 55 MHz unconditionally and
+so overwrites the rate the SPI core took from the spi-max-frequency
+property. On a board whose SPI lines pass through level shifters rated
+below that rate, the chip id read returns garbage and the probe fails.
+
+Use 55 MHz, the device's maximum, as an upper bound on the rate the
+device tree sets. The transport stream is read over the same link, so
+that rate also bounds the stream bandwidth.
+
+Fixes: 9593810cd42a ("media: cxd2880: Add top level of the driver")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/media/dvb-frontends/cxd2880/cxd2880_top.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/media/dvb-frontends/cxd2880/cxd2880_top.c
++++ b/drivers/media/dvb-frontends/cxd2880/cxd2880_top.c
+@@ -24,6 +24,8 @@
+ #include "cxd2880_spi_device.h"
+ #include "cxd2880_tnrdmd_driver_version.h"
+ 
++#define CXD2880_SPI_MAX_SPEED_HZ	55000000U
++
+ struct cxd2880_priv {
+ 	struct cxd2880_tnrdmd tnrdmd;
+ 	struct spi_device *spi;
+@@ -1900,7 +1902,8 @@ struct dvb_frontend *cxd2880_attach(stru
+ 
+ 	ret = cxd2880_spi_device_initialize(&priv->spi_device,
+ 					    CXD2880_SPI_MODE_0,
+-					    55000000);
++					    min_not_zero(cfg->spi->max_speed_hz,
++							 CXD2880_SPI_MAX_SPEED_HZ));
+ 	if (ret) {
+ 		pr_err("spi_device_initialize failed. %d\n", ret);
+ 		kfree(priv);
