@@ -18,7 +18,7 @@ TRUSTANCHORSFILE="/usr/share/dnsmasq/trust-anchors.conf"
 TIMEVALIDFILE="/var/state/dnsmasqsec"
 DHCPPROBEDIR="/var/run/dnsmasq.dhcp-probe"
 DHCPBOGUSHOSTNAMEFILE="/usr/share/dnsmasq/dhcpbogushostname.conf"
-RFC6761FILE="/usr/share/dnsmasq/rfc6761.conf"
+RESERVEDFILE="/usr/share/dnsmasq/reserved.conf"
 DHCPSCRIPT="/usr/lib/dnsmasq/dhcp-script.sh"
 RESOLVCONF="/tmp/resolv.conf.d/resolv.conf"
 DHCPSCRIPT_DEPENDS="/usr/share/libubox/jshn.sh /usr/bin/jshn /bin/ubus /usr/bin/env"
@@ -1506,7 +1506,7 @@ dnsmasq_start()
 	config_get_bool boguspriv "$cfg" boguspriv 1
 	[ "$boguspriv" -gt 0 ] && {
 		xappend "--bogus-priv"
-		[ -r "$RFC6761FILE" ] && xappend "--conf-file=$RFC6761FILE"
+		[ -r "$RESERVEDFILE" ] && xappend "--conf-file=$RESERVEDFILE"
 	}
 
 	if [ "$DNSMASQ_DHCP_VER" -gt 4 ] ; then
@@ -1568,7 +1568,7 @@ dnsmasq_start()
 	procd_add_jail dnsmasq ubus log
 	procd_set_param capabilities /etc/capabilities/dnsmasq.json
 	procd_add_jail_mount $CONFIGFILE $DHCPBOGUSHOSTNAMEFILE $DHCPSCRIPT $DHCPSCRIPT_DEPENDS
-	procd_add_jail_mount $EXTRA_MOUNT $RFC6761FILE $TRUSTANCHORSFILE
+	procd_add_jail_mount $EXTRA_MOUNT $RESERVEDFILE $TRUSTANCHORSFILE
 	procd_add_jail_mount $dnsmasqconffile $dnsmasqconfdir $resolvdir $user_dhcpscript
 	procd_add_jail_mount /etc/passwd /etc/group /etc/TZ /etc/hosts /etc/ethers
 	procd_add_jail_mount_rw /var/run/dnsmasq/ $leasefile
