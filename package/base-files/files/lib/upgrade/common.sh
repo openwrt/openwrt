@@ -316,3 +316,108 @@ default_do_upgrade() {
 	fi
 	[ $? -ne 0 ] && exit 1
 }
+
+# Read a device-tree property from /sys/firmware/device-tree and print it.
+# String-list properties (multiple NUL-terminated entries) are emitted one
+# entry per line, which makes them safe to iterate with "for".  A property may
+# be passed either as a path under the live tree or as a plain node/property
+# path (it is resolved under /sys/firmware/device-tree/base when not absolute).
+# Prints nothing and returns 1 if the property does not exist.
+dt_read_prop() { # <sysfs property path>
+	local p="$1"
+	case "$p" in
+		/*) ;;
+		*) p="/sys/firmware/device-tree/base/$p" ;;
+	esac
+	[ -e "$p" ] || return 1
+	tr '\0' '\n' < "$p" 2>/dev/null | sed '/^$/d'
+}
+
+# Locate the on-disk FIT image for DEVICE_DTBO_SUPPORT=1 devices.  The exact
+# location is target specific; allow an explicit override via $DTBO_FIT and
+# otherwise probe the conventional OpenWrt FIT boot locations.  Prints the path
+# and returns 0 when found, otherwise returns 1.
+find_dtbo_fit() {
+	local fit
+	[ -n "$DTBO_FIT" ] && [ -e "$DTBO_FIT" ] && { echo "$DTBO_FIT"; return 0; }
+	for fit in /dev/fit0 /boot/openwrt.fit /boot/firmware.fit /boot/fit.itb; do
+		[ -e "$fit" ] && { echo "$fit"; return 0; }
+	done
+	return 1
+}
+
+# Recover the DTBO overlays of a DEVICE_DTBO_SUPPORT=1 build from the running
+# system.  Each overlay is staged by mkits.sh's -O option as an fdt-<name> image
+# plus a FIT configuration named after the bare overlay name (e.g. "myled");
+# selecting that configuration makes U-Boot report it in /chosen/u-boot,bootconf
+# (the base configuration is "config-1" and carries no overlay).  The overlay
+# blob is extracted from the on-disk FIT with dumpimage and emitted as
+# "name:file".  Best effort: returns 1 (no output) when the FIT or dumpimage is
+# unavailable, or when no overlay configuration is active.  A "config-" prefix
+# on the reported configuration name is tolerated in case a target renames it.
+get_dtbo_list_fit() {
+	local conf ovname fit idx tmp
+
+	conf="$(dt_read_prop /chosen/u-boot,bootconf 2>/dev/null | head -1)"
+	[ -n "$conf" ] || return 1
+	# The bare overlay name is the FIT configuration name; strip a defensive
+	# "config-" prefix.  The base configuration resolves to "1" and is rejected
+	# because overlays named "1" collide with it at build time.
+	ovname="${conf#config-}"
+	[ -n "$ovname" ] || return 1
+	[ "$ovname" != "1" ] || return 1
+
+	fit="$(find_dtbo_fit)" || return 1
+	command -v dumpimage >/dev/null 2>&1 || return 1
+
+	# Locate the fdt-<ovname> image index in the FIT listing.
+	idx="$(dumpimage -l "$fit" 2>/dev/null | awk -v n="fdt-$ovname" '
+		$1 == "Image" && $3 == "("n")" { sub(/\(/,"",$2); sub(/\)/,"",$2); print $2; exit }')"
+	[ -n "$idx" ] || return 1
+
+	tmp="$(mktemp -t dtbo.XXXXXX.dtbo 2>/dev/null)" || return 1
+	if ! dumpimage -T flat_dt -p "$idx" -o "$tmp" "$fit" >/dev/null 2>&1 || [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		return 1
+	fi
+	echo "DTBO=\"$ovname:$tmp\""
+}
+
+# Emit a DTBO="name:file,..." assignment describing the device-tree overlays
+# applied to the running system, so an upgrade client (owut /
+# luci-app-attendedsysupgrade / asu) can re-request the same overlays when
+# building the next generated image.  Two build-time strategies are recognised:
+#
+#  * Flatten mode (default for every non-FIT device-tree platform): overlays are
+#    merged into the base DTB and recorded in /chosen/openwrt,dtbo (property
+#    "overlays" holding the name list); the original blobs are kept at
+#    /usr/lib/dtbo/<name>.dtbo, so each recorded name maps straight back to a
+#    file.
+#
+#  * FIT mode (devices with DEVICE_DTBO_SUPPORT=1): every overlay is an
+#    fdt-<name> FIT image plus a configuration named after the bare overlay
+#    name; the active configuration is reported in /chosen/u-boot,bootconf and
+#    the blob is recovered from the on-disk FIT (see get_dtbo_list_fit).
+#
+# Prints nothing and returns 1 when no overlays are in effect.
+get_dtbo_list() {
+	local name file out= dtbo_dir="/usr/lib/dtbo"
+	local chosen="/sys/firmware/device-tree/base/chosen"
+
+	# --- Flatten mode -----------------------------------------------------
+	if [ -e "$chosen/openwrt,dtbo/overlays" ]; then
+		for name in $(dt_read_prop "$chosen/openwrt,dtbo/overlays"); do
+			file="$dtbo_dir/$name.dtbo"
+			[ -f "$file" ] || continue
+			out="${out:+$out,}$name:$file"
+		done
+		if [ -n "$out" ]; then
+			echo "DTBO=\"$out\""
+			return 0
+		fi
+		return 1
+	fi
+
+	# --- FIT mode ---------------------------------------------------------
+	get_dtbo_list_fit
+}
