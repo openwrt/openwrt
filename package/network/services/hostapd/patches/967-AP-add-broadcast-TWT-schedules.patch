@@ -677,7 +677,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13309,6 +13309,25 @@ static void hostapd_mbssid_vendor(struct
+@@ -13320,6 +13320,25 @@ static void hostapd_mbssid_vendor(struct
  }
  
  
@@ -703,7 +703,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  /* The octets of the profile of bss. Where its Vendor Specific elements failed,
   * the length takes those of bss and a Non-Inheritance entry, the larger of the
   * two forms of the profile. */
-@@ -13379,6 +13398,9 @@ static size_t hostapd_mbssid_profile_len
+@@ -13390,6 +13409,9 @@ static size_t hostapd_mbssid_profile_len
  	if (vendor->failed || vendor->non_inherit)
  		ie_count++;
  
@@ -713,7 +713,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  	/* For ML Probe Response frame, the solicited hapd's MLE will
  	 * be in the frame body */
-@@ -13543,6 +13565,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13554,6 +13576,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  	size_t i, tx_xrate_len, elem_len = 1;
  	u8 *eid_len_offset, *max_bssid_indicator_offset;
  	u8 buf[100];
@@ -721,7 +721,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	*eid++ = WLAN_EID_MULTIPLE_BSSID;
  	eid_len_offset = eid++;
-@@ -13558,7 +13581,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13569,7 +13592,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  #endif /* CONFIG_IEEE80211BE */
  		u8 *eid_len_pos;
  		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
@@ -730,7 +730,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
-@@ -13661,6 +13684,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13672,6 +13695,8 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			non_inherit_ie[ie_count++] = WLAN_EID_EXT_SUPP_RATES;
  		if (!mde && hostapd_wpa_ie(tx_bss, WLAN_EID_MOBILITY_DOMAIN))
  			non_inherit_ie[ie_count++] = WLAN_EID_MOBILITY_DOMAIN;

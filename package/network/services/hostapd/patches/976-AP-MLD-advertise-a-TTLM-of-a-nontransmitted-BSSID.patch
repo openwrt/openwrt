@@ -133,7 +133,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -13332,9 +13332,45 @@ static bool hostapd_mbssid_tx_twt(struct
+@@ -13342,9 +13342,45 @@ static bool hostapd_mbssid_tx_twt(struct
  }
  
  
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static size_t hostapd_mbssid_profile_len(struct hostapd_data *hapd,
  					 struct hostapd_data *bss,
  					 u32 frame_type,
-@@ -13344,9 +13380,10 @@ static size_t hostapd_mbssid_profile_len
+@@ -13354,9 +13390,10 @@ static size_t hostapd_mbssid_profile_len
  {
  	struct hostapd_data *tx_bss = hostapd_mbssid_get_tx_bss(hapd);
  	const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
@@ -192,7 +192,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	/*
  	 * Sublement ID: 1 octet
-@@ -13412,12 +13449,17 @@ static size_t hostapd_mbssid_profile_len
+@@ -13422,12 +13459,17 @@ static size_t hostapd_mbssid_profile_len
  	    (bss != hapd || frame_type != WLAN_FC_STYPE_PROBE_RESP))
  		nontx_profile_len += hostapd_eid_eht_basic_ml_len(
  			bss, NULL, ml_probe_resp, false);
@@ -213,7 +213,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  
-@@ -13582,6 +13624,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13592,6 +13634,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		struct hostapd_bss_config *conf;
  #ifdef CONFIG_IEEE80211BE
  		struct hostapd_bss_config *tx_conf = tx_bss->conf;
@@ -221,7 +221,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  		u8 *eid_len_pos;
  		const u8 *auth, *rsn = NULL, *mde = NULL, *rsnx = NULL;
-@@ -13589,6 +13632,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13599,6 +13642,7 @@ static u8 * hostapd_eid_mbssid_elem(stru
  		size_t auth_len = 0, xrate_len, profile_len;
  		u16 capab_info;
  		u8 mbssindex;
@@ -229,7 +229,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		struct mbssid_vendor vendor;
  
  		if (!bss || !bss->conf || !bss->started ||
-@@ -13702,6 +13746,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13712,6 +13756,9 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			eid = hostapd_eid_eht_basic_ml_common(bss, eid, NULL,
  							      ml_probe_resp,
  							      false);
@@ -239,7 +239,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #endif /* CONFIG_IEEE80211BE */
  		if (vendor.elems) {
  			os_memcpy(eid, wpabuf_head(vendor.elems),
-@@ -13710,14 +13757,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
+@@ -13720,14 +13767,16 @@ static u8 * hostapd_eid_mbssid_elem(stru
  			wpabuf_free(vendor.elems);
  		}
  

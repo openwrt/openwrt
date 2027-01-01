@@ -299,7 +299,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  			     u32 switch_time, u32 duration);
 --- a/src/ap/ieee802_11.c
 +++ b/src/ap/ieee802_11.c
-@@ -8198,6 +8198,23 @@ static int check_assoc_ies(struct hostap
+@@ -8208,6 +8208,23 @@ static int check_assoc_ies(struct hostap
  }
  
  
@@ -323,7 +323,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_IEEE80211BE
  
  static u8 * ml_put_elem(u8 *p, u8 *end, const u8 *elem)
-@@ -8241,6 +8258,8 @@ static u8 * ieee80211_ml_link_elems(stru
+@@ -8251,6 +8268,8 @@ static u8 * ieee80211_ml_link_elems(stru
  #endif /* CONFIG_IEEE80211AC */
  
  	if (hostapd_is_he_enabled(hapd)) {
@@ -332,7 +332,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		p = hostapd_eid_he_capab(hapd, p, IEEE80211_MODE_AP);
  		p = hostapd_eid_he_operation(hapd, p);
  		p = hostapd_eid_cca(hapd, p);
-@@ -8867,6 +8886,10 @@ static u16 send_assoc_resp(struct hostap
+@@ -8877,6 +8896,10 @@ static u16 send_assoc_resp(struct hostap
  	u16 res = WLAN_STATUS_SUCCESS;
  
  	buflen = sizeof(struct ieee80211_mgmt) + 1224;
@@ -343,7 +343,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_ROBUST_AV
  	buflen += 14; /* MSCS Descriptor element with an MSCS Status */
  #endif /* CONFIG_ROBUST_AV */
-@@ -9023,6 +9046,11 @@ static u16 send_assoc_resp(struct hostap
+@@ -9033,6 +9056,11 @@ static u16 send_assoc_resp(struct hostap
  	}
  #endif /* CONFIG_IEEE80211AC */
  
@@ -355,7 +355,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CONFIG_TESTING_OPTIONS
  	if (hapd->conf->rsnxe_override_ft &&
  	    end - p >= (long int) wpabuf_len(hapd->conf->rsnxe_override_ft) &&
-@@ -13541,12 +13569,18 @@ static void hostapd_mbssid_vendor(struct
+@@ -13551,12 +13579,18 @@ static void hostapd_mbssid_vendor(struct
  
  /* A schedule of the transmitted BSSID is no schedule of a nontransmitted BSSID,
   * whose profile would inherit the element (IEEE Std 802.11-2024,
