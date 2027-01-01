@@ -88,6 +88,15 @@ define Device/friendlyarm_nanopc-t6
 endef
 TARGET_DEVICES += friendlyarm_nanopc-t6
 
+define Device/friendlyarm_nanopc-t6-lts
+  $(Device/rk3588)
+  DEVICE_VENDOR := FriendlyARM
+  DEVICE_MODEL := NanoPC T6 LTS
+  UBOOT_DEVICE_NAME := nanopc-t6-rk3588
+  DEVICE_PACKAGES := kmod-button-hotplug kmod-input-adc-keys kmod-r8169
+endef
+TARGET_DEVICES += friendlyarm_nanopc-t6-lts
+
 define Device/friendlyarm_nanopi-m5
   $(Device/rk3576)
   DEVICE_VENDOR := FriendlyARM
