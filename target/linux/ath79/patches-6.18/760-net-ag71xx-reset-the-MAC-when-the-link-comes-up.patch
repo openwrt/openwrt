@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Mon, 28 Dec 2026 00:00:00 -0800
+Subject: [PATCH] net: ag71xx: reset the MAC when the link comes up
+
+Stopping and starting the DMA can corrupt the FIFO state of the MAC,
+which then drops or corrupts packets. The driver this one comes from
+resets the MAC each time the link comes up to avoid it.
+
+The reset is in ag71xx_mac_config() here. phylink calls that when the
+interface is started and when its mode changes, but not when only the
+speed changes, or when the link goes down and up again. The DMA is
+stopped and started then without a reset.
+
+Move the reset, and the FIFO setup that has to follow it, to
+ag71xx_mac_link_up().
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/ethernet/atheros/ag71xx.c
++++ b/drivers/net/ethernet/atheros/ag71xx.c
+@@ -1135,20 +1135,7 @@ static void ag71xx_sgmii_reset(struct ag
+ static void ag71xx_mac_config(struct phylink_config *config, unsigned int mode,
+ 			      const struct phylink_link_state *state)
+ {
+-	struct ag71xx *ag = netdev_priv(to_net_dev(config->dev));
+-
+-	if (phylink_autoneg_inband(mode))
+-		return;
+-
+-	if (!ag71xx_is(ag, AR7100) && !ag71xx_is(ag, AR9130))
+-		ag71xx_fast_reset(ag);
+-
+-	if (ag->tx_ring.desc_split) {
+-		ag->fifodata[2] &= 0xffff;
+-		ag->fifodata[2] |= ((2048 - ag->tx_ring.desc_split) / 4) << 16;
+-	}
+-
+-	ag71xx_wr(ag, AG71XX_REG_FIFO_CFG3, ag->fifodata[2]);
++	/* The MAC is reset and set up in ag71xx_mac_link_up() */
+ }
+ 
+ static void ag71xx_mac_link_down(struct phylink_config *config,
+@@ -1170,6 +1157,19 @@ static void ag71xx_mac_link_up(struct ph
+ 	u32 ifctl;
+ 	u32 fifo5;
+ 
++	/* Stopping and starting the DMA can corrupt the FIFO state, and
++	 * phylink does not call mac_config() when only the speed changes.
++	 */
++	if (!ag71xx_is(ag, AR7100) && !ag71xx_is(ag, AR9130))
++		ag71xx_fast_reset(ag);
++
++	if (ag->tx_ring.desc_split) {
++		ag->fifodata[2] &= 0xffff;
++		ag->fifodata[2] |= ((2048 - ag->tx_ring.desc_split) / 4) << 16;
++	}
++
++	ag71xx_wr(ag, AG71XX_REG_FIFO_CFG3, ag->fifodata[2]);
++
+ 	cfg2 = ag71xx_rr(ag, AG71XX_REG_MAC_CFG2);
+ 	cfg2 &= ~(MAC_CFG2_IF_1000 | MAC_CFG2_IF_10_100 | MAC_CFG2_FDX);
+ 	cfg2 |= duplex ? MAC_CFG2_FDX : 0;
