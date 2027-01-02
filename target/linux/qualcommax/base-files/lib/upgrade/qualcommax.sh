@@ -59,6 +59,16 @@ linksys_pre_upgrade() {
 	fi
 }
 
+linksys_do_upgrade() {
+	linksys_pre_upgrade "$1" || {
+		nand_do_upgrade_failed
+		exit 1
+	}
+
+	remove_oem_ubi_volume "$2"
+	nand_do_upgrade "$1"
+}
+
 tplink_get_boot_part() {
 	local cur_boot_part
 	local args

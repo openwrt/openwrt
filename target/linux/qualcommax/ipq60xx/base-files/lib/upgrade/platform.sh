@@ -162,9 +162,7 @@ platform_do_upgrade() {
 		;;
 	linksys,mr7350|\
 	linksys,mr7500)
-		linksys_pre_upgrade "$1"
-		remove_oem_ubi_volume squashfs
-		nand_do_upgrade "$1"
+		linksys_do_upgrade "$1" squashfs
 		;;
 	tplink,eap610-outdoor|\
 	tplink,eap620-hd-v2|\

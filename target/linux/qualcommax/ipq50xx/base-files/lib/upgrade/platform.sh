@@ -44,8 +44,7 @@ linksys_bootconfig_set_primaryboot() {
 		return 1
 	}
 
-	mtd write "$tempfile" /dev/mtd"$mtdidx" 2>/dev/null
-	[ $? -ne 0 ] && {
+	mtd write "$tempfile" /dev/mtd"$mtdidx" 2>/dev/null || {
 		echo "failed to write temp copy back to /dev/mtd$mtdidx"
 		return 1
 	}
@@ -53,6 +52,7 @@ linksys_bootconfig_set_primaryboot() {
 
 linksys_bootconfig_pre_upgrade() {
 	local setenv_script="/tmp/fw_env_upgrade"
+	local primaryboot
 
 	CI_UBIPART="rootfs_1"
 	boot_part="$(fw_printenv -n boot_part)"
@@ -61,13 +61,14 @@ linksys_bootconfig_pre_upgrade() {
 	else
 		if [ "$boot_part" -eq "1" ]; then
 			echo "boot_part 2" >> $setenv_script
-			linksys_bootconfig_set_primaryboot "0:bootconfig" 1
-			linksys_bootconfig_set_primaryboot "0:bootconfig1" 1
+			primaryboot=1
 		else
 			echo "boot_part 1" >> $setenv_script
-			linksys_bootconfig_set_primaryboot "0:bootconfig" 0
-			linksys_bootconfig_set_primaryboot "0:bootconfig1" 0
+			primaryboot=0
 		fi
+
+		linksys_bootconfig_set_primaryboot "0:bootconfig" "$primaryboot" || return 1
+		linksys_bootconfig_set_primaryboot "0:bootconfig1" "$primaryboot" || return 1
 	fi
 
 	boot_part_ready="$(fw_printenv -n boot_part_ready)"
@@ -151,12 +152,14 @@ platform_do_upgrade() {
 	linksys,mx2000|\
 	linksys,mx5500|\
 	linksys,spnmx56)
-		linksys_pre_upgrade "$1"
-		remove_oem_ubi_volume squashfs
-		nand_do_upgrade "$1"
+		linksys_do_upgrade "$1" squashfs
 		;;
 	linksys,mx6200)
-		linksys_bootconfig_pre_upgrade "$1"
+		linksys_bootconfig_pre_upgrade "$1" || {
+			nand_do_upgrade_failed
+			exit 1
+		}
+
 		remove_oem_ubi_volume ubi_rootfs
 		nand_do_upgrade "$1"
 		;;

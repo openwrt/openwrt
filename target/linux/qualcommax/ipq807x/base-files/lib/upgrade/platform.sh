@@ -96,15 +96,11 @@ platform_do_upgrade() {
 	linksys,mx4200v1|\
 	linksys,mx4200v2|\
 	linksys,mx4300)
-		linksys_pre_upgrade "$1"
-		remove_oem_ubi_volume squashfs
-		nand_do_upgrade "$1"
+		linksys_do_upgrade "$1" squashfs
 		;;
 	linksys,mx5300|\
 	linksys,mx8500)
-		linksys_pre_upgrade "$1"
-		remove_oem_ubi_volume ubifs
-		nand_do_upgrade "$1"
+		linksys_do_upgrade "$1" ubifs
 		;;
 	prpl,haze|\
 	qnap,301w)
