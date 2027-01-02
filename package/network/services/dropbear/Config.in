@@ -993,6 +993,7 @@ menu "Encryption options"
 
 	config DROPBEAR_ECDH
 		bool "ECDH"
+		default y if !SMALL_FLASH
 		help
 			This enables the following key exchange algorithm:
 			 * ecdh-sha2-nistp256 - 256-bit elliptic curve
@@ -1001,7 +1002,7 @@ menu "Encryption options"
 
 			ECDH is faster than non-elliptic-curve methods.
 
-			Default: disabled.
+			Default: enabled, except devices with very small flash.
 
 	config DROPBEAR_CURVE25519
 		bool "Curve25519"
@@ -1016,13 +1017,14 @@ menu "Encryption options"
 
 	config DROPBEAR_MLKEM768
 		bool "mlkem768 [POST-QUANTUM]"
+		default y if !SMALL_FLASH
 		help
 			This enables the following key exchange algorithm:
 			 * mlkem768x25519-sha256
 
 			Post-quantum KEM can avoid harvest-now-decrypt-later style attacks.
 
-			Default: disabled.
+			Default: enabled, except devices with very small flash.
 
 	config DROPBEAR_SNTRUP761
 		bool "sntrup761 [POST-QUANTUM]"
