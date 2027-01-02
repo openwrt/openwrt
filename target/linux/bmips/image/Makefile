@@ -46,6 +46,23 @@ define Build/loader-lzma
 	@rm -rf $@.src
 endef
 
+define Build/loader-lzma-flash
+	@rm -rf $@.src
+	$(MAKE) -C lzma-loader \
+		CHIP_ID=$(CHIP_ID) \
+		KDIR=$(KDIR) \
+		LOADER_DATA= \
+		LOADER_ADDR=$(LOADER_ADDR) \
+		LZMA_TEXT_START=$(LZMA_TEXT_START) \
+		KERNEL_FLASH_ADDR=$$($(TOPDIR)/scripts/netgear-d2200d-upg.py --stub-flash-addr) \
+		LOADER_NAME="$(notdir $@)" \
+		PKG_BUILD_DIR="$@.src" \
+		TARGET_DIR="$(dir $@)" \
+		compile loader.bin
+	@mv "$@.bin" "$@"
+	@rm -rf $@.src
+endef
+
 define Build/lzma-cfe
 	# CFE is a LZMA nazi! It took me hours to find out the parameters!
 	# Also I think lzma has a bug cause it generates different output depending on
@@ -269,6 +286,22 @@ define Build/cfe-wfi-tag
 endef
 
 ### Device scripts ###
+define Build/netgear-d2200d-upg
+	NETGEAR_UPG_7Z=$(STAGING_DIR_HOST)/bin/7zr \
+	$(TOPDIR)/scripts/netgear-d2200d-upg.py \
+		--stub $@ \
+		--kernel $(IMAGE_KERNEL) \
+		--rootfs $(IMAGE_ROOTFS) \
+		--output $@.container \
+		--mode $(1) \
+		--version "$(VERSION_NUMBER)" \
+		--load-addr $(KERNEL_LOADADDR) \
+		--entry $(KERNEL_LOADADDR) \
+		--date "$(if $(SOURCE_DATE_EPOCH),$(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y%m%d),)"
+	@mv "$@.container" "$@"
+	@$(TOPDIR)/scripts/netgear-d2200d-upg.py --verify "$@"
+endef
+
 define Device/Default
   PROFILES = Default $$(DEVICE_NAME)
   KERNEL_DEPENDS = $$(wildcard ../dts/$$(DEVICE_DTS).dts)

@@ -18,6 +18,7 @@ LOADER_ADDR	:=
 KERNEL_ADDR	:=
 LZMA_TEXT_START	:= 0x80a00000
 LOADER_DATA	:=
+KERNEL_FLASH_ADDR :=
 
 CC		:= $(CROSS_COMPILE)gcc
 LD		:= $(CROSS_COMPILE)ld
@@ -48,6 +49,11 @@ OBJECTS		:= head.o loader.o cache.o board.o printf.o LzmaDecode.o
 ifneq ($(strip $(LOADER_DATA)),)
 OBJECTS		+= data.o
 CFLAGS		+= -DLZMA_WRAPPER=1 -DLOADADDR=$(KERNEL_ADDR)
+endif
+
+ifneq ($(strip $(KERNEL_FLASH_ADDR)),)
+CFLAGS		+= -DLOADER_FROM_FLASH=1 -DKERNEL_FLASH_ADDR=$(KERNEL_FLASH_ADDR) \
+		   -DLZMA_TEXT_START=$(LZMA_TEXT_START)
 endif
 
 
