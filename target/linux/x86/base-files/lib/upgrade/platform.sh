@@ -106,6 +106,13 @@ platform_check_image() {
 	legacy_sdcard_check_image "$1"
 }
 
+platform_add_grub_custom() {
+	is_onie_install && return 0
+	[ -f /boot/grub/custom.cfg ] && ! grep -qxF /boot/grub/custom.cfg "$1" && \
+		echo /boot/grub/custom.cfg >> "$1"
+}
+append sysupgrade_init_conffiles platform_add_grub_custom
+
 platform_copy_config() {
 	local partdev parttype=ext4
 
@@ -116,6 +123,8 @@ platform_copy_config() {
 		part_magic_fat "/dev/$partdev" && parttype=vfat
 		mount -t $parttype -o rw,noatime "/dev/$partdev" /mnt
 		cp -af "$UPGRADE_BACKUP" "/mnt/$BACKUP_FILE"
+		tar -C /mnt -xzof "$UPGRADE_BACKUP" boot/grub/custom.cfg 2>/dev/null || true
+		sync
 		umount /mnt
 	fi
 }
