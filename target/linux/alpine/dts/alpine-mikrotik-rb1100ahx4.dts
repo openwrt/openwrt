@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+#include "alpine-al31400.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "MikroTik RB1100AHx4";
+	compatible = "mikrotik,rb1100ahx4", "annapurna-labs,alpine";
+
+	aliases {
+		led-boot = &led_power_green;
+		led-failsafe = &led_power_green;
+		led-running = &led_power_green;
+		led-upgrade = &led_power_green;
+		serial0 = &uart0;
+	};
+
+	beeper {
+		compatible = "gpio-beeper";
+		gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+
+		bypass_relay {
+			gpio-export,name = "bypass-relay";
+			gpio-export,output = <1>;
+			gpios = <&gpio3 5 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+			gpios = <&gpio3 7 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power_green: power-green {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio3 4 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	mdio-mux {
+		compatible = "mdio-mux-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		gpios = <&gpio4 6 GPIO_ACTIVE_HIGH>;
+		mdio-parent-bus = <&eth0_mdio>;
+
+		mdio@0 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0>;
+
+			switch@0 {
+				compatible = "realtek,rtl8365mb";
+				reg = <0>;
+				dsa,member = <2 0>;
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+						label = "lan11";
+						phy-handle = <&switch2_phy0>;
+					};
+
+					port@1 {
+						reg = <1>;
+						label = "lan12";
+						phy-handle = <&switch2_phy1>;
+					};
+
+					port@2 {
+						reg = <2>;
+						label = "lan13";
+						phy-handle = <&switch2_phy2>;
+					};
+
+					port@6 {
+						reg = <6>;
+						ethernet = <&eth0>;
+						dsa-tag-protocol = "rtl8_4t";
+						phy-mode = "2500base-x";
+
+						fixed-link {
+							speed = <2500>;
+							full-duplex;
+						};
+					};
+				};
+
+				mdio {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					switch2_phy0: ethernet-phy@0 {
+						reg = <0>;
+					};
+
+					switch2_phy1: ethernet-phy@1 {
+						reg = <1>;
+					};
+
+					switch2_phy2: ethernet-phy@2 {
+						reg = <2>;
+					};
+				};
+			};
+		};
+
+		mdio@1 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <1>;
+
+			switch@0 {
+				compatible = "realtek,rtl8365mb";
+				reg = <0>;
+				dsa,member = <1 0>;
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+						label = "lan6";
+						phy-handle = <&switch1_phy0>;
+					};
+
+					port@1 {
+						reg = <1>;
+						label = "lan7";
+						phy-handle = <&switch1_phy1>;
+					};
+
+					port@2 {
+						reg = <2>;
+						label = "lan8";
+						phy-handle = <&switch1_phy2>;
+					};
+
+					port@3 {
+						reg = <3>;
+						label = "lan9";
+						phy-handle = <&switch1_phy3>;
+					};
+
+					port@4 {
+						reg = <4>;
+						label = "lan10";
+						phy-handle = <&switch1_phy4>;
+					};
+
+					port@6 {
+						reg = <6>;
+						ethernet = <&eth1>;
+						dsa-tag-protocol = "rtl8_4t";
+						phy-mode = "2500base-x";
+
+						fixed-link {
+							speed = <2500>;
+							full-duplex;
+						};
+					};
+				};
+
+				mdio {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					switch1_phy0: ethernet-phy@0 {
+						reg = <0>;
+					};
+
+					switch1_phy1: ethernet-phy@1 {
+						reg = <1>;
+					};
+
+					switch1_phy2: ethernet-phy@2 {
+						reg = <2>;
+					};
+
+					switch1_phy3: ethernet-phy@3 {
+						reg = <3>;
+					};
+
+					switch1_phy4: ethernet-phy@4 {
+						reg = <4>;
+					};
+				};
+			};
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x40000000>;
+	};
+};
+
+&cpu0 {
+	clock-frequency = <1400000000>;
+};
+
+&cpu1 {
+	clock-frequency = <1400000000>;
+};
+
+&cpu2 {
+	clock-frequency = <1400000000>;
+};
+
+&cpu3 {
+	clock-frequency = <1400000000>;
+};
+
+&eth0 {
+	status = "okay";
+	al,ignore-bootloader-params;
+	al,media-type = <6>;
+	al,serdes-grp = <3>;
+	al,serdes-lane = <3>;
+	al,mdio-freq = <1>;
+	al,an-disable;
+	al,dont-override-serdes;
+};
+
+&eth0_mdio {
+	switch@1d {
+		compatible = "realtek,rtl8365mb";
+		reg = <0x1d>;
+		dsa,member = <0 0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				label = "lan1";
+				phy-handle = <&switch0_phy0>;
+			};
+
+			port@1 {
+				reg = <1>;
+				label = "lan2";
+				phy-handle = <&switch0_phy1>;
+			};
+
+			port@2 {
+				reg = <2>;
+				label = "lan3";
+				phy-handle = <&switch0_phy2>;
+			};
+
+			port@3 {
+				reg = <3>;
+				label = "lan4";
+				phy-handle = <&switch0_phy3>;
+			};
+
+			port@4 {
+				reg = <4>;
+				label = "lan5";
+				phy-handle = <&switch0_phy4>;
+			};
+
+			port@6 {
+				reg = <6>;
+				ethernet = <&eth2>;
+				dsa-tag-protocol = "rtl8_4t";
+				phy-mode = "2500base-x";
+
+				fixed-link {
+					speed = <2500>;
+					full-duplex;
+				};
+			};
+		};
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			switch0_phy0: ethernet-phy@0 {
+				reg = <0>;
+			};
+
+			switch0_phy1: ethernet-phy@1 {
+				reg = <1>;
+			};
+
+			switch0_phy2: ethernet-phy@2 {
+				reg = <2>;
+			};
+
+			switch0_phy3: ethernet-phy@3 {
+				reg = <3>;
+			};
+
+			switch0_phy4: ethernet-phy@4 {
+				reg = <4>;
+			};
+		};
+	};
+};
+
+&eth1 {
+	status = "okay";
+	al,media-type = <6>;
+	al,serdes-grp = <3>;
+	al,serdes-lane = <2>;
+	al,mdio-freq = <1>;
+	al,an-disable;
+	al,dont-override-serdes;
+};
+
+&eth2 {
+	status = "okay";
+	al,media-type = <6>;
+	al,serdes-grp = <3>;
+	al,serdes-lane = <1>;
+	al,mdio-freq = <1>;
+	al,an-disable;
+	al,dont-override-serdes;
+};
+
+&nand {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "kernel";
+			reg = <0x00000000 0x01400000>;
+		};
+
+		partition@1400000 {
+			label = "ubi";
+			reg = <0x01400000 0x06c00000>;
+		};
+	};
+};
+
+&spi {
+	status = "okay";
+};
+
+&spiflash {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			compatible = "mikrotik,routerboot-partitions";
+			label = "RouterBoot";
+			reg = <0x00000000 0x00080000>;
+
+			hard_config {
+				read-only;
+			};
+
+			soft_config {
+			};
+		};
+	};
+};
+
+&uart0 {
+	status = "okay";
+};

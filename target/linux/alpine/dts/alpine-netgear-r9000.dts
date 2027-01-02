@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+
+/memreserve/ 0x0000000000000000 0x0000000000100000;
+
+#include "alpine-al31400.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "Netgear Nighthawk X10 R9000";
+	compatible = "netgear,r9000", "annapurna-labs,alpine";
+
+	aliases {
+		led-boot = &led_power_white;
+		led-failsafe = &led_power_white;
+		led-running = &led_power_white;
+		led-upgrade = &led_power_white;
+		mdio-gpio0 = &mdio_gpio;
+		serial0 = &uart0;
+	};
+
+	fan_clk: fan-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <12600>;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+			gpios = <&gpio3 7 GPIO_ACTIVE_LOW>;
+		};
+
+		button-rfkill {
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+		};
+
+		button-wps {
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+			gpios = <&gpio4 0 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power_white: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio2 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_sfp_white: led-sfp {
+			function = "sfp";
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio3 6 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_usb1_white: led-usb1 {
+			function = LED_FUNCTION_USB;
+			function-enumerator = <1>;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio4 4 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_usb2_white: led-usb2 {
+			function = LED_FUNCTION_USB;
+			function-enumerator = <2>;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio4 5 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_wan_white: led-wan {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio2 7 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_rfkill_white: led-rfkill {
+			function = "rfkill";
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio3 5 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_guest_white: led-guest {
+			function = "guest";
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wps_white: led-wps {
+			function = LED_FUNCTION_WPS;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	leds-pca {
+		compatible = "gpio-leds";
+
+		led_antenna_blue: led-antenna {
+			function = "antenna";
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio_pca 0 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x40000000>;
+	};
+
+	mdio_gpio: mdio {
+		compatible = "virtual,mdio-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>,
+			<&gpio0 1 GPIO_ACTIVE_HIGH>;
+
+		switch1: switch@10 {
+			compatible = "qca,qca8337";
+			reg = <0x10>;
+			dsa,member = <1 0>;
+			qca,mac-pwr-sel-rgmii0-1p8v;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					label = "cpu";
+					ethernet = <&switch0_port6>;
+					phy-mode = "sgmii";
+					qca,sgmii-enable-pll;
+					qca,sgmii-rxclk-falling-edge;
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+						pause;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					label = "lan6";
+					phy-mode = "internal";
+					phy-handle = <&switch1_phy1>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						led@0 {
+							reg = <0>;
+							color = <LED_COLOR_ID_WHITE>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <6>;
+							default-state = "keep";
+						};
+
+						led@1 {
+							reg = <1>;
+							color = <LED_COLOR_ID_AMBER>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <6>;
+							default-state = "keep";
+						};
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+					label = "lan5";
+					phy-mode = "internal";
+					phy-handle = <&switch1_phy2>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						led@0 {
+							reg = <0>;
+							color = <LED_COLOR_ID_WHITE>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <5>;
+							default-state = "keep";
+						};
+
+						led@1 {
+							reg = <1>;
+							color = <LED_COLOR_ID_AMBER>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <5>;
+							default-state = "keep";
+						};
+					};
+				};
+
+				port@3 {
+					reg = <3>;
+					label = "lan4";
+					phy-mode = "internal";
+					phy-handle = <&switch1_phy3>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						led@0 {
+							reg = <0>;
+							color = <LED_COLOR_ID_WHITE>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <4>;
+							default-state = "keep";
+						};
+
+						led@1 {
+							reg = <1>;
+							color = <LED_COLOR_ID_AMBER>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <4>;
+							default-state = "keep";
+						};
+					};
+				};
+
+				port@4 {
+					reg = <4>;
+					label = "lan3";
+					phy-mode = "internal";
+					phy-handle = <&switch1_phy4>;
+
+					leds {
+						#address-cells = <1>;
+						#size-cells = <0>;
+
+						led@0 {
+							reg = <0>;
+							color = <LED_COLOR_ID_WHITE>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <3>;
+							default-state = "keep";
+						};
+
+						led@1 {
+							reg = <1>;
+							color = <LED_COLOR_ID_AMBER>;
+							function = LED_FUNCTION_LAN;
+							function-enumerator = <3>;
+							default-state = "keep";
+						};
+					};
+				};
+			};
+
+			mdio {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				switch1_phy1: ethernet-phy@0 {
+					reg = <0>;
+				};
+
+				switch1_phy2: ethernet-phy@1 {
+					reg = <1>;
+				};
+
+				switch1_phy3: ethernet-phy@2 {
+					reg = <2>;
+				};
+
+				switch1_phy4: ethernet-phy@3 {
+					reg = <3>;
+				};
+			};
+		};
+	};
+};
+
+&eth0 {
+	status = "okay";
+
+	/delete-node/ mdio;
+};
+
+&eth1 {
+	status = "okay";
+	al,media-type = <1>;
+	al,mdio-freq = <1>;
+	al,an-disable;
+};
+
+&eth1_mdio {
+	switch0: switch@10 {
+		compatible = "qca,qca8337";
+		reg = <0x10>;
+		dsa,member = <0 0>;
+		qca,mac-pwr-sel-rgmii0-1p8v;
+		qca,mac-pwr-sel-rgmii1-1p8v;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				label = "cpu";
+				ethernet = <&eth1>;
+				phy-mode = "rgmii";
+				tx-internal-delay-ps = <1000>;
+				rx-internal-delay-ps = <2000>;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				label = "lan2";
+				phy-mode = "internal";
+				phy-handle = <&switch0_phy1>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						color = <LED_COLOR_ID_WHITE>;
+						function = LED_FUNCTION_LAN;
+						function-enumerator = <2>;
+						default-state = "keep";
+					};
+
+					led@1 {
+						reg = <1>;
+						color = <LED_COLOR_ID_AMBER>;
+						function = LED_FUNCTION_LAN;
+						function-enumerator = <2>;
+						default-state = "keep";
+					};
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+				label = "lan1";
+				phy-mode = "internal";
+				phy-handle = <&switch0_phy2>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						color = <LED_COLOR_ID_WHITE>;
+						function = LED_FUNCTION_LAN;
+						function-enumerator = <1>;
+						default-state = "keep";
+					};
+
+					led@1 {
+						reg = <1>;
+						color = <LED_COLOR_ID_AMBER>;
+						function = LED_FUNCTION_LAN;
+						function-enumerator = <1>;
+						default-state = "keep";
+					};
+				};
+			};
+
+			port@3 {
+				reg = <3>;
+				label = "wan";
+				phy-mode = "internal";
+				phy-handle = <&switch0_phy3>;
+
+				leds {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					led@0 {
+						reg = <0>;
+						color = <LED_COLOR_ID_WHITE>;
+						function = LED_FUNCTION_WAN;
+						default-state = "keep";
+					};
+
+					led@1 {
+						reg = <1>;
+						color = <LED_COLOR_ID_AMBER>;
+						function = LED_FUNCTION_WAN;
+						default-state = "keep";
+					};
+				};
+			};
+
+			switch0_port6: port@6 {
+				reg = <6>;
+				label = "switch1";
+				phy-mode = "sgmii";
+				qca,sgmii-enable-pll;
+				qca,sgmii-rxclk-falling-edge;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+					pause;
+				};
+			};
+		};
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			switch0_phy1: ethernet-phy@0 {
+				reg = <0>;
+			};
+
+			switch0_phy2: ethernet-phy@1 {
+				reg = <1>;
+			};
+
+			switch0_phy3: ethernet-phy@2 {
+				reg = <2>;
+			};
+		};
+	};
+};
+
+&i2c0 {
+	status = "okay";
+
+	gpio_pca: gpio@20 {
+		compatible = "nxp,pca9554";
+		reg = <0x20>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+
+	fan-controller@3e {
+		compatible = "gmt,g761";
+		reg = <0x3e>;
+		clocks = <&fan_clk>;
+		fan_gear_mode = <0>;
+		fan_startv = <3>;
+		pwm_polarity = <0>;
+	};
+};
+
+&nand {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "u-boot";
+			reg = <0x00000000 0x001e0000>;
+			read-only;
+		};
+
+		partition@1e0000 {
+			label = "u-boot-env";
+			reg = <0x001e0000 0x00120000>;
+		};
+
+		partition@300000 {
+			label = "ART";
+			reg = <0x00300000 0x00140000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				macaddr_art_c: macaddr@c {
+					compatible = "mac-base";
+					reg = <0xc 0x6>;
+					#nvmem-cell-cells = <1>;
+				};
+
+				precal_art_1000: precal@1000 {
+					reg = <0x1000 0x2f20>;
+				};
+
+				precal_art_5000: precal@5000 {
+					reg = <0x5000 0x2f20>;
+				};
+			};
+		};
+
+		partition@440000 {
+			label = "ART.bak";
+			reg = <0x00440000 0x00140000>;
+			read-only;
+		};
+
+		partition@580000 {
+			label = "kernel";
+			reg = <0x00580000 0x02000000>;
+		};
+
+		partition@2580000 {
+			label = "ubi";
+			reg = <0x02580000 0x1ca80000>;
+		};
+
+		partition@1f000000 {
+			label = "reserve";
+			reg = <0x1f000000 0x01000000>;
+			read-only;
+		};
+	};
+};
+
+&pcie_external0 {
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		pcie@0,0 {
+			device_type = "pci";
+			reg = <0x0000 0 0 0 0>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			ranges;
+
+			pcie@3,0 {
+				device_type = "pci";
+				reg = <0x1800 0 0 0 0>;
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+
+				wifi@0,0 {
+					compatible = "pci168c,0046";
+					reg = <0x0000 0 0 0 0>;
+					nvmem-cells = <&macaddr_art_c 1>, <&precal_art_1000>;
+					nvmem-cell-names = "mac-address", "pre-calibration";
+				};
+			};
+
+			pcie@7,0 {
+				device_type = "pci";
+				reg = <0x3800 0 0 0 0>;
+				#address-cells = <3>;
+				#size-cells = <2>;
+				ranges;
+
+				wifi@0,0 {
+					compatible = "pci168c,0046";
+					reg = <0x0000 0 0 0 0>;
+					nvmem-cells = <&macaddr_art_c 2>, <&precal_art_5000>;
+					nvmem-cell-names = "mac-address", "pre-calibration";
+				};
+			};
+		};
+	};
+};
+
+&pcie_external1 {
+	status = "okay";
+};
+
+&pcie_external2 {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};

@@ -1,0 +1,83 @@
+. /lib/functions/uci-defaults.sh
+. /lib/functions/system.sh
+
+alpine_setup_interfaces()
+{
+	local board="$1"
+
+	case "$board" in
+	checkpoint,l-71|\
+	checkpoint,l-71w)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 lan5 lan6" "eth0"
+		ucidef_set_interface "dmz" device "eth2"
+		;;
+	checkpoint,l-72)
+		ucidef_set_interface_lan "eth1"
+		;;
+	mikrotik,rb1100ahx4)
+		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4 lan5 lan6 lan7 lan8 lan9 lan10 lan11 lan12 lan13" "lan1"
+		;;
+	mikrotik,rb4011igs-rm)
+		ucidef_set_interfaces_lan_wan "lan2 lan3 lan4 lan5 lan6 lan7 lan8 lan9 lan10 eth0" "lan1"
+		;;
+	netgear,r9000)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 lan5 lan6 eth0" "wan"
+		;;
+	*)
+		echo "Unsupported hardware. Network interfaces not initialized"
+		;;
+	esac
+}
+
+alpine_setup_macs()
+{
+	local board="$1"
+
+	case "$board" in
+	checkpoint,l-71|\
+	checkpoint,l-71w)
+		wan_mac=$(mtd_get_mac_ascii u-boot-env hw_mac_addr)
+		lan_mac=$(mtd_get_mac_ascii u-boot-env lan1_mac_addr)
+		dmz_mac=$(mtd_get_mac_ascii u-boot-env dmz_mac_addr)
+		[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+		[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+		[ -n "$dmz_mac" ] && ucidef_set_interface_macaddr "dmz" "$dmz_mac"
+		;;
+	checkpoint,l-72)
+		lan_mac=$(mtd_get_mac_ascii u-boot-env dmz_mac_addr)
+		[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+		;;
+	mikrotik,rb1100ahx4)
+		base_mac=$(cat /sys/firmware/mikrotik/hard_config/mac_base)
+		[ -n "$base_mac" ] || return
+		for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+			ucidef_set_network_device_mac "lan$i" "$(macaddr_add "$base_mac" $((i - 1)))"
+		done
+		ucidef_set_label_macaddr "$base_mac"
+		;;
+	mikrotik,rb4011igs-rm)
+		base_mac=$(cat /sys/firmware/mikrotik/hard_config/mac_base)
+		[ -n "$base_mac" ] || return
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			ucidef_set_network_device_mac "lan$i" "$(macaddr_add "$base_mac" $((i - 1)))"
+		done
+		ucidef_set_network_device_mac "eth0" "$(macaddr_add "$base_mac" 10)"
+		ucidef_set_label_macaddr "$base_mac"
+		;;
+	netgear,r9000)
+		lan_mac=$(mtd_get_mac_binary ART 0x0)
+		wan_mac=$(mtd_get_mac_binary ART 0xc)
+		[ -n "$wan_mac" ] && ucidef_set_interface_macaddr "wan" "$wan_mac"
+		[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
+		[ -n "$lan_mac" ] && ucidef_set_label_macaddr "$lan_mac"
+		;;
+	esac
+}
+
+board_config_update
+board=$(board_name)
+alpine_setup_interfaces $board
+alpine_setup_macs $board
+board_config_flush
+
+exit 0
