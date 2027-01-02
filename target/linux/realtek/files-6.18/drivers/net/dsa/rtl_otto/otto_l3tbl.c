@@ -630,46 +630,35 @@ int otto_l3tbl_930x_route_lookup_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_ro
 	return -1;
 }
 
-/* Move count prefix route rows from src to dst. The rows are copied as they
- * are: re-encoding them would rebuild the entries from driver state, which
- * does not carry the hit bit, and would lose the multicast rows the driver
- * cannot decode. Returns -EAGAIN when no row was written and the table is as
- * it was, and -EIO when the block may be half shifted.
+/* Copy a prefix route from row src to dst. One access at an entry's first row
+ * reads or writes all of its rows. Writing the route again instead would lose
+ * the hit bit, which the driver state does not carry. Returns -EAGAIN when
+ * nothing was written, and -EIO when dst may be half written.
  */
-int otto_l3tbl_930x_route_rows_move(struct otto_l3_ctrl *ctrl, int dst, int src, int count)
+int otto_l3tbl_930x_route_row_copy(struct otto_l3_ctrl *ctrl, int dst, int src)
 {
+	int handle, err;
 	u32 data[11];
-	int handle, err = 0;
+	bool unread;
 
 	handle = otto_table_acquire(RTL9300_TBL_L3_PREFIX_ROUTE_IPUC);
 	if (handle < 0) {
-		dev_err(ctrl->dev, "cannot move prefix route rows: %d\n", handle);
+		dev_err(ctrl->dev, "cannot move a prefix route row: %d\n", handle);
 		return -EAGAIN;
 	}
 
-	/* The ranges overlap by one row per insertion or removal, so the copy
-	 * runs away from the direction of travel. A read that fails hands back
-	 * a cleared buffer, so a row is only written once its source is in.
-	 */
-	for (int n = 0; n < count; n++) {
-		int i = dst > src ? count - 1 - n : n;
-		bool unread;
-
-		err = __otto_table_read(handle, src + i, &data);
-		unread = err;
-		if (!err)
-			err = __otto_table_write(handle, dst + i, &data);
-		if (err) {
-			dev_err(ctrl->dev, "prefix route row %d not moved to %d: %d\n",
-				src + i, dst + i, err);
-			err = unread && !n ? -EAGAIN : -EIO;
-			break;
-		}
-	}
-
+	/* A read that fails hands back a cleared buffer */
+	err = __otto_table_read(handle, src, &data);
+	unread = err;
+	if (!err)
+		err = __otto_table_write(handle, dst, &data);
 	otto_table_release(handle);
+	if (!err)
+		return 0;
 
-	return err;
+	dev_err(ctrl->dev, "prefix route row %d not moved to %d: %d\n", src, dst, err);
+
+	return unread ? -EAGAIN : -EIO;
 }
 
 /* On RTL930x an IPv6 prefix route is matched over three consecutive rows, and
