@@ -370,6 +370,32 @@ static int ath79_pcie_wait_link(struct ath79_pcie_controller *apc)
 				 10000, 100000);
 }
 
+/*
+ * The root port is hidden from the PCI core, so nobody programs its forwarding
+ * windows. Left at their reset value of 0, the port takes the bus addresses
+ * 0x0 - 0xfffff for its downstream side, and whatever the endpoint writes to
+ * the first 1 MiB of RAM is lost. Open the memory window for the real range
+ * and close the prefetchable one.
+ */
+static void ath79_pcie_setup_windows(struct ath79_pcie_controller *apc,
+				     struct pci_host_bridge *bridge)
+{
+	struct resource_entry *win;
+	u32 base, limit;
+
+	win = resource_list_first_type(&bridge->windows, IORESOURCE_MEM);
+	if (!win)
+		return;
+
+	base = (win->res->start - win->offset) >> 16;
+	limit = (win->res->end - win->offset) >> 16;
+
+	ath79_pcie_local_write(apc, PCI_MEMORY_BASE, 4,
+			       (limit & 0xfff0) << 16 | (base & 0xfff0));
+	/* base above limit */
+	ath79_pcie_local_write(apc, PCI_PREF_MEMORY_BASE, 4, 0x0000fff0);
+}
+
 static int ath79_pcie_probe(struct platform_device *pdev)
 {
 	struct ath79_pcie_controller *apc;
@@ -451,8 +477,10 @@ static int ath79_pcie_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	if (apc->link_up)
+	if (apc->link_up) {
+		ath79_pcie_setup_windows(apc, bridge);
 		ath79_pcie_local_write(apc, PCI_COMMAND, 4, ATH79_PCIE_CMD_INIT);
+	}
 
 	bridge->sysdata = apc;
 	bridge->ops = &ath79_pcie_ops;
