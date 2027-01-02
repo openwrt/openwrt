@@ -65,7 +65,6 @@
 #include <asm/cacheflush.h>
 #include <asm/mipsmtregs.h>
 #include <dt-bindings/clock/rtl83xx-clk.h>
-#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/clkdev.h>
 #include <linux/cpu.h>
@@ -605,7 +604,6 @@ static int rtcl_ccu_create(struct device_node *np)
 static int rtcl_register_clkhw(int clk_idx)
 {
 	int ret;
-	struct clk *clk;
 	struct clk_init_data hw_init = { };
 	struct rtcl_clk *rclk = &rtcl_ccu->clks[clk_idx];
 	struct clk_parent_data parent_data = { .fw_name = rtcl_clk_info[clk_idx].parent_name };
@@ -626,11 +624,7 @@ static int rtcl_register_clkhw(int clk_idx)
 	if (ret)
 		return ret;
 
-	clk_hw_register_clkdev(&rclk->hw, rtcl_clk_info[clk_idx].name, NULL);
-
-	clk = clk_get(NULL, rtcl_clk_info[clk_idx].name);
-	rclk->startup = clk_get_rate(clk);
-	clk_put(clk);
+	rclk->startup = clk_hw_get_rate(&rclk->hw);
 
 	switch (clk_idx) {
 	case CLK_CPU:
@@ -684,6 +678,11 @@ static int rtcl_ccu_register_clocks(void)
 		       __func__, of_node_full_name(rtcl_ccu->np));
 		goto err_hw_unregister;
 	}
+
+	/* Lookups are not removed on errors, so add them only when nothing can fail anymore */
+	for (clk_idx = 0; clk_idx < CLK_COUNT; clk_idx++)
+		clk_hw_register_clkdev(&rtcl_ccu->clks[clk_idx].hw,
+				       rtcl_clk_info[clk_idx].name, NULL);
 
 	return 0;
 
@@ -813,10 +812,12 @@ static void __init rtcl_probe_early(struct device_node *np)
 	if (rtcl_ccu_create(np))
 		return;
 
-	if (rtcl_ccu_register_clocks())
+	if (rtcl_ccu_register_clocks()) {
 		kfree(rtcl_ccu);
-	else
+		rtcl_ccu = NULL;
+	} else {
 		rtcl_ccu_log_early();
+	}
 }
 
 CLK_OF_DECLARE_DRIVER(rtl838x_clk, "realtek,rtl8380-clock", rtcl_probe_early);
