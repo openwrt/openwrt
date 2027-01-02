@@ -90,7 +90,8 @@ platform_do_upgrade() {
 		esac
 		default_do_upgrade "$1"
 		;;
-	iptime,nas1dual)
+	iptime,nas1dual|\
+	netgear,gs110emx)
 		PART_NAME=firmware
 		default_do_upgrade "$1"
 		;;

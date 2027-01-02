@@ -420,7 +420,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  
  	ret = sfp_bus_add_upstream(bus, pl, &sfp_phylink_ops);
  	sfp_bus_put(bus);
-@@ -3926,6 +3941,28 @@ int phylink_speed_up(struct phylink *pl)
+@@ -3916,6 +3931,28 @@ int phylink_speed_up(struct phylink *pl)
  }
  EXPORT_SYMBOL_GPL(phylink_speed_up);
  
@@ -449,7 +449,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  static void phylink_sfp_attach(void *upstream, struct sfp_bus *bus)
  {
  	struct phylink *pl = upstream;
-@@ -3937,6 +3974,7 @@ static void phylink_sfp_detach(void *ups
+@@ -3927,6 +3964,7 @@ static void phylink_sfp_detach(void *ups
  {
  	struct phylink *pl = upstream;
  
@@ -457,7 +457,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  	pl->netdev->sfp_bus = NULL;
  }
  
-@@ -4131,7 +4169,8 @@ static int phylink_sfp_config_optical(st
+@@ -4121,7 +4159,8 @@ static int phylink_sfp_config_optical(st
  
  	pl->link_port = pl->sfp_port;
  
@@ -467,7 +467,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  
  	return 0;
  }
-@@ -4141,10 +4180,26 @@ static int phylink_sfp_module_insert(voi
+@@ -4131,10 +4170,26 @@ static int phylink_sfp_module_insert(voi
  {
  	const struct sfp_module_caps *caps;
  	struct phylink *pl = upstream;
@@ -494,7 +494,7 @@ Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
  	phy_interface_copy(pl->sfp_interfaces, caps->interfaces);
  	linkmode_copy(pl->sfp_support, caps->link_modes);
  	pl->sfp_may_have_phy = caps->may_have_phy;
-@@ -4154,13 +4209,18 @@ static int phylink_sfp_module_insert(voi
+@@ -4144,13 +4199,18 @@ static int phylink_sfp_module_insert(voi
  	if (pl->sfp_may_have_phy)
  		return 0;
  
