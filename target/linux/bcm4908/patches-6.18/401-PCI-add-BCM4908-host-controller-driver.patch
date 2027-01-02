@@ -1,0 +1,475 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Boos <danielboos37@gmail.com>
+Date: Sat, 2 Jan 2027 18:00:00 +1100
+Subject: [PATCH] PCI: add Broadcom BCM4908 host controller driver
+
+Root complex driver for the three PCIe cores that connect Wi-Fi chips.
+
+They are related to the core handled by pcie-brcmstb, but inbound traffic
+goes over UBUS through RC BAR1, the legacy interrupt has to be unmasked
+in the core and the SerDes needs tuning before the link trains. The
+register usage follows the driver in Broadcom's GPL SDK.
+
+Signed-off-by: Daniel Boos <danielboos37@gmail.com>
+---
+--- a/drivers/pci/controller/Kconfig
++++ b/drivers/pci/controller/Kconfig
+@@ -58,6 +58,14 @@ config PCI_VERSATILE
+ 	bool "ARM Versatile PB PCI controller"
+ 	depends on ARCH_VERSATILE || COMPILE_TEST
+ 
++config PCIE_BCM4908
++	tristate "Broadcom BCM4908 PCIe controller"
++	depends on ARCH_BCMBCA || COMPILE_TEST
++	depends on OF
++	help
++	  Say Y here to enable the PCIe root complexes of Broadcom BCM4908
++	  family SoCs, which connect the Wi-Fi chips on home routers.
++
+ config PCIE_BRCMSTB
+ 	tristate "Broadcom Brcmstb PCIe controller"
+ 	depends on ARCH_BRCMSTB || ARCH_BCM2835 || ARCH_BCMBCA || \
+--- a/drivers/pci/controller/Makefile
++++ b/drivers/pci/controller/Makefile
+@@ -35,6 +35,7 @@ obj-$(CONFIG_PCIE_MEDIATEK) += pcie-medi
+ obj-$(CONFIG_PCIE_MEDIATEK_GEN3) += pcie-mediatek-gen3.o
+ obj-$(CONFIG_VMD) += vmd.o
+ obj-$(CONFIG_PCIE_BRCMSTB) += pcie-brcmstb.o
++obj-$(CONFIG_PCIE_BCM4908) += pcie-bcm4908.o
+ obj-$(CONFIG_PCI_LOONGSON) += pci-loongson.o
+ obj-$(CONFIG_PCIE_HISI_ERR) += pcie-hisi-error.o
+ obj-$(CONFIG_PCIE_APPLE) += pcie-apple.o
+--- /dev/null
++++ b/drivers/pci/controller/pcie-bcm4908.c
+@@ -0,0 +1,431 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * PCIe root complex driver for Broadcom BCM4908 family SoCs
++ *
++ * The core is a relative of the one handled by pcie-brcmstb, but it is wired
++ * differently: inbound traffic goes over UBUS through RC BAR1 (there is no
++ * SCB/BAR2 path), the legacy interrupt has to be unmasked in the core, the
++ * SerDes needs board-independent tuning before the link trains, and PERST#
++ * lives in the MISC block. Register usage follows the vendor's GPL SDK driver.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/log2.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_pci.h>
++#include <linux/pci.h>
++#include <linux/pci-ecam.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/reset.h>
++
++#include "../pci.h"
++
++#define PCIE_CFG_LNKCTL_LNKSTA		0x00bc
++#define PCIE_CFG_PRIV1_ID_VAL3		0x043c
++#define  PCIE_ID_VAL3_CLASS_MASK	GENMASK(23, 0)
++
++#define PCIE_DL_STATUS			0x1048
++#define  PCIE_DL_STATUS_PHYLINKUP	BIT(13)
++#define PCIE_DL_MDIO_ADDR		0x1100
++#define  PCIE_DL_MDIO_READ		BIT(20)
++#define PCIE_DL_MDIO_WR_DATA		0x1104
++#define PCIE_DL_MDIO_RD_DATA		0x1108
++#define  PCIE_DL_MDIO_DONE		BIT(31)
++
++#define PCIE_MISC_CTRL			0x4008
++#define  PCIE_MISC_CTRL_BURST_ALIGN	BIT(19)
++#define  PCIE_MISC_CTRL_MAX_BURST_MASK	GENMASK(21, 20)
++#define  PCIE_MISC_CTRL_CFG_READ_UR	BIT(13)
++#define  PCIE_MISC_CTRL_BIT11		BIT(11)
++#define  PCIE_MISC_CTRL_RCB_MPS		BIT(10)
++#define  PCIE_MISC_CTRL_RCB_64B		BIT(7)
++#define PCIE_MISC_WIN0_LO		0x400c
++#define PCIE_MISC_WIN0_HI		0x4010
++#define PCIE_MISC_RC_BAR1_LO		0x402c
++#define PCIE_MISC_RC_BAR1_HI		0x4030
++#define PCIE_MISC_REVISION		0x406c
++#define PCIE_MISC_WIN0_BASE_LIMIT	0x4070
++#define PCIE_MISC_UBUS_BAR1_REMAP	0x40ac
++#define  PCIE_MISC_UBUS_BAR1_ACCESS_EN	BIT(0)
++
++#define PCIE_EXT_CFG_DATA		0x8000
++#define PCIE_EXT_CFG_INDEX		0x9000
++#define PCIE_CPU_INTR_MASK_CLEAR	0x940c
++#define  PCIE_CPU_INTR_INTX		GENMASK(4, 1)
++
++/* SerDes registers are reached through a block address in register 0x1f */
++#define SERDES_BLOCK_ADDR		0x1f
++#define SERDES_RCAL_BLOCK		0x1000
++#define SERDES_RCAL_REG			0x01
++#define  SERDES_RCAL_OVERRIDE		BIT(4)
++#define  SERDES_RCAL_MASK		GENMASK(4, 0)
++
++/* Process monitor: on-die resistor measurements */
++#define RCAL_1UM_VERT			0x08	/* upper half word */
++#define RCAL_REF			0x0c
++#define  RCAL_REF_VALID			BIT(16)
++#define  RCAL_REF_MAX			0x3a0
++
++#define PCIE_LINK_TIMEOUT_US		(500 * USEC_PER_MSEC)
++
++struct bcm4908_pcie {
++	struct device *dev;
++	void __iomem *base;
++	void __iomem *rcal;
++	struct reset_control *perst;
++	u32 rev;
++};
++
++struct serdes_val {
++	u16 block;
++	u8 reg;
++	u16 val;
++};
++
++/* Values used by the vendor driver on every BCM4908 board */
++static const struct serdes_val bcm4908_serdes_init[] = {
++	{ 0x3000, 0x0b, 0x0040 },
++	{ 0x3000, 0x0d, 0x0007 },
++	{ 0x2200, 0x03, 0xaba4 },
++	{ 0x4000, 0x00, 0x1d20 },
++	{ 0x4000, 0x01, 0x12cd },
++	{ 0x4000, 0x03, 0x0016 },
++	{ 0x4000, 0x04, 0x5920 },
++	{ 0x4000, 0x05, 0x13cd },
++	{ 0x6000, 0x05, 0x2c0d },
++	{ 0x7300, 0x03, 0x0190 },
++	{ 0x7300, 0x09, 0x0194 },
++	{ 0x6000, 0x07, 0xf0c8 },
++	{ 0x2100, 0x00, 0x5174 },
++	{ 0x2100, 0x04, 0x6023 },
++};
++
++static int bcm4908_mdio_read(struct bcm4908_pcie *pcie, u8 reg, u16 *val)
++{
++	u32 data;
++	int err;
++
++	writel(PCIE_DL_MDIO_READ | reg, pcie->base + PCIE_DL_MDIO_ADDR);
++	err = readl_poll_timeout(pcie->base + PCIE_DL_MDIO_RD_DATA, data,
++				 data & PCIE_DL_MDIO_DONE, 100, 5000);
++	*val = data;
++
++	return err;
++}
++
++static int bcm4908_mdio_write(struct bcm4908_pcie *pcie, u8 reg, u16 val)
++{
++	u32 data;
++
++	writel(reg, pcie->base + PCIE_DL_MDIO_ADDR);
++	readl(pcie->base + PCIE_DL_MDIO_ADDR);
++	writel(PCIE_DL_MDIO_DONE | val, pcie->base + PCIE_DL_MDIO_WR_DATA);
++
++	return readl_poll_timeout(pcie->base + PCIE_DL_MDIO_WR_DATA, data,
++				  !(data & PCIE_DL_MDIO_DONE), 100, 5000);
++}
++
++static int bcm4908_serdes_write(struct bcm4908_pcie *pcie, u16 block, u8 reg,
++				u16 val)
++{
++	int err;
++
++	err = bcm4908_mdio_write(pcie, SERDES_BLOCK_ADDR, block);
++	if (err)
++		return err;
++
++	return bcm4908_mdio_write(pcie, reg, val);
++}
++
++/* Returns the 4 bit termination setting or an error if it's not measured */
++static int bcm4908_get_rcal(struct bcm4908_pcie *pcie)
++{
++	u32 ref, res;
++	int ratio;
++
++	if (!pcie->rcal)
++		return -ENOENT;
++
++	ref = readl(pcie->rcal + RCAL_REF);
++	res = readl(pcie->rcal + RCAL_1UM_VERT) >> 16;
++	if (!(ref & RCAL_REF_VALID) || !res)
++		return -ENODATA;
++
++	ref &= 0xffff;
++	if (ref > RCAL_REF_MAX)
++		return -ERANGE;
++
++	ratio = (ref << 7) / res;
++	if (ratio > 160)
++		return 0;
++
++	return min((160 - ratio) * 4 / 16, 0xf);
++}
++
++static int bcm4908_pcie_phy_init(struct bcm4908_pcie *pcie)
++{
++	int err, rcal, i;
++	u16 val;
++
++	rcal = bcm4908_get_rcal(pcie);
++	if (rcal >= 0) {
++		err = bcm4908_mdio_write(pcie, SERDES_BLOCK_ADDR,
++					 SERDES_RCAL_BLOCK);
++		if (err)
++			return err;
++		err = bcm4908_mdio_read(pcie, SERDES_RCAL_REG, &val);
++		if (err)
++			return err;
++		val &= ~SERDES_RCAL_MASK;
++		val |= SERDES_RCAL_OVERRIDE | rcal;
++		err = bcm4908_mdio_write(pcie, SERDES_RCAL_REG, val);
++		if (err)
++			return err;
++	} else {
++		dev_info(pcie->dev, "no resistor calibration (%d)\n", rcal);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(bcm4908_serdes_init); i++) {
++		const struct serdes_val *s = &bcm4908_serdes_init[i];
++
++		err = bcm4908_serdes_write(pcie, s->block, s->reg, s->val);
++		if (err)
++			return err;
++	}
++
++	return 0;
++}
++
++static bool bcm4908_pcie_link_up(struct bcm4908_pcie *pcie)
++{
++	return readl(pcie->base + PCIE_DL_STATUS) & PCIE_DL_STATUS_PHYLINKUP;
++}
++
++static int bcm4908_pcie_start_link(struct bcm4908_pcie *pcie)
++{
++	u32 val;
++	int err;
++
++	err = reset_control_assert(pcie->perst);
++	if (err)
++		return err;
++	msleep(20);
++
++	err = bcm4908_pcie_phy_init(pcie);
++	if (err)
++		return dev_err_probe(pcie->dev, err, "SerDes setup failed\n");
++	msleep(20);
++
++	err = reset_control_deassert(pcie->perst);
++	if (err)
++		return err;
++	/* Devices get 100 ms after PERST# before the first config access */
++	msleep(PCIE_RESET_CONFIG_WAIT_MS);
++
++	err = readl_poll_timeout(pcie->base + PCIE_DL_STATUS, val,
++				 val & PCIE_DL_STATUS_PHYLINKUP, 1000,
++				 PCIE_LINK_TIMEOUT_US);
++	if (err)
++		return err;
++
++	/* The radios need a moment after link up before they answer */
++	msleep(100);
++
++	return 0;
++}
++
++static int bcm4908_pcie_setup(struct bcm4908_pcie *pcie,
++			      struct pci_host_bridge *bridge)
++{
++	struct resource_entry *win, *dma;
++	u64 cpu, pci, end, size;
++	u32 val;
++
++	writel(PCIE_CPU_INTR_INTX, pcie->base + PCIE_CPU_INTR_MASK_CLEAR);
++
++	/* Outbound: CPU -> PCIe memory */
++	win = resource_list_first_type(&bridge->windows, IORESOURCE_MEM);
++	if (!win)
++		return -ENODEV;
++	cpu = win->res->start;
++	end = win->res->end;
++	pci = cpu - win->offset;
++	if (upper_32_bits(end) || !IS_ALIGNED(cpu, SZ_1M) ||
++	    !IS_ALIGNED(end + 1, SZ_1M))
++		return -EINVAL;
++	writel((end & GENMASK(31, 20)) | ((cpu & GENMASK(31, 20)) >> 16),
++	       pcie->base + PCIE_MISC_WIN0_BASE_LIMIT);
++	writel(lower_32_bits(pci) & GENMASK(31, 20),
++	       pcie->base + PCIE_MISC_WIN0_LO);
++	writel(upper_32_bits(pci), pcie->base + PCIE_MISC_WIN0_HI);
++
++	/* Inbound: PCIe -> RAM, 1:1 from address 0 */
++	dma = resource_list_first_type(&bridge->dma_ranges, IORESOURCE_MEM);
++	if (!dma || dma->res->start || dma->offset)
++		return -EINVAL;
++	size = roundup_pow_of_two(resource_size(dma->res));
++	if (size < SZ_64K || size > SZ_4G)
++		return -EINVAL;
++	writel(ilog2(size) - 15, pcie->base + PCIE_MISC_RC_BAR1_LO);
++	writel(0, pcie->base + PCIE_MISC_RC_BAR1_HI);
++	writel(PCIE_MISC_UBUS_BAR1_ACCESS_EN,
++	       pcie->base + PCIE_MISC_UBUS_BAR1_REMAP);
++
++	/* Present the root port as a PCI-PCI bridge */
++	val = readl(pcie->base + PCIE_CFG_PRIV1_ID_VAL3);
++	val &= ~PCIE_ID_VAL3_CLASS_MASK;
++	val |= PCI_CLASS_BRIDGE_PCI_NORMAL;
++	writel(val, pcie->base + PCIE_CFG_PRIV1_ID_VAL3);
++
++	val = readl(pcie->base + PCIE_MISC_CTRL);
++	val |= PCIE_MISC_CTRL_CFG_READ_UR | PCIE_MISC_CTRL_BIT11 |
++	       PCIE_MISC_CTRL_RCB_MPS | PCIE_MISC_CTRL_RCB_64B;
++	if (pcie->rev < 0x310) {
++		val |= PCIE_MISC_CTRL_BURST_ALIGN |
++		       FIELD_PREP(PCIE_MISC_CTRL_MAX_BURST_MASK, 1);
++	} else {
++		if (pcie->rev == 0x310)
++			val &= ~PCIE_MISC_CTRL_MAX_BURST_MASK;
++		else
++			val |= FIELD_PREP(PCIE_MISC_CTRL_MAX_BURST_MASK, 1);
++		val |= BIT(18) | BIT(17);
++	}
++	writel(val, pcie->base + PCIE_MISC_CTRL);
++
++	return 0;
++}
++
++static void __iomem *bcm4908_pcie_map_bus(struct pci_bus *bus,
++					  unsigned int devfn, int where)
++{
++	struct bcm4908_pcie *pcie = bus->sysdata;
++
++	if (pci_is_root_bus(bus))
++		return PCI_SLOT(devfn) ? NULL : pcie->base + where;
++
++	/* Accesses with the link down raise a bus error */
++	if (!bcm4908_pcie_link_up(pcie))
++		return NULL;
++
++	/* The link goes to a single device */
++	if (pci_is_root_bus(bus->parent) && PCI_SLOT(devfn))
++		return NULL;
++
++	writel(PCIE_ECAM_OFFSET(bus->number, devfn, 0),
++	       pcie->base + PCIE_EXT_CFG_INDEX);
++
++	return pcie->base + PCIE_EXT_CFG_DATA + where;
++}
++
++static struct pci_ops bcm4908_pcie_ops = {
++	.map_bus = bcm4908_pcie_map_bus,
++	.read = pci_generic_config_read,
++	.write = pci_generic_config_write,
++};
++
++static int bcm4908_pcie_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct pci_host_bridge *bridge;
++	struct bcm4908_pcie *pcie;
++	struct resource *res;
++	u16 lnksta;
++	int err;
++
++	bridge = devm_pci_alloc_host_bridge(dev, sizeof(*pcie));
++	if (!bridge)
++		return -ENOMEM;
++
++	pcie = pci_host_bridge_priv(bridge);
++	pcie->dev = dev;
++
++	pcie->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(pcie->base))
++		return PTR_ERR(pcie->base);
++
++	/* Shared, read only */
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++	if (res) {
++		pcie->rcal = devm_ioremap(dev, res->start, resource_size(res));
++		if (!pcie->rcal)
++			return -ENOMEM;
++	}
++
++	pcie->perst = devm_reset_control_get_exclusive(dev, "perst");
++	if (IS_ERR(pcie->perst))
++		return dev_err_probe(dev, PTR_ERR(pcie->perst),
++				     "failed to get PERST#\n");
++
++	/* The power domain has to be on for any register access */
++	pm_runtime_enable(dev);
++	err = pm_runtime_resume_and_get(dev);
++	if (err) {
++		pm_runtime_disable(dev);
++		return dev_err_probe(dev, err, "failed to power up\n");
++	}
++
++	pcie->rev = readl(pcie->base + PCIE_MISC_REVISION) & 0xffff;
++
++	err = bcm4908_pcie_start_link(pcie);
++	if (err) {
++		dev_err(dev, "core rev %x.%02x: no link (%d)\n",
++			pcie->rev >> 8, pcie->rev & 0xff, err);
++		goto err_off;
++	}
++
++	err = bcm4908_pcie_setup(pcie, bridge);
++	if (err) {
++		dev_err(dev, "invalid memory ranges (%d)\n", err);
++		goto err_off;
++	}
++
++	lnksta = readl(pcie->base + PCIE_CFG_LNKCTL_LNKSTA) >> 16;
++	dev_info(dev, "core rev %x.%02x: link up, gen%u x%u\n",
++		 pcie->rev >> 8, pcie->rev & 0xff,
++		 (u32)FIELD_GET(PCI_EXP_LNKSTA_CLS, lnksta),
++		 (u32)FIELD_GET(PCI_EXP_LNKSTA_NLW, lnksta));
++
++	bridge->sysdata = pcie;
++	bridge->ops = &bcm4908_pcie_ops;
++	platform_set_drvdata(pdev, pcie);
++
++	err = pci_host_probe(bridge);
++	if (err)
++		goto err_off;
++
++	return 0;
++
++err_off:
++	reset_control_assert(pcie->perst);
++	pm_runtime_put_sync(dev);
++	pm_runtime_disable(dev);
++	return err;
++}
++
++static const struct of_device_id bcm4908_pcie_of_match[] = {
++	{ .compatible = "brcm,bcm4908-pcie" },
++	{ },
++};
++
++static struct platform_driver bcm4908_pcie_driver = {
++	.probe = bcm4908_pcie_probe,
++	.driver = {
++		.name = "bcm4908-pcie",
++		.of_match_table = bcm4908_pcie_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++/* There is no exit handler, as a root complex in use can't be torn down */
++static int __init bcm4908_pcie_init(void)
++{
++	return platform_driver_register(&bcm4908_pcie_driver);
++}
++module_init(bcm4908_pcie_init);
++
++MODULE_DESCRIPTION("Broadcom BCM4908 PCIe root complex driver");
++MODULE_LICENSE("GPL");
