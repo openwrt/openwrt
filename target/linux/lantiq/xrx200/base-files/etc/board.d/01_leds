@@ -27,21 +27,17 @@ case "$board" in
 arcadyan,arv7519rw22)
 	ucidef_set_led_netdev "lan" "lan" "green:lan" "eth0.1"
 	;;
-arcadyan,vgv7510kw22-nor|\
-arcadyan,vgv7510kw22-brn)
+arcadyan,vgv7510kw22-brn|\
+arcadyan,vgv7510kw22-nor)
 	ucidef_set_led_netdev "internet" "internet" "$led_internet" "wan"
+	;;
+arcadyan,vgv7519-brn|\
+arcadyan,vgv7519-nor)
+	ucidef_set_led_wlan "wifi" "wifi" "green:wireless" "phy0radio"
 	;;
 arcadyan,vrv9510kwac23)
 	ucidef_set_led_netdev "lan" "lan" "green:lan" "eth0"
 	ucidef_set_led_wlan "wifi" "wifi" "green:wlan" "phy1radio"
-	;;
-zyxel,p-2812hnu-f1|\
-zyxel,p-2812hnu-f3)
-	ucidef_set_led_wlan "wifi" "wifi" "green:wlan" "phy0radio"
-	;;
-arcadyan,vgv7519-nor|\
-arcadyan,vgv7519-brn)
-	ucidef_set_led_wlan "wifi" "wifi" "green:wireless" "phy0radio"
 	;;
 avm,fritz3370-rev2-hynix|\
 avm,fritz3370-rev2-micron|\
@@ -79,6 +75,10 @@ draytek,vigor2860)
 		ucidef_set_led_netdev "lan${i}_link" "LAN$i link" "$p:green:lan-$i" "lan$i" "link"
 		ucidef_set_led_netdev "lan${i}_act" "LAN$i act" "$p:green:activity-$i" "lan$i" "tx rx"
 	done
+	;;
+zyxel,p-2812hnu-f1|\
+zyxel,p-2812hnu-f3)
+	ucidef_set_led_wlan "wifi" "wifi" "green:wlan" "phy0radio"
 	;;
 esac
 
