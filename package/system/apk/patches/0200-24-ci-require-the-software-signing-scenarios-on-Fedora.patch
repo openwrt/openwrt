@@ -1,0 +1,48 @@
+From 52ccf08cc23aff9266e823df94a6a61ed6b0d5ff Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:15:16 +0100
+Subject: [PATCH 24/25] ci: require the software signing scenarios on Fedora
+
+Install the tools needed by the reference scripts in the Fedora job.
+Check each scenario in the Meson log so a missing dependency or test
+registration cannot turn the integration run into a silent skip.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ .gitlab-ci.yml | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+--- a/.gitlab-ci.yml
++++ b/.gitlab-ci.yml
+@@ -113,10 +113,29 @@ build:fedora:
+   image: registry.fedoraproject.org/fedora:latest
+   stage: build
+   script:
+-    - dnf -y install diffutils meson gcc git-core lua-zlib 'pkgconfig(cmocka)' 'pkgconfig(libzstd)' 'pkgconfig(lua)' 'pkgconfig(openssl)' 'pkgconfig(python3)' 'pkgconfig(scdoc)' 'pkgconfig(zlib)'
++    - dnf -y install diffutils gcc git-core gnupg2 gzip lua-zlib meson opensc openssl
++        python3-cryptography softhsm tar 'pkgconfig(cmocka)' 'pkgconfig(libzstd)'
++        'pkgconfig(lua)' 'pkgconfig(openssl)' 'pkgconfig(python3)' 'pkgconfig(scdoc)' 'pkgconfig(zlib)'
+     - meson setup build -Dlua_version=5.4 -Dlua_bin=lua -Dlua_pc=lua
+     - meson compile -C build
+-    - meson test -C build
++    - meson test -C build --print-errorlogs
++    # Fail if Meson skipped any signing scenarios
++    - |
++      awk '/^test:/ { name = $NF }
++           /^result: +exit status 0$/ { print name }' build/meson-logs/testlog.txt > build/passed-tests
++      required="openpgp/agent-socket openpgp/service-socket"
++      for suite in hsm openpgp; do
++        scenarios=$(test/user/"$suite"-signing.sh --list)
++        for scenario in $scenarios; do
++          required="$required $suite/$scenario"
++        done
++      done
++      for scenario in $required; do
++        grep -Fxq "apk-tools:$scenario" build/passed-tests || {
++          echo "Missing or skipped signing test: $scenario" >&2
++          exit 1
++        }
++      done
+   artifacts:
+     when: always
+     paths:

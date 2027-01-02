@@ -1,0 +1,254 @@
+From aff38b36c4e623e8db9f129c6bffba734b356a70 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:14:28 +0100
+Subject: [PATCH 21/25] scripts: sign with OpenPGP P-256 keys through gpg-agent
+
+A P-256 key on an OpenPGP card can sign APK metadata through
+gpg-agent. A detached OpenPGP signature includes additional hash
+input, so it cannot be used as an APK signature. Select the key by
+fingerprint or forwarded keygrip, sign the left half of the SHA-512
+digest through the agent and encode the ECDSA pair as DER.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ scripts/apk-sign-openpgp | 234 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 234 insertions(+)
+ create mode 100755 scripts/apk-sign-openpgp
+
+--- /dev/null
++++ b/scripts/apk-sign-openpgp
+@@ -0,0 +1,234 @@
++#!/usr/bin/env python3
++"""Sign APK v0 messages with a P-256 OpenPGP key via gpg-agent.
++
++Set APK_OPENPGP_FINGERPRINT on the host. Use --export-public-key and
++--keygrip to configure a builder with APK_GPG_AGENT_SOCKET and
++APK_OPENPGP_KEYGRIP. Only tests use APK_OPENPGP_TEST_SOFTWARE=1 to
++select an on-disk key instead of the OPENPGP.1 card slot.
++"""
++
++import hashlib
++import os
++import re
++import socket
++import subprocess
++import sys
++import time
++from urllib.parse import unquote_to_bytes
++
++from cryptography.exceptions import UnsupportedAlgorithm
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric import ec, utils
++
++P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
++GPG = ("gpg", "--no-options", "--batch", "--no-tty", "--no-autostart")
++
++
++def run(*args):
++    return subprocess.check_output(args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++
++
++def usable(fields):
++    return (
++        len(fields) >= 12
++        and fields[1] in ("-", "o", "q", "n", "m", "f", "u")
++        and "D" not in fields[11]
++        and (fields[6] in ("", "0") or int(fields[6]) > time.time())
++    )
++
++
++def secret_keys(listing):
++    # Uppercase capabilities on the primary key include those of its subkeys
++    primary_ok = False
++    records = []
++    for line in listing.decode("ascii", "replace").split("\n"):
++        fields = line.split(":")
++        if fields[0] in ("sec", "ssb"):
++            if fields[0] == "sec":
++                primary_ok = usable(fields)
++            ids = {"fpr": [], "grp": []}
++            records.append((primary_ok, fields, ids))
++        elif records and fields[0] in ("fpr", "grp"):
++            if len(fields) < 10:
++                raise ValueError
++            ids[fields[0]].append(fields[9].upper())
++    return records
++
++
++def select_key(fingerprint, software):
++    listing = run(*GPG, "--with-colons", "--with-keygrip", "--list-secret-keys", fingerprint)
++    matches = [
++        (valid, key, ids) for valid, key, ids in secret_keys(listing) if fingerprint in ids["fpr"]
++    ]
++    if len(matches) != 1:
++        raise ValueError
++    primary_ok, key, ids = matches[0]
++    if (
++        ids["fpr"] != [fingerprint]
++        or len(ids["grp"]) != 1
++        or not primary_ok
++        or not usable(key)
++        or len(key) < 17
++        or key[2:4] != ["256", "19"]
++        or "s" not in key[11]
++        or key[16] not in ("nistp256", "secp256r1", "prime256v1")
++    ):
++        raise ValueError
++    serial = key[14].upper()
++    if not re.fullmatch(r"\+" if software else "[0-9A-F]+", serial):
++        raise ValueError
++    return ids["grp"][0], serial
++
++
++def export_pem(fingerprint):
++    # Without '!' GnuPG may select an authentication subkey
++    ssh = run(*GPG, "--export-ssh-key", fingerprint + "!")
++    key = serialization.load_ssh_public_key(ssh)
++    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
++        raise ValueError
++    return key.public_bytes(
++        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
++    )
++
++
++def assuan(agent, command=None):
++    """Wait for OK before sending another command, including after the greeting."""
++    if command is not None:
++        agent.write(command.encode("ascii") + b"\n")
++        agent.flush()
++    info = None
++    data = bytearray()
++    while True:
++        line = agent.readline(1002)
++        if not line.endswith(b"\n"):
++            raise ValueError
++        line = line[:-1].removesuffix(b"\r")
++        if line == b"OK" or line.startswith(b"OK "):
++            return info, bytes(data)
++        if not line or line.startswith(b"#"):
++            continue
++        if line.startswith(b"S KEYINFO "):
++            if info is not None or not command or not command.startswith("KEYINFO "):
++                raise ValueError
++            info = line[10:].decode("ascii").split()
++        elif line.startswith((b"S ERROR ", b"S FAILURE ")):
++            raise ValueError
++        elif line.startswith(b"S "):
++            continue
++        elif line.startswith(b"D ") and command == "PKSIGN":
++            if re.search(rb"%(?![0-9a-fA-F]{2})", line):
++                raise ValueError
++            data.extend(unquote_to_bytes(line[2:]))
++            if len(data) > 128:
++                raise ValueError
++        else:
++            # Leave PIN entry to the agent
++            raise ValueError
++
++
++def check_keyinfo(info, grip, software, serial):
++    if not info or len(info) < 4 or info[0].upper() != grip:
++        raise ValueError
++    if len(info) >= 9 and "D" in info[8]:  # Disabled key
++        raise ValueError
++    kind, token, slot = info[1:4]
++    if software:
++        if (kind, token, slot) != ("D", "-", "-"):
++            raise ValueError
++    elif (
++        kind != "T"
++        or slot != "OPENPGP.1"
++        or not re.fullmatch("[0-9A-Fa-f]+", token)
++        or (serial is not None and serial != token.upper())
++    ):
++        raise ValueError
++
++
++def signature_der(data):
++    # Read each MPI by length since it can contain parentheses, colons or NULs
++    prefix = b"(7:sig-val(5:ecdsa"
++    if not data.startswith(prefix):
++        raise ValueError
++    data = data[len(prefix) :]
++    values = []
++    for name in (b"r", b"s"):
++        header = re.match(rb"\(1:" + name + rb"([1-9][0-9]?):", data)
++        if not header:
++            raise ValueError
++        size = int(header[1])
++        end = header.end() + size
++        if size > 33 or data[end : end + 1] != b")":
++            raise ValueError
++        raw = data[header.end() : end]
++        if size == 33 and (raw[0] != 0 or raw[1] < 0x80):
++            raise ValueError
++        value = int.from_bytes(raw, "big")
++        if not 0 < value < P256_ORDER:
++            raise ValueError
++        values.append(value)
++        data = data[end + 1 :]
++    if data != b"))":
++        raise ValueError
++    return utils.encode_dss_signature(*values)
++
++
++def select_agent(fingerprint, software):
++    path = os.getenv("APK_GPG_AGENT_SOCKET")
++    grip = os.getenv("APK_OPENPGP_KEYGRIP")
++    if path is not None or grip is not None:
++        if not path or not grip or fingerprint is not None:
++            raise ValueError
++        grip, serial = grip.upper(), None
++    else:
++        if not fingerprint or not re.fullmatch("[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}", fingerprint):
++            raise ValueError
++        fingerprint = fingerprint.upper()
++        grip, serial = select_key(fingerprint, software)
++        path = run("gpgconf", "--list-dirs", "agent-socket").rstrip(b"\n")
++    if not re.fullmatch("[0-9A-F]{40}", grip):
++        raise ValueError
++    return path, grip, serial
++
++
++def main(args):
++    export = args in (["--keygrip"], ["--export-public-key"])
++    if not export:
++        if len(args) != 3 or args[:2] != ["0", "SHA512"] or not args[2]:
++            raise ValueError
++        message = sys.stdin.buffer.read(87)
++        if len(message) != 86 or message[4:6] != b"\x00\x04":
++            raise ValueError
++
++    mode = os.getenv("APK_OPENPGP_TEST_SOFTWARE", "0")
++    if mode not in ("0", "1"):
++        raise ValueError
++    software = mode == "1"
++    fingerprint = os.getenv("APK_OPENPGP_FINGERPRINT")
++    if export and not fingerprint:
++        raise ValueError
++    path, grip, serial = select_agent(fingerprint, software)
++    with socket.socket(socket.AF_UNIX) as sock:
++        sock.connect(path)
++        with sock.makefile("rwb") as agent:
++            assuan(agent)
++            info, _ = assuan(agent, "KEYINFO " + grip)
++            check_keyinfo(info, grip, software, serial)
++            if args == ["--keygrip"]:
++                return (grip + "\n").encode()
++            if args == ["--export-public-key"]:
++                return export_pem(fingerprint)
++
++            # The sha256 selector tells the agent the length of the
++            # truncated SHA-512 digest used by P-256
++            digest = hashlib.sha512(message).digest()[:32]
++            assuan(agent, "SIGKEY " + grip)
++            assuan(agent, "SETHASH --hash=sha256 " + digest.hex())
++            _, data = assuan(agent, "PKSIGN")
++            return signature_der(data)
++
++
++if __name__ == "__main__":
++    try:
++        sys.stdout.buffer.write(main(sys.argv[1:]))
++    except (OSError, ValueError, subprocess.CalledProcessError, UnsupportedAlgorithm):
++        sys.exit("apk-sign-openpgp: key selection or signing failed")

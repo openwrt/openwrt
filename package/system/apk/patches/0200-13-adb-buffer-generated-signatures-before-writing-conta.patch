@@ -1,0 +1,65 @@
+From af03c6a0f88ca39cedcca5b89d32ae53dc904372 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 12:36:11 +0100
+Subject: [PATCH 13/25] adb: buffer generated signatures before writing
+ containers
+
+Finish signing before writing the ADB header and metadata block. A
+later signing failure can otherwise leave partial output on stdout.
+Record signature buffer allocation failures on the output stream so
+adb_c_block() can report them to the caller.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/adb.c | 32 ++++++++++++++++++++++++++++++--
+ 1 file changed, 30 insertions(+), 2 deletions(-)
+
+--- a/libapk/adb.c
++++ b/libapk/adb.c
+@@ -1202,16 +1202,44 @@ int adb_c_block_copy(struct apk_ostream
+ 	return r;
+ }
+ 
++/* Buffer signatures so a signing error leaves stdout empty */
++struct adb_signature_buffer {
++	struct apk_ostream os;
++	char *data;
++	size_t len;
++};
++
++static int signature_write(struct apk_ostream *os, const void *ptr, size_t size)
++{
++	struct adb_signature_buffer *buf = container_of(os, struct adb_signature_buffer, os);
++	char *data;
++
++	if (size > SIZE_MAX - buf->len) return apk_ostream_cancel(os, -ENOMEM);
++	data = realloc(buf->data, buf->len + size);
++	if (!data) return apk_ostream_cancel(os, -ENOMEM);
++	memcpy(data + buf->len, ptr, size);
++	buf->data = data;
++	buf->len += size;
++	return 0;
++}
++
++static const struct apk_ostream_ops signature_ostream_ops = {
++	.write = signature_write,
++};
++
+ int adb_c_adb(struct apk_ostream *os, struct adb *db, struct apk_trust *t)
+ {
++	struct adb_signature_buffer sigs = { .os.ops = &signature_ostream_ops };
+ 	int r;
+ 
+ 	if (IS_ERR(os)) return PTR_ERR(os);
+ 	if (!db->schema) return apk_ostream_cancel(os, -APKE_ADB_HEADER);
+ 
+-	r = adb_c_header(os, db);
++	r = adb_trust_write_signatures(t, db, NULL, &sigs.os);
++	if (r == 0) r = adb_c_header(os, db);
+ 	if (r == 0) r = adb_c_block(os, ADB_BLOCK_ADB, db->adb);
+-	if (r == 0) r = adb_trust_write_signatures(t, db, NULL, os);
++	if (r == 0 && sigs.len) r = apk_ostream_write(os, sigs.data, sigs.len);
++	free(sigs.data);
+ 	if (r < 0) return apk_ostream_cancel(os, r);
+ 
+ 	return apk_ostream_error(os);

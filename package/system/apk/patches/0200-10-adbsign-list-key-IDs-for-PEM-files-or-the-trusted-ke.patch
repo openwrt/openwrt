@@ -1,0 +1,338 @@
+From 8cbeb6d49cc8b95d707e3b64e419fd0aa46cb836 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:12:35 +0100
+Subject: [PATCH 10/25] adbsign: list key IDs for PEM files or the trusted key
+ directory
+
+APK key IDs are easier to compare before a package has been signed
+or a key has been installed. List the IDs from explicit public or
+private PEMs, or list the configured trust directory with no paths.
+Compute the ID using the same backend fingerprint as signing.
+
+    apk adbsign --list-keys keys/token.pem
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ libapk/apk_crypto.h         |  8 +++++++-
+ libapk/apk_trust.h          |  3 ++-
+ libapk/context.c            |  2 +-
+ libapk/crypto_mbedtls.c     | 27 +++++++++++++++----------
+ libapk/crypto_openssl.c     | 13 ++++++++++---
+ libapk/crypto_wolfssl.c     | 12 +++++++++---
+ libapk/libapk.sym           |  1 +
+ libapk/trust.c              |  6 +++---
+ src/apk.c                   |  2 +-
+ src/app_adbsign.c           | 39 +++++++++++++++++++++++++++++++++++++
+ test/user/signer-options.sh | 39 +++++++++++++++++++++++++++++++++++++
+ 11 files changed, 129 insertions(+), 23 deletions(-)
+ create mode 100755 test/user/signer-options.sh
+
+--- a/libapk/apk_crypto.h
++++ b/libapk/apk_crypto.h
+@@ -99,8 +99,14 @@ struct apk_pkey {
+ 	void *priv;
+ };
+ 
++enum apk_pkey_type {
++	APK_PKEY_PUBLIC,
++	APK_PKEY_PRIVATE,
++	APK_PKEY_ANY_PEM,
++};
++
+ void apk_pkey_free(struct apk_pkey *pkey);
+-int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv);
++int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, enum apk_pkey_type type);
+ 
+ // Signing
+ 
+--- a/libapk/apk_trust.h
++++ b/libapk/apk_trust.h
+@@ -26,5 +26,6 @@ struct apk_trust {
+ 
+ void apk_trust_init(struct apk_trust *trust);
+ void apk_trust_free(struct apk_trust *trust);
+-struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, int priv);
++struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, enum apk_pkey_type type);
++void apk_trust_free_key(struct apk_trust_key *key);
+ struct apk_pkey *apk_trust_key_by_name(struct apk_trust *trust, apk_blob_t filename);
+--- a/libapk/context.c
++++ b/libapk/context.c
+@@ -150,7 +150,7 @@ int apk_ctx_prepare(struct apk_ctx *ac)
+ static int _apk_ctx_load_pubkey(void *pctx, int dirfd, const char *path, const char *filename)
+ {
+ 	struct apk_trust *trust = pctx;
+-	struct apk_trust_key *key = apk_trust_load_key(dirfd, filename, 0);
++	struct apk_trust_key *key = apk_trust_load_key(dirfd, filename, APK_PKEY_PUBLIC);
+ 
+ 	if (!IS_ERR(key))
+ 		list_add_tail(&key->key_node, &trust->trusted_key_list);
+--- a/libapk/crypto_mbedtls.c
++++ b/libapk/crypto_mbedtls.c
+@@ -226,7 +226,7 @@ static inline int apk_mbedtls_sign(struc
+ }
+ #endif
+ 
+-int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
++int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, enum apk_pkey_type type)
+ {
+ 	struct apk_mbed_pkey *mp = NULL;
+ 	apk_blob_t blob;
+@@ -251,16 +251,23 @@ int apk_pkey_load(struct apk_pkey *pkey,
+ 		return -APKE_CRYPTO_KEY_FORMAT;
+ 	}
+ 
+-	/* if it's a PEM key increment length since mbedtls requires
+-	 * buffer to be null-terminated for PEM */
++	// Include the terminating NUL for PEM parsing.
+ 	blen = blob.len;
+-	if (strstr(blob.ptr, "-----BEGIN ") != NULL)
+-		++blen;
++	if (strstr(blob.ptr, "-----BEGIN ") != NULL) ++blen;
+ 
+-	if (priv)
+-		ret = apk_mbedtls_parse_privkey(pkey, (const unsigned char *) blob.ptr, blen);
+-	else
+-		ret = mbedtls_pk_parse_public_key(&mp->pk, (const unsigned char *) blob.ptr, blen);
++	const unsigned char *buf = (const unsigned char *) blob.ptr;
++	if (type == APK_PKEY_ANY_PEM && blen == blob.len) {
++		ret = -APKE_CRYPTO_KEY_FORMAT;
++	} else if (type == APK_PKEY_PRIVATE) {
++		ret = apk_mbedtls_parse_privkey(pkey, buf, blen);
++	} else {
++		ret = mbedtls_pk_parse_public_key(&mp->pk, buf, blen);
++		if (ret && type == APK_PKEY_ANY_PEM) {
++			mbedtls_pk_free(&mp->pk);
++			mbedtls_pk_init(&mp->pk);
++			ret = apk_mbedtls_parse_privkey(pkey, buf, blen);
++		}
++	}
+ 
+ 	mbedtls_platform_zeroize(blob.ptr, blob.len + 1);
+ 	free(blob.ptr);
+--- a/libapk/crypto_openssl.c
++++ b/libapk/crypto_openssl.c
+@@ -377,7 +377,7 @@ void apk_pkey_free(struct apk_pkey *pkey
+ 	apk_pkey_set_pkey(pkey, NULL);
+ }
+ 
+-int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
++int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, enum apk_pkey_type type)
+ {
+ 	EVP_PKEY *key;
+ 	BIO *bio;
+@@ -392,10 +392,17 @@ int apk_pkey_load(struct apk_pkey *pkey,
+ 		free(blob.ptr);
+ 		return -ENOMEM;
+ 	}
+-	if (priv)
++	if (type == APK_PKEY_PRIVATE) {
+ 		key = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+-	else
++	} else {
+ 		key = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
++		if (!key && type == APK_PKEY_ANY_PEM) {
++			ERR_clear_error();
++			BIO_reset(bio);
++			// Avoid prompting for a passphrase when listing keys.
++			key = PEM_read_bio_PrivateKey(bio, NULL, NULL, "");
++		}
++	}
+ 	BIO_free(bio);
+ 	OPENSSL_cleanse(blob.ptr, blob.len + 1);
+ 	free(blob.ptr);
+--- a/libapk/crypto_wolfssl.c
++++ b/libapk/crypto_wolfssl.c
+@@ -258,19 +258,25 @@ void apk_pkey_free(struct apk_pkey *pkey
+ 	pkey->priv = NULL;
+ }
+ 
+-int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, int priv)
++int apk_pkey_load(struct apk_pkey *pkey, int dirfd, const char *fn, enum apk_pkey_type type)
+ {
+ 	apk_blob_t pem = APK_BLOB_NULL;
+ 	DerBuffer *der = NULL;
+ 	int ret;
+ 	struct wolf_pkey *wp;
+-	int pemType = priv ? PRIVATEKEY_TYPE : PUBLICKEY_TYPE;
++	bool priv = type == APK_PKEY_PRIVATE;
+ 
+ 	ret = apk_blob_from_file(dirfd, fn, APK_KEYFILE_MAX_LENGTH, &pem);
+ 	if (ret)
+ 		return ret == -E2BIG ? -APKE_CRYPTO_KEY_FORMAT : ret;
+ 
+-	ret = wc_PemToDer((const byte *)pem.ptr, (long)pem.len, pemType, &der, NULL, NULL, NULL);
++	ret = wc_PemToDer((const byte *)pem.ptr, (long)pem.len,
++		priv ? PRIVATEKEY_TYPE : PUBLICKEY_TYPE, &der, NULL, NULL, NULL);
++	if (ret < 0 && type == APK_PKEY_ANY_PEM) {
++		priv = true;
++		ret = wc_PemToDer((const byte *)pem.ptr, (long)pem.len,
++			PRIVATEKEY_TYPE, &der, NULL, NULL, NULL);
++	}
+ 	wc_ForceZero(pem.ptr, pem.len + 1);
+ 	free(pem.ptr);
+ 
+--- a/libapk/libapk.sym
++++ b/libapk/libapk.sym
+@@ -251,6 +251,7 @@ global:
+ 	apk_stream_copy;
+ 	apk_string_array_qsort;
+ 	apk_trust_free;
++	apk_trust_free_key;
+ 	apk_trust_init;
+ 	apk_trust_key_by_name;
+ 	apk_trust_load_key;
+--- a/libapk/trust.c
++++ b/libapk/trust.c
+@@ -3,14 +3,14 @@
+ #include "apk_trust.h"
+ #include "apk_io.h"
+ 
+-static void apk_trust_free_key(struct apk_trust_key *key)
++void apk_trust_free_key(struct apk_trust_key *key)
+ {
+ 	apk_pkey_free(&key->key);
+ 	free(key->filename);
+ 	free(key);
+ }
+ 
+-struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, int priv)
++struct apk_trust_key *apk_trust_load_key(int dirfd, const char *filename, enum apk_pkey_type type)
+ {
+ 	struct apk_trust_key *key;
+ 	int r;
+@@ -18,7 +18,7 @@ struct apk_trust_key *apk_trust_load_key
+ 	key = calloc(1, sizeof *key);
+ 	if (!key) return ERR_PTR(-ENOMEM);
+ 
+-	r = apk_pkey_load(&key->key, dirfd, filename, priv);
++	r = apk_pkey_load(&key->key, dirfd, filename, type);
+ 	if (r) {
+ 		free(key);
+ 		return ERR_PTR(r);
+--- a/src/apk.c
++++ b/src/apk.c
+@@ -303,7 +303,7 @@ int optgroup_generation_parse(struct apk
+ 			return -EINVAL;
+ 		break;
+ 	case OPT_GENERATION_sign_key:
+-		key = apk_trust_load_key(AT_FDCWD, optarg, 1);
++		key = apk_trust_load_key(AT_FDCWD, optarg, APK_PKEY_PRIVATE);
+ 		if (IS_ERR(key)) {
+ 			apk_err(out, "Failed to load signing key: %s: %s",
+ 				optarg, apk_error_str(PTR_ERR(key)));
+--- a/src/app_adbsign.c
++++ b/src/app_adbsign.c
+@@ -15,11 +15,13 @@ struct sign_ctx {
+ 	struct apk_ostream *os;
+ 	struct adb_verify_ctx vfy;
+ 
++	unsigned int list_keys : 1;
+ 	unsigned int reset_signatures : 1;
+ 	unsigned int signatures_written : 1;
+ };
+ 
+ #define ADBSIGN_OPTIONS(OPT) \
++	OPT(OPT_ADBSIGN_list_keys,		"list-keys") \
+ 	OPT(OPT_ADBSIGN_reset_signatures,	"reset-signatures")
+ 
+ APK_OPTIONS(adbsign_options_desc, ADBSIGN_OPTIONS);
+@@ -29,6 +31,9 @@ static int adbsign_parse_option(void *pc
+ 	struct sign_ctx *ctx = (struct sign_ctx *) pctx;
+ 
+ 	switch (optch) {
++	case OPT_ADBSIGN_list_keys:
++		ctx->list_keys = 1;
++		break;
+ 	case OPT_ADBSIGN_reset_signatures:
+ 		ctx->reset_signatures = 1;
+ 		break;
+@@ -38,6 +43,38 @@ static int adbsign_parse_option(void *pc
+ 	return 0;
+ }
+ 
++static void print_key_id(struct apk_trust_key *key)
++{
++	char hex[2 * sizeof key->key.id];
++	apk_blob_t b = APK_BLOB_BUF(hex);
++
++	apk_blob_push_hexdump(&b, APK_BLOB_BUF(key->key.id));
++	printf("%s\t" BLOB_FMT "\n", key->filename, BLOB_PRINTF(APK_BLOB_BUF(hex)));
++}
++
++static int list_keys(struct apk_ctx *ac, struct apk_string_array *args)
++{
++	struct apk_trust_key *key;
++
++	if (!apk_array_len(args)) {
++		struct apk_trust *trust = apk_ctx_get_trust(ac);
++		list_for_each_entry(key, &trust->trusted_key_list, key_node)
++			print_key_id(key);
++		return 0;
++	}
++
++	apk_array_foreach_item(arg, args) {
++		key = apk_trust_load_key(AT_FDCWD, arg, APK_PKEY_ANY_PEM);
++		if (IS_ERR(key)) {
++			apk_err(&ac->out, "%s: %s", arg, apk_error_str(PTR_ERR(key)));
++			return 1;
++		}
++		print_key_id(key);
++		apk_trust_free_key(key);
++	}
++	return 0;
++}
++
+ static int process_signatures(struct sign_ctx *ctx)
+ {
+ 	if (ctx->signatures_written) return 0;
+@@ -99,6 +136,8 @@ static int adbsign_main(void *pctx, stru
+ 	struct sign_ctx *ctx = pctx;
+ 	int errors = 0;
+ 
++	if (ctx->list_keys) return list_keys(ac, args);
++
+ 	ctx->ac = ac;
+ 	apk_array_foreach_item(arg, args) {
+ 		int r = adbsign_resign(ctx, arg);
+--- /dev/null
++++ b/test/user/signer-options.sh
+@@ -0,0 +1,39 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++
++require_programs openssl
++
++setup_tmp
++mkdir keys empty
++key='sentinel private.pem'
++pub='keys/sentinel public.pem'
++openssl genrsa -out "$key" 2048
++openssl pkey -in "$key" -pubout -out "$pub"
++cp "$key" private.saved
++cp "$pub" public.saved
++openssl rsa -in "$key" -RSAPublicKey_out -outform DER -out public.der 2>/dev/null
++id=$(openssl dgst -sha512 -r public.der | cut -c1-32)
++
++# List only the specified keys and preserve their paths
++printf './%s\t%s\n%s\t%s\n' "$key" "$id" "$pub" "$id" > expected
++$APK adbsign --list-keys --keys-dir "$PWD/keys" \
++	"./$key" "$pub" > actual
++cmp expected actual
++
++printf '%s\t%s\n' "${pub#keys/}" "$id" > expected
++$APK adbsign --keys-dir "$PWD/keys" --list-keys > actual
++cmp expected actual
++$APK adbsign --list-keys --keys-dir "$PWD/empty" --sign-k "$key" > actual
++[ ! -s actual ] || assert "signers became trusted keys"
++
++echo invalid > private.invalid
++for file in missing private.invalid keys public.der; do
++	status=0
++	$APK adbsign --list-keys "$file" > actual 2> errors || status=$?
++	[ "$status" = 1 ] && [ ! -s actual ] && [ -s errors ] || assert "expected invalid key error"
++done
++
++cmp private.saved "$key"
++cmp public.saved "$pub"

@@ -1,0 +1,292 @@
+From 08018732d28b368593c036a416779d892ba3b61c Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:14:48 +0100
+Subject: [PATCH 23/25] doc: describe external signing and adbsign key listing
+
+Document the binary protocol, failure handling and input trust rules
+in the manual. Keep the token, OpenPGP and socket deployment examples
+with the reference scripts.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ doc/apk-adbsign.8.scd |  38 ++++++++-
+ doc/apk.8.scd         |  13 ++-
+ scripts/README.md     | 190 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 235 insertions(+), 6 deletions(-)
+ create mode 100644 scripts/README.md
+
+--- a/doc/apk-adbsign.8.scd
++++ b/doc/apk-adbsign.8.scd
+@@ -8,15 +8,45 @@ apk adbsign - sign, resign or recompress
+ 
+ *apk adbsign* [<_options_>...] _files_...
+ 
++*apk adbsign* *--list-keys* [_keyfile_...]
++
+ # DESCRIPTION
+ 
+-*apk adbsign* will process specified _files_ and add or replace
+-the signatures in addition to recompressing it. The original compression
+-algorithm and level is used unless specified.
++*apk adbsign* signs or recompresses APKv3 packages and indexes in place.
++By default, it preserves existing signatures and uses the original
++compression algorithm and level.
++
++Use *--sign-key* with a PEM private key or *--sign-cmd* with a helper.
++Each occurrence adds one signature per file. You can mix the two options.
++Do not rely on the order of signers or signatures.
++
++*--reset-signatures* retains the usual input trust checks. Supplying a
++signing key does not make the input trusted. For an unsigned file you
++trust, use *--allow-untrusted* when signing.
+ 
+ # OPTIONS
+ 
+ See also *apk*(8) for additional package generation options.
+ 
++*--list-keys*
++	List APK key IDs without signing or modifying files.
++	With arguments, list only the specified public or private PEM files.
++	Otherwise, list the trusted keys, honoring *--keys-dir*. Each line
++	contains the filename, a tab and 32 lowercase hexadecimal digits.
++
+ *--reset-signatures*
+-	Remove all existing signatures.
++	Remove existing signatures before signing.
++
++# SIGNING HELPERS
++
++With *--sign-cmd* _KEYFILE:HELPER_, *apk* reads a public or private PEM
++file and runs *HELPER 0 SHA512 KEY_FILENAME* with the original filename.
++The helper reads a binary message from standard input, signs it using
++the algorithm for the key, writes one binary signature to standard
++output and exits zero. RSA and ECDSA use SHA-512. Ed25519, ML-DSA and
++SLH-DSA sign the message directly with a supporting crypto backend.
++*apk* uses the public component of the supplied key to verify the
++signature before adding it. If signing fails, the file remains unchanged.
++
++See *scripts/README.md* in the apk-tools source tree for the message
++format and the PKCS#11 and OpenPGP helpers.
+--- a/doc/apk.8.scd
++++ b/doc/apk.8.scd
+@@ -335,7 +335,8 @@ The following options are available for
+ 
+ # GENERATION OPTIONS
+ 
+-The following options are available for all commands which generate APKv3 files.
++The following options are available to *apk-adbsign*(8), *apk-mkpkg*(8),
++*apk-mkndx*(8), *apk-convndx*(8) and *apk-convdb*(8).
+ 
+ *--compression*, *-c* _ALGORITHM[:LEVEL]_
+ 	Compress the file with given _ALGORITHM_ and _LEVEL_. Supported algorithms:
+@@ -343,8 +344,16 @@ The following options are available for
+ 	- deflate (level 1-9)
+ 	- zstd (level 1-22)
+ 
++*--sign-cmd* _KEYFILE:HELPER_
++	Sign with _HELPER_ and verify with _KEYFILE_.
++	Specify this option only on the command line. Repeat it or combine
++	it with *--sign-key* to add multiple signatures. See *apk-adbsign*(8)
++	for the helper interface and *scripts/README.md* in the apk-tools
++	source tree for examples.
++
+ *--sign-key* _KEYFILE_
+-	Sign the file with a private key in the specified _KEYFILE_.
++	Sign with the PEM private key in _KEYFILE_. Repeat this option to
++	add multiple signatures.
+ 
+ # ENVIRONMENT
+ 
+--- /dev/null
++++ b/scripts/README.md
+@@ -0,0 +1,190 @@
++# External signing for APKv3
++
++`apk adbsign`, `mkpkg`, `mkndx`, `convndx` and `convdb` accept both
++`--sign-cmd KEYFILE:HELPER` and `--sign-cmd=KEYFILE:HELPER` on the command
++line only. APK splits the argument at the first colon. Use a readable
++regular PEM file with no colon in its path and an executable helper file.
++Quote the pair as one argument. Both paths are relative to the invocation
++directory unless absolute. APK runs the helper directly, without a shell,
++argument splitting or a `PATH` search.
++
++Each `--sign-cmd` requests one helper invocation per output file. You can
++repeat it and mix it with `--sign-key FILE` for local PEM private keys.
++Do not depend on execution or signature order. APK uses the public
++component of `KEYFILE` for the APK key ID and verification. Even if you
++supply a private PEM, the helper signs. The key can be outside the trust
++directory. APK never searches that directory for signers.
++
++Choose one setup below, then follow [Sign and verify](#sign-and-verify).
++Use a fresh directory with the helpers available under `./scripts`.
++Substitute your paths, selectors and other settings in the examples.
++
++## PKCS#11 RSA
++
++[apk-sign-pkcs11](apk-sign-pkcs11) needs a POSIX shell, `cat`, OpenSC's
++`pkcs11-tool` and a PKCS#11 module supporting `SHA512-RSA-PKCS`. Use a
++provisioned RSA key pair with the same object ID for both keys. Specify
++the ID as pairs of hex digits, preserving leading zeros (e.g. `00fa`).
++Keep the PIN alone in a file readable only by the signing user (mode
++0600). The helper passes it to the tool via `env:TOKEN_PIN`.
++
++Export the public object with the same selectors. This example assumes
++public read access and uses the OpenSSL CLI for DER to PEM conversion.
++
++```sh
++export APK_PKCS11_MODULE='/path/to/module.so'
++export APK_PKCS11_TOKEN='<token label>'
++export APK_PKCS11_ID='00fa'
++export APK_PKCS11_PIN_FILE='/path/to/protected/pin'
++mkdir keys
++pkcs11-tool --module "$APK_PKCS11_MODULE" --token-label "$APK_PKCS11_TOKEN" \
++    --id "$APK_PKCS11_ID" --read-object --type pubkey --output-file public.der
++openssl pkey -pubin -inform DER -in public.der -out keys/signer.pem
++signer=keys/signer.pem:./scripts/apk-sign-pkcs11
++```
++
++## Nitrokey 3 OpenPGP
++
++[apk-sign-openpgp](apk-sign-openpgp) needs Python 3.9 or later and
++`cryptography`. The host also needs GnuPG (`gpg`, `gpgconf`, `gpg-agent`,
++`gpg-connect-agent`), `scdaemon` and [pinentry](https://www.gnupg.org/documentation/manuals/gnupg/Invoking-GPG_002dAGENT.html).
++Start with an already provisioned NIST P-256 signing key in slot
++`OPENPGP.1` and its public certificate and card stub in GnuPG.
++
++For terminal pinentry, point the running agent at the signing terminal.
++Select the full fingerprint (40 or 64 hex digits) of the signing primary
++or signing subkey itself. The helper checks signing usage, validity, curve
++and card association. It forces the [exact SSH export](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html)
++with `gpg --export-ssh-key "$APK_OPENPGP_FINGERPRINT"'!'` and converts the
++public point to a SubjectPublicKeyInfo PEM.
++
++```sh
++export GPG_TTY="$(tty)"
++gpgconf --launch gpg-agent
++gpg-connect-agent updatestartuptty /bye
++unset APK_GPG_AGENT_SOCKET APK_OPENPGP_KEYGRIP APK_OPENPGP_TEST_SOFTWARE
++gpg --with-subkey-fingerprint --list-secret-keys
++export APK_OPENPGP_FINGERPRINT='<full signing fingerprint>'
++mkdir keys
++./scripts/apk-sign-openpgp --export-public-key > keys/signer.pem
++signer=keys/signer.pem:./scripts/apk-sign-openpgp
++```
++
++When signing, enter the PIN through host pinentry and confirm by
++[touch](https://docs.nitrokey.com/en/nitrokeys/features/openpgp-card/uif)
++if the card policy requires it. The private key stays on the card.
++
++### Builder with direct agent access
++
++On the host, with the same fingerprint selected, obtain the keygrip and
++the agent's [forwarding socket](https://www.gnupg.org/documentation/manuals/gnupg/Agent-Options.html).
++
++```sh
++./scripts/apk-sign-openpgp --keygrip
++gpgconf --list-dirs agent-extra-socket
++```
++
++Mount that socket at `/run/apk/agent.sock` in a trusted builder. Copy
++`keys/signer.pem` and supply the printed grip. The builder needs only the
++Python helper and its dependencies alongside APK and the PEM. It contacts
++the specified agent directly, without a local GnuPG keyring or fallback.
++
++```sh
++unset APK_OPENPGP_FINGERPRINT APK_OPENPGP_TEST_SOFTWARE
++export APK_GPG_AGENT_SOCKET=/run/apk/agent.sock
++export APK_OPENPGP_KEYGRIP='<40 hex digits from --keygrip>'
++signer=keys/signer.pem:./scripts/apk-sign-openpgp
++```
++
++### Builder with a host signing service
++
++Alternatively, supply the PEM and an external client configured to use
++a service socket such as `/run/locksmith/apk-signer.sock`. Only the host
++service needs agent access. It authorizes the key and asks the agent to
++sign. The client forwards the binary message and returns the signature.
++
++```sh
++signer=keys/signer.pem:/path/to/service-client
++```
++
++The client and service protocol are deployment-specific. The
++[test client](../test/openpgp-client.py) speaks only to a simulation.
++
++## Sign and verify
++
++Verification needs only APK with SHA-512 and the appropriate RSA or
++P-256 support, plus the trusted public PEM. Authenticate the PEM before
++distributing it. Signing options never grant input trust. Use
++`--allow-untrusted` only for an input you have independently trusted,
++such as this unsigned package you just created.
++
++```sh
++apk mkpkg -I name:demo -I version:1 -o demo.apk
++apk adbsign --allow-untrusted --sign-cmd "$signer" demo.apk
++apk verify --keys-dir "$PWD/keys" demo.apk
++apk adbsign --list-keys keys/signer.pem
++apk adbsign --list-keys --keys-dir "$PWD/keys"
++```
++
++To append a local signature, use an existing private `build.pem` and
++export its public key separately. Both append and reset check the input
++against the original public key. Reset replaces all signatures here with
++one from each signer. Verify each independently using separate directories.
++
++```sh
++mkdir build-keys
++openssl pkey -in build.pem -pubout -out build-keys/build.pem
++apk adbsign --keys-dir "$PWD/keys" --sign-key build.pem demo.apk
++apk adbsign --keys-dir "$PWD/keys" --reset-signatures \
++    --sign-key build.pem --sign-cmd="$signer" demo.apk
++apk verify --keys-dir "$PWD/keys" demo.apk
++apk verify --keys-dir "$PWD/build-keys" demo.apk
++```
++
++## Helper interface
++
++APK runs `HELPER 0 SHA512 KEY_FILENAME`, preserving the original PEM path
++as the third argument. A separate executable wrapper per key can override
++a selector and forward all three arguments unchanged.
++
++```sh
++#!/bin/sh
++export APK_PKCS11_ID=00fa
++exec ./scripts/apk-sign-pkcs11 "$@"
++```
++
++Read 86 binary bytes from stdin through EOF and sign the entire message
++using the signing algorithm for the key. The SHA-512 metadata digest
++excludes block headers, padding and data blocks.
++
++| Offset | Bytes | Value |
++| ---: | ---: | --- |
++| 0 | 4 | Little-endian ADB schema |
++| 4 | 1 | Signature version 0 |
++| 5 | 1 | SHA-512 algorithm ID (`0x04`) |
++| 6 | 16 | APK key ID from the PEM's public component |
++| 22 | 64 | SHA-512 of the ADB metadata block body |
++
++Write exactly one binary signature to stdout (at most 65,518 bytes, the
++same limit as native signing) and exit zero. Use SHA-512 with modulus-width
++PKCS#1 v1.5 for RSA or DER-encoded `(r, s)` for ECDSA. Ed25519, ML-DSA and
++SLH-DSA sign the message directly when supported by the APK crypto backend.
++The P-256 helper passes the first 32 bytes of SHA-512 to
++the agent for `PKSIGN`. A detached OpenPGP signature hashes
++[additional fields](https://www.rfc-editor.org/rfc/rfc9580.html#section-5.2.4),
++so extracting its integers cannot produce an APK signature.
++
++APK discards helper stderr and allows 120 seconds per invocation, including
++PIN entry and touch. It never retries automatically. For
++`helper exited unsuccessfully`, check the helper configuration. For
++`helper signature verification failed`, check the selected key against
++the PEM and the signature encoding. A signer failure leaves the input
++unchanged and publishes no partial set of signatures.
++
++## Software fixtures
++
++[SoftHSM tests](../test/user/hsm-signing.sh) create disposable RSA keys.
++[OpenPGP tests](../test/user/openpgp-signing.sh) disable smartcard access
++before launching an isolated agent and set `APK_OPENPGP_TEST_SOFTWARE=1`
++for disposable on-disk keys only. They exercise the extra socket and
++simulate a host service and card replies. Neither fixture needs hardware.

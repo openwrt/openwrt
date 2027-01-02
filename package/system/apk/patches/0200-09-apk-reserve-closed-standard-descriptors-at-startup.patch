@@ -1,0 +1,47 @@
+From 581fee6ab28713e4d34b00514368072864c0bacc Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 12:38:11 +0100
+Subject: [PATCH 09/25] apk: reserve closed standard descriptors at startup
+
+With stdin closed, apk can open the database root on descriptor zero.
+The script child then replaces that descriptor with its stdin pipe and
+fails to change into the root directory.
+
+Open /dev/null for any closed standard descriptor before initializing
+apk. Exercise package scripts with stdin closed.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ src/apk.c            | 8 ++++++++
+ test/user/scripts.sh | 3 ++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+--- a/src/apk.c
++++ b/src/apk.c
+@@ -750,6 +750,14 @@ int main(int argc, char **argv)
+ 	struct apk_string_array *args;
+ 	int r;
+ 
++	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
++		if (fcntl(fd, F_GETFD) >= 0) continue;
++		if (errno != EBADF || open("/dev/null", O_RDWR) < 0) {
++			perror("apk: cannot initialize standard file descriptors");
++			return 99;
++		}
++	}
++
+ 	apk_argv = argv;
+ 	apk_string_array_init(&args);
+ 
+--- a/test/user/scripts.sh
++++ b/test/user/scripts.sh
+@@ -20,7 +20,8 @@ echo Error hello >&2
+ EOF
+ $APK mkpkg -I name:scripts -I version:1.0 -s pre-install:pre.sh -s post-install:post.sh -o scripts-1.0.apk
+ 
+-$APK add --initdb $TEST_USERMODE scripts-1.0.apk > apk-stdout.log 2> apk-stderr.log
++# A closed stdin must not let the database root take its descriptor.
++$APK add --initdb $TEST_USERMODE scripts-1.0.apk 0<&- > apk-stdout.log 2> apk-stderr.log
+ diff -u - apk-stdout.log <<EOF || assert "wrong scripts result"
+ (1/1) Installing scripts (1.0)
+   Executing scripts-1.0.pre-install

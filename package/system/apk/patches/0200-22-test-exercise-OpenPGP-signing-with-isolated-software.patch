@@ -1,0 +1,803 @@
+From a04d6c5ea0d728862e524319896ceffc5633e7a0 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 14 Dec 2026 12:14:28 +0100
+Subject: [PATCH 22/25] test: exercise OpenPGP signing with isolated software
+ agents
+
+Card access and socket forwarding need coverage on builders without
+signing hardware. Use an isolated software agent, simulated card
+replies and a separate test signing service. Accelerate APK's
+monotonic clock for the stalled service check.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/meson.build             |   4 +-
+ test/openpgp-client.py       |  25 ++
+ test/openpgp-helper.py       | 184 ++++++++++++++
+ test/openpgp-signing.py      | 459 +++++++++++++++++++++++++++++++++++
+ test/short-deadline.c        |  29 +++
+ test/user/openpgp-signing.sh |  52 ++++
+ 6 files changed, 751 insertions(+), 2 deletions(-)
+ create mode 100755 test/openpgp-client.py
+ create mode 100644 test/openpgp-helper.py
+ create mode 100644 test/openpgp-signing.py
+ create mode 100644 test/short-deadline.c
+ create mode 100755 test/user/openpgp-signing.sh
+
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -60,8 +60,8 @@ if enum_sh.found() and solver_sh.found()
+ 	]
+ 
+ 	foreach t : run_command(enum_sh, 'shell', check: true).stdout().strip().split(' ')
+-		if t == 'user/hsm-signing.sh'
+-			suite = 'hsm'
++		if t in [ 'user/hsm-signing.sh', 'user/openpgp-signing.sh' ]
++			suite = t == 'user/hsm-signing.sh' ? 'hsm' : 'openpgp'
+ 			foreach scenario : run_command(cur_dir / t, '--list', check: true).stdout().strip().split(' ')
+ 				test(suite + '/' + scenario, files(cur_dir / t),
+ 					suite: [ 'shell', suite ],
+--- /dev/null
++++ b/test/openpgp-client.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""Send one APK signing request to the test service."""
++
++import os
++import socket
++import sys
++from pathlib import Path
++
++with Path("calls").open("a") as calls:
++    print(os.getpid(), file=calls)
++if sys.argv[1:] != ["0", "SHA512", "keys/public key.pem"]:
++    sys.exit(1)
++if any(k.startswith(("APK_OPENPGP_", "APK_GPG_", "GPG_AGENT_")) for k in os.environ):
++    sys.exit(1)
++
++with socket.socket(socket.AF_UNIX) as sock:
++    sock.settimeout(5)
++    sock.connect(os.environ["SERVICE_SOCKET"])
++    sock.sendall(sys.stdin.buffer.read())
++    sock.shutdown(socket.SHUT_WR)
++    with sock.makefile("rb") as stream:
++        reply = stream.read()
++    if not reply:
++        sys.exit(1)
++    sys.stdout.buffer.write(reply)
+--- /dev/null
++++ b/test/openpgp-helper.py
+@@ -0,0 +1,184 @@
++"""Exercise the OpenPGP helper without a keyring, agent or card."""
++
++import os
++import runpy
++import sys
++import unittest
++from contextlib import ExitStack
++from io import BytesIO
++from pathlib import Path
++from unittest.mock import patch
++
++helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/apk-sign-openpgp"))
++GRIP = b"A" * 40
++FPR = b"B" * 40
++MESSAGE = b"APK.\0\4" + bytes(range(80))
++# First 32 bytes of 'openssl dgst -sha512 -binary' on MESSAGE
++PREHASH = b"48e2ba3a1a951990d0ee8badf8fddfe6a39803cf7cdf74e80f4601c62720551c"
++COMMANDS = [b"KEYINFO " + GRIP, b"SIGKEY " + GRIP, b"SETHASH --hash=sha256 " + PREHASH, b"PKSIGN"]
++INFO = b"S KEYINFO " + GRIP + b" T D001 OPENPGP.1 - - - - -\n"
++SIGNATURE = b"D (7:sig-val(5:ecdsa(1:r9:%80)%25%00\nD %0A%0d:+()(1:s1:\x01)))\n"
++REPLIES = [b"OK hello\n", INFO + b"OK\n", b"OK\n", b"OK\n", SIGNATURE + b"OK\n"]
++ARGS = ["0", "SHA512", "key filename"]
++
++
++class HelperTest(unittest.TestCase):
++    def setUp(self):
++        env = {"APK_OPENPGP_KEYGRIP": GRIP.decode().lower(), "APK_GPG_AGENT_SOCKET": "/fixture"}
++        stack = ExitStack()
++        self.addCleanup(stack.close)
++        stack.enter_context(patch.dict(os.environ, env, clear=True))
++        self.run_tool = stack.enter_context(
++            patch("subprocess.check_output", side_effect=AssertionError)
++        )
++        self.socket = stack.enter_context(patch("socket.socket"))
++        self.sock = self.socket.return_value.__enter__.return_value
++        self.agent = self.sock.makefile.return_value.__enter__.return_value
++        self.stdin = stack.enter_context(patch.object(sys, "stdin"))
++
++    def sign(self, replies=REPLIES, args=ARGS, message=MESSAGE):
++        self.stdin.buffer = BytesIO(message)
++        self.sent = BytesIO()
++        self.agent.write.side_effect = self.sent.write
++        self.agent.readline.side_effect = BytesIO(b"".join(replies)).readline
++        return helper["main"](args)
++
++    def test_prehash_and_binary_signature(self):
++        # The first integer needs a leading zero and the second fits in one byte
++        self.assertEqual(self.sign(), b"\x30\x0f\x02\x0a\0\x80)%\0\n\r:+(\x02\x01\x01")
++        self.assertEqual(self.sent.getvalue().splitlines(), COMMANDS)
++        self.sock.connect.assert_called_once_with("/fixture")
++        self.socket.assert_called_once()
++
++    def test_stop_at_first_error(self):
++        for i in range(len(REPLIES)):
++            for error in (
++                b"ERR 99 cancelled\n",
++                b"INQUIRE PASSPHRASE\n",
++                b"S FAILURE 1\nOK\n",
++                b"OKAY\n",
++                b"OK",
++            ):
++                with self.subTest(stage=i, error=error), self.assertRaises(ValueError):
++                    self.sign(REPLIES[:i] + [error])
++                self.assertEqual(self.sent.getvalue().splitlines(), COMMANDS[:i])
++        with self.assertRaises(ValueError):
++            self.sign(REPLIES[:-1] + [SIGNATURE + b"ERR 1\n"])
++
++    def test_keyinfo(self):
++        for info in (
++            b"",
++            INFO + INFO,
++            INFO.replace(GRIP, FPR),
++            INFO.replace(b".1", b".3"),
++            INFO.replace(b"-\n", b"D\n"),
++            INFO.replace(b"D001", b"-"),
++            INFO.replace(b"T D001 OPENPGP.1", b"D - -"),
++        ):
++            with self.subTest(info=info), self.assertRaises(ValueError):
++                self.sign([REPLIES[0], info + b"OK\n", *REPLIES[2:]])
++            self.assertEqual(self.sent.getvalue().splitlines(), COMMANDS[:1])
++
++    def test_reject_before_connecting(self):
++        for args in (
++            [],
++            ARGS[:-1],
++            ["1", "SHA512", "key"],
++            ["0", "SHA256", "key"],
++            ["0", "SHA512", ""],
++        ):
++            with self.assertRaises(ValueError):
++                self.sign(args=args)
++        for msg in (
++            MESSAGE[:-1],
++            MESSAGE + b"x",
++            MESSAGE.replace(b"\0\4", b"\1\4"),
++            MESSAGE.replace(b"\0\4", b"\0\3"),
++        ):
++            with self.assertRaises(ValueError):
++                self.sign(message=msg)
++        for name, value in (
++            ("APK_OPENPGP_FINGERPRINT", FPR.decode()),
++            ("APK_GPG_AGENT_SOCKET", ""),
++            ("APK_OPENPGP_KEYGRIP", "0" * 39),
++            ("APK_OPENPGP_KEYGRIP", "Z" * 40),
++        ):
++            with patch.dict(os.environ, {name: value}), self.assertRaises(ValueError):
++                self.sign()
++        for config in (
++            {},
++            {"APK_OPENPGP_FINGERPRINT": "A" * 16},
++            {"APK_GPG_AGENT_SOCKET": "/fixture"},
++            {"APK_OPENPGP_KEYGRIP": GRIP.decode()},
++        ):
++            with patch.dict(os.environ, config, clear=True), self.assertRaises(ValueError):
++                self.sign()
++        self.socket.assert_not_called()
++
++    def test_host_records(self):
++        primary = b"sec:u:256:19:0:1:::u:::cSCA:::+::nistp256:\nfpr:::::::::" + b"C" * 40 + b":\n"
++        subkey = (
++            b"ssb:u:256:19:0:1::::::s:::D001::nistp256:\nfpr:::::::::"
++            + FPR
++            + b":\ngrp:::::::::"
++            + GRIP
++            + b":\n"
++        )
++        auth = subkey.replace(b":s:", b":a:").replace(FPR, b"D" * 40).replace(GRIP, b"E" * 40)
++        listing = primary + subkey + auth
++        self.run_tool.side_effect = [listing, b"/host\n"]
++        with patch.dict(os.environ, {"APK_OPENPGP_FINGERPRINT": FPR.decode()}, clear=True):
++            self.sign()
++            self.assertEqual(self.sent.getvalue().splitlines(), COMMANDS)
++            self.sock.connect.assert_called_once_with(b"/host")
++            for bad in (
++                primary + auth,
++                listing + subkey,
++                listing.replace(b"grp:", b"xxx:", 1),
++                listing.replace(b"sec:u", b"sec:r"),
++                listing.replace(b"ssb:u", b"ssb:e"),
++                listing.replace(b"ssb:u", b"ssb:r"),
++                listing.replace(b":s:", b":sD:"),
++                listing.replace(b":s:", b":a:"),
++                listing.replace(b"nistp256", b"nistp384"),
++                listing.replace(b"D001", b"+"),
++                listing.replace(b"D001", b"D002"),
++            ):
++                self.run_tool.side_effect = [bad, b"/host\n"]
++                with self.assertRaises(ValueError):
++                    self.sign()
++
++    def test_signing_primary(self):
++        listing = (
++            b"sec:u:256:19:0:1:::u:::scSC:::D001::nistp256:\nfpr:::::::::"
++            + FPR
++            + b":\ngrp:::::::::"
++            + GRIP
++            + b":\n"
++        )
++        self.run_tool.side_effect = [listing, b"/host\n"]
++        with patch.dict(os.environ, {"APK_OPENPGP_FINGERPRINT": FPR.decode().lower()}, clear=True):
++            self.sign()
++            self.assertEqual(self.sent.getvalue().splitlines(), COMMANDS)
++
++    def test_malformed_signature(self):
++        order = helper["P256_ORDER"].to_bytes(32, "big")
++        for bad in (
++            b"",
++            SIGNATURE + SIGNATURE,
++            SIGNATURE.replace(b"%80", b"%XY"),
++            SIGNATURE.replace(b"r9", b"r09"),
++            SIGNATURE.replace(b"r9", b"r8"),
++            SIGNATURE.replace(b"(1:s1:\1)", b""),
++            SIGNATURE.replace(b"s1:", b"r1:"),
++            SIGNATURE.replace(b"\1", b"\0"),
++            SIGNATURE.replace(b"s1:\1", b"s32:" + order),
++            SIGNATURE.replace(b")))", b")))x"),
++            b"D " + b"x" * 129 + b"\n",
++        ):
++            with self.subTest(bad=bad), self.assertRaises(ValueError):
++                self.sign(REPLIES[:-1] + [bad + b"OK\n"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- /dev/null
++++ b/test/openpgp-signing.py
+@@ -0,0 +1,459 @@
++"""Test OpenPGP signing with an isolated software agent."""
++
++import hashlib
++import multiprocessing
++import os
++import select
++import shlex
++import socket
++import subprocess
++import sys
++import time
++from contextlib import contextmanager
++from pathlib import Path
++from urllib.parse import quote_from_bytes
++
++from adb import blocks
++from cryptography.exceptions import InvalidSignature
++from cryptography.hazmat.primitives import hashes, serialization
++from cryptography.hazmat.primitives.asymmetric import ec, utils
++
++TESTDIR = Path(__file__).resolve().parent
++HELPER = TESTDIR.parent / "scripts/apk-sign-openpgp"
++CLIENT = TESTDIR / "openpgp-client.py"
++APK = sys.argv[2].split()
++PEM = Path("keys/public key.pem")
++ARGS = ["0", "SHA512", str(PEM)]
++UNSIGNED = Path("unsigned.apk")
++PACKAGE = ("mkpkg", "-I", "name:test", "-I", "version:1", "--compression", "none")
++FAIL = "helper exited unsuccessfully"
++INVALID = "helper signature verification failed"
++
++# Only the host has GnuPG on PATH
++CLEAN = dict(
++    PATH=str(Path("bin").absolute()),
++    LC_ALL="C",
++    APK_CONFIG="/dev/null",
++    OPENSSL_CONF="/dev/null",
++    LD_LIBRARY_PATH=os.getenv("LD_LIBRARY_PATH", ""),
++)
++BUILDER = dict(
++    CLEAN,
++    HOME=str(Path("builder").absolute()),
++    GNUPGHOME=str(Path("keyring").absolute()),
++    PYTHONPATH=CLEAN["PATH"],
++)
++HOME = str(Path("host").absolute())
++HOST = dict(CLEAN, PATH=os.environ["PATH"], HOME=HOME, GNUPGHOME=HOME)
++
++
++def run(*args, env=CLEAN, data=b"", status=0):
++    p = subprocess.run(args, input=data, capture_output=True, env=env, timeout=10)
++    assert p.returncode == status, (args[0], p.returncode, p.stderr)
++    return p
++
++
++def gpg(*args):
++    return run(
++        "gpg",
++        "--no-options",
++        "--batch",
++        "--no-tty",
++        "--no-autostart",
++        "--pinentry-mode",
++        "loopback",
++        "--passphrase",
++        "",
++        *args,
++        env=HOST,
++    ).stdout
++
++
++def fingerprints(uid):
++    listing = gpg("--with-colons", "--list-secret-keys", uid)
++    return [line.split(":")[9] for line in listing.decode().splitlines() if line.startswith("fpr:")]
++
++
++def provision():
++    assert Path("host/gpg-agent.conf").read_text() == "disable-scdaemon\n"
++    assert Path("host").stat().st_mode & 0o777 == 0o700
++    uid = "test@example.invalid"
++    gpg("--quick-generate-key", uid, "nistp256", "cert", "0")
++    (primary,) = fingerprints(uid)
++    gpg("--quick-add-key", primary, "nistp256", "sign", "0")
++    gpg("--quick-add-key", primary, "nistp256", "auth", "0")
++    gpg("--quick-add-key", primary, "nistp384", "sign", "0")
++    primary, signing, auth, wrong_curve = fingerprints(uid)
++    gpg("--quick-generate-key", "other@example.invalid", "nistp256", "sign", "0")
++    (other,) = fingerprints("other@example.invalid")
++    assert len({primary, signing, auth, wrong_curve, other}) == 5
++
++    card = dict(HOST, APK_OPENPGP_FINGERPRINT=signing)
++    assert not run(HELPER, "--export-public-key", env=card, status=1).stdout
++    host = dict(card, APK_OPENPGP_TEST_SOFTWARE="1")
++    PEM.write_bytes(run(HELPER, "--export-public-key", env=host).stdout)
++    grip = run(HELPER, "--keygrip", env=host).stdout.decode().strip()
++    # Check the exported subkey and keygrip against GnuPG
++    ssh = serialization.load_ssh_public_key(gpg("--export-ssh-key", signing + "!"))
++    assert (
++        ssh.public_numbers() == serialization.load_pem_public_key(PEM.read_bytes()).public_numbers()
++    )
++    listing = gpg("--with-colons", "--with-keygrip", "--list-secret-keys", signing).decode()
++    records = [
++        line.split(":")[9] for line in listing.splitlines() if line.startswith(("fpr:", "grp:"))
++    ]
++    assert records[records.index(signing) + 1] == grip
++    extra = run("gpgconf", "--list-dirs", "agent-extra-socket", env=HOST).stdout.decode().strip()
++    direct = dict(
++        BUILDER, APK_OPENPGP_TEST_SOFTWARE="1", APK_GPG_AGENT_SOCKET=extra, APK_OPENPGP_KEYGRIP=grip
++    )
++    return host, direct, (primary, auth, wrong_curve), other
++
++
++def public_id():
++    public = serialization.load_pem_public_key(PEM.read_bytes())
++    assert isinstance(public.curve, ec.SECP256R1)
++    point = public.public_bytes(
++        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
++    )
++    key_id = hashlib.sha512(point).digest()[:16]
++    listed = run(*APK, "adbsign", "--list-keys", PEM).stdout
++    assert listed == f"{PEM}\t{key_id.hex()}\n".encode()
++    return public, key_id
++
++
++def message(schema, body):
++    return schema + b"\0\4" + key_id + hashlib.sha512(body[0][1]).digest()
++
++
++def verify(path, mixed=False):
++    run(*APK, "verify", "--keys-dir", PEM.parent.absolute(), path)
++    schema, body = blocks(path)
++    expected = message(schema, body)
++    signatures = [data for kind, data in body if kind == 1]
++    assert len(signatures) == (2 if mixed else 1)
++    (sig,) = [s[18:] for s in signatures if s[:18] == expected[4:22]]
++    assert utils.encode_dss_signature(*utils.decode_dss_signature(sig)) == sig
++    public.verify(sig, expected, ec.ECDSA(hashes.SHA512()))
++    digest = hashlib.sha512(expected).digest()
++    for data, algorithm in (
++        (expected, hashes.SHA256()),
++        (digest, hashes.SHA512()),
++        (digest[:32], hashes.SHA256()),
++    ):
++        try:
++            public.verify(sig, data, ec.ECDSA(algorithm))
++        except InvalidSignature:
++            continue
++        raise AssertionError("accepted a substituted or repeated hash")
++
++
++def resign(path, env, helper=HELPER):
++    path.write_bytes(UNSIGNED.read_bytes())
++    run(*APK, "adbsign", "--allow-untrusted", "--sign-cmd", f"{PEM}:{helper}", path, env=env)
++    verify(path)
++
++
++def reject(env, reason=FAIL, helper=HELPER, pem=PEM, generate=False):
++    path = Path("new.apk" if generate else "input.apk")
++    if generate:
++        assert not path.exists()
++        args = (*PACKAGE, "-o", path)
++    else:
++        path.write_bytes(UNSIGNED.read_bytes())
++        args = ("adbsign", "--allow-untrusted", path)
++    p = run(*APK, *args, "--sign-cmd", f"{pem}:{helper}", env=env, status=99 if generate else 1)
++    assert not p.stdout and f"ERROR: Signer 1: {reason}".encode() in p.stderr.splitlines(), p.stderr
++    if generate:
++        assert not path.exists()
++    else:
++        assert path.read_bytes() == UNSIGNED.read_bytes()
++    assert not list(Path(".").glob("*.apk.tmp*"))
++
++
++def software():
++    card = host.copy()
++    del card["APK_OPENPGP_TEST_SOFTWARE"]
++    reject(card)
++    for fpr in (*unusable, "0" * 40, "short"):
++        reject(dict(host, APK_OPENPGP_FINGERPRINT=fpr))
++    other_host = dict(host, APK_OPENPGP_FINGERPRINT=other)
++    other_pem = Path("other.pem")
++    other_pem.write_bytes(run(HELPER, "--export-public-key", env=other_host).stdout)
++    assert other_pem.read_bytes() != PEM.read_bytes()
++    reject(host, INVALID, pem=other_pem)
++    reject(other_host, INVALID, generate=True)
++
++    resign(Path("test-1.apk"), host, "./capture")
++    assert Path("captured").read_bytes() == request
++    run(
++        *APK,
++        "mkndx",
++        "--keys-dir",
++        PEM.parent.absolute(),
++        "--compression",
++        "none",
++        "--sign-cmd",
++        f"{PEM}:{HELPER}",
++        "-o",
++        "index.adb",
++        "test-1.apk",
++        env=host,
++    )
++    verify(Path("index.adb"))
++
++    native = ec.generate_private_key(ec.SECP256R1())
++    Path("native.pem").write_bytes(
++        native.private_bytes(
++            serialization.Encoding.PEM,
++            serialization.PrivateFormat.PKCS8,
++            serialization.NoEncryption(),
++        )
++    )
++    Path("native").mkdir()
++    Path("native/key.pem").write_bytes(
++        native.public_key().public_bytes(
++            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
++        )
++    )
++    run(
++        *APK,
++        *PACKAGE,
++        "--sign-key",
++        "native.pem",
++        "--sign-cmd",
++        f"{PEM}:{HELPER}",
++        "-o",
++        "mixed.apk",
++        env=host,
++    )
++    verify(Path("mixed.apk"), mixed=True)
++    run(*APK, "verify", "--keys-dir", Path("native").absolute(), "mixed.apk")
++
++
++@contextmanager
++def only_connection(path):
++    log = Path("connections")
++    log.write_text("")
++    yield
++    assert log.read_text().splitlines() == [path], "unexpected socket or local tool invocation"
++
++
++def direct_control():
++    with only_connection(direct["APK_GPG_AGENT_SOCKET"]):
++        resign(Path("direct.apk"), direct, "./capture")
++    captured = Path("captured").read_bytes()
++    assert captured == request
++    return captured
++
++
++def agent_socket():
++    direct_control()
++    for name in ("APK_OPENPGP_KEYGRIP", "APK_GPG_AGENT_SOCKET", "APK_OPENPGP_TEST_SOFTWARE"):
++        partial = direct.copy()
++        del partial[name]
++        reject(partial)
++    for grip in ("", "A" * 39, "Z" * 40, "0" * 40):
++        reject(dict(direct, APK_OPENPGP_KEYGRIP=grip))
++    missing = dict(direct, APK_GPG_AGENT_SOCKET=str(Path("missing").absolute()))
++    reject(missing)
++    # Make the default agent available to detect a fallback
++    fallback = dict(missing, GNUPGHOME=HOST["GNUPGHOME"], HOME=HOST["HOME"], PATH=HOST["PATH"])
++    with only_connection(missing["APK_GPG_AGENT_SOCKET"]):
++        reject(fallback)
++    reject(missing, generate=True)
++
++
++@contextmanager
++def listener():
++    with socket.socket(socket.AF_UNIX) as sock:
++        sock.bind("fixture.sock")
++        sock.listen()
++        try:
++            yield sock
++        finally:
++            Path("fixture.sock").unlink()
++
++
++@contextmanager
++def one_request(sock, handler, *args):
++    # Leave the socket listening so a retry queues a second connection
++    def serve():
++        conn, _ = sock.accept()
++        with conn:
++            conn.settimeout(4)
++            handler(conn, *args)
++
++    process = multiprocessing.get_context("fork").Process(target=serve)
++    process.start()
++    try:
++        yield
++        process.join(5)
++        assert process.exitcode == 0, (handler.__name__, args[0], process.exitcode)
++        assert not select.select([sock], [], [], 0)[0], "unexpected retry"
++    finally:
++        if process.is_alive():
++            process.terminate()
++            process.join()
++        process.close()
++
++
++def service(conn, mode, control):
++    with conn.makefile("rb") as stream:
++        data = stream.read(87)
++    assert len(data) == 86 and data[4:6] == b"\0\4" and data[6:22] == key_id
++    assert data == control
++    if mode == "refused":
++        return
++    if mode == "stall":
++        time.sleep(2)  # Let APK time out before the client
++        return
++    if mode == "malformed":
++        conn.sendall(b"not DER")
++    elif mode == "oversized":
++        conn.sendall(b"x" * (65536 - 18 + 1))
++    else:
++        env = dict(host, APK_OPENPGP_FINGERPRINT=other) if mode == "wrong-key" else host
++        sig = run(HELPER, *ARGS, env=env, data=data).stdout
++        conn.sendall(sig[: len(sig) // 2] if mode == "disconnect" else sig)
++
++
++def service_socket():
++    control = direct_control()
++    client = dict(BUILDER, SERVICE_SOCKET=str(Path("fixture.sock").absolute()))
++    del client["GNUPGHOME"]
++    calls = Path("calls")
++    with only_connection(client["SERVICE_SOCKET"]):
++        reject(client, helper=CLIENT)
++    assert len(calls.read_text().splitlines()) == 1
++    with listener() as sock:
++        for mode, reason in (
++            ("normal", None),
++            ("refused", FAIL),
++            ("disconnect", INVALID),
++            ("malformed", INVALID),
++            ("oversized", "helper signature too large"),
++            ("wrong-key", INVALID),
++            ("stall", "helper timed out"),
++            ("retry", None),
++        ):
++            calls.write_text("")
++            env = client
++            if mode == "stall":
++                env = dict(client, LD_PRELOAD=str(Path("deadline.so").absolute()))
++            with one_request(sock, service, mode, control), only_connection(
++                client["SERVICE_SOCKET"]
++            ):
++                if reason:
++                    reject(env, reason, CLIENT)
++                else:
++                    resign(Path(mode + ".apk"), env, CLIENT)
++            (pid,) = calls.read_text().splitlines()
++            try:
++                os.kill(int(pid), 0)
++            except ProcessLookupError:
++                continue
++            raise AssertionError(f"{mode} client still running")
++
++
++def card_agent(conn, mode, signature):
++    grip = direct["APK_OPENPGP_KEYGRIP"].encode()
++    prehash = hashlib.sha512(request).digest()[:32].hex().encode()
++    with conn.makefile("rwb", buffering=0) as agent:
++        agent.write(b"OK fixture\n")
++        assert agent.readline() == b"KEYINFO " + grip + b"\n"
++        slot = b"OPENPGP.3" if mode == "wrong-slot" else b"OPENPGP.1"
++        agent.write(b"S KEYINFO " + grip + b" T D001 " + slot + b" - - - - -\nOK\n")
++        if mode == "wrong-slot":
++            assert not agent.read(1)
++            return
++        assert agent.readline() == b"SIGKEY " + grip + b"\n"
++        if mode == "refused":
++            agent.write(b"ERR 1 refused\n")
++            assert not agent.read(1)
++            return
++        agent.write(b"OK\n")
++        assert agent.readline() == b"SETHASH --hash=sha256 " + prehash + b"\n"
++        agent.write(b"OK\n")
++        assert agent.readline() == b"PKSIGN\n"
++        if mode == "missing-card":
++            agent.write(b"ERR 2 no card\n")
++        elif mode == "cancelled":
++            agent.write(b"ERR 99 cancelled\n")
++        elif mode == "malformed":
++            agent.write(b"D (7:sig-val(5:ecdsa(1:r9:x)))\nOK\n")
++        else:
++            agent.write(b"D " + signature + b"\nOK\n")
++        assert not agent.read(1)
++
++
++def card_replies():
++    # Encode the signature as a card reply
++    sig = run(HELPER, *ARGS, env=host, data=request).stdout
++    r, s = utils.decode_dss_signature(sig)
++    raw = (
++        b"(7:sig-val(5:ecdsa(1:r32:"
++        + r.to_bytes(32, "big")
++        + b")(1:s32:"
++        + s.to_bytes(32, "big")
++        + b")))"
++    )
++    signature = quote_from_bytes(raw).encode()
++    # Keep the default agent available to detect a fallback
++    path = str(Path("fixture.sock").absolute())
++    card = dict(
++        HOST,
++        APK_OPENPGP_KEYGRIP=direct["APK_OPENPGP_KEYGRIP"],
++        APK_GPG_AGENT_SOCKET=path,
++        PYTHONPATH=BUILDER["PYTHONPATH"],
++    )
++    with listener() as sock:
++        for args in ([], ARGS[:1], ARGS[:2], ["1", *ARGS[1:]], ["0", "SHA256", str(PEM)]):
++            assert not run(HELPER, *args, data=request, env=card, status=1).stdout
++            assert not select.select([sock], [], [], 0)[0], "bad arguments reached the agent"
++        with one_request(sock, card_agent, "valid", signature), only_connection(path):
++            resign(Path("card.apk"), card)
++        for mode in ("wrong-slot", "missing-card", "cancelled", "refused", "malformed"):
++            with one_request(sock, card_agent, mode, signature), only_connection(path):
++                reject(card)
++
++
++for directory in ("bin", "builder", "keyring", "keys"):
++    Path(directory).mkdir()
++Path("bin/python3").symlink_to(sys.executable)
++
++# Log connection and process attempts, including failures
++Path("bin/sitecustomize.py").write_text("""import sys
++
++
++def observe(event, args):
++    if event in ("socket.connect", "subprocess.Popen"):
++        with open("connections", "a") as log:
++            print(args[1] if event == "socket.connect" else args[0], file=log)
++
++
++sys.addaudithook(observe)
++""")
++
++# Capture the message and check the arguments before running the helper
++Path("capture").write_text(
++    """#!/bin/sh
++[ "$#" = 3 ] && [ "$1" = 0 ] && [ "$2" = SHA512 ] && [ "$3" = 'keys/public key.pem' ] || exit 1
++/bin/cat >> captured || exit 1
++exec %s "$@" < captured
++"""
++    % shlex.quote(str(HELPER))
++)
++Path("capture").chmod(0o700)
++host, direct, unusable, other = provision()
++public, key_id = public_id()
++run(*APK, *PACKAGE, "-o", UNSIGNED)
++request = message(*blocks(UNSIGNED))
++assert len(request) == 86
++{
++    "software": software,
++    "agent-socket": agent_socket,
++    "service-socket": service_socket,
++    "card-replies": card_replies,
++}[sys.argv[1]]()
++assert not any(Path("builder").iterdir()) and not any(Path("keyring").iterdir())
+--- /dev/null
++++ b/test/short-deadline.c
+@@ -0,0 +1,29 @@
++/* Speed up the APK process clock for the stalled signing service test. */
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <time.h>
++
++__attribute__((constructor)) static void preload_apk_only(void)
++{
++	unsetenv("LD_PRELOAD");
++}
++
++int clock_gettime(clockid_t clock, struct timespec *ts)
++{
++	static typeof(clock_gettime) *real_clock_gettime;
++	static struct timespec start;
++	long long ns;
++	int r;
++
++	if (!real_clock_gettime) real_clock_gettime = dlsym(RTLD_NEXT, "clock_gettime");
++	r = real_clock_gettime(clock, ts);
++	if (r || clock != CLOCK_MONOTONIC) return r;
++	if (!start.tv_sec && !start.tv_nsec) start = *ts;
++
++	// A two-minute timeout expires after one real second.
++	ns = (1000000000LL * (ts->tv_sec - start.tv_sec) + ts->tv_nsec - start.tv_nsec) * 120;
++	ts->tv_sec = ns / 1000000000;
++	ts->tv_nsec = ns % 1000000000;
++	return 0;
++}
+--- /dev/null
++++ b/test/user/openpgp-signing.sh
+@@ -0,0 +1,52 @@
++#!/bin/sh
++
++set +x
++
++scenarios="helper software agent-socket service-socket card-replies"
++if [ "$1" = --list ]; then
++	echo "$scenarios"
++	exit 0
++fi
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++
++select_scenario openpgp "$scenarios" "$@"
++
++[ -x "$TESTDIR/../scripts/apk-sign-openpgp" ] || assert "missing executable apk-sign-openpgp"
++require_programs python3
++unset PYTHONOPTIMIZE
++python3 -B - <<'PY'
++try:
++    from cryptography.hazmat.primitives.asymmetric import ec, utils
++except ImportError:
++    print("SKIP: missing Python cryptography")
++    raise SystemExit(77)
++PY
++if [ "$1" = helper ]; then
++	python3 -B "$TESTDIR/openpgp-helper.py" -v || assert "OpenPGP helper tests failed"
++	exit 0
++fi
++
++require_programs gpg gpg-agent gpgconf gpg-connect-agent
++if [ "$1" = service-socket ]; then
++	require_programs cc
++fi
++
++umask 077
++setup_apkroot
++
++# Stop the agent before testlib removes the test root
++(
++	export HOME="$PWD/host" GNUPGHOME="$PWD/host" LC_ALL=C
++	unset GPG_AGENT_INFO APK_OPENPGP_FINGERPRINT APK_GPG_AGENT_SOCKET APK_OPENPGP_KEYGRIP APK_OPENPGP_TEST_SOFTWARE
++	mkdir -m 700 host
++	echo disable-scdaemon > host/gpg-agent.conf
++	trap 'gpgconf --kill gpg-agent' EXIT
++	gpgconf --launch gpg-agent || assert "failed to launch fixture agent"
++	if [ "$1" = service-socket ]; then
++		cc -shared -fPIC "$TESTDIR/short-deadline.c" -ldl -o deadline.so ||
++			assert "failed to build deadline shim"
++	fi
++	python3 -B "$TESTDIR/openpgp-signing.py" "$1" "$APK" || assert "OpenPGP $1 failed"
++)

@@ -1,0 +1,42 @@
+From 4f7159bf7eb9c6939a2dfff0842fb9a39b664128 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Sun, 13 Dec 2026 01:04:53 +0100
+Subject: [PATCH 03/25] test: cover adbsign trust loading on the first input
+
+Generate a disposable RSA key when the OpenSSL command is available.
+Check first-input acceptance with the selected trust directory and
+rejection with an empty trust directory on each crypto backend.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/user/adbsign.sh | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+ create mode 100755 test/user/adbsign.sh
+
+--- /dev/null
++++ b/test/user/adbsign.sh
+@@ -0,0 +1,24 @@
++#!/bin/sh
++
++TESTDIR=$(realpath "${TESTDIR:-"$(dirname "$0")"/..}")
++. "$TESTDIR"/testlib.sh
++
++setup_tmp
++
++# the first input must be checked against --keys-dir
++if command -v openssl > /dev/null; then
++	mkdir keys empty
++	openssl genrsa -out private.pem 2048
++	openssl pkey -in private.pem -pubout -out keys/public.pem
++	$APK mkpkg --compression deflate --sign-key private.pem -I name:test -I version:1 -o signed.apk
++	cp signed.apk saved.apk
++
++	status=0
++	$APK adbsign --keys-dir "$PWD"/empty --compression none signed.apk 2> errors || status=$?
++	[ "$status" = 1 ] || assert "expected rejection without a trusted key"
++	cmp saved.apk signed.apk || assert "replaced untrusted input"
++
++	$APK adbsign --keys-dir "$PWD"/keys --compression none signed.apk
++	[ "$(head -c 4 signed.apk)" = ADB. ] || assert "did not recompress trusted input"
++	$APK verify --keys-dir "$PWD"/keys signed.apk
++fi

@@ -1,0 +1,28 @@
+From 0c74b738031da3e1605466db2ce5443f6f95258e Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Wed, 16 Dec 2026 13:40:18 +0100
+Subject: [PATCH 25/25] test: extend signing integration test timeouts
+
+The failure and v0 signature tests can exceed Meson's 30-second limit
+on slower RISC-V runners. Give both tests 60 seconds while keeping the
+existing deadlines for individual signing commands.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+---
+ test/meson.build | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -75,7 +75,10 @@ if enum_sh.found() and solver_sh.found()
+ 			if t in sign_cmd_tests
+ 				suites += [ 'sign-cmd' ]
+ 			endif
+-			test(t, files(cur_dir / t), suite: suites, depends: apk_exe, env: env, priority: 100)
++			# These signing scripts can exceed 30 seconds on slower runners.
++			timeout = t in [ 'user/sign-cmd-failures.sh', 'user/signature-v0.sh' ] ? 60 : 30
++			test(t, files(cur_dir / t), suite: suites, depends: apk_exe, env: env,
++				priority: 100, timeout: timeout)
+ 		endif
+ 	endforeach
+ 
