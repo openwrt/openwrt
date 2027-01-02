@@ -21,9 +21,10 @@ if [ -n "$CONFIGURE_CACHE_FILE" ]; then
 	# A change of the configure arguments gives a new file name. Drop the
 	# file of the previous arguments so that the directory holds one cache
 	# per package.
-	for configure_cache_stale in "$configure_cache_dir"/*.cache "$configure_cache_dir"/*.cache.sum; do
+	for configure_cache_stale in "$configure_cache_dir"/*.cache "$configure_cache_dir"/*.cache.sum "$configure_cache_dir"/*.cache.new; do
 		[ -f "$configure_cache_stale" ] || continue
-		[ "${configure_cache_stale%.sum}" = "$CONFIGURE_CACHE_FILE" ] || rm -f "$configure_cache_stale"
+		configure_cache_base=${configure_cache_stale%.sum}
+		[ "${configure_cache_base%.new}" = "$CONFIGURE_CACHE_FILE" ] || rm -f "$configure_cache_stale"
 	done
 
 	# An autoreconf run with a new autoconf, automake or libtool, or a new
@@ -66,9 +67,18 @@ if [ -n "$CONFIGURE_CACHE_FILE" ]; then
 		mv -f "$CONFIGURE_CACHE_FILE.tmp" "$CONFIGURE_CACHE_FILE"
 	fi
 
-	cache_file=$CONFIGURE_CACHE_FILE
+	# configure takes a check whose compiler run failed for any reason, a
+	# compiler killed or out of memory included, as a negative answer and
+	# still succeeds. Write the answers to a copy; the build system keeps
+	# the copy only once the build that used them has succeeded.
+	if [ -f "$CONFIGURE_CACHE_FILE" ]; then
+		cp -f "$CONFIGURE_CACHE_FILE" "$CONFIGURE_CACHE_FILE.new"
+	else
+		rm -f "$CONFIGURE_CACHE_FILE.new"
+	fi
+	cache_file=$CONFIGURE_CACHE_FILE.new
 
 	# A configure script that runs further configure scripts must not hand
 	# this cache to them. Their checks run with different flags.
-	unset CONFIGURE_CACHE_FILE configure_cache_dir configure_cache_stale configure_cache_sum
+	unset CONFIGURE_CACHE_FILE configure_cache_dir configure_cache_stale configure_cache_base configure_cache_sum
 fi

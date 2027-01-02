@@ -211,6 +211,7 @@ ifndef DUMP
 		$(foreach hook,$(Hooks/HostCompile/Pre),$(call $(hook))$(sep))
 		$(call Host/Compile)
 		$(foreach hook,$(Hooks/HostCompile/Post),$(call $(hook))$(sep))
+		$(if $(and $(CONFIGURE_CACHE_BASE),$(HOST_CONFIGURE_CACHE)),$(call configure_cache_keep,$(HOST_CONFIGURE_CACHE_FILE)))
 		touch $$@
 		$(call BuildTimeLog,end,compile)
 
