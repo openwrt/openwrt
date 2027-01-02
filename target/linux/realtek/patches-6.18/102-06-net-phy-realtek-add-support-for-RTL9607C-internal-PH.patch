@@ -1,0 +1,257 @@
+From 450943f8f6b091b644f2592fc6e57c39fe35d1ce Mon Sep 17 00:00:00 2001
+From: Rustam Adilov <adilov@disroot.org>
+Date: Fri, 4 Dec 2026 18:01:55 +0500
+Subject: [RFC PATCH v3 net-next 6/6] net: phy: realtek: add support for
+ RTL9607C internal PHYs
+
+The phy id is 0x001ccac0 for RTL9607C-VA and 0x001cc981 for RTL9607C-VB.
+
+It has the same interrupt handling as on RTL8366RB and a very similar
+cable test procedure as RTL8224 PHY. As such, introduce a new private
+struct that holds the differences between them and use those in the
+rtl8224_cable_test_get_status.
+
+Just like with RTL8365MB-VC PHYs, RTL9607C's internal PHYs have no MMD
+registers and stuff like EEE live in the switch's OCP address instead
+and the C22 indirect-MMD is not implemented by this hardware.
+
+But unlike in rtl8365mb phy driver, point the read_mmd/.write_mmd to
+rtlgen_read_mmd and rtlgen_write_mmd as it handles the OCP address
+conversion using the MDIO_MMD_VEND2 which the mdio bus will happily
+take.
+
+Signed-off-by: Rustam Adilov <adilov@disroot.org>
+---
+ drivers/net/phy/realtek/realtek_main.c | 133 +++++++++++++++++++------
+ 1 file changed, 104 insertions(+), 29 deletions(-)
+
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -185,7 +185,7 @@
+ #define RTL8224_MII_SRAM_ADDR			0x1b
+ #define RTL8224_MII_SRAM_DATA			0x1c
+ 
+-#define RTL8224_SRAM_RTCT_FAULT(pair)		(0x8026 + (pair) * 4)
++#define RTL8224_SRAM_RTCT_FAULT			0x8026
+ #define RTL8224_SRAM_RTCT_FAULT_BUSY		BIT(0)
+ #define RTL8224_SRAM_RTCT_FAULT_OPEN		BIT(3)
+ #define RTL8224_SRAM_RTCT_FAULT_SAME_SHORT	BIT(4)
+@@ -193,7 +193,7 @@
+ #define RTL8224_SRAM_RTCT_FAULT_DONE		BIT(6)
+ #define RTL8224_SRAM_RTCT_FAULT_CROSS_SHORT	BIT(7)
+ 
+-#define RTL8224_SRAM_RTCT_LEN(pair)		(0x8028 + (pair) * 4)
++#define RTL8224_SRAM_RTCT_LEN			0x8028
+ 
+ #define RTL8221B_PHYCR1				0xa430
+ #define RTL8221B_PHYCR1_ALDPS_EN		BIT(2)
+@@ -224,6 +224,10 @@
+ #define RTL9000A_GINMR				0x14
+ #define RTL9000A_GINMR_LINK_STATUS		BIT(4)
+ 
++#define RTL9607C_SRAM_RTCT_FAULT		0x802b
++#define RTL9607C_SRAM_RTCT_FAULT_MISMATCH	(BIT(1) | BIT(2))
++#define RTL9607C_SRAM_RTCT_LEN			0x802d
++
+ #define RTL_PHYSR				MII_RESV2
+ #define RTL_PHYSR_DUPLEX			BIT(3)
+ #define RTL_PHYSR_SPEEDL			GENMASK(5, 4)
+@@ -392,6 +396,19 @@ struct rtl822x_priv {
+ 	bool enable_aldps;
+ };
+ 
++struct rtl_cable_priv {
++	u16 rtct_fault_addr;
++	u16 rtct_len_addr;
++	int (*extra_result_trans)(u32 result);
++	int (*len_calc)(int len);
++};
++
++static const struct rtl_cable_priv *
++to_rtl_cable_priv(const struct phy_device *phydev)
++{
++	return phydev->drv->driver_data;
++}
++
+ static int rtl821x_read_page(struct phy_device *phydev)
+ {
+ 	return __phy_read(phydev, RTL821x_PAGE_SELECT);
+@@ -2841,35 +2858,20 @@ static int rtl8224_sram_read(struct phy_
+ 
+ static int rtl8224_pair_len_get(struct phy_device *phydev, u32 pair)
+ {
+-	int cable_len;
+-	u32 reg_len;
++	const struct rtl_cable_priv *priv = to_rtl_cable_priv(phydev);
+ 	int ret;
+-	u32 cm;
+-
+-	reg_len = RTL8224_SRAM_RTCT_LEN(pair);
+ 
+-	ret = rtl8224_sram_read(phydev, reg_len);
++	ret = rtl8224_sram_read(phydev, priv->rtct_len_addr + pair * 4);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	cable_len = ret & 0xff00;
+-
+-	ret = rtl8224_sram_read(phydev, reg_len + 1);
+-	if (ret < 0)
+-		return ret;
+-
+-	cable_len |= (ret & 0xff00) >> 8;
+-
+-	cable_len -= 620;
+-	cable_len = max(cable_len, 0);
+-
+-	cm = cable_len * 100 / 78;
+-
+-	return cm;
++	return priv->len_calc(ret);
+ }
+ 
+-static int rtl8224_cable_test_result_trans(u32 result)
++static int rtl8224_cable_test_result_trans(struct phy_device *phydev, u32 result)
+ {
++	const struct rtl_cable_priv *priv = to_rtl_cable_priv(phydev);
++
+ 	if (!(result & RTL8224_SRAM_RTCT_FAULT_DONE))
+ 		return -EBUSY;
+ 
+@@ -2885,22 +2887,20 @@ static int rtl8224_cable_test_result_tra
+ 	if (result & RTL8224_SRAM_RTCT_FAULT_BUSY)
+ 		return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
+ 
+-	if (result & RTL8224_SRAM_RTCT_FAULT_CROSS_SHORT)
+-		return ETHTOOL_A_CABLE_RESULT_CODE_CROSS_SHORT;
+-
+-	return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
++	return priv->extra_result_trans(result);
+ }
+ 
+ static int rtl8224_cable_test_report_pair(struct phy_device *phydev, unsigned int pair)
+ {
++	const struct rtl_cable_priv *priv = to_rtl_cable_priv(phydev);
+ 	int fault_rslt;
+ 	int ret;
+ 
+-	ret = rtl8224_sram_read(phydev, RTL8224_SRAM_RTCT_FAULT(pair));
++	ret = rtl8224_sram_read(phydev, priv->rtct_fault_addr + pair * 4);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	fault_rslt = rtl8224_cable_test_result_trans(ret);
++	fault_rslt = rtl8224_cable_test_result_trans(phydev, ret);
+ 	if (fault_rslt < 0)
+ 		return 0;
+ 
+@@ -2912,6 +2912,7 @@ static int rtl8224_cable_test_report_pai
+ 	case ETHTOOL_A_CABLE_RESULT_CODE_OPEN:
+ 	case ETHTOOL_A_CABLE_RESULT_CODE_SAME_SHORT:
+ 	case ETHTOOL_A_CABLE_RESULT_CODE_CROSS_SHORT:
++	case ETHTOOL_A_CABLE_RESULT_CODE_IMPEDANCE_MISMATCH:
+ 		ret = rtl8224_pair_len_get(phydev, pair);
+ 		if (ret < 0)
+ 			return ret;
+@@ -3076,6 +3077,31 @@ static int rtl8224_config_init(struct ph
+ 	return rtl8224_mdi_config_polarity(phydev, port_offset);
+ }
+ 
++static int rtl8224_len_calculate(int len)
++{
++	len -= 620;
++	len = max(len, 0);
++
++	len = len * 100 / 78;
++
++	return len;
++}
++
++static int rtl8224_extra_result_trans(u32 result)
++{
++	if (result & RTL8224_SRAM_RTCT_FAULT_CROSS_SHORT)
++		return ETHTOOL_A_CABLE_RESULT_CODE_CROSS_SHORT;
++
++	return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
++}
++
++static const struct rtl_cable_priv rtl8224_cable_priv = {
++	.rtct_fault_addr = RTL8224_SRAM_RTCT_FAULT,
++	.rtct_len_addr = RTL8224_SRAM_RTCT_LEN,
++	.extra_result_trans = rtl8224_extra_result_trans,
++	.len_calc = rtl8224_len_calculate,
++};
++
+ static int rtl8224_probe(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
+@@ -4117,6 +4143,26 @@ static int rtl826x_set_tunable(struct ph
+ 	return 0;
+ }
+ 
++static int rtl9607c_len_calculate(int len)
++{
++	return len * 5 / 4;
++}
++
++static int rtl9607c_extra_result_trans(u32 result)
++{
++	if (result & RTL9607C_SRAM_RTCT_FAULT_MISMATCH)
++		return ETHTOOL_A_CABLE_RESULT_CODE_IMPEDANCE_MISMATCH;
++
++	return ETHTOOL_A_CABLE_RESULT_CODE_UNSPEC;
++}
++
++static const struct rtl_cable_priv rtl9607c_cable_priv = {
++	.rtct_fault_addr = RTL9607C_SRAM_RTCT_FAULT,
++	.rtct_len_addr = RTL9607C_SRAM_RTCT_LEN,
++	.extra_result_trans = rtl9607c_extra_result_trans,
++	.len_calc = rtl9607c_len_calculate,
++};
++
+ static struct phy_driver realtek_drvs[] = {
+ 	{
+ 		PHY_ID_MATCH_EXACT(0x00008201),
+@@ -4392,6 +4438,7 @@ static struct phy_driver realtek_drvs[]
+ 	}, {
+ 		PHY_ID_MATCH_EXACT(0x001ccad0),
+ 		.name		= "RTL8224 2.5Gbps PHY",
++		.driver_data	= &rtl8224_cable_priv,
+ 		.flags		= PHY_POLL_CABLE_TEST,
+ 		.probe		= rtl8224_probe,
+ 		.config_init	= rtl8224_config_init,
+@@ -4596,6 +4643,34 @@ static struct phy_driver realtek_drvs[]
+ 		.soft_reset		= genphy_c45_pma_soft_reset,
+ 		.suspend		= genphy_c45_pma_suspend,
+ 		.resume			= genphy_c45_pma_resume,
++	}, {
++		PHY_ID_MATCH_EXACT(0x001ccac0),
++		.name		= "RTL9607C-VA Gigabit Ethernet",
++		.driver_data	= &rtl9607c_cable_priv,
++		.flags		= PHY_POLL_CABLE_TEST,
++		/* Interrupt handling analogous to RTL8366RB */
++		.config_intr	= genphy_no_config_intr,
++		.handle_interrupt = genphy_handle_interrupt_no_ack,
++		.suspend	= genphy_suspend,
++		.resume		= genphy_resume,
++		.read_mmd	= rtlgen_read_mmd,
++		.write_mmd	= rtlgen_write_mmd,
++		.cable_test_start = rtl8224_cable_test_start,
++		.cable_test_get_status = rtl8224_cable_test_get_status,
++	}, {
++		PHY_ID_MATCH_EXACT(0x001cc981),
++		.name		= "RTL9607C-VB Gigabit Ethernet",
++		.driver_data	= &rtl9607c_cable_priv,
++		.flags		= PHY_POLL_CABLE_TEST,
++		/* Interrupt handling analogous to RTL8366RB */
++		.config_intr	= genphy_no_config_intr,
++		.handle_interrupt = genphy_handle_interrupt_no_ack,
++		.suspend	= genphy_suspend,
++		.resume		= genphy_resume,
++		.read_mmd	= rtlgen_read_mmd,
++		.write_mmd	= rtlgen_write_mmd,
++		.cable_test_start = rtl8224_cable_test_start,
++		.cable_test_get_status = rtl8224_cable_test_get_status,
+ 	},
+ };
+ 

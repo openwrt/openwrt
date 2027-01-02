@@ -1,26 +1,8 @@
---- a/include/net/dsa.h
-+++ b/include/net/dsa.h
-@@ -61,6 +61,7 @@ struct tc_action;
- #define DSA_TAG_PROTO_YT922X_VALUE		33
- #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
- #define DSA_TAG_PROTO_RTL_OTTO_VALUE		35
-+#define DSA_TAG_PROTO_RTL8_4AP_VALUE		36
- 
- enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
-@@ -99,6 +100,7 @@ enum dsa_tag_protocol {
- 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
- 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
- 	DSA_TAG_PROTO_RTL_OTTO		= DSA_TAG_PROTO_RTL_OTTO_VALUE,
-+	DSA_TAG_PROTO_RTL8_4AP		= DSA_TAG_PROTO_RTL8_4AP_VALUE,
- };
- 
- struct dsa_switch;
 --- a/net/dsa/Kconfig
 +++ b/net/dsa/Kconfig
-@@ -164,6 +164,12 @@ config NET_DSA_TAG_RTL8_4
- 	  Say Y or M if you want to enable support for tagging frames for Realtek
- 	  switches with 8 byte protocol 4 tags, such as the Realtek RTL8365MB-VC.
+@@ -165,6 +165,12 @@ config NET_DSA_TAG_RTL8_4
+ 	  switches with 8 byte protocol 4 tags, such as the Realtek RTL8365MB-VC
+ 	  or the Realtek RTL9607C.
  
 +config NET_DSA_TAG_RTL8_4AP
 +	tristate "Tag driver for Realtek 8 byte protocol 4 tag of RTL9607C"

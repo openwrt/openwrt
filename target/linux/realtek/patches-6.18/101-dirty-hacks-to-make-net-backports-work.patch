@@ -1,0 +1,101 @@
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -60,6 +60,9 @@ struct tc_action;
+ #define DSA_TAG_PROTO_YT921X_VALUE		32
+ #define DSA_TAG_PROTO_YT922X_VALUE		33
+ #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
++#define DSA_TAG_PROTO_KS8995_VALUE		36
++#define DSA_TAG_PROTO_LAN9645X_VALUE		37
++#define DSA_TAG_PROTO_RZT2H_ETHSW_VALUE		38
+ 
+ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
+@@ -97,6 +100,9 @@ enum dsa_tag_protocol {
+ 	DSA_TAG_PROTO_YT921X		= DSA_TAG_PROTO_YT921X_VALUE,
+ 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
+ 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
++	DSA_TAG_PROTO_KS8995		= DSA_TAG_PROTO_KS8995_VALUE,
++	DSA_TAG_PROTO_LAN9645X		= DSA_TAG_PROTO_LAN9645X_VALUE,
++	DSA_TAG_PROTO_RZT2H_ETHSW	= DSA_TAG_PROTO_RZT2H_ETHSW_VALUE,
+ };
+ 
+ struct dsa_switch;
+--- a/drivers/net/dsa/realtek/Makefile
++++ b/drivers/net/dsa/realtek/Makefile
+@@ -12,4 +12,5 @@ obj-$(CONFIG_NET_DSA_REALTEK_RTL8365MB)
+ rtl8365mb-y				:= rtl8365mb_main.o \
+ 					   rtl8365mb_table.o \
+ 					   rtl8365mb_vlan.o \
+-					   rtl8365mb_l2.o
++					   rtl8365mb_l2.o \
++					   rtl8365mb_qos.o
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -254,6 +254,7 @@
+ #define RTL_8261N				0x001ccaf3
+ #define RTL_8264				0x001ccaf2
+ #define RTL_8264B				0x001cc813
++#define RTL_8261D_VM				0x001cc89a
+ 
+ #define RTL8261C_CE_MODEL		0x00
+ #define RTL8261D_MODEL			0x81
+@@ -4581,6 +4582,19 @@ static struct phy_driver realtek_drvs[]
+ 		.get_wol        = rtl826x_get_wol,
+ 		.get_tunable    = rtl826x_get_tunable,
+ 		.set_tunable    = rtl826x_set_tunable,
++	}, {
++		PHY_ID_MATCH_EXACT(RTL_8261D_VM),
++		.name			= "Realtek RTL8261D_VM 10Gbps PHY",
++		.probe			= rtl8261x_probe,
++		.config_init		= rtl8261x_config_init,
++		.get_features		= rtl8261x_get_features,
++		.config_aneg		= rtl8261x_config_aneg,
++		.read_status		= rtl8261x_read_status,
++		.config_intr		= rtl8261x_config_intr,
++		.handle_interrupt	= rtl8261x_handle_interrupt,
++		.soft_reset		= genphy_c45_pma_soft_reset,
++		.suspend		= genphy_c45_pma_suspend,
++		.resume			= genphy_c45_pma_resume,
+ 	},
+ };
+ 
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -2,6 +2,7 @@
+ 
+ #include <linux/module.h>
+ #include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/of_mdio.h>
+ #include <linux/if_bridge.h>
+ #include <linux/etherdevice.h>
+@@ -195,7 +196,16 @@ rtl83xx_probe(struct device *dev,
+ 	priv->leds_disabled = of_property_read_bool(dev->of_node,
+ 						    "realtek,disable-leds");
+ 
+-	/* TODO: if power is software controlled, set up any regulators here */
++	/* Enable the supplies before the reset line is requested and driven,
++	 * so the chip is powered before its pins are driven.
++	 */
++	if (var->num_supplies) {
++		ret = devm_regulator_bulk_get_enable(dev, var->num_supplies,
++						     var->supplies);
++		if (ret)
++			return dev_err_ptr_probe(dev, ret, "failed to enable supplies\n");
++	}
++
+ 	priv->reset_ctl = devm_reset_control_get_optional(dev, NULL);
+ 	if (IS_ERR(priv->reset_ctl))
+ 		return dev_err_cast_probe(dev, priv->reset_ctl,
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -166,6 +166,9 @@ struct realtek_variant {
+ 	u8 cmd_read;
+ 	u8 cmd_write;
+ 	size_t chip_data_sz;
++	/* Regulator supplies to enable at probe, or NULL */
++	const char *const *supplies;
++	int num_supplies;
+ };
+ 
+ /* RTL8366 library helpers */
