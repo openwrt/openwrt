@@ -1,0 +1,125 @@
+From 92f530cedee4425724e697f9f0fdc06d89590803 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Wed, 25 Nov 2026 13:42:37 +0100
+Subject: [PATCH] net: dsa: tag_rtl8_4: let the switch driver name a trap
+ reason
+
+The tagger leaves offload_fwd_mark unset only for REASON 80, which was
+found to mean "trapped" on the RTL8365MB. The RTL8372N delivers IGMP
+and MLD messages that it trapped to the CPU with REASON 86. With the
+mark set, the bridge assumes the switch already forwarded these frames
+and does not forward them to the other ports itself.
+
+What REASON 86 means on the RTL8365MB is not known. Rather than treat
+it as a trap for every switch, add tagger data in which the switch
+driver can name the REASON of its trapped IGMP and MLD messages. Only
+the EtherType version of the tag gets it: on a change between the two
+versions the new tagger connects before the old one disconnects, so
+they cannot share the data.
+
+No change for switches that do not set it.
+---
+ include/linux/dsa/tag_rtl8_4.h | 18 ++++++++++++++
+ net/dsa/tag_rtl8_4.c           | 43 +++++++++++++++++++++++++++++++++-
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+ create mode 100644 include/linux/dsa/tag_rtl8_4.h
+
+--- /dev/null
++++ b/include/linux/dsa/tag_rtl8_4.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++
++#ifndef _NET_DSA_TAG_RTL8_4_H
++#define _NET_DSA_TAG_RTL8_4_H
++
++#include <linux/types.h>
++
++/**
++ * struct rtl8_4_tagger_data - switch-specific data of the rtl8_4 tagger
++ * @igmp_mld_trap_reason: REASON value with which the switch delivers IGMP
++ *	and MLD messages it trapped to the CPU, or 0 if it does not trap
++ *	them. Such frames were not forwarded by the switch.
++ */
++struct rtl8_4_tagger_data {
++	u8 igmp_mld_trap_reason;
++};
++
++#endif /* _NET_DSA_TAG_RTL8_4_H */
+--- a/net/dsa/tag_rtl8_4.c
++++ b/net/dsa/tag_rtl8_4.c
+@@ -78,7 +78,9 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/bits.h>
++#include <linux/dsa/tag_rtl8_4.h>
+ #include <linux/etherdevice.h>
++#include <linux/slab.h>
+ 
+ #include "tag.h"
+ 
+@@ -152,6 +154,20 @@ static struct sk_buff *rtl8_4t_tag_xmit(
+ 	return skb;
+ }
+ 
++/* A trapped frame went only to the CPU, the switch did not forward it */
++static bool rtl8_4_trapped(struct net_device *conduit, u8 reason)
++{
++	struct rtl8_4_tagger_data *tagger_data;
++
++	if (reason == RTL8_4_REASON_TRAP)
++		return true;
++
++	tagger_data = conduit->dsa_ptr->ds->tagger_data;
++
++	return tagger_data && tagger_data->igmp_mld_trap_reason &&
++	       reason == tagger_data->igmp_mld_trap_reason;
++}
++
+ static int rtl8_4_read_tag(struct sk_buff *skb, struct net_device *dev,
+ 			   void *tag)
+ {
+@@ -193,7 +209,7 @@ static int rtl8_4_read_tag(struct sk_buf
+ 		return -ENOENT;
+ 	}
+ 
+-	if (reason != RTL8_4_REASON_TRAP)
++	if (!rtl8_4_trapped(dev, reason))
+ 		dsa_default_offload_fwd_mark(skb);
+ 
+ 	return 0;
+@@ -231,10 +247,35 @@ static struct sk_buff *rtl8_4t_tag_rcv(s
+ 	return skb;
+ }
+ 
++/* Only the EtherType version has tagger data. On a change between the two
++ * versions the new one connects before the old one disconnects, so they
++ * cannot share it.
++ */
++static int rtl8_4_connect(struct dsa_switch *ds)
++{
++	struct rtl8_4_tagger_data *tagger_data;
++
++	tagger_data = kzalloc_obj(*tagger_data);
++	if (!tagger_data)
++		return -ENOMEM;
++
++	ds->tagger_data = tagger_data;
++
++	return 0;
++}
++
++static void rtl8_4_disconnect(struct dsa_switch *ds)
++{
++	kfree(ds->tagger_data);
++	ds->tagger_data = NULL;
++}
++
+ /* Ethertype version */
+ static const struct dsa_device_ops rtl8_4_netdev_ops = {
+ 	.name = "rtl8_4",
+ 	.proto = DSA_TAG_PROTO_RTL8_4,
++	.connect = rtl8_4_connect,
++	.disconnect = rtl8_4_disconnect,
+ 	.xmit = rtl8_4_tag_xmit,
+ 	.rcv = rtl8_4_tag_rcv,
+ 	.needed_headroom = RTL8_4_TAG_LEN,

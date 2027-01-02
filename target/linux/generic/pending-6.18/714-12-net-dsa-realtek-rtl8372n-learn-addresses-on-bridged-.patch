@@ -1,0 +1,127 @@
+From dc28290cd2db4164ab40aaeb2172820f3c99b0e8 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 24 Nov 2026 03:06:01 +0100
+Subject: [PATCH] net: dsa: realtek: rtl8372n: learn addresses on bridged ports
+
+A port in a bridge floods every frame to the other ports of the bridge
+and to the CPU port, as address learning is disabled on all ports.
+
+Provide port_set_learning, which rtl83xx_port_bridge_join() and
+rtl83xx_port_bridge_leave() call. The switch has a limit of learned
+addresses for each port: zero disables learning, the size of the address
+table removes the limit.
+
+Implement port_fast_age with the flush command of the switch, so that
+the addresses of a port are removed when it leaves the bridge or stops
+forwarding.
+
+The address table is shared by all ports. A standalone port does not
+learn, but a frame it receives for an address learned on a bridged port
+is dropped by the port isolation and does not reach the CPU port.
+---
+ drivers/net/dsa/realtek/rtl8372n.c | 73 ++++++++++++++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+
+--- a/drivers/net/dsa/realtek/rtl8372n.c
++++ b/drivers/net/dsa/realtek/rtl8372n.c
+@@ -83,6 +83,18 @@
+ 
+ #define RTL8372N_L2_LEARN_LIMIT_REG(port)	(0x5384 + (port) * 4)
+ #define RTL8372N_L2_LEARN_LIMIT			GENMASK(12, 0)
++/* Size of the address table: a port with this limit learns without limit */
++#define RTL8372N_L2_TABLE_SIZE			4160
++
++/* Remove the learned addresses of the ports in the command */
++#define RTL8372N_L2_FLUSH_CMD_REG		0x53d4
++#define RTL8372N_L2_FLUSH_CMD_PORTS		GENMASK(9, 0)
++#define RTL8372N_L2_FLUSH_CMD_START		BIT(16)
++#define RTL8372N_L2_FLUSH_CMD_BUSY		BIT(17)
++
++#define RTL8372N_L2_FLUSH_MODE_REG		0x53dc
++#define RTL8372N_L2_FLUSH_MODE			GENMASK(1, 0)
++#define RTL8372N_L2_FLUSH_MODE_PORT		0
+ 
+ #define RTL8372N_SDS_CMD_REG		0x03f8
+ #define RTL8372N_SDS_CMD_INDEX		BIT(0)
+@@ -1232,6 +1244,65 @@ static int rtl8372n_port_remove_isolatio
+ 				  mask, 0);
+ }
+ 
++/* Ports learn addresses only while they are in a bridge */
++static int rtl8372n_port_set_learning(struct realtek_priv *priv, int port,
++				      bool enable)
++{
++	u32 limit = enable ? RTL8372N_L2_TABLE_SIZE : 0;
++
++	return regmap_update_bits(priv->map, RTL8372N_L2_LEARN_LIMIT_REG(port),
++				  RTL8372N_L2_LEARN_LIMIT,
++				  FIELD_PREP(RTL8372N_L2_LEARN_LIMIT, limit));
++}
++
++static int rtl8372n_l2_flush_wait(struct realtek_priv *priv)
++{
++	u32 val;
++
++	return regmap_read_poll_timeout(priv->map, RTL8372N_L2_FLUSH_CMD_REG,
++					val,
++					!(val & RTL8372N_L2_FLUSH_CMD_BUSY),
++					100, 100 * USEC_PER_MSEC);
++}
++
++static void rtl8372n_port_fast_age(struct dsa_switch *ds, int port)
++{
++	struct realtek_priv *priv = ds->priv;
++	int ret;
++
++	ret = rtl8372n_l2_flush_wait(priv);
++	if (ret)
++		goto err;
++
++	ret = regmap_update_bits(priv->map, RTL8372N_L2_FLUSH_MODE_REG,
++				 RTL8372N_L2_FLUSH_MODE,
++				 FIELD_PREP(RTL8372N_L2_FLUSH_MODE,
++					    RTL8372N_L2_FLUSH_MODE_PORT));
++	if (ret)
++		goto err;
++
++	ret = regmap_update_bits(priv->map, RTL8372N_L2_FLUSH_CMD_REG,
++				 RTL8372N_L2_FLUSH_CMD_PORTS, BIT(port));
++	if (ret)
++		goto err;
++
++	ret = regmap_update_bits(priv->map, RTL8372N_L2_FLUSH_CMD_REG,
++				 RTL8372N_L2_FLUSH_CMD_START,
++				 RTL8372N_L2_FLUSH_CMD_START);
++	if (ret)
++		goto err;
++
++	ret = rtl8372n_l2_flush_wait(priv);
++	if (ret)
++		goto err;
++
++	return;
++
++err:
++	dev_err(priv->dev, "cannot flush the addresses of port %d: %pe\n", port,
++		ERR_PTR(ret));
++}
++
+ static void rtl8372n_port_stp_state_set(struct dsa_switch *ds, int port,
+ 					u8 state)
+ {
+@@ -1416,6 +1487,7 @@ static const struct dsa_switch_ops rtl83
+ 	.port_enable = rtl8372n_port_enable,
+ 	.port_disable = rtl8372n_port_disable,
+ 	.port_stp_state_set = rtl8372n_port_stp_state_set,
++	.port_fast_age = rtl8372n_port_fast_age,
+ 	.port_bridge_join = rtl83xx_port_bridge_join,
+ 	.port_bridge_leave = rtl83xx_port_bridge_leave,
+ 	.port_change_mtu = rtl8372n_port_change_mtu,
+@@ -1516,6 +1588,7 @@ static const struct realtek_ops rtl8372n
+ 	.phy_write_c45 = rtl8372n_phy_write_c45,
+ 	.port_add_isolation = rtl8372n_port_add_isolation,
+ 	.port_remove_isolation = rtl8372n_port_remove_isolation,
++	.port_set_learning = rtl8372n_port_set_learning,
+ };
+ 
+ /* A read of the link status register clears the link losses */

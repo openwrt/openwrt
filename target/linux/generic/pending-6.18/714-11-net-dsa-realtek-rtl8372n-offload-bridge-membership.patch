@@ -1,0 +1,89 @@
+From 6385290f10bb093e34a218feff722edf50e0ab00 Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 24 Nov 2026 02:12:10 +0100
+Subject: [PATCH] net: dsa: realtek: rtl8372n: offload bridge membership
+
+Each port has a mask of the ports it may forward to. So far a user port
+forwards to the CPU port only, and frames between two user ports of a
+bridge pass through the CPU.
+
+Provide the port_add_isolation and port_remove_isolation operations and
+use rtl83xx_port_bridge_join() and rtl83xx_port_bridge_leave(), which
+add the ports of a bridge to each other's masks.
+
+port_enable and port_disable wrote the whole mask of a port. A port can
+join a bridge while it is down, so let them change only the bit of the
+CPU port.
+
+Address learning stays disabled: the switch floods a frame from a
+bridged port to the other ports of the bridge and to the CPU port.
+---
+ drivers/net/dsa/realtek/rtl8372n.c | 29 +++++++++++++++++++++++++----
+ 1 file changed, 25 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/dsa/realtek/rtl8372n.c
++++ b/drivers/net/dsa/realtek/rtl8372n.c
+@@ -1186,9 +1186,11 @@ static int rtl8372n_port_enable(struct d
+ 	if (!dsa_is_user_port(ds, port))
+ 		return 0;
+ 
+-	/* The port forwards to the CPU port only, and the CPU port to it */
+-	ret = regmap_write(priv->map, RTL8372N_PORT_ISOLATION_REG(port),
+-			   BIT(cpu));
++	/* Open the path between the port and the CPU port. The other bits of
++	 * the port's mask belong to the bridge the port may be in.
++	 */
++	ret = regmap_update_bits(priv->map, RTL8372N_PORT_ISOLATION_REG(port),
++				 BIT(cpu), BIT(cpu));
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1205,7 +1207,8 @@ static void rtl8372n_port_disable(struct
+ 	if (!dsa_is_user_port(ds, port))
+ 		return;
+ 
+-	ret = regmap_write(priv->map, RTL8372N_PORT_ISOLATION_REG(port), 0);
++	ret = regmap_update_bits(priv->map, RTL8372N_PORT_ISOLATION_REG(port),
++				 BIT(cpu), 0);
+ 	if (!ret)
+ 		ret = regmap_update_bits(priv->map,
+ 					 RTL8372N_PORT_ISOLATION_REG(cpu),
+@@ -1215,6 +1218,20 @@ static void rtl8372n_port_disable(struct
+ 			ERR_PTR(ret));
+ }
+ 
++static int rtl8372n_port_add_isolation(struct realtek_priv *priv, int port,
++				       u32 mask)
++{
++	return regmap_update_bits(priv->map, RTL8372N_PORT_ISOLATION_REG(port),
++				  mask, mask);
++}
++
++static int rtl8372n_port_remove_isolation(struct realtek_priv *priv, int port,
++					  u32 mask)
++{
++	return regmap_update_bits(priv->map, RTL8372N_PORT_ISOLATION_REG(port),
++				  mask, 0);
++}
++
+ static void rtl8372n_port_stp_state_set(struct dsa_switch *ds, int port,
+ 					u8 state)
+ {
+@@ -1399,6 +1416,8 @@ static const struct dsa_switch_ops rtl83
+ 	.port_enable = rtl8372n_port_enable,
+ 	.port_disable = rtl8372n_port_disable,
+ 	.port_stp_state_set = rtl8372n_port_stp_state_set,
++	.port_bridge_join = rtl83xx_port_bridge_join,
++	.port_bridge_leave = rtl83xx_port_bridge_leave,
+ 	.port_change_mtu = rtl8372n_port_change_mtu,
+ 	.port_max_mtu = rtl8372n_port_max_mtu,
+ 	.get_eth_mac_stats = rtl8372n_get_eth_mac_stats,
+@@ -1495,6 +1514,8 @@ static const struct realtek_ops rtl8372n
+ 	.detect = rtl8372n_detect,
+ 	.phy_read_c45 = rtl8372n_phy_read_c45,
+ 	.phy_write_c45 = rtl8372n_phy_write_c45,
++	.port_add_isolation = rtl8372n_port_add_isolation,
++	.port_remove_isolation = rtl8372n_port_remove_isolation,
+ };
+ 
+ /* A read of the link status register clears the link losses */

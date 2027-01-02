@@ -1,0 +1,270 @@
+From 61c59309b6f8a8ccdec2058ac4d7e1d09ce230a7 Mon Sep 17 00:00:00 2001
+From: Oleksij Rempel <o.rempel@pengutronix.de>
+Date: Fri, 18 Sep 2026 11:17:22 +0200
+Subject: [PATCH] net: dsa: realtek: rtl8365mb: add EEE support
+
+Add EEE support on the integrated-PHY ports, controllable per port via
+ethtool.
+
+The integrated PHYs have no MMD registers; their EEE registers live in the
+switch's OCP space. phylib accesses EEE as MMD registers, so add
+phy_{read,write}_c45 realtek_ops that map those MMD accesses onto their OCP
+addresses, wired as the user MII bus C45 handlers when the chip provides
+them (rtl8366rb etc. unaffected).
+
+The hardware manages LPI on its own, so advertise EEE to phylink with no-op
+mac_{en,dis}able_tx_lpi callbacks. The integrated PHYs advertise EEE by
+default -- advertised, not necessarily active, since LPI is entered only
+once both link partners advertise it and the link idles. No strap pin
+selects EEE in the vendor register map, so on the hardware tested this
+default is uniform and not board-specific, and marking EEE enabled by
+default in phylink matches the PHY's power-on advertisement. Only the
+integrated-PHY ports support EEE; the external RGMII ports do not. The LPI
+timer is a single global per-speed register, so .set_mac_eee rejects the
+per-port TX LPI knobs rather than silently ignoring them.
+
+This assumes the integrated PHYs advertise EEE out of reset regardless of
+board configuration; should a strap or other non-kernel mechanism disable
+EEE advertisement on some board or chip in the family, enabling it by
+default here would change that default behaviour.
+
+Signed-off-by: Oleksij Rempel <o.rempel@pengutronix.de>
+Reviewed-by: Andrew Lunn <andrew@lunn.ch>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Reviewed-by: Luiz Angelo Daros de Luca <luizluca@gmail.com>
+Link: https://patch.msgid.link/20260918091722.3270534-4-o.rempel@pengutronix.de
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/dsa/realtek/realtek.h        |   4 +
+ drivers/net/dsa/realtek/rtl8365mb_main.c | 123 +++++++++++++++++++++++
+ drivers/net/dsa/realtek/rtl83xx.c        |  20 ++++
+ 3 files changed, 147 insertions(+)
+
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -156,6 +156,10 @@ struct realtek_ops {
+ 	int	(*phy_read)(struct realtek_priv *priv, int phy, int regnum);
+ 	int	(*phy_write)(struct realtek_priv *priv, int phy, int regnum,
+ 			     u16 val);
++	int	(*phy_read_c45)(struct realtek_priv *priv, int phy, int devad,
++				int regnum);
++	int	(*phy_write_c45)(struct realtek_priv *priv, int phy, int devad,
++				 int regnum, u16 val);
+ };
+ 
+ struct realtek_variant {
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -101,6 +101,7 @@
+ #include <linux/regmap.h>
+ #include <linux/if_bridge.h>
+ #include <linux/if_vlan.h>
++#include <linux/mdio.h>
+ #include <linux/phylink.h>
+ 
+ #include "realtek.h"
+@@ -204,6 +205,10 @@
+ /* The PHY OCP addresses of PHY registers 0~31 start here */
+ #define RTL8365MB_PHY_OCP_ADDR_PHYREG_BASE		0xA400
+ 
++#define RTL8365MB_PHY_OCP_ADDR_EEE_ABLE			0xA5C4
++#define RTL8365MB_PHY_OCP_ADDR_EEE_ADV			0xA5D0
++#define RTL8365MB_PHY_OCP_ADDR_EEE_LPABLE		0xA5D2
++
+ /* External interface port mode values - used in DIGITAL_INTERFACE_SELECT */
+ #define RTL8365MB_EXT_PORT_MODE_DISABLE		0
+ #define RTL8365MB_EXT_PORT_MODE_RGMII		1
+@@ -1042,6 +1047,66 @@ static int rtl8365mb_phy_write(struct re
+ 	return 0;
+ }
+ 
++static int rtl8365mb_phy_read_c45(struct realtek_priv *priv, int phy, int devad,
++				  int regnum)
++{
++	u32 ocp_addr;
++	u16 val;
++	int ret;
++
++	if (phy > RTL8365MB_PHYADDRMAX)
++		return -EINVAL;
++
++	if (devad == MDIO_MMD_PCS && regnum == MDIO_PCS_EEE_ABLE)
++		ocp_addr = RTL8365MB_PHY_OCP_ADDR_EEE_ABLE;
++	else if (devad == MDIO_MMD_AN && regnum == MDIO_AN_EEE_ADV)
++		ocp_addr = RTL8365MB_PHY_OCP_ADDR_EEE_ADV;
++	else if (devad == MDIO_MMD_AN && regnum == MDIO_AN_EEE_LPABLE)
++		ocp_addr = RTL8365MB_PHY_OCP_ADDR_EEE_LPABLE;
++	else
++		/* Only the EEE registers are mapped; others read as 0, as the
++		 * hardware does, so the generic MMD code is not tripped up by
++		 * an error.
++		 */
++		return 0;
++
++	ret = rtl8365mb_phy_ocp_read(priv, phy, ocp_addr, &val);
++	if (ret) {
++		dev_err(priv->dev,
++			"failed to read PHY%d OCP %04x, ret %d\n", phy, ocp_addr,
++			ret);
++		return ret;
++	}
++
++	return val;
++}
++
++static int rtl8365mb_phy_write_c45(struct realtek_priv *priv, int phy,
++				   int devad, int regnum, u16 val)
++{
++	int ret;
++
++	if (phy > RTL8365MB_PHYADDRMAX)
++		return -EINVAL;
++
++	/* Only the EEE advertisement register is writable; writes to other
++	 * registers are ignored, as the hardware does.
++	 */
++	if (devad != MDIO_MMD_AN || regnum != MDIO_AN_EEE_ADV)
++		return 0;
++
++	ret = rtl8365mb_phy_ocp_write(priv, phy, RTL8365MB_PHY_OCP_ADDR_EEE_ADV,
++				      val);
++	if (ret) {
++		dev_err(priv->dev,
++			"failed to write PHY%d OCP %04x, ret %d\n", phy,
++			RTL8365MB_PHY_OCP_ADDR_EEE_ADV, ret);
++		return ret;
++	}
++
++	return 0;
++}
++
+ static const struct rtl8365mb_extint *
+ rtl8365mb_get_port_extint(struct realtek_priv *priv, int port)
+ {
+@@ -1641,6 +1706,14 @@ static void rtl8365mb_phylink_get_caps(s
+ 		 */
+ 		__set_bit(PHY_INTERFACE_MODE_GMII,
+ 			  config->supported_interfaces);
++
++		/* Integrated PHYs support EEE at 100M/1G; the hardware manages
++		 * LPI on its own, so just advertise LPI awareness to phylink.
++		 */
++		memcpy(config->lpi_interfaces, config->supported_interfaces,
++		       sizeof(config->lpi_interfaces));
++		config->lpi_capabilities = MAC_100FD | MAC_1000FD;
++		config->eee_enabled_default = true;
+ 		return;
+ 	}
+ 
+@@ -3277,18 +3350,66 @@ static int rtl8365mb_detect(struct realt
+ 	return 0;
+ }
+ 
++static int rtl8365mb_phylink_mac_enable_tx_lpi(struct phylink_config *config,
++					       u32 timer, bool tx_clock_stop)
++{
++	/* The hardware manages LPI itself; there is no MAC-level LPI control.
++	 * This callback only signals LPI awareness to phylink.
++	 */
++	return 0;
++}
++
++static void rtl8365mb_phylink_mac_disable_tx_lpi(struct phylink_config *config)
++{
++}
++
+ static const struct phylink_mac_ops rtl8365mb_phylink_mac_ops = {
+ 	.mac_select_pcs = rtl8365mb_phylink_mac_select_pcs,
+ 	.mac_config = rtl8365mb_phylink_mac_config,
+ 	.mac_link_down = rtl8365mb_phylink_mac_link_down,
+ 	.mac_link_up = rtl8365mb_phylink_mac_link_up,
++	.mac_enable_tx_lpi = rtl8365mb_phylink_mac_enable_tx_lpi,
++	.mac_disable_tx_lpi = rtl8365mb_phylink_mac_disable_tx_lpi,
+ };
+ 
++static bool rtl8365mb_support_eee(struct dsa_switch *ds, int port)
++{
++	/* Only integrated-PHY ports support EEE, not the external RGMII ports. */
++	return !rtl8365mb_get_port_extint(ds->priv, port);
++}
++
++static int rtl8365mb_set_mac_eee(struct dsa_switch *ds, int port,
++				 struct ethtool_keee *e)
++{
++	struct realtek_priv *priv = ds->priv;
++
++	/* The only LPI timing control (tx_lpi_timer) is a single global
++	 * per-speed register shared by all ports, so it cannot be set from this
++	 * per-port callback; leave it at its reset default. Per-port EEE is
++	 * driven through the PHY advertisement. Reject the per-port TX LPI knobs
++	 * rather than silently ignoring them.
++	 */
++	if (!e->tx_lpi_enabled) {
++		dev_err(priv->dev, "disabling EEE TX LPI is not supported\n");
++		return -EOPNOTSUPP;
++	}
++
++	if (e->tx_lpi_timer) {
++		dev_err(priv->dev,
++			"setting the EEE TX LPI timer is not supported\n");
++		return -EOPNOTSUPP;
++	}
++
++	return 0;
++}
++
+ static const struct dsa_switch_ops rtl8365mb_switch_ops = {
+ 	.get_tag_protocol = rtl8365mb_get_tag_protocol,
+ 	.change_tag_protocol = rtl8365mb_change_tag_protocol,
+ 	.setup = rtl8365mb_setup,
+ 	.teardown = rtl8365mb_teardown,
++	.support_eee = rtl8365mb_support_eee,
++	.set_mac_eee = rtl8365mb_set_mac_eee,
+ 	.phylink_get_caps = rtl8365mb_phylink_get_caps,
+ 	.port_bridge_join = rtl83xx_port_bridge_join,
+ 	.port_bridge_leave = rtl83xx_port_bridge_leave,
+@@ -3332,6 +3453,8 @@ static const struct realtek_ops rtl8365m
+ 	.l2_flush = rtl8365mb_l2_flush,
+ 	.phy_read = rtl8365mb_phy_read,
+ 	.phy_write = rtl8365mb_phy_write,
++	.phy_read_c45 = rtl8365mb_phy_read_c45,
++	.phy_write_c45 = rtl8365mb_phy_write_c45,
+ };
+ 
+ static const char *const rtl8365mb_supplies[] = {
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -62,6 +62,22 @@ static int rtl83xx_user_mdio_write(struc
+ 	return priv->ops->phy_write(priv, addr, regnum, val);
+ }
+ 
++static int rtl83xx_user_mdio_read_c45(struct mii_bus *bus, int addr, int devad,
++				      int regnum)
++{
++	struct realtek_priv *priv = bus->priv;
++
++	return priv->ops->phy_read_c45(priv, addr, devad, regnum);
++}
++
++static int rtl83xx_user_mdio_write_c45(struct mii_bus *bus, int addr, int devad,
++				       int regnum, u16 val)
++{
++	struct realtek_priv *priv = bus->priv;
++
++	return priv->ops->phy_write_c45(priv, addr, devad, regnum, val);
++}
++
+ /**
+  * rtl83xx_setup_user_mdio() - register the user mii bus driver
+  * @ds: DSA switch associated with this user_mii_bus
+@@ -95,6 +111,10 @@ int rtl83xx_setup_user_mdio(struct dsa_s
+ 	bus->name = "Realtek user MII";
+ 	bus->read = rtl83xx_user_mdio_read;
+ 	bus->write = rtl83xx_user_mdio_write;
++	if (priv->ops->phy_read_c45)
++		bus->read_c45 = rtl83xx_user_mdio_read_c45;
++	if (priv->ops->phy_write_c45)
++		bus->write_c45 = rtl83xx_user_mdio_write_c45;
+ 	snprintf(bus->id, MII_BUS_ID_SIZE, "%s:user_mii", dev_name(priv->dev));
+ 	bus->parent = priv->dev;
+ 

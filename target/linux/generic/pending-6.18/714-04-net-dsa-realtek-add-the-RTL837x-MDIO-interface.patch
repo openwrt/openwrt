@@ -1,0 +1,229 @@
+From 7f431d8bac47525a4a060e2e71da10b5cd9230ca Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 10 Nov 2026 20:55:08 +0100
+Subject: [PATCH] net: dsa: realtek: add the RTL837x MDIO interface
+
+The RTL837x switches, such as the RTL8372N, use a different indirect
+register access over MDIO than the RTL8365MB and RTL8366RB:
+
+  - register 22: the 16-bit register address
+  - registers 23 and 24: the low and high 16 bits of the value
+  - register 21: the command, 0x1b for a read, 0x19 for a write
+
+The Realtek RTL8373 SDK uses this access for the whole family. Only the
+RTL8372N has been tested.
+
+Add this access to realtek-mdio as a second interface, with 16-bit
+register addresses and 32-bit values. Export rtl837x_mdio_probe() for
+the RTL8372N driver, which is added later in this series. Move the
+common probe code into __realtek_mdio_probe(), which takes the
+interface as a parameter; realtek_mdio_probe() and rtl837x_mdio_probe()
+call it with their own interface. realtek_mdio_remove() and
+realtek_mdio_shutdown() work for both interfaces.
+
+The RTL837x accessors are called on two paths:
+
+  - register access through regmap, which holds no MDIO bus lock
+  - the user MDIO bus callbacks of the RTL8372N driver (PHY access),
+    which hold the mdio_lock of that user bus
+
+Neither path holds the lock of the bus the switch is on. The accessors
+take that lock with MDIO_MUTEX_NESTED, because on the second path
+another lock of the same class is already held.
+---
+ drivers/net/dsa/realtek/realtek-mdio.c | 145 ++++++++++++++++++++++---
+ drivers/net/dsa/realtek/realtek-mdio.h |   1 +
+ 2 files changed, 132 insertions(+), 14 deletions(-)
+
+--- a/drivers/net/dsa/realtek/realtek-mdio.c
++++ b/drivers/net/dsa/realtek/realtek-mdio.c
+@@ -23,6 +23,7 @@
+ #include <linux/of.h>
+ #include <linux/overflow.h>
+ #include <linux/regmap.h>
++#include <linux/wordpart.h>
+ 
+ #include "realtek.h"
+ #include "realtek-mdio.h"
+@@ -106,31 +107,113 @@ static const struct realtek_interface_in
+ 	.reg_write = realtek_mdio_write,
+ };
+ 
+-/**
+- * realtek_mdio_probe() - Probe a platform device for an MDIO-connected switch
+- * @mdiodev: mdio_device to probe on.
+- *
+- * This function should be used as the .probe in an mdio_driver. After
+- * calling the common probe function for both interfaces, it initializes the
+- * values specific for MDIO-connected devices. Finally, it calls a common
+- * function to register the DSA switch.
+- *
+- * Context: Can sleep. Takes and releases priv->map_lock.
+- * Return: Returns 0 on success, a negative error on failure.
++/* Read/write via mdiobus, RTL837x */
++#define RTL837X_MDIO_CTRL_REG		21
++#define RTL837X_MDIO_ADDR_REG		22
++#define RTL837X_MDIO_DATA_LO_REG	23
++#define RTL837X_MDIO_DATA_HI_REG	24
++
++#define RTL837X_MDIO_READ_OP		0x001b
++#define RTL837X_MDIO_WRITE_OP		0x0019
++
++/* Two paths call these accessors: register access through regmap,
++ * which holds no MDIO bus lock, and the user MDIO bus callbacks of the
++ * chip driver, which hold the mdio_lock of that user bus. Neither path
++ * holds the lock of the bus the switch is on. The accessors take that
++ * lock with MDIO_MUTEX_NESTED because of the second path.
+  */
+-int realtek_mdio_probe(struct mdio_device *mdiodev)
++static int rtl837x_mdio_read(void *ctx, u32 reg, u32 *val)
++{
++	struct realtek_priv *priv = ctx;
++	struct mii_bus *bus = priv->bus;
++	int addr = priv->mdio_addr;
++	int lo, hi, ret;
++
++	mutex_lock_nested(&bus->mdio_lock, MDIO_MUTEX_NESTED);
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_ADDR_REG, reg);
++	if (ret)
++		goto out_unlock;
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_CTRL_REG,
++			      RTL837X_MDIO_READ_OP);
++	if (ret)
++		goto out_unlock;
++
++	lo = __mdiobus_read(bus, addr, RTL837X_MDIO_DATA_LO_REG);
++	if (lo < 0) {
++		ret = lo;
++		goto out_unlock;
++	}
++
++	hi = __mdiobus_read(bus, addr, RTL837X_MDIO_DATA_HI_REG);
++	if (hi < 0) {
++		ret = hi;
++		goto out_unlock;
++	}
++
++	*val = (u32)hi << 16 | lo;
++
++out_unlock:
++	mutex_unlock(&bus->mdio_lock);
++
++	return ret;
++}
++
++static int rtl837x_mdio_write(void *ctx, u32 reg, u32 val)
++{
++	struct realtek_priv *priv = ctx;
++	struct mii_bus *bus = priv->bus;
++	int addr = priv->mdio_addr;
++	int ret;
++
++	mutex_lock_nested(&bus->mdio_lock, MDIO_MUTEX_NESTED);
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_ADDR_REG, reg);
++	if (ret)
++		goto out_unlock;
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_DATA_LO_REG,
++			      lower_16_bits(val));
++	if (ret)
++		goto out_unlock;
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_DATA_HI_REG,
++			      upper_16_bits(val));
++	if (ret)
++		goto out_unlock;
++
++	ret = __mdiobus_write(bus, addr, RTL837X_MDIO_CTRL_REG,
++			      RTL837X_MDIO_WRITE_OP);
++
++out_unlock:
++	mutex_unlock(&bus->mdio_lock);
++
++	return ret;
++}
++
++static const struct realtek_interface_info rtl837x_mdio_info = {
++	.reg_read = rtl837x_mdio_read,
++	.reg_write = rtl837x_mdio_write,
++	.reg_bits = 16,
++	.val_bits = 32,
++	.reg_stride = 4,
++};
++
++static int __realtek_mdio_probe(struct mdio_device *mdiodev,
++				const struct realtek_interface_info *info)
+ {
+ 	struct device *dev = &mdiodev->dev;
+ 	struct realtek_priv *priv;
+ 	int ret;
+ 
+-	priv = rtl83xx_probe(dev, &realtek_mdio_info);
++	priv = rtl83xx_probe(dev, info);
+ 	if (IS_ERR(priv))
+ 		return PTR_ERR(priv);
+ 
+ 	priv->bus = mdiodev->bus;
+ 	priv->mdio_addr = mdiodev->addr;
+-	priv->write_reg_noack = realtek_mdio_write;
++	priv->write_reg_noack = info->reg_write;
+ 
+ 	ret = rtl83xx_register_switch(priv);
+ 	if (ret) {
+@@ -140,9 +223,43 @@ int realtek_mdio_probe(struct mdio_devic
+ 
+ 	return 0;
+ }
++
++/**
++ * realtek_mdio_probe() - Probe a platform device for an MDIO-connected switch
++ * @mdiodev: mdio_device to probe on.
++ *
++ * This function should be used as the .probe in an mdio_driver. After
++ * calling the common probe function for both interfaces, it initializes the
++ * values specific for MDIO-connected devices. Finally, it calls a common
++ * function to register the DSA switch.
++ *
++ * Context: Can sleep. Takes and releases priv->map_lock.
++ * Return: Returns 0 on success, a negative error on failure.
++ */
++int realtek_mdio_probe(struct mdio_device *mdiodev)
++{
++	return __realtek_mdio_probe(mdiodev, &realtek_mdio_info);
++}
+ EXPORT_SYMBOL_NS_GPL(realtek_mdio_probe, "REALTEK_DSA");
+ 
+ /**
++ * rtl837x_mdio_probe() - Probe an MDIO-connected RTL837x switch
++ * @mdiodev: mdio_device to probe on.
++ *
++ * Like realtek_mdio_probe(), for the RTL837x family: 16-bit register
++ * addresses, 32-bit values and its own indirect access sequence. Removal and
++ * shutdown use realtek_mdio_remove() and realtek_mdio_shutdown().
++ *
++ * Context: Can sleep. Takes and releases priv->map_lock.
++ * Return: Returns 0 on success, a negative error on failure.
++ */
++int rtl837x_mdio_probe(struct mdio_device *mdiodev)
++{
++	return __realtek_mdio_probe(mdiodev, &rtl837x_mdio_info);
++}
++EXPORT_SYMBOL_NS_GPL(rtl837x_mdio_probe, "REALTEK_DSA");
++
++/**
+  * realtek_mdio_remove() - Remove the driver of an MDIO-connected switch
+  * @mdiodev: mdio_device to be removed.
+  *
+--- a/drivers/net/dsa/realtek/realtek-mdio.h
++++ b/drivers/net/dsa/realtek/realtek-mdio.h
+@@ -16,6 +16,7 @@ static inline void realtek_mdio_driver_u
+ }
+ 
+ int realtek_mdio_probe(struct mdio_device *mdiodev);
++int rtl837x_mdio_probe(struct mdio_device *mdiodev);
+ void realtek_mdio_remove(struct mdio_device *mdiodev);
+ void realtek_mdio_shutdown(struct mdio_device *mdiodev);
+ 

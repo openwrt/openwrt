@@ -1,0 +1,289 @@
+From af3e0b6b9366044074553f2153d8d4d5263bd32b Mon Sep 17 00:00:00 2001
+From: Alex Rau <alex@retroduction.org>
+Date: Tue, 24 Nov 2026 10:25:53 +0100
+Subject: [PATCH] net: dsa: realtek: rtl8372n: add USXGMII on the SerDes ports
+
+A port with a SerDes could only be used in 10GBASE-R mode. Boards connect
+a multi-gigabit copper PHY to such a port in USXGMII mode; the port of
+such a PHY was refused with -EOPNOTSUPP.
+
+Accept USXGMII. The PCS follows the order of the vendor SDK as for
+10GBASE-R: SerDes mode, the settings tables for 10.3125 Gbaud, then the
+negotiation bits of the four USXGMII channels instead of the fiber flow
+control bits, the power off and on sequence and the final write
+sequence.
+
+Unlike the SDK, the PCS then changes the SerDes from Realtek's variant
+of USXGMII, the reset default and what the SDK uses, to standard
+USXGMII, which PHYs such as the RTL8261BE speak. The values are the
+ones OpenWrt's pcs-rtl-otto.c writes for standard USXGMII on the
+RTL930x, which has the same SerDes design. Changing only the variant
+code of the negotiation word was not enough: no traffic passed until
+the full set was written.
+
+USXGMII is offered with in-band negotiation only, the tested mode. The
+link speed comes from the speed status register of the port, which the
+link state polling of the switch keeps current. The SerDes ports offer
+full duplex only.
+
+Tested on a Ubiquiti UCG-Fiber: an RTL8261BE on port 3 in USXGMII,
+links at 1, 2.5 and 10 Gbit/s.
+---
+ drivers/net/dsa/realtek/rtl8372n.c | 162 ++++++++++++++++++++++++++---
+ 1 file changed, 149 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/dsa/realtek/rtl8372n.c
++++ b/drivers/net/dsa/realtek/rtl8372n.c
+@@ -100,6 +100,21 @@
+ #define RTL8372N_SDS_DIG_FC_REG		0x0b
+ #define RTL8372N_SDS_DIG_FC_10GBASER	GENMASK(3, 2)
+ 
++/*
++ * USXGMII variant of the negotiation word: 0x03 standard, 0xaa Realtek's
++ * own (CFG_QHSG_AN_OPC in OpenWrt's pcs-rtl-otto.c)
++ */
++#define RTL8372N_SDS_USX_AN_PAGE	0x07
++#define RTL8372N_SDS_USX_AN_REG		0x10
++#define RTL8372N_SDS_USX_AN_OPCODE	GENMASK(7, 0)
++#define RTL8372N_SDS_USX_AN_OPCODE_STD	0x03
++/*
++ * USXGMII negotiation on, one bit per channel (sds_nway_set() in the SDK,
++ * CFG_QHSG_AN_EN_CH0..3 in pcs-rtl-otto.c)
++ */
++#define RTL8372N_SDS_USX_AN_EN_REG	0x11
++#define RTL8372N_SDS_USX_AN_EN		GENMASK(3, 0)
++
+ #define RTL8372N_SDS_MODE_REG		0x7b20
+ #define RTL8372N_SDS_MODE_SDS0		GENMASK(4, 0)
+ #define RTL8372N_SDS_MODE_SDS1		GENMASK(9, 5)
+@@ -107,6 +122,7 @@
+ #define RTL8372N_SDS_MODE_SDS1_USX_SUB	GENMASK(20, 16)
+ #define RTL8372N_SDS_MODE_MAC3_8221B	BIT(21)
+ #define RTL8372N_SDS_MODE_MAC8_8221B	BIT(22)
++#define RTL8372N_SDS_MODE_USXGMII	0x0d
+ #define RTL8372N_SDS_MODE_10GBASER	0x1a
+ 
+ #define RTL8372N_CHIP_INFO_REG		0x000c
+@@ -162,6 +178,15 @@
+  * MAC
+  */
+ #define RTL8372N_LINK_STATUS_REG	0x63e8
++/* Speed of each port, also written by the polling (SDK: MAC_LINK_SPD_STS) */
++#define RTL8372N_SPEED_STATUS_REG(port)	(0x63f0 + ((port) / 8) * 4)
++#define RTL8372N_SPEED_STATUS(port)	(GENMASK(3, 0) << (((port) % 8) * 4))
++#define RTL8372N_SPEED_STATUS_10	0
++#define RTL8372N_SPEED_STATUS_100	1
++#define RTL8372N_SPEED_STATUS_1000	2
++#define RTL8372N_SPEED_STATUS_10000	4
++#define RTL8372N_SPEED_STATUS_2500	5
++#define RTL8372N_SPEED_STATUS_5000	6
+ #define RTL8372N_INT_PHY_PORTS		GENMASK(7, 4)
+ 
+ #define RTL8372N_NUM_PORTS		9
+@@ -183,8 +208,9 @@ struct rtl8372n_pcs {
+ 	struct realtek_priv *priv;
+ 	int sds;
+ 	int port;
+-	/* Mode set by the last pcs_config, NA before the first one */
++	/* Modes set by the last pcs_config, NA before the first one */
+ 	phy_interface_t interface;
++	unsigned int neg_mode;
+ };
+ 
+ /* Chip data, in realtek_priv::chip_data */
+@@ -438,6 +464,42 @@ static int rtl8372n_sds_tune_10g(struct
+ 				       ARRAY_SIZE(rtl8372n_sds_mac));
+ }
+ 
++/*
++ * Settings that change a SerDes in USXGMII mode from Realtek's variant,
++ * the reset default and what the SDK uses, to standard USXGMII, so that
++ * PHYs with standard USXGMII work: the values that OpenWrt's
++ * pcs-rtl-otto.c writes for standard USXGMII on the RTL930x
++ * (rtpcs_93xx_sds_usxgmii_config()), which has the same SerDes design.
++ *
++ * Two of them overwrite values of dig_patch_mac: page 6 register 0x12,
++ * and page 7 registers 0x06 to 0x0c, where the SDK sets bit 15 and
++ * pcs-rtl-otto.c clears it. The meaning of bit 15 is not documented;
++ * the driver clears it because the full set above is the one tested
++ * with standard USXGMII.
++ */
++static const struct rtl8372n_sds_reg rtl8372n_sds_usxgmii_std[] = {
++	{ 0x06, 0x0d, 0x0f00 }, { 0x06, 0x1d, 0x0600 }, { 0x07, 0x06, 0x1401 },
++	{ 0x07, 0x08, 0x1401 }, { 0x07, 0x0a, 0x1401 }, { 0x07, 0x0c, 0x1401 },
++	{ 0x06, 0x12, 0x00a4 }, { 0x06, 0x13, 0x0000 }, { 0x06, 0x14, 0x0000 },
++	{ 0x06, 0x15, 0x0000 }, { 0x06, 0x16, 0x0000 }, { 0x06, 0x17, 0x0000 },
++	{ 0x06, 0x18, 0x0000 },
++};
++
++static int rtl8372n_sds_usxgmii_standard(struct realtek_priv *priv, int sds)
++{
++	int ret;
++
++	ret = rtl8372n_sds_write_regs(priv, sds, rtl8372n_sds_usxgmii_std,
++				      ARRAY_SIZE(rtl8372n_sds_usxgmii_std));
++	if (ret)
++		return ret;
++
++	return rtl8372n_sds_update_bits(priv, sds, RTL8372N_SDS_USX_AN_PAGE,
++					RTL8372N_SDS_USX_AN_REG,
++					RTL8372N_SDS_USX_AN_OPCODE,
++					RTL8372N_SDS_USX_AN_OPCODE_STD);
++}
++
+ static struct rtl8372n_pcs *to_rtl8372n_pcs(struct phylink_pcs *pcs)
+ {
+ 	return container_of(pcs, struct rtl8372n_pcs, pcs);
+@@ -450,30 +512,60 @@ static int rtl8372n_pcs_config(struct ph
+ {
+ 	struct rtl8372n_pcs *rpcs = to_rtl8372n_pcs(pcs);
+ 	struct realtek_priv *priv = rpcs->priv;
++	u32 mode;
+ 	int ret;
+ 
+-	if (interface != PHY_INTERFACE_MODE_10GBASER)
++	switch (interface) {
++	case PHY_INTERFACE_MODE_10GBASER:
++		mode = RTL8372N_SDS_MODE_10GBASER;
++		break;
++	case PHY_INTERFACE_MODE_USXGMII:
++		mode = RTL8372N_SDS_MODE_USXGMII;
++		break;
++	default:
+ 		return -EOPNOTSUPP;
++	}
+ 
+ 	/* Reprogramming takes the link down: only do it for a new mode */
+-	if (rpcs->interface == interface)
++	if (rpcs->interface == interface && rpcs->neg_mode == neg_mode)
+ 		return 0;
+ 
+ 	/* The order of SDS_MODE_SET_SW in the SDK */
+-	ret = rtl8372n_sds_set_mode(priv, rpcs->sds,
+-				    RTL8372N_SDS_MODE_10GBASER);
++	ret = rtl8372n_sds_set_mode(priv, rpcs->sds, mode);
+ 	if (ret)
+ 		return ret;
+ 	ret = rtl8372n_sds_tune_10g(priv, rpcs->sds);
+ 	if (ret)
+ 		return ret;
+-	/* fiber_fc_en() of the SDK for 10GBASE-R */
+-	ret = rtl8372n_sds_update_bits(priv, rpcs->sds, RTL8372N_SDS_DIG_PAGE,
+-				       RTL8372N_SDS_DIG_FC_REG,
+-				       RTL8372N_SDS_DIG_FC_10GBASER,
+-				       RTL8372N_SDS_DIG_FC_10GBASER);
+-	if (ret)
+-		return ret;
++
++	if (interface == PHY_INTERFACE_MODE_10GBASER) {
++		/* fiber_fc_en() of the SDK for 10GBASE-R */
++		ret = rtl8372n_sds_update_bits(priv, rpcs->sds,
++					       RTL8372N_SDS_DIG_PAGE,
++					       RTL8372N_SDS_DIG_FC_REG,
++					       RTL8372N_SDS_DIG_FC_10GBASER,
++					       RTL8372N_SDS_DIG_FC_10GBASER);
++		if (ret)
++			return ret;
++	} else {
++		u16 an = 0;
++
++		/* sds_nway_set() of the SDK for USXGMII */
++		if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED)
++			an = RTL8372N_SDS_USX_AN_EN;
++
++		ret = rtl8372n_sds_update_bits(priv, rpcs->sds,
++					       RTL8372N_SDS_USX_AN_PAGE,
++					       RTL8372N_SDS_USX_AN_EN_REG,
++					       RTL8372N_SDS_USX_AN_EN, an);
++		if (ret)
++			return ret;
++		/* Unlike the SDK: standard USXGMII, see above */
++		ret = rtl8372n_sds_usxgmii_standard(priv, rpcs->sds);
++		if (ret)
++			return ret;
++	}
++
+ 	/* Settle time before the power sequence */
+ 	msleep(250);
+ 
+@@ -497,6 +589,7 @@ static int rtl8372n_pcs_config(struct ph
+ 
+ 	/* Stored only on success: next pcs_config runs the whole sequence */
+ 	rpcs->interface = interface;
++	rpcs->neg_mode = neg_mode;
+ 
+ 	return 0;
+ }
+@@ -507,6 +600,9 @@ static unsigned int rtl8372n_pcs_inband_
+ 	/* 10GBASE-R has no in-band negotiation */
+ 	if (interface == PHY_INTERFACE_MODE_10GBASER)
+ 		return LINK_INBAND_DISABLE;
++	/* USXGMII with in-band negotiation only, the tested way */
++	if (interface == PHY_INTERFACE_MODE_USXGMII)
++		return LINK_INBAND_ENABLE;
+ 
+ 	return 0;
+ }
+@@ -539,6 +635,40 @@ static void rtl8372n_pcs_get_state(struc
+ 
+ 	state->speed = SPEED_10000;
+ 	state->duplex = DUPLEX_FULL;
++
++	/* A 10GBASE-R link has one speed; USXGMII negotiates it */
++	if (state->interface != PHY_INTERFACE_MODE_USXGMII || !state->link)
++		return;
++
++	/*
++	 * The polling writes the negotiated speed to the speed status of
++	 * the port; the ports offer full duplex only
++	 */
++	state->speed = SPEED_UNKNOWN;
++	if (regmap_read(rpcs->priv->map,
++			RTL8372N_SPEED_STATUS_REG(rpcs->port), &val))
++		return;
++
++	switch (field_get(RTL8372N_SPEED_STATUS(rpcs->port), val)) {
++	case RTL8372N_SPEED_STATUS_10:
++		state->speed = SPEED_10;
++		break;
++	case RTL8372N_SPEED_STATUS_100:
++		state->speed = SPEED_100;
++		break;
++	case RTL8372N_SPEED_STATUS_1000:
++		state->speed = SPEED_1000;
++		break;
++	case RTL8372N_SPEED_STATUS_2500:
++		state->speed = SPEED_2500;
++		break;
++	case RTL8372N_SPEED_STATUS_5000:
++		state->speed = SPEED_5000;
++		break;
++	case RTL8372N_SPEED_STATUS_10000:
++		state->speed = SPEED_10000;
++		break;
++	}
+ }
+ 
+ static const struct phylink_pcs_ops rtl8372n_pcs_ops = {
+@@ -834,7 +964,11 @@ static void rtl8372n_phylink_get_caps(st
+ 	} else if (rtl8372n_is_serdes_port(port)) {
+ 		__set_bit(PHY_INTERFACE_MODE_10GBASER,
+ 			  config->supported_interfaces);
+-		config->mac_capabilities = MAC_10000FD;
++		__set_bit(PHY_INTERFACE_MODE_USXGMII,
++			  config->supported_interfaces);
++		config->mac_capabilities = MAC_10FD | MAC_100FD | MAC_1000FD |
++					   MAC_2500FD | MAC_5000FD |
++					   MAC_10000FD;
+ 	}
+ }
+ 
+@@ -1160,6 +1294,8 @@ static int rtl8372n_detect(struct realte
+ 		chip->pcs[i].port = i ? 8 : 3;
+ 		__set_bit(PHY_INTERFACE_MODE_10GBASER,
+ 			  chip->pcs[i].pcs.supported_interfaces);
++		__set_bit(PHY_INTERFACE_MODE_USXGMII,
++			  chip->pcs[i].pcs.supported_interfaces);
+ 	}
+ 
+ 	ret = rtl8372n_read_chip_ver(priv);
