@@ -1,0 +1,46 @@
+From ae232e27efd3060f6cfd33e6f7d7c6166449279e Mon Sep 17 00:00:00 2001
+From: Anatoliy Shulika <shulikaa@icloud.com>
+Date: Mon, 14 Dec 2026 21:07:38 +0300
+Subject: [PATCH] arm64: dts: bcm4906: describe C2300 v1 BCM4360 SPROM
+
+Use the OpenWrt fallback SPROM binding. Keep unit-specific values out
+of the DT and apply only board-level settings to the generated file.
+
+Signed-off-by: Anatoliy Shulika <shulikaa@icloud.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-tplink-archer-c2300-v1.dts
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4906-tplink-archer-c2300-v1.dts
+@@ -15,6 +15,33 @@
+ 		reg = <0x00 0x00 0x00 0x20000000>;
+ 	};
+ 
++	/* BCM4360 on PCIE1 has no onboard SPROM. The 2: block of
++	 * nvram.nvm supplies fixed board data. Preinit fills the MAC,
++	 * PA coefficients and rpcal2g from this unit's tp_data.
++	 */
++	bcm4360-sprom {
++		compatible = "brcm,bcma-sprom";
++		pci-bus = <1>;
++		pci-dev = <0>;
++		brcm,sprom = "brcm/archer-c2300-v1.sprom";
++		brcm,sprom-fixups =
++			<2 0x0661>, /* board type */
++			<48 0x43a1>, <65 0x1202>, /* 2 GHz BCM4360, board rev */
++			<66 0x1000>, <68 0x0002>, /* boardflags, boardflags2 */
++			<70 0x0005>, <71 0x0400>, /* boardflags3 */
++			<77 0xffff>, <78 0xffff>, /* no GPIO LED overrides */
++			<80 0x0007>, <84 0x0077>, /* three TX/RX chains */
++			<85 0x18e1>, /* femctrl 3, pdgain 14, positive slope */
++			<87 0x7800>, <92 0x5500>, <95 0x03ff>,
++			<100 0x8222>, /* 40 MHz detector offsets */
++			<108 0x005a>, <113 0x00bc>, /* maxp, rxgains */
++			<128 0x005a>, <133 0x00bc>,
++			<148 0x005a>, <153 0x00bc>,
++			<170 0x6420>, <171 0xcba8>, /* mcsbw202gpo */
++			<172 0x6420>, <173 0xcba8>, /* mcsbw402gpo */
++			<174 0x8642>; /* dot11agofdmhrbw202gpo */
++	};
++
+ 	leds {
+ 		compatible = "gpio-leds";
+ 
