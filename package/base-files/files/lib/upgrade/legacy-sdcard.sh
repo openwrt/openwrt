@@ -127,11 +127,12 @@ legacy_sdcard_do_upgrade() {
 
 	case "$mode" in
 	full)
+		# Drop the kernel's partitions (not the disk) before the write, so that
+		# their device numbers are free again when they are added below
+		partx -d - "/dev/$diskdev"
+
 		get_image_dd "$1" of="/dev/$diskdev" bs=4096 conv=fsync
 
-		# Separate removal and addtion is necessary; otherwise, partition 1
-		# will be missing if it overlaps with the old partition 2
-		partx -d - "/dev/$diskdev"
 		partx -a - "/dev/$diskdev"
 		;;
 	partitions)
