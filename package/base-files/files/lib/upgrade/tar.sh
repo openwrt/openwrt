@@ -62,8 +62,11 @@ tar_print_member() {
 	__tar_print_padding 183
 
 	# print content data, padded to multiple of 512 byte
+	local pad_size=$(((512 - (size % 512)) % 512))
 	printf "%s" "$content"
-	__tar_print_padding $((512 - (size % 512)))
+	if [ "$pad_size" -gt 0 ]; then
+		__tar_print_padding "$pad_size"
+	fi
 }
 
 tar_print_trailer() {
