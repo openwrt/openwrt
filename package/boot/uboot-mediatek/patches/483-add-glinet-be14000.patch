@@ -7,14 +7,14 @@ the node carries mediatek,switch = "mt7988".
 
 --- a/arch/arm/dts/Makefile
 +++ b/arch/arm/dts/Makefile
-@@ -1123,7 +1123,8 @@
+@@ -1100,7 +1100,8 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += \
  	mt7987a-routerich_be7200.dtb \
  	mt7987a-sd-rfb.dtb \
  	mt7988-rfb.dtb \
 -	mt7988-sd-rfb.dtb
 +	mt7988-sd-rfb.dtb \
 +	mt7988a-glinet-gl-be14000.dtb
-
+ 
  dtb-$(CONFIG_ARCH_NPCM7xx) += nuvoton-npcm750-evb.dtb
  dtb-$(CONFIG_ARCH_NPCM8XX) += nuvoton-npcm845-evb.dtb
 --- /dev/null
@@ -137,9 +137,8 @@ the node carries mediatek,switch = "mt7988".
 +};
 --- /dev/null
 +++ b/configs/mt7988a_glinet_gl-be14000_defconfig
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,108 @@
 +CONFIG_ARM=y
-+CONFIG_ARM_SMCCC=y
 +CONFIG_SYS_HAS_NONCACHED_MEMORY=y
 +CONFIG_POSITION_INDEPENDENT=y
 +CONFIG_ARCH_MEDIATEK=y
@@ -148,7 +147,6 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_NR_DRAM_BANKS=1
 +CONFIG_ENV_SIZE=0x40000
 +CONFIG_ENV_OFFSET=0x400000
-+CONFIG_ENV_OFFSET_REDUND=0x440000
 +CONFIG_DEFAULT_DEVICE_TREE="mt7988a-glinet-gl-be14000"
 +CONFIG_OF_LIBFDT_OVERLAY=y
 +CONFIG_TARGET_MT7988=y
@@ -157,6 +155,7 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_PRE_CON_BUF_ADDR=0x4007EF00
 +CONFIG_DEBUG_UART_BASE=0x11000000
 +CONFIG_DEBUG_UART_CLOCK=40000000
++CONFIG_ENV_OFFSET_REDUND=0x440000
 +CONFIG_DEBUG_UART=y
 +CONFIG_FIT=y
 +CONFIG_BOOTDELAY=3
@@ -179,7 +178,6 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_CMD_ENV_FLAGS=y
 +CONFIG_CMD_MEMINFO=y
 +CONFIG_CMD_MEMSIZE=y
-+CONFIG_CMD_RNG=y
 +CONFIG_CMD_STRINGS=y
 +CONFIG_CMD_DM=y
 +CONFIG_CMD_GPIO=y
@@ -187,14 +185,16 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_CMD_MMC=y
 +CONFIG_CMD_PART=y
 +CONFIG_CMD_USB=y
-+CONFIG_CMD_TFTPSRV=y
 +CONFIG_CMD_RARP=y
-+CONFIG_CMD_SNTP=y
 +CONFIG_CMD_LINK_LOCAL=y
 +CONFIG_CMD_DHCP=y
 +CONFIG_CMD_DNS=y
++CONFIG_CMD_MII=y
 +CONFIG_CMD_PING=y
++CONFIG_CMD_SNTP=y
++CONFIG_CMD_TFTPSRV=y
 +CONFIG_CMD_CACHE=y
++CONFIG_CMD_RNG=y
 +CONFIG_CMD_UUID=y
 +CONFIG_CMD_HASH=y
 +CONFIG_CMD_SMC=y
@@ -202,9 +202,6 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_CMD_FAT=y
 +CONFIG_CMD_FS_GENERIC=y
 +CONFIG_CMD_FS_UUID=y
-+CONFIG_CMD_MII=y
-+CONFIG_CMD_MDIO=y
-+CONFIG_CMD_NET=y
 +CONFIG_OF_EMBED=y
 +CONFIG_ENV_OVERWRITE=y
 +CONFIG_ENV_IS_IN_MMC=y
@@ -227,15 +224,14 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_SUPPORT_EMMC_BOOT=y
 +CONFIG_MMC_HS200_SUPPORT=y
 +CONFIG_MMC_MTK=y
-+CONFIG_PHY_FIXED=y
 +CONFIG_MEDIATEK_ETH=y
++CONFIG_PHY_FIXED=y
 +CONFIG_PHY=y
 +CONFIG_PHY_MTK_TPHY=y
 +CONFIG_PINCTRL=y
 +CONFIG_PINCONF=y
 +CONFIG_PINCTRL_MT7988=y
 +CONFIG_POWER_DOMAIN=y
-+CONFIG_MTK_POWER_DOMAIN=y
 +CONFIG_DM_REGULATOR=y
 +CONFIG_DM_REGULATOR_FIXED=y
 +CONFIG_DM_REGULATOR_GPIO=y
@@ -250,8 +246,6 @@ the node carries mediatek,switch = "mt7988".
 +CONFIG_USB_XHCI_MTK=y
 +CONFIG_USB_STORAGE=y
 +CONFIG_ZSTD=y
-+CONFIG_HEXDUMP=y
-+CONFIG_LMB_MAX_REGIONS=64
 --- /dev/null
 +++ b/defenvs/glinet_gl-be14000_env
 @@ -0,0 +1,56 @@
