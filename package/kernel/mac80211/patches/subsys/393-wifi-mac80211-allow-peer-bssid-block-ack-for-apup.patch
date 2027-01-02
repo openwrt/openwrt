@@ -1,0 +1,148 @@
+From 4afebf2dc6288fe16a02e9c7d41b1c347145a3fc Mon Sep 17 00:00:00 2001
+From: Gioacchino Mazzurco <gio@polymathes.cc>
+Date: Tue, 22 Sep 2026 13:39:00 +0000
+Subject: [PATCH] wifi: mac80211: Allow peer-BSSID Block Ack for APuP
+
+APuP creates stations from peer AP beacons without joining a common BSS.
+The peers use AP_VLAN 4-address interfaces and retain distinct BSSIDs.
+Their Block Ack action frames carry the transmitting AP's BSSID.
+
+Accept these frames only from an associated, authorized station bound to
+a 4-address AP_VLAN, addressed to us, with source and BSSID matching the
+peer. Validate the action and length before bypassing the foreign-BSSID
+and TDLS action filters. Subsequent RX checks remain in place. There is
+no explicit APuP station flag, so match the peer addressing pattern.
+
+Signed-off-by: Gioacchino Mazzurco <gio@polymathes.cc>
+[federico@briata.org: once such a peer has sent a Block Ack frame with its own
+ BSSID, send it the Block Ack frames with that BSSID too: a peer that only
+ accepts the BSSID of its own BSS ignores the others and no aggregation is
+ set up. Retry the sessions whose requests went unanswered before]
+Signed-off-by: Federico Briata <federico@briata.org>
+---
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4508,6 +4508,82 @@ static inline int ieee80211_bssid_match(
+ 	       is_broadcast_ether_addr(raddr);
+ }
+ 
++/* Block Ack requests sent with our BSSID went unanswered: retry them now. */
++static void ieee80211_apup_peer_bssid_learned(struct sta_info *sta)
++{
++	struct ieee80211_sub_if_data *vlan = sta->sdata;
++	int tid;
++
++	if (READ_ONCE(vlan->u.vlan.ba_peer_bssid))
++		return;
++
++	WRITE_ONCE(vlan->u.vlan.ba_peer_bssid, true);
++
++	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++) {
++		bool retry;
++
++		spin_lock_bh(&sta->lock);
++		retry = sta->ampdu_mlme.addba_req_num[tid] &&
++			!rcu_access_pointer(sta->ampdu_mlme.tid_tx[tid]);
++		sta->ampdu_mlme.addba_req_num[tid] = 0;
++		spin_unlock_bh(&sta->lock);
++
++		if (retry)
++			ieee80211_start_tx_ba_session(&sta->sta, tid, 0);
++	}
++}
++
++/* APuP peers keep their own BSSID instead of associating to ours. */
++static bool ieee80211_accept_4addr_peer_ba(struct ieee80211_rx_data *rx)
++{
++	struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
++	struct sta_info *sta = rx->sta;
++	struct ieee80211_sub_if_data *vlan;
++	size_t min_len;
++
++	if (!ieee80211_is_action(mgmt->frame_control) ||
++	    rx->skb->len < IEEE80211_MIN_ACTION_SIZE(action_code) ||
++	    mgmt->u.action.category != WLAN_CATEGORY_BACK)
++		return false;
++
++	if (!sta || !test_sta_flag(sta, WLAN_STA_ASSOC) ||
++	    !test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++		return false;
++
++	vlan = sta->sdata;
++	if (vlan->vif.type != NL80211_IFTYPE_AP_VLAN ||
++	    !vlan->wdev.use_4addr ||
++	    rcu_access_pointer(vlan->u.vlan.sta) != sta ||
++	    !ieee80211_is_our_addr(rx->sdata, mgmt->da, &rx->link_id) ||
++	    !ether_addr_equal(mgmt->sa, sta->sta.addr) ||
++	    !ether_addr_equal(mgmt->bssid, sta->sta.addr))
++		return false;
++
++	switch (mgmt->u.action.action_code) {
++	case WLAN_ACTION_ADDBA_REQ:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_req);
++		break;
++	case WLAN_ACTION_ADDBA_RESP:
++		min_len = IEEE80211_MIN_ACTION_SIZE(addba_resp);
++		break;
++	case WLAN_ACTION_DELBA:
++		min_len = IEEE80211_MIN_ACTION_SIZE(delba);
++		break;
++	default:
++		return false;
++	}
++	if (rx->skb->len < min_len)
++		return false;
++
++	/* the peer uses its own BSSID: use it in the frames sent to it too */
++	ieee80211_apup_peer_bssid_learned(sta);
++
++	pr_debug("mac80211: %s APuP BA peer-BSSID exception accepted peer=%pM action=%u SA=%pM DA=%pM BSSID=%pM\n",
++		vlan->name, sta->sta.addr, mgmt->u.action.action_code,
++		mgmt->sa, mgmt->da, mgmt->bssid);
++	return true;
++}
++
+ static bool ieee80211_accept_frame(struct ieee80211_rx_data *rx)
+ {
+ 	struct ieee80211_sub_if_data *sdata = rx->sdata;
+@@ -4598,6 +4674,12 @@ static bool ieee80211_accept_frame(struc
+ 		if (!is_broadcast_ether_addr(bssid) &&
+ 		    !ieee80211_is_our_addr(sdata, bssid, NULL)) {
+ 			/*
++			 * Return now: the later action-frame check would also reject a
++			 * peer BSSID that differs from our address.
++			 */
++			if (ieee80211_accept_4addr_peer_ba(rx))
++				return true;
++			/*
+ 			 * Accept public action frames even when the
+ 			 * BSSID doesn't match, this is used for P2P
+ 			 * and location updates. Note that mac80211
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -357,6 +357,9 @@ struct ieee80211_if_vlan {
+ 	/* used for all tx if the VLAN is configured to 4-addr mode */
+ 	struct sta_info __rcu *sta;
+ 	atomic_t num_mcast_sta; /* number of stations receiving multicast */
++
++	/* the peer sends its Block Ack frames with its own BSSID */
++	bool ba_peer_bssid;
+ };
+ 
+ struct mesh_stats {
+@@ -2327,9 +2330,12 @@ ieee80211_mgmt_ba(struct sk_buff *skb, c
+ 	ether_addr_copy(mgmt->da, da);
+ 	ether_addr_copy(mgmt->sa, sdata->vif.addr);
+ 
+-	if (sdata->vif.type == NL80211_IFTYPE_AP ||
+-	    sdata->vif.type == NL80211_IFTYPE_AP_VLAN ||
+-	    sdata->vif.type == NL80211_IFTYPE_MESH_POINT)
++	if (sdata->vif.type == NL80211_IFTYPE_AP_VLAN &&
++	    READ_ONCE(sdata->u.vlan.ba_peer_bssid))
++		ether_addr_copy(mgmt->bssid, da);
++	else if (sdata->vif.type == NL80211_IFTYPE_AP ||
++		 sdata->vif.type == NL80211_IFTYPE_AP_VLAN ||
++		 sdata->vif.type == NL80211_IFTYPE_MESH_POINT)
+ 		ether_addr_copy(mgmt->bssid, sdata->vif.addr);
+ 	else if (sdata->vif.type == NL80211_IFTYPE_STATION)
+ 		ether_addr_copy(mgmt->bssid, sdata->vif.cfg.ap_addr);

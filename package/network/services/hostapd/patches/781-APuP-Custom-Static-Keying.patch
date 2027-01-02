@@ -1,0 +1,299 @@
+From 5858ceaba1f33d1b651190578a1e8c61ed4300ca Mon Sep 17 00:00:00 2001
+From: Til Kaiser <mail@tk154.de>
+Date: Fri, 25 Sep 2026 22:33:33 +0200
+Subject: [PATCH] hostapd: apup: implement custom static keying for WPA
+
+Add a new patch (781-APuP-Custom-Static-Keying.patch) to enable WPA
+encryption for APuP peers. This works by manually deriving and
+injecting a static Pairwise Transient Key (PTK) from the configured
+WPA PSK directly into the driver, bypassing the standard 4-way
+handshake which is not used in APuP.
+
+With all-zero nonces every session between the same two peers uses the
+same key. When a peer restarts it transmits again from PN 0, while the
+other peer keeps the station, the key and the receive PN of the previous
+session and drops every frame as a replay until the new counter catches
+up. Derive the PTK from per-session nonces instead: each BSS generates a
+random nonce at setup and advertises it in a vendor element of its
+beacons, the PTK is derived from the two nonces, and a peer whose nonce
+changes is removed and re-added, which installs a fresh key with fresh
+counters on both sides. Peers without the element keep the all-zero
+nonces, so they still interoperate with the original static keying.
+
+The PTK derivation and installation results are checked: if either
+fails, the peer is removed again and its next beacon retries it, instead
+of leaving an authorized peer without a usable key.
+
+The nonce is generated, advertised and checked in every case, not only
+with WPA. A peer that restarts keeps its station entry on the other
+nodes, which never add it again and keep the Block Ack and sequence
+state of the previous session, so on open networks the link stayed
+degraded until the station was removed by hand. The PTK is still
+installed only when WPA is enabled.
+
+A BSS with WPA but without a PSK (WPA-EAP, for example) cannot derive
+the key: its APuP peers are ignored, instead of being authorized with no
+pairwise key, which would let mac80211 accept their unencrypted frames.
+
+The PTK is derived from the PSK that hostapd_get_psk() selects for the
+peer address, not from the head of the PSK list: with wpa_psk_file the
+head is the last line, which can be the key of a single station. A peer
+without a PSK is ignored like those of a BSS without any PSK, instead of
+being added and removed again at each beacon.
+
+Signed-off-by: Federico Briata <federico@briata.org>
+---
+--- a/src/ap/apup.c
++++ b/src/ap/apup.c
+@@ -22,6 +22,9 @@
+ #include "ieee802_11.h"
+ #include "ap_drv_ops.h"
+ #include "sta_info.h"
++#include "common/wpa_common.h"
++#include "common/ieee802_11_common.h"
++#include "crypto/random.h"
+ 
+ #ifdef UBUS_SUPPORT
+ #	include "ubus.h"
+@@ -31,6 +34,82 @@
+ #	include "ucode.h"
+ #endif
+ 
++/* Experimental, locally administered OUI: replace with an assigned one */
++#define APUP_VENDOR_OUI 0x024150
++#define APUP_SESSION_VENDOR_TYPE ((APUP_VENDOR_OUI << 8) | 0x01)
++#define APUP_SESSION_IE_VERSION 1
++/* vendor type (4) + version (1) + nonce */
++#define APUP_SESSION_IE_LEN (4 + 1 + WPA_NONCE_LEN)
++
++void apup_init_session(struct hostapd_data *hapd)
++{
++	struct hostapd_bss_config *conf = hapd->conf;
++	u8 *ie = NULL;
++
++	conf->apup_session_nonce_set = false;
++
++	if (conf->wpa && !conf->ssid.wpa_psk)
++		wpa_printf(MSG_ERROR,
++		           "APuP: WPA needs a PSK, peers are ignored");
++
++	if (random_get_bytes(conf->apup_session_nonce, WPA_NONCE_LEN) < 0) {
++		wpa_printf(MSG_ERROR, "APuP: Failed to generate session nonce");
++		return;
++	}
++
++	if (conf->vendor_elements)
++		ie = (u8 *) get_vendor_ie(wpabuf_head(conf->vendor_elements),
++		                          wpabuf_len(conf->vendor_elements),
++		                          APUP_SESSION_VENDOR_TYPE);
++	if (ie && ie[1] >= APUP_SESSION_IE_LEN) {
++		os_memcpy(ie + 7, conf->apup_session_nonce, WPA_NONCE_LEN);
++	} else {
++		if (wpabuf_resize(&conf->vendor_elements,
++		                  2 + APUP_SESSION_IE_LEN) < 0) {
++			wpa_printf(MSG_ERROR,
++			           "APuP: Failed to add session element to beacons");
++			return;
++		}
++		wpabuf_put_u8(conf->vendor_elements, WLAN_EID_VENDOR_SPECIFIC);
++		wpabuf_put_u8(conf->vendor_elements, APUP_SESSION_IE_LEN);
++		wpabuf_put_be32(conf->vendor_elements, APUP_SESSION_VENDOR_TYPE);
++		wpabuf_put_u8(conf->vendor_elements, APUP_SESSION_IE_VERSION);
++		wpabuf_put_data(conf->vendor_elements, conf->apup_session_nonce,
++		                WPA_NONCE_LEN);
++	}
++
++	conf->apup_session_nonce_set = true;
++	wpa_printf(MSG_INFO, "APuP: Advertising new session nonce in beacons");
++}
++
++/* Returns the peer session nonce, or NULL if the peer does not advertise one */
++static const u8 * apup_peer_session_nonce(const struct ieee80211_mgmt *mgmt,
++                                          size_t len)
++{
++	size_t hdr_len = IEEE80211_HDRLEN + sizeof(mgmt->u.beacon);
++	const u8 *ie;
++
++	if (len < hdr_len)
++		return NULL;
++
++	ie = get_vendor_ie(mgmt->u.beacon.variable, len - hdr_len,
++	                   APUP_SESSION_VENDOR_TYPE);
++	if (!ie || ie[1] < APUP_SESSION_IE_LEN ||
++	    ie[6] != APUP_SESSION_IE_VERSION)
++		return NULL;
++
++	return ie + 7;
++}
++
++static bool apup_same_session(const struct sta_info *sta, const u8 *peer_nonce)
++{
++	if (!peer_nonce)
++		return !sta->apup_peer_nonce_set;
++
++	return sta->apup_peer_nonce_set &&
++	       !os_memcmp(sta->apup_peer_nonce, peer_nonce, WPA_NONCE_LEN);
++}
++
+ void apup_process_beacon(struct hostapd_data *hapd,
+               const struct ieee80211_mgmt *mgmt, size_t len,
+               const struct ieee802_11_elems *elems )
+@@ -47,8 +126,29 @@ void apup_process_beacon(struct hostapd_
+ 	        os_memcmp(elems->ssid, hapd->conf->ssid.ssid, elems->ssid_len))
+ 		return;
+ 
++	const u8 *peer_nonce = apup_peer_session_nonce(mgmt, len);
++
+ 	struct sta_info* sta_ret = ap_get_sta(hapd, mgmt->bssid);
+-	if (sta_ret)
++	if (sta_ret) {
++		if (apup_same_session(sta_ret, peer_nonce))
++			return;
++
++		/* The peer restarted: drop its station, keys and replay counters */
++		wpa_printf(MSG_INFO,
++		           "apup_process_beacon(...) APuP peer " MACSTR
++		           " started a new session, re-adding it",
++		           MAC2STR(mgmt->bssid));
++		ap_free_sta(hapd, sta_ret);
++	}
++
++	/* The key is derived from the PSK that applies to the peer, not from the
++	 * head of the list (the last line of wpa_psk_file, which can be the key
++	 * of a single station): without one a peer would be authorized with no
++	 * pairwise key and mac80211 would accept its unencrypted frames. Only a
++	 * peer about to be (re-)added needs it: the lookup logs at each call */
++	const u8 *psk = hapd->conf->wpa ?
++		hostapd_get_psk(hapd->conf, mgmt->bssid, NULL, NULL, NULL) : NULL;
++	if (hapd->conf->wpa && !psk)
+ 		return;
+ 
+ 	sta_ret = ap_sta_add(hapd, mgmt->bssid);
+@@ -59,6 +159,11 @@ void apup_process_beacon(struct hostapd_
+ 		return;
+ 	}
+ 
++	if (peer_nonce) {
++		os_memcpy(sta_ret->apup_peer_nonce, peer_nonce, WPA_NONCE_LEN);
++		sta_ret->apup_peer_nonce_set = true;
++	}
++
+ 	/* TODO: this has been added just to making compiler happy after breaking
+ 	 * changes introduced in 11a607d12 and 7855b6d60 to support
+ 	 * IEEE80211BE Multi Link Operation. Look at these commits with more time and
+@@ -85,8 +190,7 @@ void apup_process_beacon(struct hostapd_
+ 	sta_ret->flags |= WLAN_STA_AUTH;
+ 	wpa_auth_sm_event(sta_ret->wpa_sm, WPA_AUTH);
+ 
+-	/* TODO: Investigate if supporting WPA or other encryption method is
+-	 * possible */
++	/* We use WLAN_AUTH_OPEN at the MAC level but inject PTK below if WPA is enabled */
+ 	sta_ret->auth_alg = WLAN_AUTH_OPEN;
+ 	mlme_authenticate_indication(hapd, sta_ret);
+ 
+@@ -190,6 +294,45 @@ void apup_process_beacon(struct hostapd_
+ 	os_free(sta_ret->ifname_wds);
+ 	sta_ret->ifname_wds = os_strdup(mIfname);
+ 
++	if (psk) {
++		int cipher = wpa_pick_pairwise_cipher(hapd->conf->wpa_pairwise, 0);
++		u8 zero_nonce[WPA_NONCE_LEN];
++		const u8 *own_n = zero_nonce, *peer_n = zero_nonce;
++		bool per_session = peer_nonce && hapd->conf->apup_session_nonce_set;
++		struct wpa_ptk ptk;
++		int ret;
++
++		os_memset(zero_nonce, 0, WPA_NONCE_LEN);
++		os_memset(&ptk, 0, sizeof(ptk));
++
++		/* Peers without session nonces keep the legacy all-zero nonces */
++		if (per_session) {
++			own_n = hapd->conf->apup_session_nonce;
++			peer_n = peer_nonce;
++		}
++
++		ret = wpa_pmk_to_ptk(psk, PMK_LEN,
++		                     "Pairwise key expansion",
++		                     hapd->own_addr, mgmt->bssid,
++		                     own_n, peer_n, &ptk,
++		                     hapd->conf->wpa_key_mgmt,
++		                     cipher, NULL, 0, 0, 0);
++		if (!ret)
++			ret = hostapd_drv_set_key(hapd->conf->iface, hapd, wpa_cipher_to_alg(cipher),
++			                          mgmt->bssid, 0, 0, 1, NULL, 0, ptk.tk, ptk.tk_len, KEY_FLAG_PAIRWISE_RX_TX);
++		forced_memzero(&ptk, sizeof(ptk));
++		if (ret) {
++			/* Without a key the peer would stay authorized but unusable; the next beacon adds it again */
++			wpa_printf(MSG_ERROR,
++			           "apup_process_beacon(...) Failed to install the PTK for APuP peer " MACSTR ", removing it",
++			           MAC2STR(mgmt->bssid));
++			ap_free_sta(hapd, sta_ret);
++			return;
++		}
++		wpa_printf(MSG_INFO, "apup_process_beacon(...) Injected %s PTK for APuP peer",
++		           per_session ? "per-session" : "static");
++	}
++
+ 	wpa_printf(MSG_INFO,
+ 	           "apup_process_beacon(...) Added APuP peer at %s with flags: 0x%llx,"
+ 	           " capabilities %d",
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1080,6 +1080,10 @@ struct hostapd_bss_config {
+ 	 * If not defined interface names are generated following the WDS convention.
+ 	 */
+ 	char apup_peer_ifname_prefix[IFNAMSIZ + 1];
++
++	/* Random per-start value, advertised in beacons and mixed into the PTK */
++	u8 apup_session_nonce[32];
++	bool apup_session_nonce_set;
+ #endif /* CONFIG_APUP */
+ };
+ 
+--- a/src/ap/apup.h
++++ b/src/ap/apup.h
+@@ -22,3 +22,7 @@
+ void apup_process_beacon(struct hostapd_data *hapd,
+               const struct ieee80211_mgmt *mgmt, size_t len,
+               const struct ieee802_11_elems *elems );
++
++/** Generate this BSS session nonce and add it to the beacon vendor elements.
++ * Must run before beacons start. */
++void apup_init_session(struct hostapd_data *hapd);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -57,6 +57,9 @@
+ #include "airtime_policy.h"
+ #include "wpa_auth_kay.h"
+ #include "hw_features.h"
++#ifdef CONFIG_APUP
++#include "apup.h"
++#endif /* CONFIG_APUP */
+ 
+ 
+ static int hostapd_flush_old_stations(struct hostapd_data *hapd, u16 reason);
+@@ -2488,6 +2491,11 @@ setup_mld:
+ 		return -1;
+ 	}
+ 
++#ifdef CONFIG_APUP
++	if (conf->apup)
++		apup_init_session(hapd);
++#endif /* CONFIG_APUP */
++
+ 	if (start_beacon && hostapd_start_beacon(hapd, flush_old_stations) < 0)
+ 		return -1;
+ 
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -111,6 +111,10 @@ struct sta_info {
+ 	be32 ipaddr;
+ 	struct dl_list ip6addr; /* list head for struct ip6addr */
+ 	u16 aid; /* STA's unique AID (1 .. 2007) or 0 if not yet assigned */
++#ifdef CONFIG_APUP
++	u8 apup_peer_nonce[32];
++	bool apup_peer_nonce_set;
++#endif /* CONFIG_APUP */
+ #ifdef CONFIG_IEEE80211BE
+ 	u16 wds_ifname_id; /* WDS interface name identifier (1 .. 2007) for MLO
+ 			    * WDS stations, used to generate unique interface
