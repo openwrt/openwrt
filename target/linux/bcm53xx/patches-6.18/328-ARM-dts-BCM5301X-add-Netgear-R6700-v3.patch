@@ -1,0 +1,44 @@
+From 38cec4784ef01a31471cb4ebe1398b3618447d6b Mon Sep 17 00:00:00 2001
+From: Erik Conijn <egc112@msn.com>
+Date: Tue, 29 Dec 2026 10:40:51 +0100
+Subject: [PATCH] ARM: dts: BCM5301X: add Netgear R6700 v3
+
+The R6700 v3 is the R6400 v2 with another board ID: the same bcma chip
+53030 (BCM47094), package 0x02, BCM53011 switch, GPIOs and radios. Reuse
+the R6400 v2 DTS and change only the name.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Erik Conijn <egc112@msn.com>
+---
+ arch/arm/boot/dts/broadcom/Makefile                |  1 +
+ .../dts/broadcom/bcm47094-netgear-r6700-v3.dts     | 14 ++++++++++++++
+ 2 files changed, 15 insertions(+)
+ create mode 100644 arch/arm/boot/dts/broadcom/bcm47094-netgear-r6700-v3.dts
+
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm47094-netgear-r6700-v3.dts
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * DTS for Netgear R6700 V3
++ *
++ * Same board as the R6400 V2, with another board ID in the factory
++ * image: U12H332T77_NETGEAR.
++ */
++
++#include "bcm47094-netgear-r6400-v2.dts"
++
++/ {
++	compatible = "netgear,r6700-v3", "brcm,bcm47094", "brcm,bcm4708";
++	model = "Netgear R6700 V3";
++};
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -91,6 +91,7 @@ dtb-$(CONFIG_ARCH_BCM_5301X) += \
+ 	bcm47094-luxul-xwr-3100.dtb \
+ 	bcm47094-luxul-xwr-3150-v1.dtb \
+ 	bcm47094-netgear-r6400-v2.dtb \
++	bcm47094-netgear-r6700-v3.dtb \
+ 	bcm47094-netgear-r8500.dtb \
+ 	bcm47094-phicomm-k3.dtb \
+ 	bcm53015-meraki-mr26.dtb \
