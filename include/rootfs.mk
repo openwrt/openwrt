@@ -77,6 +77,12 @@ ifdef CONFIG_CLEAN_IPKG
   endef
 endif
 
+ifdef CONFIG_MINIFY_JSON
+  define minify_json
+	$(SCRIPT_DIR)/minify-json.py $(1)
+  endef
+endif
+
 define prepare_rootfs
 	$(if $(2),@if [ -d '$(2)' ]; then \
 		$(call file_copy,$(2)/.,$(1)); \
@@ -131,6 +137,7 @@ define prepare_rootfs
 		$(1)/usr/lib/opkg/lists/* \
 		$(1)/var/lock/*.lock
 	$(call clean_ipkg,$(1))
+	$(call minify_json,$(1))
 	$(call mklibs,$(1))
 	$(if $(SOURCE_DATE_EPOCH),find $(1)/ -mindepth 1 -execdir touch -hcd "@$(SOURCE_DATE_EPOCH)" "{}" +)
 	$(if $(SOURCE_DATE_EPOCH),touch -hcd "@$(SOURCE_DATE_EPOCH)" $(1))
