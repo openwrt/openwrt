@@ -1,5 +1,19 @@
 include ./common-tp-link.mk
 
+# The SLP U-Boot reads load/entry/length from non-standard header offsets:
+# second stage 0x18/0x1c/0x5c, first stage 0x48/0x4c/0x68 (data at 0x200).
+# They only overlap the vendor/version/md5 fields, which Linux ignores.
+define Build/tplink-slp-header
+	for o in 24 28 72 76; do \
+		printf '\200\006\000\000' | dd of=$@ bs=1 seek=$$o conv=notrunc 2>/dev/null; \
+	done
+	for o in 92 104; do \
+		dd if=$@ bs=1 skip=132 count=4 2>/dev/null > $@.len; \
+		dd if=$@.len of=$@ bs=1 seek=$$o conv=notrunc 2>/dev/null; \
+	done
+	rm -f $@.len
+endef
+
 define Device/tplink_archer-a7-v5
   $(Device/tplink-safeloader-uimage)
   SOC := qca9563
@@ -676,6 +690,24 @@ define Device/tplink_tl-wdr6500-v2
   SUPPORTED_DEVICES += tl-wdr6500-v2
 endef
 TARGET_DEVICES += tplink_tl-wdr6500-v2
+
+define Device/tplink_tl-wdr7400-v1
+  $(Device/tplink-8mlzma)
+  SOC := qca9563
+  DEVICE_MODEL := TL-WDR7400
+  DEVICE_VARIANT := v1
+  TPLINK_HWID := 0x74000001
+  IMAGE_SIZE := 7936k
+  LOADER_TYPE := bin
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-kernel | lzma | \
+	tplink-v1-header | tplink-slp-header
+  DEVICE_PACKAGES := kmod-dsa-rtl8365mb kmod-ath10k-ct-smallbuffers \
+	ath10k-firmware-qca988x-ct
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := tplink-v1-image sysupgrade | tplink-slp-header | \
+	check-size | append-metadata
+endef
+TARGET_DEVICES += tplink_tl-wdr7400-v1
 
 define Device/tplink_tl-wdr7500-v3
   $(Device/tplink-8mlzma)

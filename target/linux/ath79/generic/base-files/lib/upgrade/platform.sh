@@ -28,6 +28,17 @@ platform_check_image() {
 			return 1
 		fi
 		;;
+	tplink,tl-wdr7400-v1)
+		# The stock first stage U-Boot only boots images signed by TP-Link.
+		# Look for the call to the patch which skips that check.
+		local uboot_mtd=$(find_mtd_part "u-boot")
+		local call=$(dd if=$uboot_mtd bs=4 skip=702 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+
+		if [ "$call" != "0411fd81" ]; then
+			v "The bootloader is not patched, it would refuse to boot this image!"
+			return 1
+		fi
+		;;
 	*)
 		return 0
 		;;
