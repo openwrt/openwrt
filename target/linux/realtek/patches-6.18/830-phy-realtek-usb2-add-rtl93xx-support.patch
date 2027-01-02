@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Tue, 7 Jul 2026 22:00:00 +0200
+Subject: [PATCH] phy: realtek: usb2: add RTL9300/RTL9310 support
+
+The indirect PHY access of the RTL9300 and RTL9310 switch SoCs is the
+RTL9607C one: EHCI INSNREG05 with busy in bit 17 and the request bit in
+bit 13. Only the data register differs. The write data goes to bits 7:0
+of the USB PHY control register (USB_H_PHY_CTRL), and bits 31:8 of that
+register hold PHY reset and power controls, so the RTL93xx reg_desc
+uses offset 0 on that register and a write accessor that only replaces
+bits 7:0.
+
+The RTL9310 table is the vendor rtk_gen1-res.c one. For RTL9300 only
+the 0xe5 write is taken, which is what the stock firmware and the
+vendor U-Boot apply.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+---
+--- a/Documentation/devicetree/bindings/phy/realtek,usb2phy.yaml
++++ b/Documentation/devicetree/bindings/phy/realtek,usb2phy.yaml
+@@ -11,8 +11,8 @@ maintainers:
+   - Stanley Chang <stanley_chang@realtek.com>
+ 
+ description: |
+-  Realtek USB 2.0 PHY support the digital home center (DHC) RTD and
+-  RTL9607C series SoCs.
++  Realtek USB 2.0 PHY support the digital home center (DHC) RTD,
++  RTL9607C, RTL9300 and RTL9310 series SoCs.
+   The USB 2.0 PHY driver is designed to support the XHCI controller. The SoCs
+   support multiple XHCI controllers. One PHY device node maps to one XHCI
+   controller.
+@@ -58,7 +58,7 @@ description: |
+   XHCI controller#1 -- usb2phy -- phy#0
+   XHCI controller#2 -- usb2phy -- phy#0
+ 
+-  RTL9607C SoCs USB
++  RTL9607C, RTL9300 and RTL9310 SoCs USB
+   The USB architecture includes OHCI and EHCI controllers.
+   Both of them map to one USB2.0 PHY.
+   OHCI controller#0 -- usb2phy -- phy#0
+@@ -77,6 +77,8 @@ properties:
+       - realtek,rtd1619-usb2phy
+       - realtek,rtd1619b-usb2phy
+       - realtek,rtl9607-usb2phy
++      - realtek,rtl9300-usb2phy
++      - realtek,rtl9310-usb2phy
+ 
+   reg:
+     items:
+--- a/drivers/phy/realtek/Kconfig
++++ b/drivers/phy/realtek/Kconfig
+@@ -3,7 +3,7 @@
+ # Phy drivers for Realtek platforms
+ #
+ 
+-if ARCH_REALTEK || (MACH_REALTEK_RTL && RTL960X) || COMPILE_TEST
++if ARCH_REALTEK || (MACH_REALTEK_RTL && (RTL930X || RTL931X || RTL960X)) || COMPILE_TEST
+ 
+ config PHY_RTK_RTD_USB2PHY
+ 	tristate "Realtek RTD USB2 PHY Transceiver Driver"
+--- a/drivers/phy/realtek/phy-rtk-usb2.c
++++ b/drivers/phy/realtek/phy-rtk-usb2.c
+@@ -161,6 +161,19 @@ static void rtk_usb2phy_write_be(u32 val
+ 	iowrite32be(val, reg);
+ }
+ 
++/*
++ * On RTL9300/RTL9310 the data byte shares its register with the PHY
++ * reset and power control bits, so only bits 7:0 may change.
++ */
++static void rtl93xx_usb2phy_write(u32 val, void __iomem *reg)
++{
++	u32 tmp = ioread32be(reg);
++
++	tmp &= ~PHY_REG_DATA_MASK;
++	tmp |= val & PHY_REG_DATA_MASK;
++	iowrite32be(tmp, reg);
++}
++
+ /* mapping 0xE0 to 0 ... 0xE7 to 7, 0xF0 to 8 ,,, 0xF7 to 15 */
+ static inline int page_addr_to_array_index(u8 addr)
+ {
+@@ -1151,6 +1164,14 @@ static const struct phy_reg_desc rtl9607
+ 	.write = rtk_usb2phy_write_be,
+ };
+ 
++static const struct phy_reg_desc rtl93xx_phy_reg_desc = {
++	.vstatus_offset = 0x0,
++	.vstatus_busy = PHY_9607_VSTS_BUSY,
++	.new_reg_req = PHY_9607_NEW_REG_REQ,
++	.read = rtk_usb2phy_read_be,
++	.write = rtl93xx_usb2phy_write,
++};
++
+ static const struct phy_cfg rtd1295_phy_cfg = {
+ 	.page0_size = MAX_USB_PHY_PAGE0_DATA_SIZE,
+ 	.page0 = { [0] = {0xe0, 0x90},
+@@ -1407,6 +1428,44 @@ static const struct phy_cfg rtl9607_phy_
+ 	.force_host_disconnect = true,
+ };
+ 
++static const struct phy_cfg rtl9300_phy_cfg = {
++	.page0_size = MAX_USB_PHY_PAGE0_DATA_SIZE,
++	.page0 = { [5] = {0xe5, 0xf2}, },
++	.page1_size = MAX_USB_PHY_PAGE1_DATA_SIZE,
++	.num_phy = 1,
++	.reg_desc = &rtl93xx_phy_reg_desc,
++};
++
++static const struct phy_cfg rtl9310_phy_cfg = {
++	.page0_size = MAX_USB_PHY_PAGE0_DATA_SIZE,
++	.page0 = { [0] = {0xe0, 0x92},
++		   [1] = {0xe1, 0x30},
++		   [2] = {0xe2, 0xda},
++		   [3] = {0xe3, 0x4d},
++		   [4] = {0xe4, 0x84},
++		   [5] = {0xe5, 0x65},
++		   [6] = {0xe6, 0x01},
++		   [7] = {0xe7, 0xa1},
++		   [8] = {0xf0, 0xfc},
++		   [9] = {0xf1, 0x8c},
++		  [10] = {0xf2, 0x00},
++		  [11] = {0xf3, 0x11},
++		  [13] = {0xf5, 0x95},
++		  [14] = {0xf6, 0x00},
++		  [15] = {0xf7, 0x0a}, },
++	.page1_size = MAX_USB_PHY_PAGE1_DATA_SIZE,
++	.page1 = { [0] = {0xe0, 0x25},
++		   [1] = {0xe1, 0xef},
++		   [2] = {0xe2, 0x60},
++		   [3] = {0xe3, 0x00},
++		   [4] = {0xe4, 0x00},
++		   [5] = {0xe5, 0x11},
++		   [6] = {0xe6, 0x06},
++		   [7] = {0xe7, 0x66}, },
++	.num_phy = 1,
++	.reg_desc = &rtl93xx_phy_reg_desc,
++};
++
+ static const struct of_device_id usbphy_rtk_dt_match[] = {
+ 	{ .compatible = "realtek,rtd1295-usb2phy", .data = &rtd1295_phy_cfg },
+ 	{ .compatible = "realtek,rtd1312c-usb2phy", .data = &rtd1312c_phy_cfg },
+@@ -1418,6 +1477,8 @@ static const struct of_device_id usbphy_
+ 	{ .compatible = "realtek,rtd1619-usb2phy", .data = &rtd1619_phy_cfg },
+ 	{ .compatible = "realtek,rtd1619b-usb2phy", .data = &rtd1619b_phy_cfg },
+ 	{ .compatible = "realtek,rtl9607-usb2phy", .data = &rtl9607_phy_cfg },
++	{ .compatible = "realtek,rtl9300-usb2phy", .data = &rtl9300_phy_cfg },
++	{ .compatible = "realtek,rtl9310-usb2phy", .data = &rtl9310_phy_cfg },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, usbphy_rtk_dt_match);
