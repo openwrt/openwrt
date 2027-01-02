@@ -116,6 +116,8 @@ platform_copy_config() {
 		part_magic_fat "/dev/$partdev" && parttype=vfat
 		mount -t $parttype -o rw,noatime "/dev/$partdev" /mnt
 		cp -af "$UPGRADE_BACKUP" "/mnt/$BACKUP_FILE"
+		tar -C /mnt -xzof "$UPGRADE_BACKUP" boot/grub/custom.cfg 2>/dev/null || true
+		sync
 		umount /mnt
 	fi
 }
