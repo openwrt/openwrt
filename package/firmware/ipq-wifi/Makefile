@@ -239,8 +239,11 @@ Do not install it for any other device!
 endef
 
 # To add local files for testing:
-# 1. create a new directory in the ipq-wifi package directory called "files".
-# 2. place there the needed board files.
+# 1. create a new directory in the ipq-wifi package directory called "src".
+# 2. place the needed board files there. They are copied over the files from
+#    the firmware_qca-wireless repository, so a file with the same name
+#    replaces the upstream one.
+# 3. for a new board, also make the Makefile changes listed below.
 #
 # To send a board file upstream:
 # 1. create a pull request in https://github.com/openwrt/firmware_qca-wireless or
