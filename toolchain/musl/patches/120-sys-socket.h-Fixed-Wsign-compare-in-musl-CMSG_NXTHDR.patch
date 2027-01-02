@@ -1,0 +1,33 @@
+From f27baefb17581119f23eba13018650c8f8a78d02 Mon Sep 17 00:00:00 2001
+From: statzitz <jeremy.primard01@gmail.com>
+Date: Wed, 18 Mar 2026 19:45:11 +0100
+Subject: [PATCH] sys/socket.h: Fixed -Wsign-compare in musl CMSG_NXTHDR()
+ macro
+
+__CMSG_LEN(cmsg) is a size_t
+sizeof(struct cmsghdr) is a size_t
+
+So __CMSG_LEN(cmsg) + sizeof(struct cmsghdr) is also a size_t
+
+__MHDR_END(mhdr) is an unsigned char pointer
+(unsigned char *)(cmsg) is also an unsigned char pointer
+
+so __MHDR_END(mhdr) - (unsigned char *)(cmsg) will not result in a
+size_t, but in a ptrdiff_t (signed). The compiler think that there
+is a world where the result can be negative, so we needs to
+explicitely state that the result is a size_t (unsigned).
+---
+ include/sys/socket.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/include/sys/socket.h
++++ b/include/sys/socket.h
+@@ -355,7 +355,7 @@ struct linger {
+ 
+ #define CMSG_DATA(cmsg) ((unsigned char *) (((struct cmsghdr *)(cmsg)) + 1))
+ #define CMSG_NXTHDR(mhdr, cmsg) ((cmsg)->cmsg_len < sizeof (struct cmsghdr) || \
+-	__CMSG_LEN(cmsg) + sizeof(struct cmsghdr) >= __MHDR_END(mhdr) - (unsigned char *)(cmsg) \
++	__CMSG_LEN(cmsg) + sizeof(struct cmsghdr) >= (size_t)(__MHDR_END(mhdr) - (unsigned char *)(cmsg)) \
+ 	? 0 : (struct cmsghdr *)__CMSG_NEXT(cmsg))
+ #define CMSG_FIRSTHDR(mhdr) ((size_t) (mhdr)->msg_controllen >= sizeof (struct cmsghdr) ? (struct cmsghdr *) (mhdr)->msg_control : (struct cmsghdr *) 0)
+ 
