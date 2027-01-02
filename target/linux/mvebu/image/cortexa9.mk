@@ -485,6 +485,7 @@ define Device/wd_cloud-ex2-ultra
   DEVICE_PACKAGES += -uboot-envtools mkf2fs e2fsprogs \
 	partx-utils kmod-hwmon-drivetemp -ppp -kmod-nft-offload -dnsmasq \
 	-odhcpd-ipv6only
+  FEED_DEVICE_PACKAGES += smartmontools smartd smartmontools-drivedb
   DEVICE_DTS := armada-385-wd_cloud-ex2-ultra
   KERNEL_SIZE := 5120k
   KERNEL := kernel-bin | append-dtb | uImage none
@@ -502,6 +503,7 @@ define Device/wd_cloud-mirror-gen2
   DEVICE_PACKAGES += -uboot-envtools mkf2fs e2fsprogs \
 	partx-utils kmod-hwmon-drivetemp -ppp -kmod-nft-offload -dnsmasq \
 	-odhcpd-ipv6only
+  FEED_DEVICE_PACKAGES += smartmontools smartd smartmontools-drivedb
   DEVICE_DTS := armada-385-wd_cloud-mirror-gen2
   KERNEL_SIZE := 5120k
   KERNEL := kernel-bin | append-dtb | uImage none
