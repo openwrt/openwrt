@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 16:23:03 +0000
+Subject: [PATCH] dt-bindings: arm: sunxi: Add Amediatech X98H
+
+The X98H is a set-top box by Shenzhen Amedia Technology with an H618
+SoC, AXP313A PMIC, 2 or 4 GiB RAM, 16 or 32 GiB eMMC flash, 3x USB A,
+Micro-SD, HDMI, composite video, S/PDIF, Ethernet, Wi-Fi and infrared
+input. The sticker on the unit names Shenzhen Wudong Technology Co.
+Ltd. as its vendor; the product itself is Amediatech's, so it uses the
+existing amediatech prefix.
+
+  http://amediatech.cn/products-en-2617.html
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ Documentation/devicetree/bindings/arm/sunxi.yaml | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/Documentation/devicetree/bindings/arm/sunxi.yaml
++++ b/Documentation/devicetree/bindings/arm/sunxi.yaml
+@@ -989,6 +989,11 @@ properties:
+           - const: amediatech,x96q-pro-plus
+           - const: allwinner,sun55i-h728
+ 
++      - description: X98H TV box
++        items:
++          - const: amediatech,x98h
++          - const: allwinner,sun50i-h618
++
+       - description: Xunlong OrangePi
+         items:
+           - const: xunlong,orangepi

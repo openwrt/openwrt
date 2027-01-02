@@ -1,0 +1,281 @@
+From d9cb97fff2415213e173911203690c070b4afe6f Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 14 Mar 2026 14:41:44 +0100
+Subject: [PATCH] drm/sun4i: mixer: Describe scaler types per channel
+
+A scaler-presence bitmask cannot distinguish the VSU10, edge-detection and
+VSU8 implementations found from DE3 onward. Replace it with a per-channel
+scaler-type array while retaining an explicit no-scaler value.
+
+Keep VI YUV format exposure tied to the presence of a scaler because
+subsampled formats require chroma upsampling.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c  |  2 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c    | 65 +++++++++++++++++++++-----
+ drivers/gpu/drm/sun4i/sun8i_mixer.h    | 15 ++++--
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c |  6 +--
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  9 ++--
+ 5 files changed, 73 insertions(+), 24 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -33,7 +33,7 @@ static const struct sun50i_planes_quirks
+ 		 * TODO: All planes support scaling, but driver needs
+ 		 * improvements to properly support it.
+ 		 */
+-		.scaler_mask    = 0,
++		.scaler_type    = {},
+ 		.scanline_yuv	= {4096, 2048, 2048},
+ 		/*
+ 		 * Vendor driver lists 4096 pixels for channel 0, but second
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -865,7 +865,12 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0xf,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -880,7 +885,10 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER1_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0x3,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -895,7 +903,12 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0xf,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -911,7 +924,12 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0xf,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -927,7 +945,10 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER1_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0x3,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -943,7 +964,11 @@ static const struct sun8i_mixer_cfg sun8
+ 		.ccsc		= CCSC_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 2,
+-		.scaler_mask	= 0x3,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_NONE,
++		},
+ 		.scanline_yuv	= {1024, 1024},
+ 		.scanline_rgb	= {1024, 1024},
+ 	},
+@@ -958,7 +983,10 @@ static const struct sun8i_mixer_cfg sun2
+ 		.ccsc		= CCSC_D1_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0x3,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -974,7 +1002,9 @@ static const struct sun8i_mixer_cfg sun2
+ 		.ccsc		= CCSC_MIXER1_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0x1,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++		},
+ 		.scanline_yuv	= {1024},
+ 		.scanline_rgb	= {1024},
+ 		.de2_fcc_alpha	= 1,
+@@ -990,7 +1020,12 @@ static const struct sun8i_mixer_cfg sun5
+ 		.ccsc		= CCSC_MIXER0_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0xf,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {4096},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -1006,7 +1041,10 @@ static const struct sun8i_mixer_cfg sun5
+ 		.ccsc		= CCSC_MIXER1_LAYOUT,
+ 		.de_type	= SUN8I_MIXER_DE2,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0x3,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_10,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {2048},
+ 		.scanline_rgb	= {2048, 2048},
+ 		.de2_fcc_alpha	= 1,
+@@ -1021,7 +1059,12 @@ static const struct sun8i_mixer_cfg sun5
+ 	.lay_cfg = {
+ 		.de_type	= SUN8I_MIXER_DE3,
+ 		.vi_scaler_num	= 1,
+-		.scaler_mask	= 0xf,
++		.scaler_type	= {
++			SUN8I_SCALER_VI_ED,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++			SUN8I_SCALER_UI,
++		},
+ 		.scanline_yuv	= {4096},
+ 		.scanline_rgb	= {2048, 2048, 2048, 2048},
+ 	},
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -165,15 +165,20 @@ enum sun8i_mixer_type {
+ 	SUN8I_MIXER_DE33,
+ };
+ 
++enum sun8i_scaler_type {
++	SUN8I_SCALER_NONE,
++	SUN8I_SCALER_UI,
++	SUN8I_SCALER_VI_8,
++	SUN8I_SCALER_VI_10,
++	SUN8I_SCALER_VI_ED,
++};
++
+ struct sun8i_shadow;
+ 
+ /**
+  * struct sun8i_layer_cfg - layer configuration
+  * @vi_scaler_num: Number of VI scalers. Used on DE2 and DE3.
+- * @scaler_mask: bitmask which tells which channel supports scaling
+- *	First, scaler supports for VI channels is defined and after that, scaler
+- *	support for UI channels. For example, if mixer has 2 VI channels without
+- *	scaler and 2 UI channels with scaler, bitmask would be 0xC.
++ * @scaler_type: Type of supported scaler for each channel.
+  * @ccsc: select set of CCSC base addresses from the enumeration above.
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @scanline_yuv: array of sizes of a scanline for VI scaler for YUV formats.
+@@ -183,7 +188,7 @@ struct sun8i_shadow;
+  */
+ struct sun8i_layer_cfg {
+ 	unsigned int	vi_scaler_num;
+-	int		scaler_mask;
++	unsigned int	scaler_type[MAX_CHANNELS];
+ 	int		ccsc;
+ 	unsigned int	de_type;
+ 	unsigned int	scanline_yuv[MAX_CHANNELS];
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -161,7 +161,7 @@ static int sun8i_ui_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->cfg->scaler_mask & BIT(layer->channel)) {
++	if (layer->cfg->scaler_type[layer->channel] != SUN8I_SCALER_NONE) {
+ 		min_scale = SUN8I_UI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_UI_SCALER_SCALE_MAX;
+ 	}
+@@ -178,7 +178,7 @@ static int sun8i_ui_layer_atomic_check(s
+ 	 * so reject them on channels without one.
+ 	 */
+ 	if (new_plane_state->visible &&
+-	    !(layer->cfg->scaler_mask & BIT(layer->channel)) &&
++	    layer->cfg->scaler_type[layer->channel] == SUN8I_SCALER_NONE &&
+ 	    ((new_plane_state->src.x1 | new_plane_state->src.y1 |
+ 	      new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)) {
+ 		DRM_DEBUG_DRIVER("Fractional source coordinates need scaler\n");
+@@ -298,7 +298,7 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 	if (!layer->layer_shadow)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	if (layer->cfg->scaler_mask & BIT(phy_index)) {
++	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+ 		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+ 			ret = sun8i_vi_scaler_init(layer, shadow, reg_base);
+ 		else
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -256,7 +256,7 @@ static int sun8i_vi_layer_atomic_check(s
+ 	min_scale = DRM_PLANE_NO_SCALING;
+ 	max_scale = DRM_PLANE_NO_SCALING;
+ 
+-	if (layer->cfg->scaler_mask & BIT(layer->channel)) {
++	if (layer->cfg->scaler_type[layer->channel] != SUN8I_SCALER_NONE) {
+ 		min_scale = SUN8I_VI_SCALER_SCALE_MIN;
+ 		max_scale = SUN8I_VI_SCALER_SCALE_MAX;
+ 	}
+@@ -273,7 +273,7 @@ static int sun8i_vi_layer_atomic_check(s
+ 	 * so reject them on channels without one.
+ 	 */
+ 	if (new_plane_state->visible &&
+-	    !(layer->cfg->scaler_mask & BIT(layer->channel)) &&
++	    layer->cfg->scaler_type[layer->channel] == SUN8I_SCALER_NONE &&
+ 	    ((new_plane_state->src.x1 | new_plane_state->src.y1 |
+ 	      new_plane_state->src.x2 | new_plane_state->src.y2) & 0xffff)) {
+ 		DRM_DEBUG_DRIVER("Fractional source coordinates need scaler\n");
+@@ -474,7 +474,7 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 	if (!layer->layer_shadow)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	if (layer->cfg->scaler_mask & BIT(phy_index)) {
++	if (layer->cfg->scaler_type[phy_index] != SUN8I_SCALER_NONE) {
+ 		ret = sun8i_vi_scaler_init(layer, shadow, reg_base);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+@@ -496,7 +496,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 		 * TODO: DE33 drivers doesn't support scaling yet, which is a
+ 		 * requirement for YUV support.
+ 		 */
+-		yuv_support = layer->cfg->scaler_mask & BIT(phy_index);
++		yuv_support = layer->cfg->scaler_type[phy_index] !=
++			      SUN8I_SCALER_NONE;
+ 		if (yuv_support) {
+ 			formats = sun8i_vi_layer_de3_formats;
+ 			format_count = ARRAY_SIZE(sun8i_vi_layer_de3_formats);

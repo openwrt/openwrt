@@ -1,0 +1,443 @@
+From af23f3494d7b7c6fe57db1add867b87fae564cdb Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:22:00 +0000
+Subject: [PATCH] drm/sun4i: vi_layer: Add AFBC decompressor support
+
+Some DE33 channels have an AFBC decompressor (FBD), which feeds the
+channel scaler in place of the overlay fetch. The H616 video decoder
+writes 4:2:0 frames as AFBC with 16x16 sparse split blocks, so planes
+on such channels offer YUV420_8BIT and YUV420_10BIT with that modifier
+besides their linear formats. An AFBC framebuffer is shown with the
+overlay layer disabled and without the coarse scaling of the overlay
+fetch. The FBD size fields take up to 4096 pixels, and the chroma phase
+of the scaler holds for even integer source offsets only.
+
+The FBD registers are a register shadow block of their own, laid out as
+the vendor register command queue block, so the header address and the
+enable bit change together with the rest of the plane state. The
+default colour is white, luma at its maximum and chroma at its middle:
+the decoder encodes solid bright blocks against it, and the component
+maximum the vendor BSP programs turns them magenta.
+
+The design follows the LibreELEC AFBC patches by Jernej Skrabec, the
+register layout the vendor BSP.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.h    |   3 +
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 229 ++++++++++++++++++++++++-
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.h |  33 ++++
+ 3 files changed, 260 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -189,6 +189,7 @@ struct sun8i_shadow;
+  *	mode.
+  * @de2_fcc_alpha: use FCC for missing DE2 VI alpha capability
+  *	Most DE2 cores has FCC. If number of VI planes is one, enable this.
++ * @fbd_mask: bitmask of channels with a DE33 AFBC decompressor (FBD).
+  */
+ struct sun8i_layer_cfg {
+ 	unsigned int	vi_scaler_num;
+@@ -199,6 +200,7 @@ struct sun8i_layer_cfg {
+ 	unsigned int	scanline_rgb[MAX_CHANNELS];
+ 	unsigned int	scanline_ed[MAX_CHANNELS];
+ 	unsigned int	de2_fcc_alpha : 1;
++	unsigned int	fbd_mask;
+ };
+ 
+ /**
+@@ -262,6 +264,7 @@ struct sun8i_layer {
+ 	struct sun8i_shadow_block		*fcc_shadow;
+ 	struct sun8i_shadow_block		*scaler_shadow;
+ 	struct sun8i_shadow_block		*csc_shadow;
++	struct sun8i_shadow_block		*fbd_shadow;
+ };
+ 
+ static inline struct sun8i_layer *
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -8,9 +8,11 @@
+ #include <drm/drm_blend.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_gem_atomic_helper.h>
+ #include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_probe_helper.h>
+ 
+ #include "sun8i_csc.h"
+@@ -19,12 +21,71 @@
+ #include "sun8i_vi_layer.h"
+ #include "sun8i_vi_scaler.h"
+ 
+-static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
++#define SUN8I_VI_LAYER_AFBC_MODIFIER					\
++	DRM_FORMAT_MOD_ARM_AFBC(AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 |	\
++				AFBC_FORMAT_MOD_SPARSE |		\
++				AFBC_FORMAT_MOD_SPLIT)
++
++struct sun8i_vi_layer_fbd_format {
++	u32	format;
++	u32	fmt;
++	u32	luma_max;
++	u32	chroma_mid;
++};
++
++static const struct sun8i_vi_layer_fbd_format sun8i_vi_layer_fbd_formats[] = {
++	{
++		.format		= DRM_FORMAT_YUV420_8BIT,
++		.fmt		= SUN50I_FBD_FMT_IN_FMT(SUN50I_FBD_FMT_YUV420) |
++				  SUN50I_FBD_FMT_SBS0(1) |
++				  SUN50I_FBD_FMT_SBS1(1),
++		.luma_max	= GENMASK(7, 0),
++		.chroma_mid	= BIT(7),
++	}, {
++		.format		= DRM_FORMAT_YUV420_10BIT,
++		.fmt		= SUN50I_FBD_FMT_IN_FMT(SUN50I_FBD_FMT_YUV420_10BIT) |
++				  SUN50I_FBD_FMT_SBS0(1) |
++				  SUN50I_FBD_FMT_SBS1(2),
++		.luma_max	= GENMASK(9, 0),
++		.chroma_mid	= BIT(9),
++	},
++};
++
++static const struct sun8i_vi_layer_fbd_format *
++sun8i_vi_layer_fbd_format_get(u32 format)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sun8i_vi_layer_fbd_formats); i++)
++		if (sun8i_vi_layer_fbd_formats[i].format == format)
++			return &sun8i_vi_layer_fbd_formats[i];
++
++	return NULL;
++}
++
++static bool sun8i_vi_layer_has_fbd(struct sun8i_layer *layer)
++{
++	return layer->cfg->fbd_mask & BIT(layer->channel);
++}
++
++static void sun8i_vi_layer_disable_fbd(struct sun8i_layer *layer)
++{
++	if (layer->fbd_shadow)
++		sun8i_shadow_write(layer->fbd_shadow, SUN50I_FBD_CTL, 0);
++}
++
++static void sun8i_vi_layer_disable_overlay(struct sun8i_layer *layer)
+ {
+ 	sun8i_shadow_write(layer->layer_shadow,
+ 			   SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
+ }
+ 
++static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
++{
++	sun8i_vi_layer_disable_overlay(layer);
++	sun8i_vi_layer_disable_fbd(layer);
++}
++
+ static void sun8i_vi_layer_update_attributes(struct sun8i_layer *layer,
+ 					     struct drm_plane *plane)
+ {
+@@ -67,10 +128,13 @@ static void sun8i_vi_layer_update_coord(
+ 	u32 hn = 0, hm = 0;
+ 	u32 vn = 0, vm = 0;
+ 	bool subsampled;
++	bool afbc;
+ 
+ 	DRM_DEBUG_DRIVER("Updating VI channel %d overlay %d\n",
+ 			 layer->channel, layer->overlay);
+ 
++	afbc = drm_is_afbc(state->fb->modifier);
++
+ 	src_w = drm_rect_width(&state->src) >> 16;
+ 	src_h = drm_rect_height(&state->src) >> 16;
+ 	dst_w = drm_rect_width(&state->dst);
+@@ -124,8 +188,10 @@ static void sun8i_vi_layer_update_coord(
+ 
+ 		cs_w = src_w;
+ 		cs_h = src_h;
+-		sun8i_vi_scaler_coarse(layer, state, subsampled,
+-				       &cs_w, &cs_h, dst_w, dst_h);
++		/* The FBD feeds the scaler without the coarse scaling stage. */
++		if (!afbc)
++			sun8i_vi_scaler_coarse(layer, state, subsampled,
++					       &cs_w, &cs_h, dst_w, dst_h);
+ 		if (cs_w != src_w) {
+ 			hm = src_w;
+ 			hn = cs_w;
+@@ -208,6 +274,83 @@ static void sun8i_vi_layer_update_buffer
+ 	}
+ }
+ 
++static void sun8i_vi_layer_update_fbd(struct sun8i_layer *layer,
++				      struct drm_plane *plane)
++{
++	struct sun8i_shadow_block *shadow = layer->fbd_shadow;
++	const struct sun8i_vi_layer_fbd_format *fbd_fmt;
++	struct drm_plane_state *state = plane->state;
++	struct drm_framebuffer *fb = state->fb;
++	struct drm_afbc_framebuffer *afbc_fb;
++	u32 src_w, src_h, size, val;
++	dma_addr_t dma_addr;
++
++	afbc_fb = fb_to_afbc_fb(fb);
++	fbd_fmt = sun8i_vi_layer_fbd_format_get(fb->format->format);
++
++	src_w = drm_rect_width(&state->src) >> 16;
++	src_h = drm_rect_height(&state->src) >> 16;
++	size = SUN8I_MIXER_SIZE(src_w, src_h);
++	dma_addr = drm_fb_dma_get_gem_obj(fb, 0)->dma_addr + fb->offsets[0];
++
++	sun8i_shadow_write(shadow, SUN50I_FBD_IMG_SIZE, size);
++	sun8i_shadow_write(shadow, SUN50I_FBD_BLK_SIZE,
++			   SUN50I_FBD_BLOCKS(afbc_fb->aligned_width /
++					     afbc_fb->block_width,
++					     afbc_fb->aligned_height /
++					     afbc_fb->block_height));
++	sun8i_shadow_write(shadow, SUN50I_FBD_SRC_CROP, 0);
++	sun8i_shadow_write(shadow, SUN50I_FBD_LAY_CROP,
++			   SUN8I_MIXER_COORD(state->src.x1 >> 16,
++					     state->src.y1 >> 16));
++	sun8i_shadow_write(shadow, SUN50I_FBD_FMT, fbd_fmt->fmt);
++
++	DRM_DEBUG_DRIVER("Setting AFBC header address to %pad\n", &dma_addr);
++	sun8i_shadow_write(shadow, SUN50I_FBD_HDR_LADDR,
++			   lower_32_bits(dma_addr));
++	sun8i_shadow_write(shadow, SUN50I_FBD_HDR_HADDR,
++			   upper_32_bits(dma_addr));
++
++	sun8i_shadow_write(shadow, SUN50I_FBD_OVL_SIZE, size);
++	sun8i_shadow_write(shadow, SUN50I_FBD_OVL_COORD, 0);
++	sun8i_shadow_write(shadow, SUN50I_FBD_OVL_BG_COLOR,
++			   SUN8I_MIXER_BLEND_COLOR_BLACK);
++	/* the video decoder encodes solid blocks against white */
++	sun8i_shadow_write(shadow, SUN50I_FBD_DEF_COLOR0, fbd_fmt->luma_max);
++	sun8i_shadow_write(shadow, SUN50I_FBD_DEF_COLOR1,
++			   SUN50I_FBD_DEF_COLOR(fbd_fmt->chroma_mid,
++						fbd_fmt->chroma_mid));
++
++	val = SUN50I_FBD_CTL_EN | SUN50I_FBD_CTL_AUTO_CLK_GATE |
++	      SUN50I_FBD_CTL_ALPHA_MODE_LAYER |
++	      SUN50I_FBD_CTL_GLB_ALPHA(state->alpha >> 8);
++	sun8i_shadow_write(shadow, SUN50I_FBD_CTL, val);
++}
++
++static int sun8i_vi_layer_check_fbd(struct drm_plane_state *state)
++{
++	struct drm_framebuffer *fb = state->fb;
++	struct drm_rect *src = &state->src;
++
++	if (fb->width > SUN50I_FBD_SIZE_MAX ||
++	    fb->height > SUN50I_FBD_SIZE_MAX) {
++		DRM_DEBUG_DRIVER("AFBC framebuffer too large\n");
++		return -EINVAL;
++	}
++
++	if ((src->x1 | src->y1 | src->x2 | src->y2) & 0xffff) {
++		DRM_DEBUG_DRIVER("Fractional AFBC source coordinates\n");
++		return -EINVAL;
++	}
++
++	if (((src->x1 | src->y1) >> 16) & 1) {
++		DRM_DEBUG_DRIVER("Odd AFBC source offset\n");
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
+ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,
+ 				       struct drm_atomic_state *state)
+ {
+@@ -229,7 +372,7 @@ static int sun8i_vi_layer_atomic_check(s
+ 
+ 	fmt = new_plane_state->fb->format;
+ 	ret = sun8i_mixer_drm_format_to_hw(fmt->format, &hw_fmt);
+-	if (ret) {
++	if (ret && !drm_is_afbc(new_plane_state->fb->modifier)) {
+ 		DRM_DEBUG_DRIVER("Invalid plane format\n");
+ 		return ret;
+ 	}
+@@ -261,6 +404,10 @@ static int sun8i_vi_layer_atomic_check(s
+ 		return -EINVAL;
+ 	}
+ 
++	if (new_plane_state->visible &&
++	    drm_is_afbc(new_plane_state->fb->modifier))
++		return sun8i_vi_layer_check_fbd(new_plane_state);
++
+ 	return 0;
+ }
+ 
+@@ -276,12 +423,34 @@ static void sun8i_vi_layer_atomic_update
+ 		return;
+ 	}
+ 
++	if (drm_is_afbc(new_state->fb->modifier)) {
++		sun8i_vi_layer_disable_overlay(layer);
++		sun8i_vi_layer_update_fbd(layer, plane);
++		sun8i_vi_layer_update_coord(layer, plane);
++		sun8i_csc_config(layer, new_state);
++		return;
++	}
++
++	sun8i_vi_layer_disable_fbd(layer);
+ 	sun8i_vi_layer_update_attributes(layer, plane);
+ 	sun8i_vi_layer_update_coord(layer, plane);
+ 	sun8i_csc_config(layer, new_state);
+ 	sun8i_vi_layer_update_buffer(layer, plane);
+ }
+ 
++static bool sun8i_vi_layer_format_mod_supported(struct drm_plane *plane,
++						u32 format, u64 modifier)
++{
++	struct sun8i_layer *layer = plane_to_sun8i_layer(plane);
++	bool fbd_format = sun8i_vi_layer_fbd_format_get(format);
++
++	if (modifier == DRM_FORMAT_MOD_LINEAR)
++		return !fbd_format;
++
++	return sun8i_vi_layer_has_fbd(layer) && fbd_format &&
++	       modifier == SUN8I_VI_LAYER_AFBC_MODIFIER;
++}
++
+ static const struct drm_plane_helper_funcs sun8i_vi_layer_helper_funcs = {
+ 	.atomic_check	= sun8i_vi_layer_atomic_check,
+ 	.atomic_update	= sun8i_vi_layer_atomic_update,
+@@ -294,6 +463,7 @@ static const struct drm_plane_funcs sun8
+ 	.disable_plane		= drm_atomic_helper_disable_plane,
+ 	.reset			= drm_atomic_helper_plane_reset,
+ 	.update_plane		= drm_atomic_helper_update_plane,
++	.format_mod_supported	= sun8i_vi_layer_format_mod_supported,
+ };
+ 
+ /*
+@@ -411,6 +581,35 @@ static const uint64_t sun8i_layer_modifi
+ 	DRM_FORMAT_MOD_INVALID
+ };
+ 
++static const u64 sun8i_vi_layer_fbd_modifiers[] = {
++	DRM_FORMAT_MOD_LINEAR,
++	SUN8I_VI_LAYER_AFBC_MODIFIER,
++	DRM_FORMAT_MOD_INVALID
++};
++
++#define SUN8I_VI_LAYER_FBD_FORMAT_COUNT				\
++	(ARRAY_SIZE(sun8i_vi_layer_de3_formats) +		\
++	 ARRAY_SIZE(sun8i_vi_layer_fbd_formats))
++
++static unsigned int sun8i_vi_layer_fbd_formats_fill(u32 *formats)
++{
++	unsigned int count = ARRAY_SIZE(sun8i_vi_layer_de3_formats);
++	unsigned int i;
++
++	memcpy(formats, sun8i_vi_layer_de3_formats,
++	       sizeof(sun8i_vi_layer_de3_formats));
++	for (i = 0; i < ARRAY_SIZE(sun8i_vi_layer_fbd_formats); i++)
++		formats[count + i] = sun8i_vi_layer_fbd_formats[i].format;
++
++	return count + i;
++}
++
++/* the vendor RCQ block of the FBD, reserved registers included */
++static const struct sun8i_shadow_region fbd_regions[] = {
++	{ 0x00, DE33_FBD_SIZE / 4 },
++	{ }
++};
++
+ static const struct sun8i_shadow_region vi_regions[] = {
+ 	{ SUN8I_MIXER_CHAN_VI_LAYER_ATTR(0), 12 },
+ 	/* fill colors, high addresses, overlay size and coarse scaling */
+@@ -432,6 +631,8 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    void __iomem *reg_base,
+ 					    u32 reg_offset)
+ {
++	u32 fbd_formats[SUN8I_VI_LAYER_FBD_FORMAT_COUNT];
++	const u64 *modifiers = sun8i_layer_modifiers;
+ 	u32 supported_encodings, supported_ranges;
+ 	unsigned int format_count;
+ 	struct sun8i_layer *layer;
+@@ -467,6 +668,18 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
++	if (sun8i_vi_layer_has_fbd(layer)) {
++		u32 fbd_base = layer->channel * DE33_CH_SIZE + DE33_FBD_OFFSET;
++
++		layer->fbd_shadow = sun8i_shadow_add_block(shadow,
++							   reg_base + fbd_base,
++							   reg_offset + fbd_base,
++							   DE33_FBD_SIZE,
++							   fbd_regions);
++		if (!layer->fbd_shadow)
++			return ERR_PTR(-ENOMEM);
++	}
++
+ 	if (layer->cfg->de2_fcc_alpha) {
+ 		layer->fcc_shadow = sun8i_shadow_add_block(shadow, reg_base + SUN8I_MIXER_FCC,
+ 							   reg_offset + SUN8I_MIXER_FCC,
+@@ -491,11 +704,17 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 		format_count = ARRAY_SIZE(sun8i_vi_layer_formats);
+ 	}
+ 
++	if (layer->fbd_shadow && yuv_support) {
++		format_count = sun8i_vi_layer_fbd_formats_fill(fbd_formats);
++		formats = fbd_formats;
++		modifiers = sun8i_vi_layer_fbd_modifiers;
++	}
++
+ 	/* possible crtcs are set later */
+ 	ret = drm_universal_plane_init(drm, &layer->plane, 0,
+ 				       &sun8i_vi_layer_funcs,
+ 				       formats, format_count,
+-				       sun8i_layer_modifiers,
++				       modifiers,
+ 				       type, NULL);
+ 	if (ret) {
+ 		dev_err(drm->dev, "Couldn't initialize layer\n");
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -45,6 +45,39 @@
+ #define SUN8I_MIXER_CHAN_VI_DS_N(x)			((x) << 16)
+ #define SUN8I_MIXER_CHAN_VI_DS_M(x)			((x) << 0)
+ 
++#define DE33_FBD_OFFSET			0x5000
++#define DE33_FBD_SIZE			0x5c
++
++#define SUN50I_FBD_CTL			0x00
++#define SUN50I_FBD_IMG_SIZE		0x08
++#define SUN50I_FBD_BLK_SIZE		0x0c
++#define SUN50I_FBD_SRC_CROP		0x10
++#define SUN50I_FBD_LAY_CROP		0x14
++#define SUN50I_FBD_FMT			0x18
++#define SUN50I_FBD_HDR_LADDR		0x20
++#define SUN50I_FBD_HDR_HADDR		0x24
++#define SUN50I_FBD_OVL_SIZE		0x30
++#define SUN50I_FBD_OVL_COORD		0x34
++#define SUN50I_FBD_OVL_BG_COLOR		0x38
++#define SUN50I_FBD_DEF_COLOR0		0x50
++#define SUN50I_FBD_DEF_COLOR1		0x54
++
++#define SUN50I_FBD_CTL_EN		BIT(0)
++#define SUN50I_FBD_CTL_ALPHA_MODE_LAYER	BIT(2)
++#define SUN50I_FBD_CTL_AUTO_CLK_GATE	BIT(4)
++#define SUN50I_FBD_CTL_GLB_ALPHA(x)	((x) << 24)
++
++#define SUN50I_FBD_BLOCKS(w, h)		((h) << 16 | (w))
++#define SUN50I_FBD_SIZE_MAX		BIT(12)
++
++#define SUN50I_FBD_FMT_IN_FMT(x)	((x) << 0)
++#define SUN50I_FBD_FMT_SBS0(x)		((x) << 16)
++#define SUN50I_FBD_FMT_SBS1(x)		((x) << 18)
++#define SUN50I_FBD_FMT_YUV420		0x2a
++#define SUN50I_FBD_FMT_YUV420_10BIT	0x30
++
++#define SUN50I_FBD_DEF_COLOR(lo, hi)	((hi) << 16 | (lo))
++
+ struct sun8i_mixer;
+ struct sun8i_layer;
+ 

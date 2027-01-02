@@ -1,0 +1,42 @@
+From 8ca527a5e1ac8265cab73029482591182225eeea Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Mon, 9 Nov 2026 18:50:15 +0100
+Subject: [PATCH] staging: media: cedrus: h264: clear the DRAM buffer sizes on
+ start
+
+Above 2048 pixels, the H.264 decoder puts its deblocking and intra
+prediction buffers into DRAM, and stop() frees them when their sizes
+are not zero. start() only sets the sizes for wide pictures and nothing
+clears them, so a narrow stream after a wide one on the same file
+handle frees the buffers of the wide one again. The codec data is also
+shared with the other codecs, whose data can end up in the sizes.
+
+Clear the sizes at the start of start().
+
+Fixes: 03e612e701a6 ("media: cedrus: Fix H264 4k support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Reviewed-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+Signed-off-by: Hans Verkuil <hverkuil+cisco@kernel.org>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus_h264.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_h264.c
+@@ -574,6 +574,14 @@ static int cedrus_h264_start(struct cedr
+ 	int ret;
+ 
+ 	/*
++	 * The sizes tell stop() whether the DRAM buffers below were
++	 * allocated. Clear them, as they are only set for wide pictures and
++	 * the codec data is shared with the other codecs.
++	 */
++	ctx->codec.h264.deblk_buf_size = 0;
++	ctx->codec.h264.intra_pred_buf_size = 0;
++
++	/*
+ 	 * NOTE: All buffers allocated here are only used by HW, so we
+ 	 * can add DMA_ATTR_NO_KERNEL_MAPPING flag when allocating them.
+ 	 */

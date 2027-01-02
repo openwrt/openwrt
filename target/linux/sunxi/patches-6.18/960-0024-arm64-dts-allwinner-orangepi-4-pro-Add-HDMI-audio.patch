@@ -1,0 +1,50 @@
+From 01994d473d941692c5604a81460e0d0657d0f078 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:52:13 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add HDMI audio
+
+Add a sound card which connects I2S3 to the HDMI transmitter, with two
+slots of 32 bits as the transmitter expects 64 bit clocks per frame.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../allwinner/sun60i-a733-orangepi-4-pro.dts  | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -69,6 +69,23 @@
+ 		vin-supply = <&reg_vcc5v>;
+ 	};
+ 
++	sound-hdmi {
++		compatible = "simple-audio-card";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,name = "HDMI";
++		simple-audio-card,mclk-fs = <128>;
++
++		simple-audio-card,codec {
++			sound-dai = <&hdmi>;
++		};
++
++		simple-audio-card,cpu {
++			sound-dai = <&i2s3>;
++			dai-tdm-slot-num = <2>;
++			dai-tdm-slot-width = <32>;
++		};
++	};
++
+ 	wifi_pwrseq: wifi-pwrseq {
+ 		compatible = "mmc-pwrseq-simple";
+ 		reset-gpios = <&r_pio 1 1 GPIO_ACTIVE_LOW>; /* PM1 */
+@@ -146,6 +163,10 @@
+ 	clock-frequency = <26000000>;
+ };
+ 
++&i2s3 {
++	status = "okay";
++};
++
+ &gmac0 {
+ 	assigned-clocks = <&ccu CLK_GMAC0_PHY>;
+ 	assigned-clock-rates = <25000000>;

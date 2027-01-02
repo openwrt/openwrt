@@ -1,0 +1,38 @@
+From afcdc9d26f969468a191bf674b765057f5c35155 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:42:52 +0000
+Subject: [PATCH] net: stmmac: sun55i: Use the v6.18 init and exit prototypes
+
+The A733 glue callbacks are written for the plat_dat->init() and exit()
+prototypes of commit 85081acc6b11 ("net: stmmac: pass struct device to
+init()/exit() methods"), which v6.18 does not have. Take the platform
+device these callbacks are passed here.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
++++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-sun55i.c
+@@ -172,9 +172,10 @@ static int sun55i_gmac200_parse_config(s
+ 	return 0;
+ }
+ 
+-static int sun55i_gmac200_init(struct device *dev, void *priv)
++static int sun55i_gmac200_init(struct platform_device *pdev, void *priv)
+ {
+ 	struct sun55i_gmac *gmac = priv;
++	struct device *dev = &pdev->dev;
+ 	int ret;
+ 
+ 	ret = regmap_write(gmac->regmap, gmac->data->offset, gmac->syscon_val);
+@@ -193,7 +194,7 @@ static int sun55i_gmac200_init(struct de
+ 	return 0;
+ }
+ 
+-static void sun55i_gmac200_exit(struct device *dev, void *priv)
++static void sun55i_gmac200_exit(struct platform_device *pdev, void *priv)
+ {
+ 	struct sun55i_gmac *gmac = priv;
+ 

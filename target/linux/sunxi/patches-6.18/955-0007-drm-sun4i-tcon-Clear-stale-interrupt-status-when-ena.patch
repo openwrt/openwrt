@@ -1,0 +1,41 @@
+From 097d36055f27279c662655a22f8768ad983bb2fa Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 29 Nov 2026 10:09:48 +0100
+Subject: [PATCH] drm/sun4i: tcon: Clear stale interrupt status when enabling
+ vblank
+
+TCON sets vblank status flags regardless of the interrupt enable bits.
+DRM core disables the vblank interrupt when nobody needs it, so by the
+time it is enabled again a stale flag is waiting and the interrupt fires
+right away, at an arbitrary point of the frame.
+
+The handler takes that for a vblank and completes the pending page flip,
+so the first page flip after an idle period is reported before it took
+effect.
+
+Clear status flags when enable bits are changed.
+
+Fixes: 9026e0d122ac ("drm: Add Allwinner A10 Display Engine support")
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -243,6 +243,14 @@ void sun4i_tcon_enable_vblank(struct sun
+ 	if (enable)
+ 		val = mask;
+ 
++	/*
++	 * Status flags are set while interrupts are disabled too. Clear
++	 * them, so a stale one doesn't raise the interrupt right away.
++	 */
++	mask |= SUN4I_TCON_GINT0_VBLANK_INT(0) |
++		SUN4I_TCON_GINT0_VBLANK_INT(1) |
++		SUN4I_TCON_GINT0_TCON0_TRI_FINISH_INT;
++
+ 	regmap_update_bits(tcon->regs, SUN4I_TCON_GINT0_REG, mask, val);
+ }
+ EXPORT_SYMBOL(sun4i_tcon_enable_vblank);

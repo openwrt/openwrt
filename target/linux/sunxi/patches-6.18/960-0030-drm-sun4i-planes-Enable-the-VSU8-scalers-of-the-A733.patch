@@ -1,0 +1,36 @@
+From 0ad08b15e1a34f72be829620d104c2651073aa00 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:27:54 +0000
+Subject: [PATCH] drm/sun4i: planes: Enable the VSU8 scalers of the A733
+
+Video channels 1 and 2 and the four UI channels of the A733 have VSU8
+scalers, which makes scaling and, on the video channels, the YUV
+formats available. The smallest line buffer among them holds 2048
+pixels. Video channel 0 has a scaler of another type and stays limited
+to unscaled RGB.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -134,7 +134,16 @@ static const struct sun50i_planes_quirks
+ 	},
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+-		.scanline_yuv	= {4096, 4096, 4096},
++		.scaler_type    = {
++			[1] = SUN8I_SCALER_VI_8,
++			[2] = SUN8I_SCALER_VI_8,
++			[6] = SUN8I_SCALER_VI_8,
++			[7] = SUN8I_SCALER_VI_8,
++			[8] = SUN8I_SCALER_VI_8,
++			[9] = SUN8I_SCALER_VI_8,
++		},
++		.scanline_yuv	= {4096, 2048, 2048},
++		.scanline_rgb	= {0, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
+ 	},
+ 	.init_mapping = sun60i_a733_planes_init_mapping,
+ 	.has_tcon_mux = true,

@@ -1,0 +1,29 @@
+From 402e4950443adf8404228038b3b9c477e593701b Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 19 Nov 2026 05:48:25 +0000
+Subject: [PATCH] fix(allwinner): restart the watchdog for SYSTEM_RESET
+
+SYSTEM_RESET sets the shortest watchdog interval and enables the
+watchdog, but does not restart its counter. If the OS left the watchdog
+running with a count already past 0.5 seconds, no reset follows and
+BL31 panics. Restart the counter, as the Linux sunxi_wdt restart
+handler does.
+
+Assisted-by: Claude:claude-fable-5-2
+Change-Id: I950dfd8942326d37d139adf399ccf83422a501b5
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+
+diff --git a/plat/allwinner/common/sunxi_native_pm.c b/plat/allwinner/common/sunxi_native_pm.c
+index 28abd3c..2608769 100644
+--- a/plat/allwinner/common/sunxi_native_pm.c
++++ b/plat/allwinner/common/sunxi_native_pm.c
+@@ -58,6 +58,8 @@
+ 	mmio_write_32(SUNXI_WDOG0_CFG_REG, 1);
+ 	/* Enable the watchdog with the shortest timeout (0.5 seconds) */
+ 	mmio_write_32(SUNXI_WDOG0_MODE_REG, (0 << 4) | 1);
++	/* A count the OS left running may already be past the timeout */
++	mmio_write_32(SUNXI_WDOG0_CTRL_REG, (0xa57 << 1) | 1);
+ 	/* Wait for twice the watchdog timeout before panicking */
+ 	mdelay(1000);
+ 

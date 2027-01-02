@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sun, 29 Nov 2026 21:34:16 +0000
+Subject: [PATCH] iommu/sun50i: Rate-limit the page fault messages
+
+A master that keeps accessing memory through the IOMMU without a
+mapping faults on every access, and each fault is logged. On an H618
+board whose display engine still scans out the bootloader's logo when
+the IOMMU probes, that is about 57 messages per second until the
+display clocks are gated. On a 115200 baud serial console they slow
+kernel init down until it stops making progress.
+
+Rate-limit both fault messages, as other IOMMU drivers do for their
+fault reports.
+
+Fixes: 4100b8c229b3 ("iommu: Add Allwinner H6 IOMMU driver")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/iommu/sun50i-iommu.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -868,13 +868,14 @@ static void sun50i_iommu_report_fault(st
+ 				      unsigned master, phys_addr_t iova,
+ 				      unsigned prot)
+ {
+-	dev_err(iommu->dev, "Page fault for %pad (master %d, dir %s)\n",
+-		&iova, master, (prot == IOMMU_FAULT_WRITE) ? "wr" : "rd");
++	dev_err_ratelimited(iommu->dev, "Page fault for %pad (master %d, dir %s)\n",
++			    &iova, master, (prot == IOMMU_FAULT_WRITE) ? "wr" : "rd");
+ 
+ 	if (iommu->domain)
+ 		report_iommu_fault(iommu->domain, iommu->dev, iova, prot);
+ 	else
+-		dev_err(iommu->dev, "Page fault while iommu not attached to any domain?\n");
++		dev_err_ratelimited(iommu->dev,
++				    "Page fault while iommu not attached to any domain?\n");
+ 
+ 	sun50i_iommu_zap_range(iommu, iova, SPAGE_SIZE);
+ }

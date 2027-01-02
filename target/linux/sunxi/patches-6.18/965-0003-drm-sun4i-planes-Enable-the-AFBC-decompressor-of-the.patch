@@ -1,0 +1,27 @@
+From 823b00774ef7618029b788ccce0188e93465a490 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:22:13 +0000
+Subject: [PATCH] drm/sun4i: planes: Enable the AFBC decompressor of the H616
+
+The H616 display engine has AFBC decompressors on channels 0, 1 and 6,
+according to the vendor BSP. Enable the one of video channel 0, whose
+edge detection scaler has a line buffer for 4096 pixels, so that
+decoded video in AFBC can be scaled from a 4K frame. Channel 1 belongs
+to the second mixer and channel 6 has the decompressor variant of the
+UI channels.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -87,6 +87,7 @@ static const struct sun50i_planes_quirks
+ 		 */
+ 		.scanline_rgb	= {2048, 2048, 2048, 0, 0, 0, 2048, 2048, 2048},
+ 		.scanline_ed	= {4096},
++		.fbd_mask	= BIT(0),
+ 	},
+ 	.init_mapping = sun50i_h616_planes_init_mapping,
+ };

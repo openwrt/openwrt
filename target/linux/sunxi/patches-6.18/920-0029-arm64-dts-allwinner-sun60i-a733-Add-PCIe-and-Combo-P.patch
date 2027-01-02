@@ -1,0 +1,117 @@
+From 17d2acba2262b58955cd44b6e9f9ac1ca7856818 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Wed, 25 Nov 2026 17:29:48 +1100
+Subject: [PATCH] arm64: dts: allwinner: sun60i-a733: Add PCIe and Combo PHY
+ nodes
+
+Add SerDes syscon, Cadence Combo PHY, and DesignWare PCIe Root Complex
+nodes to sun60i-a733.dtsi.
+
+Place pcie@6000000 at the root node because soc@0 uses 1-cell addresses
+and a 1 GB ranges window, whereas pcie@6000000 requires 64-bit
+dma-ranges. Use the DWC integrated MSI receiver (msi IRQ) while GICv3
+ITS remains disabled.
+
+Assisted-by: LLM
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 76 +++++++++++++++++++
+ 1 file changed, 76 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -4,6 +4,8 @@
+ #include <dt-bindings/clock/allwinner,sun60i-a733-r-ccu.h>
+ #include <dt-bindings/clock/sun6i-rtc.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/phy/phy.h>
++#include <dt-bindings/power/allwinner,sun60i-a733-pck-600.h>
+ #include <dt-bindings/reset/allwinner,sun60i-a733-ccu.h>
+ #include <dt-bindings/reset/allwinner,sun60i-a733-r-ccu.h>
+ 
+@@ -587,6 +589,30 @@
+ 			};
+ 		};
+ 
++		serdes: syscon@6c00000 {
++			compatible = "allwinner,sun60i-a733-serdes-syscon",
++				     "syscon";
++			reg = <0x06c00000 0x8000>;
++		};
++
++		combophy1: phy@6ca0000 {
++			compatible = "allwinner,sun60i-a733-combophy1";
++			reg = <0x06ca0000 0x20000>;
++			clocks = <&ccu CLK_SERDES_PHY>,
++				 <&ccu CLK_AHB_SERDES>,
++				 <&ccu CLK_MBUS_SERDES>,
++				 <&rtc CLK_HOSC_SERDES1>;
++			clock-names = "serdes", "ahb", "mbus", "ref";
++			assigned-clocks = <&ccu CLK_SERDES_PHY>;
++			assigned-clock-parents = <&ccu CLK_PLL_PERIPH0_600M>;
++			assigned-clock-rates = <100000000>;
++			resets = <&ccu RST_BUS_SERDES>;
++			power-domains = <&pck600 PD_PCIE>;
++			#phy-cells = <1>;
++			allwinner,serdes-syscon = <&serdes>;
++			status = "disabled";
++		};
++
+ 		r_ccu: clock-controller@7010000 {
+ 			compatible = "allwinner,sun60i-a733-r-ccu";
+ 			reg = <0x07010000 0x250>;
+@@ -716,4 +742,54 @@
+ 			#clock-cells = <1>;
+ 		};
+ 	};
++
++	pcie: pcie@6000000 {
++		compatible = "allwinner,sun60i-a733-pcie";
++		reg = <0x0 0x06000000 0x0 0x00010000>,
++		      <0x0 0x06300000 0x0 0x00100000>,
++		      <0x0 0x06400000 0x0 0x00080000>,
++		      <0x0 0x20000000 0x0 0x01000000>;
++		reg-names = "dbi", "atu", "app", "config";
++		#address-cells = <3>;
++		#size-cells = <2>;
++		bus-range = <0x00 0xff>;
++		device_type = "pci";
++		ranges = <0x81000000 0x0 0x21000000 0x0 0x21000000 0x0 0x00010000>,
++			 <0x82000000 0x0 0x22000000 0x0 0x22000000 0x0 0x06000000>;
++		dma-ranges = <0x03000000 0x0 0x40000000 0x0 0x40000000 0x3 0xc0000000>;
++		clocks = <&ccu CLK_PCIE_AUX>,
++			 <&ccu CLK_PCIE_AXI_SLV>,
++			 <&ccu CLK_BUS_ITS_PCIE0_ACLK>;
++		clock-names = "aux", "slv", "mstr";
++		assigned-clocks = <&ccu CLK_PCIE_AXI_SLV>;
++		assigned-clock-parents = <&ccu CLK_PLL_PERIPH0_400M>;
++		assigned-clock-rates = <400000000>;
++		resets = <&ccu RST_BUS_PCIE>,
++			 <&ccu RST_BUS_PCIE_PWRUP>,
++			 <&ccu RST_BUS_ITS_PCIE0>;
++		reset-names = "core", "pwr", "mstr";
++		interrupts = <GIC_SPI 152 IRQ_TYPE_LEVEL_HIGH 0>,
++			     <GIC_SPI 153 IRQ_TYPE_LEVEL_HIGH 0>;
++		interrupt-names = "app", "msi";
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &pcie_intc 0>,
++				<0 0 0 2 &pcie_intc 1>,
++				<0 0 0 3 &pcie_intc 2>,
++				<0 0 0 4 &pcie_intc 3>;
++		max-link-speed = <3>;
++		num-lanes = <1>;
++		linux,pci-domain = <0>;
++		phys = <&combophy1 PHY_TYPE_PCIE>;
++		phy-names = "pcie0";
++		power-domains = <&pck600 PD_PCIE>;
++		allwinner,serdes-syscon = <&serdes>;
++		status = "disabled";
++
++		pcie_intc: legacy-interrupt-controller {
++			interrupt-controller;
++			#address-cells = <0>;
++			#interrupt-cells = <1>;
++		};
++	};
+ };

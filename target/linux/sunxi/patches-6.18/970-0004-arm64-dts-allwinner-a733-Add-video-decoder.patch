@@ -1,0 +1,33 @@
+From 1bd56786bd37aac7c5ae7ca272906af5dc048e8e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:50:28 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add video decoder
+
+Add the video decoder at 0x01c0e000. Its register window ends where the
+separate encoder block begins.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -169,6 +169,17 @@
+ 			status = "disabled";
+ 		};
+ 
++		video-codec@1c0e000 {
++			compatible = "allwinner,sun60i-a733-video-engine";
++			reg = <0x01c0e000 0x2000>;
++			interrupts = <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_VE_DEC0>, <&ccu CLK_VE_DEC0>,
++				 <&ccu CLK_MBUS_VE_DEC0>;
++			clock-names = "ahb", "mod", "ram";
++			resets = <&ccu RST_BUS_VE_DEC0>;
++			power-domains = <&pck600 PD_VE_DEC>;
++		};
++
+ 		pio: pinctrl@2000000 {
+ 			compatible = "allwinner,sun60i-a733-pinctrl";
+ 			reg = <0x02000000 0x800>;

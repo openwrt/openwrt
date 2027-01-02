@@ -1,0 +1,163 @@
+From baa1df283d527d3de406da8374eab25551715e1a Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 11 Jul 2026 12:47:46 +0200
+Subject: [PATCH] media: cedrus: Add VP9 P010 output support
+
+---
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  1 +
+ .../staging/media/sunxi/cedrus/cedrus_video.c |  2 +
+ .../staging/media/sunxi/cedrus/cedrus_vp9.c   | 66 ++++++++++++-------
+ 3 files changed, 45 insertions(+), 24 deletions(-)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -782,6 +782,7 @@
+ #define VE_DEC_VP9_FUNC_CTRL_FINISH_INT		BIT(0)
+ #define VE_DEC_VP9_FUNC_CTRL_ERR_INT		BIT(1)
+ #define VE_DEC_VP9_FUNC_CTRL_DATA_REQ_INT	BIT(2)
++#define VE_DEC_VP9_FUNC_CTRL_SECOND_OUT BIT(9)
+ #define VE_DEC_VP9_FUNC_CTRL_MCRI_CACHE		BIT(10)
+ #define VE_DEC_VP9_FUNC_CTRL_DDR_CONS		BIT(31)
+ #define VE_DEC_VP9_FUNC_CTRL_INT_MASK \
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -95,6 +95,8 @@ static bool cedrus_is_10bit_dst_format_s
+ 		return false;
+ 
+ 	switch (ctx->src_fmt.pixelformat) {
++	case V4L2_PIX_FMT_VP9_FRAME:
++		return true;
+ 	default:
+ 		return false;
+ 	}
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_vp9.c
+@@ -744,6 +744,18 @@ static void cedrus_vp9_write_first_tile(
+ 		     VE_DEC_VP9_TILE_Y((row_end - 1) >> 3));
+ }
+ 
++static void cedrus_vp9_write_ref_addr(struct cedrus_ctx *ctx,
++				      struct vb2_buffer *buf, u32 luma_reg,
++				      u32 chroma_reg)
++{
++	struct cedrus_dev *dev = ctx->dev;
++
++	cedrus_write(dev, luma_reg,
++		     VE_DEC_VP9_BUF_ADDR(cedrus_dst_frame_addr(ctx, buf, 0)));
++	cedrus_write(dev, chroma_reg,
++		     VE_DEC_VP9_BUF_ADDR(cedrus_dst_frame_addr(ctx, buf, 1)));
++}
++
+ static int cedrus_vp9_setup(struct cedrus_ctx *ctx, struct cedrus_run *run)
+ {
+ 	const struct v4l2_ctrl_vp9_frame *dec = run->vp9.frame_params;
+@@ -757,7 +769,7 @@ static int cedrus_vp9_setup(struct cedru
+ 	dma_addr_t src_dma, src_end, luma, chroma;
+ 	u32 src_len, hdr_off, cur_w, cur_h, mi_cols, mi_rows;
+ 	u32 hdr_syn, fc, reg;
+-	bool intra_only, resolution_change, use_temporal_mv;
++	bool intra_only, p010, resolution_change, use_temporal_mv;
+ 	int ret;
+ 
+ 	if (!dec || !prob)
+@@ -768,6 +780,7 @@ static int cedrus_vp9_setup(struct cedru
+ 
+ 	cur_w = dec->frame_width_minus_1 + 1;
+ 	cur_h = dec->frame_height_minus_1 + 1;
++	p010 = cedrus_dst_is_p010(ctx);
+ 
+ 	/* The hardware writes whole 16x16 blocks, 8 lines for planar formats. */
+ 	if (ALIGN(cur_w, 16) > ALIGN(ctx->dst_fmt.width, 16) ||
+@@ -837,7 +850,7 @@ static int cedrus_vp9_setup(struct cedru
+ 		reg |= VE_MODE_PIC_WIDTH_MORE_2048;
+ 	cedrus_write(dev, VE_MODE, reg);
+ 
+-	recon = ctx->dst_fmt;
++	recon = cedrus_dst_frame_fmt(ctx);
+ 	out = recon;
+ 	out.width = ALIGN(cur_w, 16);
+ 	out.height = ALIGN(cur_h, cedrus_vp9_is_planar(out.pixelformat) ? 8 : 16);
+@@ -977,29 +990,29 @@ static int cedrus_vp9_setup(struct cedru
+ 		cedrus_write(dev, VE_DEC_VP9_ALTREF_SCALE0, s0);
+ 		cedrus_write(dev, VE_DEC_VP9_ALTREF_SCALE1, s1);
+ 
+-		cedrus_write(dev, VE_DEC_VP9_LAST_LUMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, last_buf, 0)));
+-		cedrus_write(dev, VE_DEC_VP9_LAST_CHROMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, last_buf, 1)));
+-		cedrus_write(dev, VE_DEC_VP9_GOLDEN_LUMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, gold_buf, 0)));
+-		cedrus_write(dev, VE_DEC_VP9_GOLDEN_CHROMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, gold_buf, 1)));
+-
+-		cedrus_write(dev, VE_DEC_VP9_ALTREF_LUMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, alt_buf, 0)));
+-		cedrus_write(dev, VE_DEC_VP9_ALTREF_CHROMA_ADDR,
+-			     VE_DEC_VP9_BUF_ADDR(cedrus_dst_buf_addr(ctx, alt_buf, 1)));
++		cedrus_vp9_write_ref_addr(ctx, last_buf,
++					  VE_DEC_VP9_LAST_LUMA_ADDR,
++					  VE_DEC_VP9_LAST_CHROMA_ADDR);
++		cedrus_vp9_write_ref_addr(ctx, gold_buf,
++					  VE_DEC_VP9_GOLDEN_LUMA_ADDR,
++					  VE_DEC_VP9_GOLDEN_CHROMA_ADDR);
++		cedrus_vp9_write_ref_addr(ctx, alt_buf,
++					  VE_DEC_VP9_ALTREF_LUMA_ADDR,
++					  VE_DEC_VP9_ALTREF_CHROMA_ADDR);
+ 	}
+ 
+-	luma = cedrus_dst_buf_addr(ctx, &run->dst->vb2_buf, 0);
+-	chroma = cedrus_dst_buf_addr(ctx, &run->dst->vb2_buf, 1);
++	luma = cedrus_dst_frame_addr(ctx, &run->dst->vb2_buf, 0);
++	chroma = cedrus_dst_frame_addr(ctx, &run->dst->vb2_buf, 1);
+ 	cedrus_write(dev, VE_DEC_VP9_CUR_LUMA_ADDR, VE_DEC_VP9_BUF_ADDR(luma));
+ 	cedrus_write(dev, VE_DEC_VP9_CUR_CHROMA_ADDR, VE_DEC_VP9_BUF_ADDR(chroma));
+ 
+ 	cedrus_write(dev, VE_DEC_VP9_SDRT_CTRL, 0);
+-	cedrus_write(dev, VE_DEC_VP9_SDRT_LUMA_ADDR, 0);
+-	cedrus_write(dev, VE_DEC_VP9_SDRT_CHROMA_ADDR, 0);
++	if (p010) {
++		cedrus_dst_p010_output_set(ctx, &run->dst->vb2_buf);
++	} else {
++		cedrus_write(dev, VE_DEC_VP9_SDRT_LUMA_ADDR, 0);
++		cedrus_write(dev, VE_DEC_VP9_SDRT_CHROMA_ADDR, 0);
++	}
+ 
+ 	if (dec->bit_depth > 8) {
+ 		/* After the chroma rows of the frame, not of the buffer. */
+@@ -1009,6 +1022,8 @@ static int cedrus_vp9_setup(struct cedru
+ 			     reg & GENMASK(27, 0));
+ 
+ 		reg = VE_DEC_VP9_10BIT_CFG_STRIDE(cedrus_vp9_2bit_stride(recon.width));
++		if (p010)
++			reg |= VE_DEC_10BIT_CFG_P010;
+ 		cedrus_write(dev, VE_DEC_VP9_10BIT_CFG, reg);
+ 	} else {
+ 		cedrus_write(dev, VE_DEC_VP9_FIRST_OUT_OFFSET, 0);
+@@ -1034,6 +1049,8 @@ static int cedrus_vp9_setup(struct cedru
+ 	/* Same condition as the vendor library. */
+ 	if (out.width > 128 && out.width <= 192 && out.height > 64)
+ 		fc |= VE_DEC_VP9_FUNC_CTRL_DDR_CONS;
++	if (p010)
++		fc |= VE_DEC_VP9_FUNC_CTRL_SECOND_OUT;
+ 	cedrus_write(dev, VE_DEC_VP9_FUNC_CTRL, fc);
+ 
+ 	cedrus_write(dev, VE_DEC_VP9_DEC_CTB_NUM, 0);
+@@ -1233,12 +1250,13 @@ static unsigned int cedrus_vp9_extra_cap
+ {
+ 	u32 stride = cedrus_vp9_2bit_stride(pix_fmt->width);
+ 
+-	/* The 2-bit plane is written in whole 16x16 blocks. */
+-	if (ctx->bit_depth > 8)
+-		return stride * (ALIGN(pix_fmt->height, 16) * 3 / 2 +
+-				 CEDRUS_VP9_2BIT_TAIL_ROWS);
++	if (ctx->bit_depth <= 8)
++		return 0;
+ 
+-	return 0;
++	/* The 2-bit plane is written in whole 16x16 blocks. */
++	return stride * (ALIGN(pix_fmt->height, 16) * 3 / 2 +
++			 CEDRUS_VP9_2BIT_TAIL_ROWS) +
++	       cedrus_dst_p010_extra_size(pix_fmt);
+ }
+ 
+ struct cedrus_dec_ops cedrus_dec_ops_vp9 = {

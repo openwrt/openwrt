@@ -1,0 +1,79 @@
+From 71b1cd016b28fff1b236f6a5c247b016dcb9a20f Mon Sep 17 00:00:00 2001
+From: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Date: Thu, 10 Dec 2026 08:25:55 -0300
+Subject: [PATCH] dt-bindings: phy: document Allwinner A733 USB-2.0 PHY
+
+The Allwinner A733 USB 2.0 PHY shares the register layout of the D1
+PHY, but intermittent USB1 enumeration failures were observed on a
+Cubie A7Z with the D1 SIDDQ/reset ordering. The A733 also requires
+the OTG bus gate to be enabled for PHY0 register accesses.
+
+Use an A733-specific compatible without a D1 fallback.
+
+The PHY control registers (phy_ctrl) are in the USB0 (OTG) register
+block. With the OTG bus gate off they read as zero and writes are
+dropped. Add that gate as a third, "bus" clock, required on the A733.
+The other SoCs keep their two clocks.
+
+Co-developed-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+---
+ .../phy/allwinner,sun50i-a64-usb-phy.yaml     | 24 +++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+--- a/Documentation/devicetree/bindings/phy/allwinner,sun50i-a64-usb-phy.yaml
++++ b/Documentation/devicetree/bindings/phy/allwinner,sun50i-a64-usb-phy.yaml
+@@ -19,6 +19,7 @@ properties:
+       - enum:
+           - allwinner,sun20i-d1-usb-phy
+           - allwinner,sun50i-a64-usb-phy
++          - allwinner,sun60i-a733-usb-phy
+       - items:
+           - enum:
+               - allwinner,sun50i-a100-usb-phy
+@@ -38,14 +39,18 @@ properties:
+       - const: pmu1
+ 
+   clocks:
++    minItems: 2
+     items:
+       - description: USB OTG PHY bus clock
+       - description: USB Host 0 PHY bus clock
++      - description: USB OTG register bus clock, gating the PHY control registers
+ 
+   clock-names:
++    minItems: 2
+     items:
+       - const: usb0_phy
+       - const: usb1_phy
++      - const: bus
+ 
+   resets:
+     items:
+@@ -84,6 +89,25 @@ required:
+   - resets
+   - reset-names
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: allwinner,sun60i-a733-usb-phy
++    then:
++      properties:
++        clocks:
++          minItems: 3
++        clock-names:
++          minItems: 3
++    else:
++      properties:
++        clocks:
++          maxItems: 2
++        clock-names:
++          maxItems: 2
++
+ additionalProperties: false
+ 
+ examples:

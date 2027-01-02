@@ -1,0 +1,361 @@
+From 5093147635fa96ed4d6db89653ec051c87f19b53 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 10 Dec 2026 19:41:42 +0000
+Subject: [PATCH] drm/sun4i: mixer: Don't scan out stale layers
+
+The mixer keeps fetching the interrupted frame for a few milliseconds
+after the TCON is disabled, which faults once the buffer is unmapped;
+this was seen on H6 and H616 and dates back to the introduction of the
+DE2 mixer. Since commit fc9b4e3b78d9 ("drm/sun4i: mixer: Move layer
+enabling to atomic_update"), only the atomic_update() of a plane writes
+its layer, and drm_atomic_helper_commit_tail_rpm() skips the planes of
+an inactive CRTC, so the layers also keep the addresses of buffers
+which can be freed while the CRTC is off. On the next enable, the TCON
+and the encoder chain start before atomic_flush() writes the layers,
+and the mixer scans out the stale ones until then, which shows up as
+IOMMU page faults for several frames after each CRTC enable on H616.
+
+Reset the mixer and stage all layers of the CRTC as disabled after the
+TCON is disabled. Before the TCON is enabled, write the registers which
+live outside of the shadow blocks again, restore the mode and write the
+complete staged state, which the register command queue applies at the
+start of the first frame. Both steps go through new optional engine
+callbacks which only the sun8i mixer implements.
+
+Fixes: 9d75b8c0b999 ("drm/sun4i: add support for Allwinner DE2 mixers")
+Fixes: fc9b4e3b78d9 ("drm/sun4i: mixer: Move layer enabling to atomic_update")
+Suggested-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://github.com/jernejsk/LibreELEC.tv/blob/7d00407ccca0/projects/Allwinner/patches/linux/0249-drm-sun4i-mixer-Don-t-scan-out-stale-layers.patch
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_crtc.c     |   4 +
+ drivers/gpu/drm/sun4i/sun8i_mixer.c    | 138 ++++++++++++++++---------
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.h |   1 +
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c |   2 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.h |   1 +
+ drivers/gpu/drm/sun4i/sunxi_engine.h   |  44 ++++++++
+ 7 files changed, 140 insertions(+), 52 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -121,6 +121,8 @@ static void sun4i_crtc_atomic_disable(st
+ 
+ 	sun4i_tcon_set_status(scrtc->tcon, encoder, false);
+ 
++	sunxi_engine_disable(scrtc->engine, crtc);
++
+ 	spin_lock_irq(&crtc->dev->event_lock);
+ 
+ 	/* No vblank interrupt will complete a flip which is still pending. */
+@@ -148,6 +150,8 @@ static void sun4i_crtc_atomic_enable(str
+ 
+ 	DRM_DEBUG_DRIVER("Enabling the CRTC\n");
+ 
++	sunxi_engine_enable(scrtc->engine, crtc);
++
+ 	sun4i_tcon_set_status(scrtc->tcon, encoder, true);
+ 
+ 	drm_crtc_vblank_on(crtc);
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -296,8 +296,6 @@ static void sun8i_mixer_commit(struct su
+ 			       struct drm_crtc *crtc,
+ 			       struct drm_atomic_state *state)
+ {
+-	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state,
+-									  crtc);
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
+ 	struct drm_plane_state *plane_state;
+ 	struct drm_plane *plane;
+@@ -348,18 +346,6 @@ static void sun8i_mixer_commit(struct su
+ 	sun8i_shadow_write(mixer->blender_shadow,
+ 			   SUN8I_MIXER_BLEND_PIPE_CTL,
+ 			   pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
+-
+-	/*
+-	 * Hardware state is not known and no frame is shown yet which could
+-	 * be disturbed. With the register command queue, the whole state
+-	 * goes through it like any other update. It must be the only one
+-	 * which writes registers.
+-	 */
+-	if (drm_atomic_crtc_needs_modeset(crtc_state)) {
+-		sun8i_shadow_invalidate(mixer->shadow);
+-		if (!mixer->cfg->has_rcq)
+-			sun8i_mixer_write_regs(mixer);
+-	}
+ }
+ 
+ /*
+@@ -554,8 +540,90 @@ static void sun8i_mixer_mode_set(struct
+ 			 interlaced ? "on" : "off");
+ }
+ 
++/* Registers outside of the shadow blocks, lost on every mixer reset. */
++static void sun8i_mixer_hw_init(struct sun8i_mixer *mixer)
++{
++	int i;
++
++	/* Reset registers and disable unused sub-engines */
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE3) {
++		for (i = 0; i < DE3_MIXER_UNIT_SIZE; i += 4)
++			writel(0, mixer->base + i);
++
++		writel(0, mixer->base + SUN50I_MIXER_FCE_EN);
++		writel(0, mixer->base + SUN50I_MIXER_PEAK_EN);
++		writel(0, mixer->base + SUN50I_MIXER_LCTI_EN);
++		writel(0, mixer->base + SUN50I_MIXER_BLS_EN);
++		writel(0, mixer->base + SUN50I_MIXER_FCC_EN);
++		writel(0, mixer->base + SUN50I_MIXER_DNS_EN);
++		writel(0, mixer->base + SUN50I_MIXER_DRC_EN);
++		writel(0, mixer->base + SUN50I_MIXER_FMT_EN);
++		writel(0, mixer->base + SUN50I_MIXER_CDC0_EN);
++		writel(0, mixer->base + SUN50I_MIXER_CDC1_EN);
++	} else if (mixer->cfg->de_type == SUN8I_MIXER_DE2) {
++		for (i = 0; i < DE2_MIXER_UNIT_SIZE; i += 4)
++			writel(0, mixer->base + i);
++
++		writel(0, mixer->base + SUN8I_MIXER_FCE_EN);
++		writel(0, mixer->base + SUN8I_MIXER_BWS_EN);
++		writel(0, mixer->base + SUN8I_MIXER_LTI_EN);
++		writel(0, mixer->base + SUN8I_MIXER_PEAK_EN);
++		writel(0, mixer->base + SUN8I_MIXER_ASE_EN);
++		writel(0, mixer->base + SUN8I_MIXER_FCC);
++		writel(0, mixer->base + SUN8I_MIXER_DCSC_EN);
++	}
++
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
++		writel(SUN8I_MIXER_GLOBAL_CTL_RT_EN,
++		       mixer->top + SUN8I_MIXER_GLOBAL_CTL);
++		writel(1, mixer->top + SUN50I_MIXER_GLOBAL_CLK);
++	}
++
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
++		sun8i_de3_ccsc_init(mixer->base);
++}
++
++/* With the RCQ, the whole state lands at the start of the first frame. */
++static void sun8i_mixer_enable(struct sunxi_engine *engine,
++			       struct drm_crtc *crtc)
++{
++	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
++
++	sun8i_mixer_hw_init(mixer);
++	sun8i_mixer_mode_set(engine, &crtc->state->adjusted_mode);
++
++	mixer->update_pending = false;
++	sun8i_shadow_invalidate(mixer->shadow);
++	sun8i_mixer_write_regs(mixer);
++}
++
++static void sun8i_mixer_disable(struct sunxi_engine *engine,
++				struct drm_crtc *crtc)
++{
++	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
++	struct drm_plane *plane;
++
++	/* It keeps fetching the interrupted frame after the TCON stops. */
++	reset_control_reset(mixer->reset);
++
++	/* Planes are not committed while the CRTC is off, stage them off. */
++	drm_for_each_plane(plane, crtc->dev) {
++		struct sun8i_layer *layer = plane_to_sun8i_layer(plane);
++
++		if (!(plane->possible_crtcs & drm_crtc_mask(crtc)))
++			continue;
++
++		if (layer->type == SUN8I_LAYER_TYPE_UI)
++			sun8i_ui_layer_disable(layer);
++		else
++			sun8i_vi_layer_disable(layer);
++	}
++}
++
+ static const struct sunxi_engine_ops sun8i_engine_ops = {
+ 	.commit		= sun8i_mixer_commit,
++	.enable		= sun8i_mixer_enable,
++	.disable	= sun8i_mixer_disable,
+ 	.arm		= sun8i_mixer_arm,
+ 	.vblank		= sun8i_mixer_vblank,
+ 	.layers_init	= sun8i_layers_init,
+@@ -564,6 +632,8 @@ static const struct sunxi_engine_ops sun
+ 
+ static const struct sunxi_engine_ops sun50i_engine_ops = {
+ 	.commit		= sun8i_mixer_commit,
++	.enable		= sun8i_mixer_enable,
++	.disable	= sun8i_mixer_disable,
+ 	.arm		= sun8i_mixer_arm,
+ 	.vblank		= sun8i_mixer_vblank,
+ 	.layers_init	= sun50i_layers_init,
+@@ -618,11 +688,7 @@ static int sun8i_mixer_init(struct sun8i
+ 	if (!mixer->blender_shadow)
+ 		return -ENOMEM;
+ 
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
+-		writel(SUN8I_MIXER_GLOBAL_CTL_RT_EN,
+-		       mixer->top + SUN8I_MIXER_GLOBAL_CTL);
+-		writel(1, mixer->top + SUN50I_MIXER_GLOBAL_CLK);
+-	} else {
++	if (mixer->cfg->de_type != SUN8I_MIXER_DE33) {
+ 		mixer->global_shadow = sun8i_shadow_add_block(mixer->shadow,
+ 							      mixer->base, 0, 0x10,
+ 							      sun8i_global_regions);
+@@ -664,15 +730,13 @@ static int sun8i_mixer_init(struct sun8i
+ 	 * which is not safe on DE2 and newer. Having it enabled all the
+ 	 * time doesn't have negative effects.
+ 	 */
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE3) {
+-		sun8i_de3_ccsc_init(mixer->base);
++	if (mixer->cfg->de_type == SUN8I_MIXER_DE3)
+ 		sun8i_shadow_write(mixer->blender_shadow,
+ 				   SUN50I_MIXER_BLEND_CSC_CTL,
+ 				   SUN50I_MIXER_BLEND_CSC_CTL_EN(0) |
+ 				   SUN50I_MIXER_BLEND_CSC_CTL_EN(1) |
+ 				   SUN50I_MIXER_BLEND_CSC_CTL_EN(2) |
+ 				   SUN50I_MIXER_BLEND_CSC_CTL_EN(3));
+-	}
+ 
+ 	return 0;
+ }
+@@ -684,7 +748,7 @@ static int sun8i_mixer_bind(struct devic
+ 	struct drm_device *drm = data;
+ 	struct sun4i_drv *drv = drm->dev_private;
+ 	struct sun8i_mixer *mixer;
+-	int i, ret;
++	int ret;
+ 
+ 	/*
+ 	 * The mixer uses single 32-bit register to store memory
+@@ -855,33 +919,7 @@ static int sun8i_mixer_bind(struct devic
+ 
+ 	list_add_tail(&mixer->engine.list, &drv->engine_list);
+ 
+-	/* Reset registers and disable unused sub-engines */
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE3) {
+-		for (i = 0; i < DE3_MIXER_UNIT_SIZE; i += 4)
+-			writel(0, mixer->base + i);
+-
+-		writel(0, mixer->base + SUN50I_MIXER_FCE_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_PEAK_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_LCTI_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_BLS_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_FCC_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_DNS_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_DRC_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_FMT_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_CDC0_EN);
+-		writel(0, mixer->base + SUN50I_MIXER_CDC1_EN);
+-	} else if (mixer->cfg->de_type == SUN8I_MIXER_DE2) {
+-		for (i = 0; i < DE2_MIXER_UNIT_SIZE; i += 4)
+-			writel(0, mixer->base + i);
+-
+-		writel(0, mixer->base + SUN8I_MIXER_FCE_EN);
+-		writel(0, mixer->base + SUN8I_MIXER_BWS_EN);
+-		writel(0, mixer->base + SUN8I_MIXER_LTI_EN);
+-		writel(0, mixer->base + SUN8I_MIXER_PEAK_EN);
+-		writel(0, mixer->base + SUN8I_MIXER_ASE_EN);
+-		writel(0, mixer->base + SUN8I_MIXER_FCC);
+-		writel(0, mixer->base + SUN8I_MIXER_DCSC_EN);
+-	}
++	sun8i_mixer_hw_init(mixer);
+ 
+ 	ret = sun8i_mixer_init(mixer);
+ 	if (ret) {
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -27,7 +27,7 @@
+ #include "sun8i_ui_scaler.h"
+ #include "sun8i_vi_scaler.h"
+ 
+-static void sun8i_ui_layer_disable(struct sun8i_layer *layer)
++void sun8i_ui_layer_disable(struct sun8i_layer *layer)
+ {
+ 	sun8i_shadow_write(layer->layer_shadow,
+ 			   SUN8I_MIXER_CHAN_UI_LAYER_ATTR(layer->overlay), 0);
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.h
+@@ -59,4 +59,5 @@ struct sun8i_layer *sun8i_ui_layer_init_
+ 					    struct sun8i_shadow *shadow,
+ 					    void __iomem *reg_base,
+ 					    u32 reg_offset);
++void sun8i_ui_layer_disable(struct sun8i_layer *layer);
+ #endif /* _SUN8I_UI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -80,7 +80,7 @@ static void sun8i_vi_layer_disable_overl
+ 			   SUN8I_MIXER_CHAN_VI_LAYER_ATTR(layer->overlay), 0);
+ }
+ 
+-static void sun8i_vi_layer_disable(struct sun8i_layer *layer)
++void sun8i_vi_layer_disable(struct sun8i_layer *layer)
+ {
+ 	sun8i_vi_layer_disable_overlay(layer);
+ 	sun8i_vi_layer_disable_fbd(layer);
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.h
+@@ -89,4 +89,5 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 					    struct sun8i_shadow *shadow,
+ 					    void __iomem *reg_base,
+ 					    u32 reg_offset);
++void sun8i_vi_layer_disable(struct sun8i_layer *layer);
+ #endif /* _SUN8I_VI_LAYER_H_ */
+--- a/drivers/gpu/drm/sun4i/sunxi_engine.h
++++ b/drivers/gpu/drm/sun4i/sunxi_engine.h
+@@ -146,6 +146,26 @@ struct sunxi_engine_ops {
+ 	void (*vblank_quirk)(struct sunxi_engine *engine);
+ 
+ 	/**
++	 * @enable:
++	 *
++	 * This callback is called when the CRTC is enabled, before scanout
++	 * starts.
++	 *
++	 * This function is optional.
++	 */
++	void (*enable)(struct sunxi_engine *engine, struct drm_crtc *crtc);
++
++	/**
++	 * @disable:
++	 *
++	 * This callback is called when the CRTC is disabled, after scanout
++	 * stopped.
++	 *
++	 * This function is optional.
++	 */
++	void (*disable)(struct sunxi_engine *engine, struct drm_crtc *crtc);
++
++	/**
+ 	 * @mode_set:
+ 	 *
+ 	 * This callback is used to set mode related parameters
+@@ -237,6 +257,30 @@ sunxi_engine_disable_color_correction(st
+ }
+ 
+ /**
++ * sunxi_engine_enable - Prepare the engine for scanout
++ * @engine:	pointer to the engine
++ * @crtc:	pointer to crtc the engine is associated with
++ */
++static inline void sunxi_engine_enable(struct sunxi_engine *engine,
++				       struct drm_crtc *crtc)
++{
++	if (engine->ops && engine->ops->enable)
++		engine->ops->enable(engine, crtc);
++}
++
++/**
++ * sunxi_engine_disable - Inform the engine that scanout stopped
++ * @engine:	pointer to the engine
++ * @crtc:	pointer to crtc the engine is associated with
++ */
++static inline void sunxi_engine_disable(struct sunxi_engine *engine,
++					struct drm_crtc *crtc)
++{
++	if (engine->ops && engine->ops->disable)
++		engine->ops->disable(engine, crtc);
++}
++
++/**
+  * sunxi_engine_mode_set - Inform engine of a new mode
+  * @engine:	pointer to the engine
+  * @mode:	new mode

@@ -1,0 +1,64 @@
+From 14eb79ca075530946b5b09fb87d0ccfc2c119671 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 1 Nov 2026 08:31:41 +0100
+Subject: [PATCH] staging: media: cedrus: reset the decoder when switching
+ codecs
+
+Some decoder state survives both the end of a job and the bus reset
+line, and part of it is shared between codecs. On H3, after a VP8
+frame, the next H.264 stream decodes corrupted until the next IDR frame
+and VC-1 P frames hang the engine, which then needs a power cycle to
+recover.
+
+The vendor library resets the decoder through the video engine's own
+reset register each time it sets up a decoder, after waiting for the
+engine to finish its memory accesses. Do the same whenever a job uses a
+different codec than the previous one, and after a timeout.
+
+Fixes: 3c39a16d30d8 ("media: cedrus: Add support for VP8 decoding")
+Assisted-by: LLM
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.h     | 3 +++
+ drivers/staging/media/sunxi/cedrus/cedrus_dec.c | 6 ++++++
+ drivers/staging/media/sunxi/cedrus/cedrus_hw.c  | 2 ++
+ 3 files changed, 11 insertions(+)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -251,6 +251,9 @@ struct cedrus_dev {
+ 	bool			has_sram;
+ 
+ 	struct delayed_work	watchdog_work;
++
++	/* Codec of the last job, to reset the decoder on codec switches */
++	struct cedrus_dec_ops	*last_codec;
+ };
+ 
+ extern struct cedrus_dec_ops cedrus_dec_ops_mpeg2;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_dec.c
+@@ -99,6 +99,12 @@ void cedrus_device_run(void *priv)
+ 
+ 	v4l2_m2m_buf_copy_metadata(run.src, run.dst, true);
+ 
++	/* Don't let the previous codec's state affect this one. */
++	if (dev->last_codec != ctx->current_codec) {
++		cedrus_engine_reset(dev);
++		dev->last_codec = ctx->current_codec;
++	}
++
+ 	cedrus_dst_format_set(dev, &ctx->dst_fmt);
+ 
+ 	error = ctx->current_codec->setup(ctx, &run);
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -206,6 +206,8 @@ void cedrus_watchdog(struct work_struct
+ 
+ 	v4l2_err(&dev->v4l2_dev, "frame processing timed out!\n");
+ 	reset_control_reset(dev->rstc);
++	cedrus_engine_reset(dev);
++	dev->last_codec = NULL;
+ 	v4l2_m2m_buf_done_and_job_finish(ctx->dev->m2m_dev, ctx->fh.m2m_ctx,
+ 					 VB2_BUF_STATE_ERROR);
+ }

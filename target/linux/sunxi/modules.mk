@@ -56,11 +56,9 @@ $(eval $(call KernelPackage,rtc-sunxi))
 define KernelPackage/sunxi-ir
     SUBMENU:=$(OTHER_MENU)
     TITLE:=Sunxi SoC built-in IR support
-    DEPENDS:=@(TARGET_sunxi&&RTC_SUPPORT) +kmod-input-core
+    DEPENDS:=@(TARGET_sunxi&&RTC_SUPPORT) +kmod-rc-core
     KCONFIG:= \
 	CONFIG_MEDIA_SUPPORT=y \
-	CONFIG_RC_DEVICES=y \
-	CONFIG_RC_CORE=y \
 	CONFIG_IR_SUNXI
     FILES:=$(LINUX_DIR)/drivers/media/rc/sunxi-cir.ko
     AUTOLOAD:=$(call AutoLoad,50,sunxi-cir)
@@ -98,6 +96,88 @@ endef
 
 $(eval $(call KernelPackage,sun4i-emac))
 
+define KernelPackage/phy-xpowers-acx00
+  SUBMENU:=$(NETWORK_DEVICES_MENU)
+  TITLE:=X-Powers AC200/AC300 Ethernet PHY support
+  DEPENDS:=@TARGET_sunxi_cortexa53 +kmod-libphy +kmod-phy-package
+  KCONFIG:=CONFIG_XPOWERS_ACX00_PHY
+  FILES:=$(LINUX_DIR)/drivers/net/phy/xpowers/xpowers-acx00.ko
+  AUTOLOAD:=$(call AutoLoad,18,xpowers-acx00,1)
+endef
+
+define KernelPackage/phy-xpowers-acx00/description
+  Fast Ethernet PHY of the X-Powers AC200 and AC300 companion chips,
+  which are co-packaged with some Allwinner H6 and H616 SoCs.
+endef
+
+$(eval $(call KernelPackage,phy-xpowers-acx00))
+
+define KernelPackage/pwm-sun8i
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=Allwinner H616 PWM support
+  DEPENDS:=@TARGET_sunxi_cortexa53
+  KCONFIG:=CONFIG_PWM_SUN8I
+  FILES:=$(LINUX_DIR)/drivers/pwm/pwm-sun8i.ko
+  AUTOLOAD:=$(call AutoProbe,pwm-sun8i,1)
+endef
+
+define KernelPackage/pwm-sun8i/description
+  PWM controller of the Allwinner H616, whose channel bypass outputs
+  also serve as clocks, for example for the co-packaged Ethernet PHY.
+endef
+
+$(eval $(call KernelPackage,pwm-sun8i))
+
+define KernelPackage/tm16xx
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx LED display controller core
+  HIDDEN:=1
+  DEPENDS:=@TARGET_sunxi +kmod-input-core +kmod-input-matrixkmap \
+	+kmod-line-display
+  KCONFIG:=CONFIG_TM16XX
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx)
+endef
+
+define KernelPackage/tm16xx/description
+  Core of the drivers for the TM16xx-compatible LED matrix display
+  controllers found in the front panels of TV boxes.
+endef
+
+$(eval $(call KernelPackage,tm16xx))
+
+define KernelPackage/tm16xx-spi
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx SPI LED display controller support
+  DEPENDS:=@TARGET_sunxi +kmod-tm16xx
+  KCONFIG:=CONFIG_TM16XX_SPI
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx_spi.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx_spi)
+endef
+
+define KernelPackage/tm16xx-spi/description
+  TM1618, TM1620, TM1628, TM1638, FD620, FD628, AiP1618, AiP1628 and
+  PT6964 LED display controllers on a 3-wire SPI bus.
+endef
+
+$(eval $(call KernelPackage,tm16xx-spi))
+
+define KernelPackage/tm16xx-i2c
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=TM16xx I2C LED display controller support
+  DEPENDS:=@TARGET_sunxi +kmod-i2c-core +kmod-tm16xx
+  KCONFIG:=CONFIG_TM16XX_I2C
+  FILES:=$(LINUX_DIR)/drivers/auxdisplay/tm16xx_i2c.ko
+  AUTOLOAD:=$(call AutoProbe,tm16xx_i2c)
+endef
+
+define KernelPackage/tm16xx-i2c/description
+  TM1650, FD650, FD655, FD6551, AiP650 and HBS658 LED display
+  controllers on a 2-wire I2C bus.
+endef
+
+$(eval $(call KernelPackage,tm16xx-i2c))
+
 define KernelPackage/sound-soc-sunxi
   TITLE:=AllWinner built-in SoC sound support
   KCONFIG:=CONFIG_SND_SUN4I_CODEC
@@ -128,6 +208,22 @@ endef
 
 $(eval $(call KernelPackage,sound-soc-sunxi-spdif))
 
+define KernelPackage/sound-soc-sunxi-ahub
+  TITLE:=Allwinner H616 Audio Hub support
+  KCONFIG:=CONFIG_SND_SUN50I_H616_AHUB
+  FILES:=$(LINUX_DIR)/sound/soc/sunxi/sun50i-h616-ahub.ko
+  AUTOLOAD:=$(call AutoProbe,sun50i-h616-ahub)
+  DEPENDS:=@TARGET_sunxi_cortexa53 +kmod-sound-soc-core
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-sunxi-ahub/description
+  Audio Hub of the Allwinner H616, which provides the I2S interfaces
+  and the audio link to the HDMI transmitter.
+endef
+
+$(eval $(call KernelPackage,sound-soc-sunxi-ahub))
+
 define KernelPackage/phy-sun6i-mipi-dphy
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Allwinner MIPI D-PHY support
@@ -143,6 +239,21 @@ define KernelPackage/phy-sun6i-mipi-dphy/description
 endef
 
 $(eval $(call KernelPackage,phy-sun6i-mipi-dphy))
+
+define KernelPackage/sound-soc-sunxi-i2s
+  TITLE:=Allwinner I2S support
+  KCONFIG:=CONFIG_SND_SUN4I_I2S
+  FILES:=$(LINUX_DIR)/sound/soc/sunxi/sun4i-i2s.ko
+  AUTOLOAD:=$(call AutoProbe,sun4i-i2s)
+  DEPENDS:=@TARGET_sunxi +kmod-sound-soc-core
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-sunxi-i2s/description
+  Kernel support for the I2S and PCM controllers of Allwinner SoCs
+endef
+
+$(eval $(call KernelPackage,sound-soc-sunxi-i2s))
 
 define KernelPackage/drm-sun4i
   SUBMENU:=$(VIDEO_MENU)
@@ -270,3 +381,24 @@ define KernelPackage/drm-sun8i-dw-hdmi/description
 endef
 
 $(eval $(call KernelPackage,drm-sun8i-dw-hdmi))
+
+define KernelPackage/video-sunxi-cedrus
+  TITLE:=Allwinner Cedrus video decoder support
+  DEPENDS:=@TARGET_sunxi +kmod-video-mem2mem +kmod-video-dma-contig \
+	+kmod-video-v4l2-vp9
+  KCONFIG:= \
+	CONFIG_STAGING_MEDIA=y \
+	CONFIG_MEDIA_CONTROLLER_REQUEST_API=y \
+	CONFIG_VIDEO_SUNXI=y \
+	CONFIG_VIDEO_SUNXI_CEDRUS
+  FILES:=$(LINUX_DIR)/drivers/staging/media/sunxi/cedrus/sunxi-cedrus.ko
+  AUTOLOAD:=$(call AutoProbe,sunxi-cedrus)
+  $(call AddDepends/video)
+endef
+
+define KernelPackage/video-sunxi-cedrus/description
+  Stateless V4L2 decoder driver for the Allwinner video engine, which
+  decodes MPEG-2, H.264, HEVC, VP8 and VP9 depending on the SoC.
+endef
+
+$(eval $(call KernelPackage,video-sunxi-cedrus))

@@ -1,0 +1,250 @@
+From 28062de9a0a80a3c709f8cbab6aaceb64f1c6290 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 28 Nov 2026 20:37:55 +0100
+Subject: [PATCH] drm/sun4i: mixer: Write registers in vblank
+
+Registers are written whenever the atomic commit happens to run and are
+expected to be latched together at the next frame start by the double
+buffer bit. That is not what the hardware does:
+
+- Not all registers are double buffered. Scaler registers, the VI scaler
+  enable bit among them, take effect immediately, which corrupts a frame
+  when scaling is changed.
+- The vblank interrupt comes before the hardware latches the registers. A
+  commit made right after the interrupt takes effect in the frame which
+  just started, a later one in the next frame. Depending on userspace
+  timing, frames are shown one frame too early or too late.
+- DE33 has no double buffering at all.
+
+Vendor driver avoids all of that by copying register shadows to the
+hardware from the vblank interrupt, while the display engine is idle. Do
+the same. The atomic commit only stages registers and arms the update.
+The vblank interrupt copies changed regions to the hardware, sets the
+double buffer bit and completes the page flip, so the event is always
+sent by the interrupt which made the update visible.
+
+Registers are latched at the end of the TCON start delay period. If the
+interrupt is served too late to write them before that, the update is
+postponed to the next vblank, once. The engine busy flag can't be used
+for that check: on DE2 and DE3 it rises when a frame starts, but falls
+at an arbitrary line.
+
+Modeset still writes the whole state immediately. No frame is shown at
+that time which could be disturbed.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c  | 75 ++++++++++++++++++++++++++--
+ drivers/gpu/drm/sun4i/sun8i_mixer.h  |  4 ++
+ drivers/gpu/drm/sun4i/sun8i_shadow.c | 24 +++++++++
+ drivers/gpu/drm/sun4i/sun8i_shadow.h |  2 +
+ 4 files changed, 101 insertions(+), 4 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -277,10 +277,27 @@ int sun8i_mixer_drm_format_to_hw(u32 for
+ 	return -EINVAL;
+ }
+ 
++/*
++ * Copy staged registers to the hardware. Not all of them are double
++ * buffered, so this is safe only in the start delay period or while the
++ * engine is disabled.
++ */
++static void sun8i_mixer_write_regs(struct sun8i_mixer *mixer)
++{
++	sun8i_shadow_flush(mixer->shadow);
++
++	/* Latch double buffered registers at the start of the next frame. */
++	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
++		writel(SUN8I_MIXER_GLOBAL_DBUFF_ENABLE,
++		       mixer->base + SUN8I_MIXER_GLOBAL_DBUFF);
++}
++
+ static void sun8i_mixer_commit(struct sunxi_engine *engine,
+ 			       struct drm_crtc *crtc,
+ 			       struct drm_atomic_state *state)
+ {
++	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state,
++									  crtc);
+ 	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
+ 	struct drm_plane_state *plane_state;
+ 	struct drm_plane *plane;
+@@ -332,11 +349,57 @@ static void sun8i_mixer_commit(struct su
+ 			   SUN8I_MIXER_BLEND_PIPE_CTL,
+ 			   pipe_en | SUN8I_MIXER_BLEND_PIPE_CTL_FC_EN(0));
+ 
+-	sun8i_shadow_flush(mixer->shadow);
++	/*
++	 * Hardware state is not known and no frame is shown yet which could
++	 * be disturbed.
++	 */
++	if (drm_atomic_crtc_needs_modeset(crtc_state)) {
++		sun8i_shadow_invalidate(mixer->shadow);
++		sun8i_mixer_write_regs(mixer);
++	}
++}
+ 
+-	if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
+-		writel(SUN8I_MIXER_GLOBAL_DBUFF_ENABLE,
+-		       mixer->base + SUN8I_MIXER_GLOBAL_DBUFF);
++/*
++ * Make the staged registers take effect at the next vblank. Called with
++ * the DRM event lock held.
++ */
++static void sun8i_mixer_arm(struct sunxi_engine *engine, bool in_start_delay)
++{
++	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
++
++	if (!sun8i_shadow_dirty(mixer->shadow))
++		return;
++
++	mixer->update_pending = true;
++	mixer->update_late = false;
++}
++
++/*
++ * Called from the vblank interrupt with the DRM event lock held. Returns
++ * true if no armed update is left.
++ */
++static bool sun8i_mixer_vblank(struct sunxi_engine *engine, bool in_time)
++{
++	struct sun8i_mixer *mixer = engine_to_sun8i_mixer(engine);
++
++	if (!mixer->update_pending)
++		return true;
++
++	/*
++	 * Not all registers are double buffered, so they may be written only
++	 * in the start delay period. If the interrupt was served too late for
++	 * that, try again at the next vblank. Give up after one attempt, a
++	 * late update is better than none.
++	 */
++	if (!in_time && !mixer->update_late) {
++		mixer->update_late = true;
++		return false;
++	}
++
++	sun8i_mixer_write_regs(mixer);
++	mixer->update_pending = false;
++
++	return true;
+ }
+ 
+ static struct drm_plane **sun8i_layers_init(struct drm_device *drm,
+@@ -453,12 +516,16 @@ static void sun8i_mixer_mode_set(struct
+ 
+ static const struct sunxi_engine_ops sun8i_engine_ops = {
+ 	.commit		= sun8i_mixer_commit,
++	.arm		= sun8i_mixer_arm,
++	.vblank		= sun8i_mixer_vblank,
+ 	.layers_init	= sun8i_layers_init,
+ 	.mode_set	= sun8i_mixer_mode_set,
+ };
+ 
+ static const struct sunxi_engine_ops sun50i_engine_ops = {
+ 	.commit		= sun8i_mixer_commit,
++	.arm		= sun8i_mixer_arm,
++	.vblank		= sun8i_mixer_vblank,
+ 	.layers_init	= sun50i_layers_init,
+ 	.mode_set	= sun8i_mixer_mode_set,
+ };
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -227,6 +227,10 @@ struct sun8i_mixer {
+ 	struct sun8i_shadow_block		*blender_shadow;
+ 	void __iomem			*base;
+ 	void __iomem			*top;
++
++	/* protected by the DRM event lock */
++	bool				update_pending;
++	bool				update_late;
+ };
+ 
+ enum {
+--- a/drivers/gpu/drm/sun4i/sun8i_shadow.c
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.c
+@@ -19,6 +19,7 @@
+  */
+ struct sun8i_shadow_block {
+ 	struct list_head node;
++	struct sun8i_shadow *shadow;
+ 	void __iomem *base;
+ 	void *mem;
+ 	unsigned int size;
+@@ -30,6 +31,7 @@ struct sun8i_shadow_block {
+ struct sun8i_shadow {
+ 	struct device *dev;
+ 	struct list_head blocks;
++	bool dirty;
+ };
+ 
+ struct sun8i_shadow *sun8i_shadow_init(struct device *dev)
+@@ -59,6 +61,23 @@ static void sun8i_shadow_write_block(str
+ 					 region->count);
+ }
+ 
++/* Returns true if any region has changed since the last flush. */
++bool sun8i_shadow_dirty(struct sun8i_shadow *shadow)
++{
++	return shadow->dirty;
++}
++
++/* Make the next flush write all regions. */
++void sun8i_shadow_invalidate(struct sun8i_shadow *shadow)
++{
++	struct sun8i_shadow_block *block;
++
++	list_for_each_entry(block, &shadow->blocks, node)
++		block->dirty = ~0;
++
++	shadow->dirty = true;
++}
++
+ /* Write all changed regions to the hardware */
+ void sun8i_shadow_flush(struct sun8i_shadow *shadow)
+ {
+@@ -71,6 +90,8 @@ void sun8i_shadow_flush(struct sun8i_sha
+ 		sun8i_shadow_write_block(block, block->dirty);
+ 		block->dirty = 0;
+ 	}
++
++	shadow->dirty = false;
+ }
+ 
+ struct sun8i_shadow_block *
+@@ -99,11 +120,13 @@ sun8i_shadow_add_block(struct sun8i_shad
+ 	if (!block->mem)
+ 		return NULL;
+ 
++	block->shadow = shadow;
+ 	block->base = base;
+ 	block->size = size;
+ 	block->regions = regions;
+ 	/* The hardware state is unknown, write everything the first time. */
+ 	block->dirty = GENMASK(count - 1, 0);
++	shadow->dirty = true;
+ 	list_add_tail(&block->node, &shadow->blocks);
+ 
+ 	return block;
+@@ -124,6 +147,7 @@ static void sun8i_shadow_mark_dirty(stru
+ 	/* Registers outside of regions would never reach the hardware. */
+ 	WARN_ON_ONCE(!dirty);
+ 	block->dirty |= dirty;
++	block->shadow->dirty = true;
+ }
+ 
+ void sun8i_shadow_write(struct sun8i_shadow_block *block,
+--- a/drivers/gpu/drm/sun4i/sun8i_shadow.h
++++ b/drivers/gpu/drm/sun4i/sun8i_shadow.h
+@@ -17,7 +17,9 @@ struct sun8i_shadow_region {
+ };
+ 
+ struct sun8i_shadow *sun8i_shadow_init(struct device *dev);
++bool sun8i_shadow_dirty(struct sun8i_shadow *shadow);
+ void sun8i_shadow_flush(struct sun8i_shadow *shadow);
++void sun8i_shadow_invalidate(struct sun8i_shadow *shadow);
+ 
+ struct sun8i_shadow_block *
+ sun8i_shadow_add_block(struct sun8i_shadow *shadow, void __iomem *base,

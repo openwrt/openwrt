@@ -1,0 +1,56 @@
+From 6e683f661030a805264a5c0b2b3564e09548a618 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 16:57:45 +0000
+Subject: [PATCH] sunxi: dram: a733: fix the CBT capture patterns
+
+Command bus training sends capture masks that do not match the CA pins
+under test, and passes the calibration mode and the pattern count to
+pmu_cal_window_params_dispatch() in swapped order. The training finds no
+CA window, leaves the CA delays at their reset value and dual-rank
+training of the 4 GiB LPDDR5 Orange Pi 4 Pro fails in two out of three
+attempts.
+
+Use the capture masks of each phase selector and pass the calibration
+mode as the base value. Dual-rank training then passes in 48 out of 48
+attempts and the channel 0 CA delays end up within one step of those
+the vendor firmware produces.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/mach-sunxi/pmu/pmu_cbt.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+--- a/arch/arm/mach-sunxi/pmu/pmu_cbt.c
++++ b/arch/arm/mach-sunxi/pmu/pmu_cbt.c
+@@ -244,18 +244,18 @@ void pmu_cbt_timing_pulse_coordinator(u1
+ 		u16 step;
+ 		u16 marker;
+ 
+-		if (phase_sel == 0U) {
++		if (phase_sel != 0U) {
+ 			if (phase == 0U)
+ 				pulse_mask = 0x7f00U;
+ 			else if (phase == 1U)
+ 				pulse_mask = 0x7f0000U;
+ 			else if (phase == 2U)
+-				pulse_mask = 0x7f007f7fUL;
+-			else
+ 				pulse_mask = 0x7f7f007fUL;
++			else
++				pulse_mask = 0x7f007f7fUL;
+ 		} else {
+ 			if (phase == 0U)
+-				pulse_mask = 0x7fU;
++				pulse_mask = 0x7f0000U;
+ 			else if (phase == 1U)
+ 				pulse_mask = 0x7f000000UL;
+ 			else if (phase == 2U)
+@@ -272,7 +272,7 @@ void pmu_cbt_timing_pulse_coordinator(u1
+ 					    zero, zero, zero);
+ 		pmu_cal_pad_timing_delay_set(0U, 4U, 1U);
+ 
+-		pmu_cal_window_params_dispatch((const u8 *)&mask_word, 2U, cal_mode);
++		pmu_cal_window_params_dispatch((const u8 *)&mask_word, cal_mode, 2U);
+ 
+ 		pmu_cal_pad_timing_delay_set(0U, 20U, 1U);
+ 		pmu_cal_sequence_pulse_send(1UL << 18, 7U, 4U, 0U,

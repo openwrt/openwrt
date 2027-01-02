@@ -1,0 +1,12 @@
+[ "$ACTION" = "add" ] || exit 0
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+. /lib/functions/sunxi-secure-storage.sh
+
+case "$(board_name)" in
+amediatech,x98h)
+	mac=$(sunxi_secure_storage_get_mac wifi_mac) && \
+		echo "$mac" > "/sys${DEVPATH}/macaddress"
+	;;
+esac

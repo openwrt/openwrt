@@ -7,6 +7,9 @@ boardname="${board##*,}"
 board_config_update
 
 case $board in
+amediatech,x98h)
+	ucidef_set_led_netdev "lan" "LAN" "display::lan" "eth0" "link"
+	;;
 friendlyarm,nanopi-r1|\
 friendlyarm,nanopi-r1s-h5)
 	ucidef_set_led_netdev "wan" "WAN" "green:wan" "eth0"

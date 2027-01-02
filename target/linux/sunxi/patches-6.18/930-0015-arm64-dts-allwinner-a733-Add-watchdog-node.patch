@@ -1,0 +1,32 @@
+From 490f245c2c0c84b982edd38bc73ce1423397b735 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 01:46:00 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add watchdog node
+
+The A733 has an A523 compatible watchdog at 0x02050000. Describe it so
+that a watchdog the boot loader has started keeps being serviced once
+Linux runs.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -241,6 +241,15 @@
+ 			#reset-cells = <1>;
+ 		};
+ 
++		wdt: watchdog@2050000 {
++			compatible = "allwinner,sun60i-a733-wdt",
++				     "allwinner,sun55i-a523-wdt";
++			reg = <0x02050000 0x20>;
++			interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&hosc>, <&rtc CLK_OSC32K>;
++			clock-names = "hosc", "losc";
++		};
++
+ 		uart0: serial@2500000 {
+ 			compatible = "allwinner,sun60i-a733-uart",
+ 				     "snps,dw-apb-uart";

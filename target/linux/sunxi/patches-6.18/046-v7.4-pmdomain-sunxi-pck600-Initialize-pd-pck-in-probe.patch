@@ -1,0 +1,29 @@
+From 1f72ce5236bebb40366627962874512e1338e4ff Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 27 Nov 2026 19:06:25 +1100
+Subject: [PATCH] pmdomain: sunxi: pck600: Initialize pd->pck in probe
+
+sunxi_pck600_pd_set_power() dereferences pd->pck->dev on timeout.
+sunxi_pck600_probe() never sets pd->pck, causing a NULL dereference.
+
+Assign pd->pck = pck during probe.
+
+Fixes: 76e4310115ca ("pmdomain: sunxi: add driver for Allwinner A523's PCK-600 power controller")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Reviewed-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+---
+ drivers/pmdomain/sunxi/sun55i-pck600.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/pmdomain/sunxi/sun55i-pck600.c
++++ b/drivers/pmdomain/sunxi/sun55i-pck600.c
+@@ -175,6 +175,7 @@ static int sunxi_pck600_probe(struct pla
+ 		pd->genpd.power_off = sunxi_pck600_power_off;
+ 		pd->genpd.power_on = sunxi_pck600_power_on;
+ 		pd->genpd.flags = pd_desc->flags;
++		pd->pck = pck;
+ 		pd->base = base + PPU_REG_SIZE * i;
+ 
+ 		sunxi_pck600_pd_setup(pd, desc);

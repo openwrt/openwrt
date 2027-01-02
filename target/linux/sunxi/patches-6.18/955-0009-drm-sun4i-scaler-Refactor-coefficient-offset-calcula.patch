@@ -1,0 +1,120 @@
+From 94791ee786dabb26e71126793b80bd572eb8aa20 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 14 Mar 2026 12:41:12 +0100
+Subject: [PATCH] drm/sun4i: scaler: Refactor coefficient offset calculation
+
+Return the coefficient-table offset directly instead of calculating an
+index and multiplying it at each call site. This removes repeated
+arithmetic and simplifies both scaler implementations.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_ui_scaler.c | 15 +++++++--------
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 24 ++++++++++--------------
+ 2 files changed, 17 insertions(+), 22 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_scaler.c
+@@ -103,7 +103,7 @@ static u32 sun8i_ui_scaler_base(struct s
+ 		       DE2_UI_SCALER_UNIT_SIZE * (layer->channel - offset);
+ }
+ 
+-static int sun8i_ui_scaler_coef_index(unsigned int step)
++static int sun8i_ui_scaler_coef_offset(unsigned int step)
+ {
+ 	unsigned int scale, int_part, float_part;
+ 
+@@ -115,15 +115,15 @@ static int sun8i_ui_scaler_coef_index(un
+ 	case 0:
+ 		return 0;
+ 	case 1:
+-		return float_part;
++		return float_part * SUN8I_UI_SCALER_COEFF_COUNT;
+ 	case 2:
+-		return 8 + (float_part >> 1);
++		return (8 + (float_part >> 1)) * SUN8I_UI_SCALER_COEFF_COUNT;
+ 	case 3:
+-		return 12;
++		return 12 * SUN8I_UI_SCALER_COEFF_COUNT;
+ 	case 4:
+-		return 13;
++		return 13 * SUN8I_UI_SCALER_COEFF_COUNT;
+ 	default:
+-		return 14;
++		return 14 * SUN8I_UI_SCALER_COEFF_COUNT;
+ 	}
+ }
+ 
+@@ -172,8 +172,7 @@ void sun8i_ui_scaler_setup(struct sun8i_
+ 		     SUN8I_SCALER_GSU_HPHASE(base), hphase);
+ 	regmap_write(layer->regs,
+ 		     SUN8I_SCALER_GSU_VPHASE(base), vphase);
+-	offset = sun8i_ui_scaler_coef_index(hscale) *
+-			SUN8I_UI_SCALER_COEFF_COUNT;
++	offset = sun8i_ui_scaler_coef_offset(hscale);
+ 	regmap_bulk_write(layer->regs, SUN8I_SCALER_GSU_HCOEFF(base, 0),
+ 			  &lan2coefftab16[offset], SUN8I_UI_SCALER_COEFF_COUNT);
+ }
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -846,7 +846,7 @@ static u32 sun8i_vi_scaler_base(struct s
+ 		       DE2_VI_SCALER_UNIT_SIZE * layer->channel;
+ }
+ 
+-static int sun8i_vi_scaler_coef_index(unsigned int step)
++static int sun8i_vi_scaler_coef_offset(unsigned int step)
+ {
+ 	unsigned int scale, int_part, float_part;
+ 
+@@ -858,15 +858,15 @@ static int sun8i_vi_scaler_coef_index(un
+ 	case 0:
+ 		return 0;
+ 	case 1:
+-		return float_part;
++		return float_part * SUN8I_VI_SCALER_COEFF_COUNT;
+ 	case 2:
+-		return 8 + (float_part >> 1);
++		return (8 + (float_part >> 1)) * SUN8I_VI_SCALER_COEFF_COUNT;
+ 	case 3:
+-		return 12;
++		return 12 * SUN8I_VI_SCALER_COEFF_COUNT;
+ 	case 4:
+-		return 13;
++		return 13 * SUN8I_VI_SCALER_COEFF_COUNT;
+ 	default:
+-		return 14;
++		return 14 * SUN8I_VI_SCALER_COEFF_COUNT;
+ 	}
+ }
+ 
+@@ -887,25 +887,21 @@ static void sun8i_vi_scaler_set_coeff(st
+ 		cy = bicubic4coefftab32;
+ 	}
+ 
+-	offset = sun8i_vi_scaler_coef_index(hstep) *
+-			SUN8I_VI_SCALER_COEFF_COUNT;
++	offset = sun8i_vi_scaler_coef_offset(hstep);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_YHCOEFF0(base, 0),
+ 			  &lan3coefftab32_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_YHCOEFF1(base, 0),
+ 			  &lan3coefftab32_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+-	offset = sun8i_vi_scaler_coef_index(vstep) *
+-			SUN8I_VI_SCALER_COEFF_COUNT;
++	offset = sun8i_vi_scaler_coef_offset(vstep);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_YVCOEFF(base, 0),
+ 			  &lan2coefftab32[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+ 
+-	offset = sun8i_vi_scaler_coef_index(hstep / format->hsub) *
+-			SUN8I_VI_SCALER_COEFF_COUNT;
++	offset = sun8i_vi_scaler_coef_offset(hstep / format->hsub);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_CHCOEFF0(base, 0),
+ 			  &ch_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_CHCOEFF1(base, 0),
+ 			  &ch_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+-	offset = sun8i_vi_scaler_coef_index(vstep / format->vsub) *
+-			SUN8I_VI_SCALER_COEFF_COUNT;
++	offset = sun8i_vi_scaler_coef_offset(vstep / format->vsub);
+ 	regmap_bulk_write(map, SUN8I_SCALER_VSU_CVCOEFF(base, 0),
+ 			  &cy[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+ }

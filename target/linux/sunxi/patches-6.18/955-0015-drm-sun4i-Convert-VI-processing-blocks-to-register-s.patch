@@ -1,0 +1,624 @@
+From 98d619be87724db3e76386ff64d3af2b5014d587 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 18 Jul 2026 13:31:18 +0200
+Subject: [PATCH] drm/sun4i: Convert VI processing blocks to register shadows
+
+VI plane updates also program their scaler and channel CSC blocks. Scaler
+registers suffer most from being written at an arbitrary time, and
+leaving them on regmap would expose mixed old and new state.
+
+Give each enabled VI scaler and CSC its own shadow region and route
+coefficient and control writes through it. The conversion covers DE2,
+DE3 and DE33 register layouts.
+
+The COEFF_RDY bit of the scaler control register is a command: it makes
+the scaler switch to the coefficients written last. Until now it was set
+on every enable, which was fine because coefficients were always written
+too. Unchanged coefficients are not written anymore, so setting the bit
+alone would switch the scaler back to stale coefficients. Set it only
+together with new coefficients. For that, scaler setup now also enables
+the scaler and the enable function is reduced to a disable function.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_csc.c       | 106 ++++++++++------
+ drivers/gpu/drm/sun4i/sun8i_csc.h       |   3 +
+ drivers/gpu/drm/sun4i/sun8i_mixer.h     |   2 +
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c  |   3 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c  |  13 +-
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.c | 161 +++++++++++++++---------
+ drivers/gpu/drm/sun4i/sun8i_vi_scaler.h |  52 ++++----
+ 7 files changed, 215 insertions(+), 125 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -10,6 +10,23 @@
+ 
+ #include "sun8i_csc.h"
+ #include "sun8i_mixer.h"
++#include "sun8i_shadow.h"
++
++static const struct sun8i_shadow_region sun8i_csc_regions[] = {
++	{ 0x00, 1 },
++	{ 0x10, 12 },
++	{ }
++};
++
++static const struct sun8i_shadow_region sun8i_de3_csc_regions[] = {
++	{ 0x00, 12 },
++	{ }
++};
++
++static const struct sun8i_shadow_region sun8i_de33_csc_regions[] = {
++	{ 0x00, 16 },
++	{ }
++};
+ 
+ enum sun8i_csc_mode {
+ 	SUN8I_CSC_MODE_OFF,
+@@ -23,6 +40,32 @@ static const u32 ccsc_base[][2] = {
+ 	[CCSC_D1_MIXER0_LAYOUT]	= {CCSC00_OFFSET, CCSC01_D1_OFFSET},
+ };
+ 
++int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
++		   void __iomem *reg_base)
++{
++	const struct sun8i_shadow_region *regions;
++	u32 base, size;
++
++	if (layer->cfg->de_type == SUN8I_MIXER_DE3) {
++		base = DE3_BLD_BASE + 0x110 + layer->channel * 0x30;
++		regions = sun8i_de3_csc_regions;
++		size = 0x30;
++	} else if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
++		base = DE33_CCSC_BASE + layer->channel * DE33_CH_SIZE;
++		regions = sun8i_de33_csc_regions;
++		size = 0x44;
++	} else {
++		base = ccsc_base[layer->cfg->ccsc][layer->channel];
++		regions = sun8i_csc_regions;
++		size = 0x40;
++	}
++
++	layer->csc_shadow = sun8i_shadow_add_block(shadow, reg_base + base, size,
++						   regions);
++
++	return layer->csc_shadow ? 0 : -ENOMEM;
++}
++
+ /*
+  * Factors are in two's complement format, 10 bits for fractinal part.
+  * First tree values in each line are multiplication factor and last
+@@ -137,7 +180,7 @@ void sun8i_de3_ccsc_init(struct regmap *
+ 		sun8i_de3_ccsc_set_identity(map, i);
+ }
+ 
+-static void sun8i_csc_setup(struct regmap *map, u32 base,
++static void sun8i_csc_setup(struct sun8i_shadow_block *shadow,
+ 			    enum sun8i_csc_mode mode,
+ 			    enum drm_color_encoding encoding,
+ 			    enum drm_color_range range)
+@@ -154,19 +197,19 @@ static void sun8i_csc_setup(struct regma
+ 		break;
+ 	case SUN8I_CSC_MODE_YUV2RGB:
+ 		val = SUN8I_CSC_CTRL_EN;
+-		base_reg = SUN8I_CSC_COEFF(base, 0);
+-		regmap_bulk_write(map, base_reg, table, 12);
++		base_reg = SUN8I_CSC_COEFF(0, 0);
++		sun8i_shadow_memcpy(shadow, base_reg, table, 12);
+ 		break;
+ 	case SUN8I_CSC_MODE_YVU2RGB:
+ 		val = SUN8I_CSC_CTRL_EN;
+ 		for (i = 0; i < 12; i++) {
+ 			if ((i & 3) == 1)
+-				base_reg = SUN8I_CSC_COEFF(base, i + 1);
++				base_reg = SUN8I_CSC_COEFF(0, i + 1);
+ 			else if ((i & 3) == 2)
+-				base_reg = SUN8I_CSC_COEFF(base, i - 1);
++				base_reg = SUN8I_CSC_COEFF(0, i - 1);
+ 			else
+-				base_reg = SUN8I_CSC_COEFF(base, i);
+-			regmap_write(map, base_reg, table[i]);
++				base_reg = SUN8I_CSC_COEFF(0, i);
++			sun8i_shadow_write(shadow, base_reg, table[i]);
+ 		}
+ 		break;
+ 	default:
+@@ -175,10 +218,10 @@ static void sun8i_csc_setup(struct regma
+ 		return;
+ 	}
+ 
+-	regmap_write(map, SUN8I_CSC_CTRL(base), val);
++	sun8i_shadow_write(shadow, SUN8I_CSC_CTRL(0), val);
+ }
+ 
+-static void sun8i_de3_ccsc_setup(struct regmap *map, int layer,
++static void sun8i_de3_ccsc_setup(struct sun8i_shadow_block *shadow,
+ 				 enum sun8i_csc_mode mode,
+ 				 enum drm_color_encoding encoding,
+ 				 enum drm_color_range range)
+@@ -191,26 +234,21 @@ static void sun8i_de3_ccsc_setup(struct
+ 
+ 	switch (mode) {
+ 	case SUN8I_CSC_MODE_OFF:
+-		sun8i_de3_ccsc_set_identity(map, layer);
++		sun8i_shadow_memcpy(shadow, 0, identity_de3,
++				    ARRAY_SIZE(identity_de3));
+ 		break;
+ 	case SUN8I_CSC_MODE_YUV2RGB:
+-		addr = SUN50I_MIXER_BLEND_CSC_COEFF(DE3_BLD_BASE, layer, 0);
+-		regmap_bulk_write(map, addr, table, 12);
++		sun8i_shadow_memcpy(shadow, 0, table, 12);
+ 		break;
+ 	case SUN8I_CSC_MODE_YVU2RGB:
+ 		for (i = 0; i < 12; i++) {
+ 			if ((i & 3) == 1)
+-				addr = SUN50I_MIXER_BLEND_CSC_COEFF(DE3_BLD_BASE,
+-								    layer,
+-								    i + 1);
++				addr = (i + 1) * sizeof(u32);
+ 			else if ((i & 3) == 2)
+-				addr = SUN50I_MIXER_BLEND_CSC_COEFF(DE3_BLD_BASE,
+-								    layer,
+-								    i - 1);
++				addr = (i - 1) * sizeof(u32);
+ 			else
+-				addr = SUN50I_MIXER_BLEND_CSC_COEFF(DE3_BLD_BASE,
+-								    layer, i);
+-			regmap_write(map, addr, table[i]);
++				addr = i * sizeof(u32);
++			sun8i_shadow_write(shadow, addr, table[i]);
+ 		}
+ 		break;
+ 	default:
+@@ -241,17 +279,16 @@ static void sun8i_de33_convert_table(con
+ 	dst[14] &= 0xffff;
+ }
+ 
+-static void sun8i_de33_ccsc_setup(struct regmap *map, int layer,
++static void sun8i_de33_ccsc_setup(struct sun8i_shadow_block *shadow,
+ 				  enum sun8i_csc_mode mode,
+ 				  enum drm_color_encoding encoding,
+ 				  enum drm_color_range range)
+ {
+-	u32 addr, val, base, csc[15];
++	u32 addr, val, csc[15];
+ 	const u32 *table;
+ 	int i;
+ 
+ 	table = yuv2rgb_de3[range][encoding];
+-	base = DE33_CCSC_BASE + layer * DE33_CH_SIZE;
+ 
+ 	switch (mode) {
+ 	case SUN8I_CSC_MODE_OFF:
+@@ -260,20 +297,20 @@ static void sun8i_de33_ccsc_setup(struct
+ 	case SUN8I_CSC_MODE_YUV2RGB:
+ 		val = SUN8I_CSC_CTRL_EN;
+ 		sun8i_de33_convert_table(table, csc);
+-		regmap_bulk_write(map, SUN50I_CSC_COEFF(base, 0), csc, 15);
++		sun8i_shadow_memcpy(shadow, SUN50I_CSC_COEFF(0, 0), csc, 15);
+ 		break;
+ 	case SUN8I_CSC_MODE_YVU2RGB:
+ 		val = SUN8I_CSC_CTRL_EN;
+ 		sun8i_de33_convert_table(table, csc);
+ 		for (i = 0; i < 15; i++) {
+-			addr = SUN50I_CSC_COEFF(base, i);
++			addr = SUN50I_CSC_COEFF(0, i);
+ 			if (i > 3) {
+ 				if (((i - 3) & 3) == 1)
+-					addr = SUN50I_CSC_COEFF(base, i + 1);
++					addr = SUN50I_CSC_COEFF(0, i + 1);
+ 				else if (((i - 3) & 3) == 2)
+-					addr = SUN50I_CSC_COEFF(base, i - 1);
++					addr = SUN50I_CSC_COEFF(0, i - 1);
+ 			}
+-			regmap_write(map, addr, csc[i]);
++			sun8i_shadow_write(shadow, addr, csc[i]);
+ 		}
+ 		break;
+ 	default:
+@@ -282,7 +319,7 @@ static void sun8i_de33_ccsc_setup(struct
+ 		return;
+ 	}
+ 
+-	regmap_write(map, SUN8I_CSC_CTRL(base), val);
++	sun8i_shadow_write(shadow, SUN8I_CSC_CTRL(0), val);
+ }
+ 
+ static u32 sun8i_csc_get_mode(struct drm_plane_state *state)
+@@ -311,23 +348,20 @@ void sun8i_csc_config(struct sun8i_layer
+ 		      struct drm_plane_state *state)
+ {
+ 	u32 mode = sun8i_csc_get_mode(state);
+-	u32 base;
+ 
+ 	if (layer->cfg->de_type == SUN8I_MIXER_DE3) {
+-		sun8i_de3_ccsc_setup(layer->regs, layer->channel,
++		sun8i_de3_ccsc_setup(layer->csc_shadow,
+ 				     mode, state->color_encoding,
+ 				     state->color_range);
+ 		return;
+ 	} else if (layer->cfg->de_type == SUN8I_MIXER_DE33) {
+-		sun8i_de33_ccsc_setup(layer->regs, layer->channel,
++		sun8i_de33_ccsc_setup(layer->csc_shadow,
+ 				      mode, state->color_encoding,
+ 				      state->color_range);
+ 		return;
+ 	}
+ 
+-	base = ccsc_base[layer->cfg->ccsc][layer->channel];
+-
+-	sun8i_csc_setup(layer->regs, base,
++	sun8i_csc_setup(layer->csc_shadow,
+ 			mode, state->color_encoding,
+ 			state->color_range);
+ }
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.h
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.h
+@@ -11,6 +11,7 @@
+ struct drm_plane_state;
+ struct regmap;
+ struct sun8i_layer;
++struct sun8i_shadow;
+ 
+ /* VI channel CSC units offsets */
+ #define CCSC00_OFFSET 0xAA050
+@@ -32,5 +33,7 @@ struct sun8i_layer;
+ void sun8i_csc_config(struct sun8i_layer *layer,
+ 		      struct drm_plane_state *state);
+ void sun8i_de3_ccsc_init(struct regmap *map);
++int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
++		   void __iomem *reg_base);
+ 
+ #endif
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -243,6 +243,8 @@ struct sun8i_layer {
+ 	const struct sun8i_layer_cfg	*cfg;
+ 	struct sun8i_shadow_block		*layer_shadow;
+ 	struct sun8i_shadow_block		*fcc_shadow;
++	struct sun8i_shadow_block		*scaler_shadow;
++	struct sun8i_shadow_block		*csc_shadow;
+ };
+ 
+ static inline struct sun8i_layer *
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -96,7 +96,6 @@ static void sun8i_ui_layer_update_coord(
+ 			sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase,
+ 					      state->fb->format);
+-			sun8i_vi_scaler_enable(layer, true);
+ 		} else {
+ 			sun8i_ui_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 					      hscale, vscale, hphase, vphase);
+@@ -105,7 +104,7 @@ static void sun8i_ui_layer_update_coord(
+ 	} else {
+ 		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
+ 		if (layer->cfg->de_type == SUN8I_MIXER_DE33)
+-			sun8i_vi_scaler_enable(layer, false);
++			sun8i_vi_scaler_disable(layer);
+ 		else
+ 			sun8i_ui_scaler_enable(layer, false);
+ 	}
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -161,10 +161,9 @@ static void sun8i_vi_layer_update_coord(
+ 
+ 		sun8i_vi_scaler_setup(layer, src_w, src_h, dst_w, dst_h,
+ 				      hscale, vscale, hphase, vphase, format);
+-		sun8i_vi_scaler_enable(layer, true);
+ 	} else {
+ 		DRM_DEBUG_DRIVER("HW scaling is not needed\n");
+-		sun8i_vi_scaler_enable(layer, false);
++		sun8i_vi_scaler_disable(layer);
+ 	}
+ 
+ 	sun8i_shadow_write(layer->layer_shadow,
+@@ -477,6 +476,16 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 	if (!layer->layer_shadow)
+ 		return ERR_PTR(-ENOMEM);
+ 
++	if (layer->cfg->scaler_mask & BIT(phy_index)) {
++		ret = sun8i_vi_scaler_init(layer, shadow, reg_base);
++		if (ret)
++			return ERR_PTR(ret);
++	}
++
++	ret = sun8i_csc_init(layer, shadow, reg_base);
++	if (ret)
++		return ERR_PTR(ret);
++
+ 	if (layer->cfg->de2_fcc_alpha) {
+ 		layer->fcc_shadow = sun8i_shadow_add_block(shadow, reg_base + SUN8I_MIXER_FCC,
+ 							   0x94, fcc_regions);
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.c
+@@ -9,8 +9,23 @@
+  * warranty of any kind, whether express or implied.
+  */
+ 
++#include "sun8i_shadow.h"
+ #include "sun8i_vi_scaler.h"
+ 
++static const struct sun8i_shadow_region sun8i_vi_scaler_regions[] = {
++	{ 0x000, 5 },
++	{ 0x040, 2 },
++	{ 0x080, 7 },
++	{ 0x0c0, 7 },
++	{ 0x200, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x300, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x400, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x600, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x700, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ 0x800, SUN8I_VI_SCALER_COEFF_COUNT },
++	{ }
++};
++
+ static const u32 lan3coefftab32_left[480] = {
+ 	0x40000000, 0x40fe0000, 0x3ffd0100, 0x3efc0100,
+ 	0x3efb0100, 0x3dfa0200, 0x3cf90200, 0x3bf80200,
+@@ -846,6 +861,17 @@ static u32 sun8i_vi_scaler_base(struct s
+ 		       DE2_VI_SCALER_UNIT_SIZE * layer->channel;
+ }
+ 
++int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
++			 void __iomem *reg_base)
++{
++	u32 base = sun8i_vi_scaler_base(layer);
++
++	layer->scaler_shadow = sun8i_shadow_add_block(shadow, reg_base + base, 0x880,
++						      sun8i_vi_scaler_regions);
++
++	return layer->scaler_shadow ? 0 : -ENOMEM;
++}
++
+ static int sun8i_vi_scaler_coef_offset(unsigned int step)
+ {
+ 	unsigned int scale, int_part, float_part;
+@@ -870,11 +896,13 @@ static int sun8i_vi_scaler_coef_offset(u
+ 	}
+ }
+ 
+-static void sun8i_vi_scaler_set_coeff(struct regmap *map, u32 base,
++/* Returns true if any coefficient has changed. */
++static bool sun8i_vi_scaler_set_coeff(struct sun8i_shadow_block *shadow,
+ 				      u32 hstep, u32 vstep,
+ 				      const struct drm_format_info *format)
+ {
+ 	const u32 *ch_left, *ch_right, *cy;
++	bool changed = false;
+ 	int offset;
+ 
+ 	if (format->hsub == 1 && format->vsub == 1) {
+@@ -888,40 +916,42 @@ static void sun8i_vi_scaler_set_coeff(st
+ 	}
+ 
+ 	offset = sun8i_vi_scaler_coef_offset(hstep);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_YHCOEFF0(base, 0),
+-			  &lan3coefftab32_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_YHCOEFF1(base, 0),
+-			  &lan3coefftab32_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_YHCOEFF0(0),
++				       &lan3coefftab32_left[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_YHCOEFF1(0),
++				       &lan3coefftab32_right[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
+ 	offset = sun8i_vi_scaler_coef_offset(vstep);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_YVCOEFF(base, 0),
+-			  &lan2coefftab32[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_YVCOEFF(0),
++				       &lan2coefftab32[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
+ 
+ 	offset = sun8i_vi_scaler_coef_offset(hstep / format->hsub);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_CHCOEFF0(base, 0),
+-			  &ch_left[offset], SUN8I_VI_SCALER_COEFF_COUNT);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_CHCOEFF1(base, 0),
+-			  &ch_right[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_CHCOEFF0(0),
++				       &ch_left[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_CHCOEFF1(0),
++				       &ch_right[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
+ 	offset = sun8i_vi_scaler_coef_offset(vstep / format->vsub);
+-	regmap_bulk_write(map, SUN8I_SCALER_VSU_CVCOEFF(base, 0),
+-			  &cy[offset], SUN8I_VI_SCALER_COEFF_COUNT);
++	changed |= sun8i_shadow_memcpy(shadow, SUN8I_SCALER_VSU_CVCOEFF(0),
++				       &cy[offset],
++				       SUN8I_VI_SCALER_COEFF_COUNT);
++
++	return changed;
+ }
+ 
+-void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable)
++void sun8i_vi_scaler_disable(struct sun8i_layer *layer)
+ {
+-	u32 val, base;
++	/* Channel without scaler */
++	if (!layer->scaler_shadow)
++		return;
+ 
+-	base = sun8i_vi_scaler_base(layer);
+-
+-	if (enable)
+-		val = SUN8I_SCALER_VSU_CTRL_EN |
+-		      SUN8I_SCALER_VSU_CTRL_COEFF_RDY;
+-	else
+-		val = 0;
+-
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CTRL(base), val);
++	sun8i_shadow_write(layer->scaler_shadow, SUN8I_SCALER_VSU_CTRL, 0);
+ }
+ 
++/* Configure the scaler and enable it */
+ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
+@@ -929,9 +959,6 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ {
+ 	u32 chphase, cvphase;
+ 	u32 insize, outsize;
+-	u32 base;
+-
+-	base = sun8i_vi_scaler_base(layer);
+ 
+ 	hphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+ 	vphase <<= SUN8I_VI_SCALER_PHASE_FRAC - 16;
+@@ -963,38 +990,52 @@ void sun8i_vi_scaler_setup(struct sun8i_
+ 		else
+ 			val = SUN50I_SCALER_VSU_SCALE_MODE_NORMAL;
+ 
+-		regmap_write(layer->regs,
+-			     SUN50I_SCALER_VSU_SCALE_MODE(base), val);
+-		regmap_write(layer->regs,
+-			     SUN50I_SCALER_VSU_GLB_ALPHA(base), 0xff);
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_SCALE_MODE, val);
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN50I_SCALER_VSU_GLB_ALPHA, 0xff);
+ 	}
+ 
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_OUTSIZE(base), outsize);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_YINSIZE(base), insize);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_YHSTEP(base), hscale);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_YVSTEP(base), vscale);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_YHPHASE(base), hphase);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_YVPHASE(base), vphase);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CINSIZE(base),
+-		     SUN8I_VI_SCALER_SIZE(src_w / format->hsub,
+-					  src_h / format->vsub));
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CHSTEP(base),
+-		     hscale / format->hsub);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CVSTEP(base),
+-		     vscale / format->vsub);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CHPHASE(base), chphase);
+-	regmap_write(layer->regs,
+-		     SUN8I_SCALER_VSU_CVPHASE(base), cvphase);
+-	sun8i_vi_scaler_set_coeff(layer->regs, base,
+-				  hscale, vscale, format);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_OUTSIZE, outsize);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_YINSIZE, insize);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_YHSTEP, hscale);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_YVSTEP, vscale);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_YHPHASE, hphase);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_YVPHASE, vphase);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_CINSIZE,
++			   SUN8I_VI_SCALER_SIZE(src_w / format->hsub,
++						src_h / format->vsub));
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_CHSTEP,
++			   hscale / format->hsub);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_CVSTEP,
++			   vscale / format->vsub);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_CHPHASE, chphase);
++	sun8i_shadow_write(layer->scaler_shadow,
++			   SUN8I_SCALER_VSU_CVPHASE, cvphase);
++
++	/*
++	 * COEFF_RDY tells the scaler to switch to the coefficients written
++	 * last, so it must be set every time coefficients are written and
++	 * only then. Otherwise the scaler switches back to the old ones.
++	 */
++	if (sun8i_vi_scaler_set_coeff(layer->scaler_shadow,
++				      hscale, vscale, format))
++		sun8i_shadow_write_force(layer->scaler_shadow,
++					 SUN8I_SCALER_VSU_CTRL,
++					 SUN8I_SCALER_VSU_CTRL_EN |
++					 SUN8I_SCALER_VSU_CTRL_COEFF_RDY);
++	else
++		sun8i_shadow_write(layer->scaler_shadow,
++				   SUN8I_SCALER_VSU_CTRL,
++				   SUN8I_SCALER_VSU_CTRL_EN);
+ }
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_scaler.h
+@@ -29,30 +29,30 @@
+ #define SUN8I_VI_SCALER_COEFF_COUNT		32
+ #define SUN8I_VI_SCALER_SIZE(w, h)		(((h) - 1) << 16 | ((w) - 1))
+ 
+-#define SUN8I_SCALER_VSU_CTRL(base)		((base) + 0x0)
+-#define SUN50I_SCALER_VSU_SCALE_MODE(base)		((base) + 0x10)
+-#define SUN50I_SCALER_VSU_DIR_THR(base)		((base) + 0x20)
+-#define SUN50I_SCALER_VSU_EDGE_THR(base)		((base) + 0x24)
+-#define SUN50I_SCALER_VSU_EDSCL_CTRL(base)		((base) + 0x28)
+-#define SUN50I_SCALER_VSU_ANGLE_THR(base)		((base) + 0x2c)
+-#define SUN8I_SCALER_VSU_OUTSIZE(base)		((base) + 0x40)
+-#define SUN50I_SCALER_VSU_GLB_ALPHA(base)	((base) + 0x44)
+-#define SUN8I_SCALER_VSU_YINSIZE(base)		((base) + 0x80)
+-#define SUN8I_SCALER_VSU_YHSTEP(base)		((base) + 0x88)
+-#define SUN8I_SCALER_VSU_YVSTEP(base)		((base) + 0x8c)
+-#define SUN8I_SCALER_VSU_YHPHASE(base)		((base) + 0x90)
+-#define SUN8I_SCALER_VSU_YVPHASE(base)		((base) + 0x98)
+-#define SUN8I_SCALER_VSU_CINSIZE(base)		((base) + 0xc0)
+-#define SUN8I_SCALER_VSU_CHSTEP(base)		((base) + 0xc8)
+-#define SUN8I_SCALER_VSU_CVSTEP(base)		((base) + 0xcc)
+-#define SUN8I_SCALER_VSU_CHPHASE(base)		((base) + 0xd0)
+-#define SUN8I_SCALER_VSU_CVPHASE(base)		((base) + 0xd8)
+-#define SUN8I_SCALER_VSU_YHCOEFF0(base, i)	((base) + 0x200 + 0x4 * (i))
+-#define SUN8I_SCALER_VSU_YHCOEFF1(base, i)	((base) + 0x300 + 0x4 * (i))
+-#define SUN8I_SCALER_VSU_YVCOEFF(base, i)	((base) + 0x400 + 0x4 * (i))
+-#define SUN8I_SCALER_VSU_CHCOEFF0(base, i)	((base) + 0x600 + 0x4 * (i))
+-#define SUN8I_SCALER_VSU_CHCOEFF1(base, i)	((base) + 0x700 + 0x4 * (i))
+-#define SUN8I_SCALER_VSU_CVCOEFF(base, i)	((base) + 0x800 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_CTRL			0x0
++#define SUN50I_SCALER_VSU_SCALE_MODE		0x10
++#define SUN50I_SCALER_VSU_DIR_THR		0x20
++#define SUN50I_SCALER_VSU_EDGE_THR		0x24
++#define SUN50I_SCALER_VSU_EDSCL_CTRL		0x28
++#define SUN50I_SCALER_VSU_ANGLE_THR		0x2c
++#define SUN8I_SCALER_VSU_OUTSIZE		0x40
++#define SUN50I_SCALER_VSU_GLB_ALPHA		0x44
++#define SUN8I_SCALER_VSU_YINSIZE		0x80
++#define SUN8I_SCALER_VSU_YHSTEP			0x88
++#define SUN8I_SCALER_VSU_YVSTEP			0x8c
++#define SUN8I_SCALER_VSU_YHPHASE		0x90
++#define SUN8I_SCALER_VSU_YVPHASE		0x98
++#define SUN8I_SCALER_VSU_CINSIZE		0xc0
++#define SUN8I_SCALER_VSU_CHSTEP			0xc8
++#define SUN8I_SCALER_VSU_CVSTEP			0xcc
++#define SUN8I_SCALER_VSU_CHPHASE		0xd0
++#define SUN8I_SCALER_VSU_CVPHASE		0xd8
++#define SUN8I_SCALER_VSU_YHCOEFF0(i)		(0x200 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_YHCOEFF1(i)		(0x300 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_YVCOEFF(i)		(0x400 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_CHCOEFF0(i)		(0x600 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_CHCOEFF1(i)		(0x700 + 0x4 * (i))
++#define SUN8I_SCALER_VSU_CVCOEFF(i)		(0x800 + 0x4 * (i))
+ 
+ #define SUN8I_SCALER_VSU_CTRL_EN		BIT(0)
+ #define SUN8I_SCALER_VSU_CTRL_COEFF_RDY		BIT(4)
+@@ -72,7 +72,9 @@
+ #define SUN50I_SCALER_VSU_ANGLE_SHIFT(x)		(((x) << 16) & 0xF)
+ #define SUN50I_SCALER_VSU_ANGLE_OFFSET(x)		((x) & 0xFF)
+ 
+-void sun8i_vi_scaler_enable(struct sun8i_layer *layer, bool enable);
++void sun8i_vi_scaler_disable(struct sun8i_layer *layer);
++int sun8i_vi_scaler_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
++			 void __iomem *reg_base);
+ void sun8i_vi_scaler_setup(struct sun8i_layer *layer,
+ 			   u32 src_w, u32 src_h, u32 dst_w, u32 dst_h,
+ 			   u32 hscale, u32 vscale, u32 hphase, u32 vphase,
