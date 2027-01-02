@@ -1,0 +1,49 @@
+From fb6ed4c1754ad962fb9e785a0776fee2e1ff97e4 Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Sat, 26 Sep 2026 17:59:28 +0800
+Subject: [PATCH] pmdomain: mediatek: scpsys: add MT7629 support
+
+MT7629 currently uses the MT7622 domain table through the device tree
+fallback compatible. Attempting to power on the WB domain triggers a
+warning during boot, and powering off AUDSYS times out.
+
+Add an MT7629-specific match entry to register only ETHSYS, HIF0 and
+HIF1, matching the domains exposed by the vendor driver. These occupy
+the first three entries in the MT7622 domain table.
+
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+---
+ drivers/pmdomain/mediatek/mtk-scpsys.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/drivers/pmdomain/mediatek/mtk-scpsys.c
++++ b/drivers/pmdomain/mediatek/mtk-scpsys.c
+@@ -1063,6 +1063,17 @@ static const struct scp_soc_data mt7623a
+ 	.bus_prot_reg_update = true,
+ };
+ 
++static const struct scp_soc_data mt7629_data = {
++	/* Reuse the MT7622 entries from ETHSYS through HIF1. */
++	.domains = scp_domain_data_mt7622,
++	.num_domains = MT7622_POWER_DOMAIN_HIF1 + 1,
++	.regs = {
++		.pwr_sta_offs = SPM_PWR_STATUS,
++		.pwr_sta2nd_offs = SPM_PWR_STATUS_2ND,
++	},
++	.bus_prot_reg_update = true,
++};
++
+ static const struct scp_soc_data mt8173_data = {
+ 	.domains = scp_domain_data_mt8173,
+ 	.num_domains = ARRAY_SIZE(scp_domain_data_mt8173),
+@@ -1096,6 +1107,9 @@ static const struct of_device_id of_scps
+ 		.compatible = "mediatek,mt7623a-scpsys",
+ 		.data = &mt7623a_data,
+ 	}, {
++		.compatible = "mediatek,mt7629-scpsys",
++		.data = &mt7629_data,
++	}, {
+ 		.compatible = "mediatek,mt8173-scpsys",
+ 		.data = &mt8173_data,
+ 	}, {

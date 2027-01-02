@@ -1,0 +1,30 @@
+From 0fee26f81faae0ab1ddd87da81ba5d3f633656a4 Mon Sep 17 00:00:00 2001
+From: Chuanhong Guo <gch981213@gmail.com>
+Date: Sat, 26 Sep 2026 11:04:32 +0800
+Subject: [PATCH] ARM: dts: mediatek: Mark MT7629 timer registers unconfigured
+
+The vendor MT7629 boot firmware does not initialize the timer registers
+for a core it powers down. After CPU1 comes online, using the virtual
+timer causes the clocksource to jump by about 188 seconds. The vendor
+SDK's MT7629 device tree sets this property too.
+
+Tell the architected timer driver to use the physical timer. With the
+vendor firmware on a Zioncom IP04398A, both CPUs then boot with
+continuous kernel time.
+
+Assisted-by: Codex:gpt-6
+Signed-off-by: Chuanhong Guo <gch981213@gmail.com>
+---
+ arch/arm/boot/dts/mediatek/mt7629.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/boot/dts/mediatek/mt7629.dtsi
++++ b/arch/arm/boot/dts/mediatek/mt7629.dtsi
+@@ -70,6 +70,7 @@
+ 			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
+ 			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+ 		clock-frequency = <20000000>;
++		arm,cpu-registers-not-fw-configured;
+ 	};
+ 
+ 	soc {
