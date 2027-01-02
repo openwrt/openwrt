@@ -814,10 +814,10 @@ function iface_interworking(config) {
 
 	append_vars(config, [
 		'interworking', 'internet', 'asra', 'uesa', 'access_network_type', 'hessid', 'venue_group',
-		'venue_type', 'network_auth_type', 'gas_address3', 'roaming_consortium',
+		'venue_type', 'network_auth_type', 'gas_address3',
 		'domain_name', 'anqp_3gpp_cell_net',
 	]);
-	append_list(config, [ 'anqp_elem', 'nai_realm', 'venue_name', 'venue_url' ]);
+	append_list(config, [ 'roaming_consortium', 'anqp_elem', 'nai_realm', 'venue_name', 'venue_url' ]);
 }
 
 function iface_rates(config) {
