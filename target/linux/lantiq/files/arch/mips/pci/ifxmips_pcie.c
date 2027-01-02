@@ -1085,7 +1085,7 @@ static int ifx_pcie_bios_probe(struct platform_device *pdev)
     int pcie_port;
     int startup_port;
     struct device_node *np;
-    struct pci_bus *bus;
+    bool pci_enabled;
 
     /*
      * In case a PCI device is physical present, the Lantiq PCI driver need
@@ -1100,13 +1100,11 @@ static int ifx_pcie_bios_probe(struct platform_device *pdev)
      * registered before the Lantiq PCIe driver is probe and the lantiq PCI
      */
     np = of_find_compatible_node(NULL, NULL, "lantiq,pci-xway");
+    pci_enabled = of_device_is_available(np);
+    of_node_put(np);
 
-    if (of_device_is_available(np)) {
-        bus = pci_find_next_bus(bus);
-
-        if (!bus)
-	     return -EPROBE_DEFER;
-    }
+    if (pci_enabled && !pci_find_next_bus(NULL))
+        return -EPROBE_DEFER;
 
     /* Enable AHB Master/ Slave */
     pcie_ahb_pmu_setup();

@@ -891,7 +891,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +		return -EFAULT;
 +
 +	if ((((cmd == GPTU_REQUEST_TIMER || cmd == GPTU_SET_TIMER
-+	       || GPTU_SET_COUNTER) && param.timer < 2)
++	       || cmd == GPTU_SET_COUNTER) && param.timer < 2)
 +	     || cmd == GPTU_GET_COUNT_VALUE || cmd == GPTU_CALCULATE_DIVIDER)
 +	    && !access_ok((void __user *)arg,
 +			   sizeof(struct gptu_ioctl_param)))
@@ -904,7 +904,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +				     (unsigned long) param.sig);
 +		if (ret > 0) {
 +			if (copy_to_user(&((struct gptu_ioctl_param *) arg)->
-+					 timer, &ret, sizeof(&ret)))
++					 timer, &ret, sizeof(ret)))
 +				ret = -EFAULT;
 +			else
 +				ret = 0;
@@ -949,17 +949,17 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +				 (unsigned long) param.sig);
 +		if (ret > 0) {
 +			if (copy_to_user(&((struct gptu_ioctl_param *) arg)->
-+					 timer, &ret, sizeof(&ret)))
++					 timer, &ret, sizeof(ret)))
 +				ret = -EFAULT;
 +			else
 +				ret = 0;
 +		}
 +		break;
 +	case GPTU_SET_COUNTER:
-+		lq_set_counter(param.timer, param.flag, param.value, 0, 0);
++		ret = lq_set_counter(param.timer, param.flag, param.value, 0, 0);
 +		if (ret > 0) {
 +			if (copy_to_user(&((struct gptu_ioctl_param *) arg)->
-+					 timer, &ret, sizeof(&ret)))
++					 timer, &ret, sizeof(ret)))
 +				ret = -EFAULT;
 +			else
 +				ret = 0;
