@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 18:02:51 +0100
+Subject: [PATCH] ARM: dts: sun6i: add Theobroma Systems A31-uQ7 Pangolin
+
+The Pangolin is an A31 based uQseven module from Theobroma Systems,
+with 1 GiB DDR3, an AXP221 PMIC, 4 GiB eMMC, microSD, SPI NOR flash
+and RGMII ethernet with a Micrel KSZ9031 PHY. The console is UART2 on
+PG6/PG7.
+
+A companion STM32 microcontroller sits on i2c3 and emulates an AMC6821
+fan controller and an ISL1208 RTC. The boot loader has to start it
+from its flash (BOOT0 on PC3 low, reset on PC26 released), otherwise
+it comes up in its USB DFU loader on host port 3 (OHCI2, PG10/PG11).
+
+The AMC6821 is described as a cooling device with ten states, mapped
+linearly to PWM duty cycles, with an active trip at 40 C as in the
+vendor device tree. Its fan speed reading works, but on the carrier
+board used for testing the PWM setting did not change the speed of
+either a 3-wire or a 4-wire fan, so fan speed control is unverified.
+
+The eMMC controller uses the A31 eMMC compatible, as HS-DDR does not
+work with the eMMC on this module.
+
+Heavily influenced by the vendor device tree by Klaus Goger.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/boot/dts/allwinner/Makefile          |   1 +
+ .../boot/dts/allwinner/sun6i-a31-pangolin.dts | 270 ++++++++++++++++++
+ 2 files changed, 271 insertions(+)
+ create mode 100644 arch/arm/boot/dts/allwinner/sun6i-a31-pangolin.dts
+
+--- a/arch/arm/boot/dts/allwinner/Makefile
++++ b/arch/arm/boot/dts/allwinner/Makefile
+@@ -95,6 +95,7 @@ dtb-$(CONFIG_MACH_SUN6I) += \
+ 	sun6i-a31-i7.dtb \
+ 	sun6i-a31-m9.dtb \
+ 	sun6i-a31-mele-a1000g-quad.dtb \
++	sun6i-a31-pangolin.dtb \
+ 	sun6i-a31s-colorfly-e708-q1.dtb \
+ 	sun6i-a31s-cs908.dtb \
+ 	sun6i-a31s-inet-q972.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/allwinner/sun6i-a31-pangolin.dts
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Theobroma Systems PANGOLIN SOM-A31-uQ7 module
++ *
++ * Based on the vendor device tree by Klaus Goger
++ * <klaus.goger@theobroma-systems.com>, Copyright 2016
++ */
++
++/dts-v1/;
++#include "sun6i-a31.dtsi"
++#include "sunxi-common-regulators.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Theobroma Systems A31-uQ7 Pangolin";
++	compatible = "tsd,a31-pangolin", "allwinner,sun6i-a31";
++
++	aliases {
++		ethernet0 = &gmac;
++		mmc0 = &mmc0;
++		mmc1 = &mmc2;
++		serial0 = &uart2;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-module {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_STATUS;
++			gpios = <&pio 7 7 GPIO_ACTIVE_HIGH>; /* PH7 */
++			linux,default-trigger = "heartbeat";
++		};
++
++		led-sdcard {
++			color = <LED_COLOR_ID_BLUE>;
++			function = LED_FUNCTION_SD;
++			gpios = <&pio 2 16 GPIO_ACTIVE_HIGH>; /* PC16 */
++			linux,default-trigger = "mmc0";
++		};
++	};
++
++	thermal-zones {
++		cpu-thermal {
++			trips {
++				cpu_active: cpu-active {
++					/* milliCelsius */
++					temperature = <40000>;
++					hysteresis = <2000>;
++					type = "active";
++				};
++			};
++
++			cooling-maps {
++				map-fan {
++					trip = <&cpu_active>;
++					cooling-device = <&fan 0 9>;
++				};
++			};
++		};
++	};
++};
++
++&cpu0 {
++	cpu-supply = <&reg_dcdc3>;
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++&ehci1 {
++	status = "okay";
++};
++
++&gmac {
++	pinctrl-names = "default";
++	pinctrl-0 = <&gmac_rgmii_pins>;
++	phy-handle = <&phy4>;
++	/* RGMII delays are added by the PHY, see the skew settings in phy4 */
++	phy-mode = "rgmii";
++	status = "okay";
++};
++
++&i2c3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pb_pins>;
++	status = "okay";
++
++	/*
++	 * Both devices are emulated by the firmware of the companion STM32
++	 * microcontroller, which the boot loader has to start from flash
++	 * (BOOT0 on PC3 low, reset on PC26 released).
++	 */
++
++	fan@18 {
++		compatible = "ti,amc6821";
++		reg = <0x18>;
++
++		fan: fan {
++			/* PWM duty cycle for cooling states 0-9 */
++			cooling-levels = <0 28 57 85 113 142 170 198 227 255>;
++			#cooling-cells = <2>;
++		};
++	};
++
++	rtc@6f {
++		compatible = "isil,isl1208";
++		reg = <0x6f>;
++	};
++};
++
++&mdio {
++	phy4: ethernet-phy@4 {
++		reg = <4>;
++		reset-gpios = <&pio 0 7 GPIO_ACTIVE_LOW>; /* PA7 */
++		reset-assert-us = <10000>;
++		reset-deassert-us = <30000>;
++		/* the KSZ9031 provides the RGMII clock delays */
++		rxc-skew-ps = <1800>;
++		txc-skew-ps = <1800>;
++	};
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_dcdc1>;
++	bus-width = <4>;
++	cd-gpios = <&pio 2 19 GPIO_ACTIVE_LOW>; /* PC19 */
++	status = "okay";
++};
++
++&mmc0_pins {
++	/* external pull-ups missing for some pins */
++	bias-pull-up;
++};
++
++&mmc2 {
++	compatible = "allwinner,sun6i-a31-emmc", "allwinner,sun7i-a20-mmc";
++	pinctrl-names = "default";
++	pinctrl-0 = <&mmc2_8bit_emmc_pins>;
++	vmmc-supply = <&reg_dcdc1>;
++	bus-width = <8>;
++	non-removable;
++	status = "okay";
++};
++
++&ohci0 {
++	status = "okay";
++};
++
++&ohci1 {
++	status = "okay";
++};
++
++&ohci2 {
++	/* full-speed only host port 3, D+/D- directly on PG10/PG11 */
++	pinctrl-names = "default";
++	pinctrl-0 = <&usb3_pg_pins>;
++	status = "okay";
++};
++
++&p2wi {
++	status = "okay";
++
++	axp22x: pmic@68 {
++		compatible = "x-powers,axp221";
++		reg = <0x68>;
++		interrupt-parent = <&r_intc>;
++		interrupts = <GIC_SPI 32 IRQ_TYPE_LEVEL_LOW>;
++	};
++};
++
++&pio {
++	i2c3_pb_pins: i2c3-pb-pins {
++		pins = "PB5", "PB6";
++		function = "i2c3";
++	};
++
++	spi0_pc_pins: spi0-pc-pins {
++		pins = "PC0", "PC1", "PC2", "PC27";
++		function = "spi0";
++	};
++
++	uart2_pg_pins: uart2-pg-pins {
++		pins = "PG6", "PG7";
++		function = "uart2";
++	};
++
++	usb3_pg_pins: usb3-pg-pins {
++		pins = "PG10", "PG11";
++		function = "usb";
++	};
++};
++
++&spi0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi0_pc_pins>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <16000000>;
++	};
++};
++
++&uart2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2_pg_pins>;
++	status = "okay";
++};
++
++&usbphy {
++	status = "okay";
++};
++
++#include "axp22x.dtsi"
++
++&reg_aldo3 {
++	regulator-always-on;
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++	regulator-name = "avcc";
++};
++
++&reg_dc5ldo {
++	regulator-min-microvolt = <1100000>;
++	regulator-max-microvolt = <1100000>;
++	regulator-name = "vdd-cpus";
++};
++
++&reg_dcdc1 {
++	regulator-always-on;
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-name = "vcc-3v3";
++};
++
++&reg_dcdc2 {
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <1220000>;
++	regulator-name = "vdd-gpu";
++};
++
++&reg_dcdc3 {
++	regulator-always-on;
++	regulator-min-microvolt = <600000>;
++	regulator-max-microvolt = <1360000>;
++	regulator-name = "vdd-cpu";
++};
++
++&reg_dcdc4 {
++	regulator-always-on;
++	regulator-min-microvolt = <1240000>;
++	regulator-max-microvolt = <1240000>;
++	regulator-name = "vdd-sys-dll";
++};
++
++&reg_dcdc5 {
++	regulator-always-on;
++	regulator-min-microvolt = <1500000>;
++	regulator-max-microvolt = <1500000>;
++	regulator-name = "vcc-dram";
++};

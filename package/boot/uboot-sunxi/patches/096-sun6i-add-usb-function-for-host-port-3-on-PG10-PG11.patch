@@ -1,0 +1,26 @@
+From 383a8e24e9e511a12ef904169006de4f40f8ba32 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 18:24:25 +0100
+Subject: [PATCH] sunxi: sun6i: add the usb function for host port 3 on
+ PG10/PG11
+
+The A31 routes D+/D- of its third, full-speed only host port (OHCI2)
+to PG10/PG11 as function 3. Add it to the sun6i pinctrl table so a
+device tree enabling ohci2 with these pins works in U-Boot. The
+Theobroma A31-uQ7 Pangolin uses this port.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/pinctrl/sunxi/pinctrl-sunxi.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
+@@ -330,6 +330,7 @@ static const struct sunxi_pinctrl_functi
+ 	{ "uart0",	2 },	/* PH20-PH21 */
+ #endif
+ 	{ "uart2",	2 },	/* PG6-PG7 */
++	{ "usb",	3 },	/* PG10-PG11 */
+ };
+ 
+ static const struct sunxi_pinctrl_desc __maybe_unused sun6i_a31_pinctrl_desc = {

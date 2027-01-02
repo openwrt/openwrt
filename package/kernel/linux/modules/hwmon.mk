@@ -93,6 +93,22 @@ endef
 $(eval $(call KernelPackage,hwmon-adt7475))
 
 
+define KernelPackage/hwmon-amc6821
+  TITLE:=Texas Instruments AMC6821 monitoring support
+  KCONFIG:=CONFIG_SENSORS_AMC6821
+  FILES:=$(LINUX_DIR)/drivers/hwmon/amc6821.ko
+  AUTOLOAD:=$(call AutoProbe,amc6821)
+  $(call AddDepends/hwmon,+kmod-i2c-core +kmod-regmap-i2c +PACKAGE_kmod-thermal:kmod-thermal)
+endef
+
+define KernelPackage/hwmon-amc6821/description
+ Kernel module for the Texas Instruments AMC6821 temperature monitor and
+ fan controller
+endef
+
+$(eval $(call KernelPackage,hwmon-amc6821))
+
+
 define KernelPackage/hwmon-coretemp
   TITLE:=Intel Core/Core2/Atom temperature sensor
   KCONFIG:=CONFIG_SENSORS_CORETEMP

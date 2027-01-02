@@ -1,0 +1,52 @@
+From 1108ecc0acaf3104e98ea3d23d8ff1db2d728bd0 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 17:59:32 +0100
+Subject: [PATCH] sunxi: sun6i: support console on UART2 (PG6/PG7)
+
+The A31 can route UART2 to PG6/PG7 (function 2). Add the pin mux for
+CONS_INDEX=3 on sun6i to the SPL, and the uart2 function to the sun6i
+pinctrl table so U-Boot proper can use it too. The Theobroma Systems
+A31-uQ7 Pangolin module uses this port as its console.
+
+Based on an earlier patch by Philipp Tomsich.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/mach-sunxi/board.c           | 4 ++++
+ drivers/pinctrl/sunxi/pinctrl-sunxi.c | 1 +
+ include/sunxi_gpio.h                  | 1 +
+ 3 files changed, 6 insertions(+)
+
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -169,6 +169,10 @@ static int gpio_init(void)
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPG(3), SUN5I_GPG_UART1);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPG(4), SUN5I_GPG_UART1);
+ 	sunxi_gpio_set_pull(SUNXI_GPG(4), SUNXI_GPIO_PULL_UP);
++#elif CONFIG_CONS_INDEX == 3 && defined(CONFIG_MACH_SUN6I)
++	sunxi_gpio_set_cfgpin(SUNXI_GPG(6), SUN6I_GPG_UART2);
++	sunxi_gpio_set_cfgpin(SUNXI_GPG(7), SUN6I_GPG_UART2);
++	sunxi_gpio_set_pull(SUNXI_GPG(7), SUNXI_GPIO_PULL_UP);
+ #elif CONFIG_CONS_INDEX == 3 && defined(CONFIG_MACH_SUN8I_H3)
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPA(0), SUN8I_H3_GPA_UART2);
+ 	sunxi_gpio_set_cfgpin(SUNXI_GPA(1), SUN8I_H3_GPA_UART2);
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
+@@ -329,6 +329,7 @@ static const struct sunxi_pinctrl_functi
+ #else
+ 	{ "uart0",	2 },	/* PH20-PH21 */
+ #endif
++	{ "uart2",	2 },	/* PG6-PG7 */
+ };
+ 
+ static const struct sunxi_pinctrl_desc __maybe_unused sun6i_a31_pinctrl_desc = {
+--- a/include/sunxi_gpio.h
++++ b/include/sunxi_gpio.h
+@@ -139,6 +139,7 @@ enum sunxi_gpio_number {
+ #define SUN6I_GPG_SDC1		2
+ #define SUN8I_GPG_SDC1		2
+ #define SUN8I_GPG_UART1		2
++#define SUN6I_GPG_UART2		2
+ #define SUN5I_GPG_UART1		4
+ 
+ #define SUN6I_GPH_PWM		2

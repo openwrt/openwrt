@@ -1,0 +1,52 @@
+From 32d225e1aba35f09e20e7575d25e63250441d9c7 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sat, 12 Dec 2026 17:59:32 +0100
+Subject: [PATCH] sunxi: sun6i: wait for PLL1 to lock before switching the CPU
+ to it
+
+clock_set_pll1() only waits a fixed 200 cycles after reprogramming
+PLL1 before moving the CPU over to it. On the Theobroma A31-uQ7
+Pangolin this is not enough: the SPL output turns into garbage and the
+board hangs as soon as the CPU is switched to PLL1 at 1008 MHz, while
+600 MHz works.
+
+The A31 PLL1 control register has a lock bit (bit 28), and Allwinner's
+and Theobroma's boot loaders wait for it. Do the same on sun6i. With
+this, the board boots reliably at 1008 MHz at the default VDD-CPU.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/include/asm/arch-sunxi/clock_sun6i.h |  1 +
+ arch/arm/mach-sunxi/clock_sun6i.c             | 11 ++++++++++-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+--- a/arch/arm/include/asm/arch-sunxi/clock_sun6i.h
++++ b/arch/arm/include/asm/arch-sunxi/clock_sun6i.h
+@@ -216,6 +216,7 @@ struct sunxi_ccm_reg {
+ #define CCM_PLL1_CTRL_N(n)		((((n) - 1) & 0x1f) << 8)
+ #define CCM_PLL1_CTRL_P(n)		(((n) & 0x3) << 16)
+ #define CCM_PLL1_CTRL_EN		(0x1 << 31)
++#define CCM_PLL1_CTRL_LOCK		(0x1 << 28)
+ 
+ #define CCM_PLL3_CTRL_M_SHIFT		0
+ #define CCM_PLL3_CTRL_M_MASK		(0xf << CCM_PLL3_CTRL_M_SHIFT)
+--- a/arch/arm/mach-sunxi/clock_sun6i.c
++++ b/arch/arm/mach-sunxi/clock_sun6i.c
+@@ -170,7 +170,16 @@ void clock_set_pll1(unsigned int clk)
+ 	writel(CCM_PLL1_CTRL_EN | CCM_PLL1_CTRL_P(p) |
+ 	       CCM_PLL1_CTRL_N(clk / (24000000 * k / m)) |
+ 	       CCM_PLL1_CTRL_K(k) | CCM_PLL1_CTRL_M(m), &ccm->pll1_cfg);
+-	sdelay(200);
++	/*
++	 * The A31 needs PLL1 to be locked before the CPU is switched over
++	 * to it, a fixed delay is not enough on all boards.
++	 */
++	if (IS_ENABLED(CONFIG_MACH_SUN6I)) {
++		while (!(readl(&ccm->pll1_cfg) & CCM_PLL1_CTRL_LOCK))
++			;
++	} else {
++		sdelay(200);
++	}
+ 
+ 	/* Switch CPU to PLL1 */
+ 	if (IS_ENABLED(CONFIG_MACH_SUNIV)) {

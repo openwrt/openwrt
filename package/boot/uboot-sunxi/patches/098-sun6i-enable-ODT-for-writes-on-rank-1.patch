@@ -1,0 +1,28 @@
+From 445b9aeddea55372363379caf12c241eed1d8ab3 Mon Sep 17 00:00:00 2001
+From: Philipp Tomsich <philipp.tomsich@theobroma-systems.com>
+Date: Sat, 12 Dec 2026 19:27:06 +0100
+Subject: [PATCH] sunxi: sun6i: enable ODT for writes on rank 1
+
+Set bit 14 of DFIODTCFG next to bit 3, so that ODT is enabled for both
+reads and writes on rank 1, as done by Allwinner's boot0.
+
+Taken from the Theobroma Systems A31-uQ7 (Pangolin) vendor U-Boot,
+commit c653b305ef32 ("sun6i: Enable ODT both for read and write on
+rank1").
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/mach-sunxi/dram_sun6i.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/arm/mach-sunxi/dram_sun6i.c
++++ b/arch/arm/mach-sunxi/dram_sun6i.c
+@@ -237,7 +237,7 @@ static void mctl_channel_init(int ch_ind
+ 	writel(MCTL_TDPD, &mctl_ctl->tdpd);
+ 
+ 	/* Unknown magic performed by boot0 */
+-	setbits_le32(&mctl_ctl->dfiodtcfg, 1 << 3);
++	setbits_le32(&mctl_ctl->dfiodtcfg, 1 << 3 | 1 << 14);
+ 	clrbits_le32(&mctl_ctl->dfiodtcfg1, 0x1f);
+ 
+ 	/* Select 16/32-bits mode for MCTL */

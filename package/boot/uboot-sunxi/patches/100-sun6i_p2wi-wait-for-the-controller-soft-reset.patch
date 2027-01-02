@@ -1,0 +1,40 @@
+From e3a79fcec5704d322aa79d8f338458d614eba9c4 Mon Sep 17 00:00:00 2001
+From: Philipp Tomsich <philipp.tomsich@theobroma-systems.com>
+Date: Sat, 12 Dec 2026 19:36:29 +0100
+Subject: [PATCH] i2c: sun6i_p2wi: wait for the controller soft reset to
+ complete
+
+The controller is reset and then programmed after a fixed sdelay().
+The reset bit is self-clearing, so wait for it to clear instead, with
+a timeout of 1 ms, before setting up the clock.
+
+Based on the Theobroma Systems A31-uQ7 (Pangolin) vendor U-Boot,
+commit 6df161212c11 ("sunxi: Wait for P2WI controller to ack
+soft-reset"), which spun without a timeout.
+
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/i2c/sun6i_p2wi.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+--- a/drivers/i2c/sun6i_p2wi.c
++++ b/drivers/i2c/sun6i_p2wi.c
+@@ -103,9 +103,16 @@ static int sun6i_p2wi_change_to_p2wi_mod
+ 
+ static void sun6i_p2wi_init(struct sunxi_p2wi_reg *base)
+ {
+-	/* Reset p2wi controller and set clock to CLKIN(12)/8 = 1.5 MHz */
++	unsigned long tmo = timer_get_us() + 1000;
++
++	/* Reset p2wi controller and wait for it to complete */
+ 	writel(P2WI_CTRL_RESET, &base->ctrl);
+-	sdelay(0x100);
++	while (readl(&base->ctrl) & P2WI_CTRL_RESET) {
++		if (timer_get_us() > tmo)
++			break;
++	}
++
++	/* Set clock to CLKIN(12)/8 = 1.5 MHz */
+ 	writel(P2WI_CC_SDA_OUT_DELAY(1) | P2WI_CC_CLK_DIV(8),
+ 	       &base->cc);
+ }
