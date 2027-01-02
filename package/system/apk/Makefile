@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=apk
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_URL=https://gitlab.alpinelinux.org/alpine/apk-tools.git
 PKG_SOURCE_PROTO:=git
@@ -48,6 +48,20 @@ define Package/apk-openssl
   VARIANT:=openssl
 endef
 
+define Package/apk-completions
+  SECTION:=base
+  CATEGORY:=Base system
+  TITLE:=Bash and Zsh completions for apk
+  URL:=$(PKG_SOURCE_URL)
+  DEPENDS:=apk
+  VARIANT:=*
+  PKGARCH:=all
+endef
+
+define Package/apk-completions/description
+  Bash and Zsh shell completions for apk.
+endef
+
 MESON_HOST_VARS+=VERSION=$(PKG_VERSION)
 MESON_VARS+=VERSION=$(PKG_VERSION)
 
@@ -92,6 +106,20 @@ endef
 Package/apk-mbedtls/install = $(Package/apk/default/install)
 Package/apk-openssl/install = $(Package/apk/default/install)
 
+define Package/apk-completions/install
+	$(INSTALL_DIR) $(1)/usr/share/bash-completion/completions
+	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/share/bash-completion/completions/apk \
+		$(1)/usr/share/bash-completion/completions/apk
+
+	$(INSTALL_DIR) $(1)/usr/share/zsh/site-functions
+	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/share/zsh/site-functions/_apk \
+		$(1)/usr/share/zsh/site-functions/_apk
+
+	$(INSTALL_DIR) $(1)/usr/lib/profile.d
+	$(INSTALL_DATA) ./files/apk-completion.sh $(1)/usr/lib/profile.d/apk-completion.sh
+endef
+
 $(eval $(call BuildPackage,apk-mbedtls))
 $(eval $(call BuildPackage,apk-openssl))
+$(eval $(call BuildPackage,apk-completions))
 $(eval $(call HostBuild))
