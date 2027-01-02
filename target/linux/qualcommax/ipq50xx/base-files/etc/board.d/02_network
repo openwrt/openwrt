@@ -7,6 +7,25 @@ ipq50xx_setup_interfaces()
 {
 	local board="$1"
 	case $board in
+	avm,fritzbox-4050|\
+	cmcc,mr3000d-ci|\
+	cmcc,rax3000q|\
+	linksys,mx2000|\
+	linksys,mx5500|\
+	linksys,spnmx56|\
+	mercusys,mr80x-v2|\
+	xiaomi,ax6000|\
+	xunison,exigo-hub-d50-5g)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+		;;
+	cmcc,pz-l8|\
+	xiaomi,redmi-ax5400)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+		ucidef_set_network_device_conduit "lan1" "eth1"
+		ucidef_set_network_device_conduit "lan2" "eth1"
+		ucidef_set_network_device_conduit "lan3" "eth1"
+		ucidef_set_network_device_conduit "wan" "eth0"
+		;;
 	elecom,wrc-x3000gs2|\
 	elecom,wrc-x3000gst2|\
 	iodata,wn-dax3000gr|\
@@ -20,17 +39,6 @@ ipq50xx_setup_interfaces()
 	glinet,gl-b3000)
 		ucidef_set_interfaces_lan_wan "lan1 lan2" "wan"
 		;;
-	avm,fritzbox-4050|\
-	cmcc,mr3000d-ci|\
-	cmcc,rax3000q|\
-	linksys,mx2000|\
-	linksys,mx5500|\
-	linksys,spnmx56|\
-	mercusys,mr80x-v2|\
-	xiaomi,ax6000|\
-	xunison,exigo-hub-d50-5g)
-		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
-		;;
 	glinet,gl-x2000|\
 	linksys,mx6200|\
 	liteon,wpx8324|\
@@ -39,18 +47,6 @@ ipq50xx_setup_interfaces()
 	yuncore,ax850)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
 		;;
-	cmcc,pz-l8|\
-	xiaomi,redmi-ax5400)
-		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
-		ucidef_set_network_device_conduit "lan1" "eth1"
-		ucidef_set_network_device_conduit "lan2" "eth1"
-		ucidef_set_network_device_conduit "lan3" "eth1"
-		ucidef_set_network_device_conduit "wan" "eth0"
-		;;
-	xiaomi,cr8818)
-		ucidef_set_interface "wan_sw" device "sw-cpu sw-wan" protocol none ipv6 0
-		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
-		;;
 	tplink,eap650-outdoor-v1|\
 	tplink,re700x|\
 	ubnt,unifi-6-pro)
@@ -58,6 +54,10 @@ ipq50xx_setup_interfaces()
 		;;
 	tplink,eap650-wall-v1)
 		ucidef_set_interface_lan "lan1 lan2" "dhcp"
+		;;
+	xiaomi,cr8818)
+		ucidef_set_interface "wan_sw" device "sw-cpu sw-wan" protocol none ipv6 0
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		;;
 	zte,t5400)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "eth0"
