@@ -449,12 +449,12 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 	 * "ethtool -s lan25 port fibre/tp" if the driver supports it. This does not work for
 	 * attached phys. For more details see phy_ethtool_ksettings_set(). To avoid patching the
 	 * kernel misuse the phy downshift tunable to offer that feature. For this use
-	 * "ethtool --set-phy-tunable lan25 downshift on/off".
+	 * "ethtool --set-phy-tunable lan25 downshift on/off", where on is fibre and off is copper.
 	 */
 	if (tuna->id != ETHTOOL_PHY_DOWNSHIFT)
 		return rtl821x_set_tunable(phydev, tuna, data);
 
-	rtl8214fc_media_set(phydev, !rtl8214fc_media_is_fibre(phydev));
+	rtl8214fc_media_set(phydev, *(const u8 *)data != DOWNSHIFT_DEV_DISABLE);
 	return 0;
 }
 
