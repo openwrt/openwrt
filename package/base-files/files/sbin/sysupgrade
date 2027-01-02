@@ -268,7 +268,6 @@ include /lib/upgrade
 
 create_backup_archive() {
 	local conf_tar="$1"
-	local disabled
 	local err
 
 	[ "$(rootfs_type)" = "tmpfs" ] && {
@@ -288,18 +287,19 @@ create_backup_archive() {
 	{
 		local ret=0
 
-		if [ $ret -eq 0 ]; then
+		if [ "$ret" -eq 0 ]; then
+			local service_actions=
 			for service in /etc/init.d/*; do
-				if ! $service enabled >/dev/null 2>&1; then
-				disabled="$disabled$service disable\n"
-				fi
+				local action=
+				"$service" enabled >/dev/null 2>&1 && action=enable || action=disable
+				service_actions="${service_actions}${service##*/} ${action}\n"
 			done
-			disabled="$disabled\nexit 0"
-			tar_print_member "/etc/uci-defaults/10_disable_services" "$(echo -e $disabled)" "$(date -r /etc/rc.d "+%s")" || ret=1
+			tar_print_member "/etc/restore_services" \
+				"$(echo -e "$service_actions")" "$(date -r /etc/rc.d "+%s")" || ret=1
 		fi
 
 		# Part of archive with installed packages info
-		if [ $ret -eq 0 ]; then
+		if [ "$ret" -eq 0 ]; then
 			if [ "$SAVE_INSTALLED_PKGS" -eq 1 ]; then
 				# Format: pkg-name<TAB>{rom,overlay,unknown}
 				# rom is used for pkgs in /rom, even if updated later
@@ -328,7 +328,7 @@ create_backup_archive() {
 		#   `head` drops the two zero blocks `busybox tar` ends an archive with
 		#   (GNU tar pads differently, hence calling bb's tar explicitly),
 		#   so the rest of the archive can follow.
-		if [ $ret -eq 0 ]; then
+		if [ "$ret" -eq 0 ]; then
 			awk '{ sub("/+$", ""); while (sub("/[^/]*$", "") && $0 != "") print }' "$CONFFILES" |
 				sort -u | while IFS= read -r dir; do
 					[ -L "/$dir" ] && continue
@@ -338,11 +338,11 @@ create_backup_archive() {
 		fi
 
 		# Rest of archive with config files and ending padding
-		if [ $ret -eq 0 ]; then
+		if [ "$ret" -eq 0 ]; then
 			tar c${TAR_V} -C / -T "$CONFFILES" || ret=1
 		fi
 
-		[ $ret -eq 0 ]
+		[ "$ret" -eq 0 ]
 	} | gzip > "${conf_tar:-/proc/self/fd/1}"
 	err=$?
 	set +o pipefail
@@ -387,7 +387,12 @@ if [ -n "$CONF_RESTORE" ]; then
 	ret=$?
 	profile_migrate /tmp/profile.new
 	rm -f /tmp/profile.new
-	exit $ret
+
+	if [ "$ret" -eq 0 ]; then
+		restore_services || echo 'Service restore incomplete' >&2
+	fi
+
+	exit "$ret"
 fi
 
 type platform_check_image >/dev/null 2>/dev/null || {

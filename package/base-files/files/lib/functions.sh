@@ -1,7 +1,6 @@
-# Copyright (C) 2006-2014 OpenWrt.org
+# Copyright (C) 2006-2026 OpenWrt.org
 # Copyright (C) 2006 Fokus Fraunhofer <carsten.tittel@fokus.fraunhofer.de>
 # Copyright (C) 2010 Vertical Communications
-
 
 debug () {
 	${DEBUG:-:} "$@"
@@ -356,6 +355,11 @@ default_postinst() {
 	[ -z "$pkgname" ] && local pkgname="$(basename ${1%.*})"
 	local filelist="${root}/usr/lib/opkg/info/${pkgname}.list"
 	[ -f "$root/lib/apk/packages/${pkgname}.list" ] && filelist="$root/lib/apk/packages/${pkgname}.list"
+
+	local enable_services=1
+	[ -f "$root/usr/lib/opkg/info/${pkgname}.disabled" ] && enable_services=0
+	[ -f "$root/lib/apk/packages/${pkgname}.disabled" ] && enable_services=0
+
 	local ret=0
 
 	if [ -e "${root}/usr/lib/opkg/info/${pkgname}.list" ]; then
@@ -404,12 +408,17 @@ default_postinst() {
 	local shell="$(command -v bash)"
 	for i in $(grep -s "^/etc/init.d/" "$filelist"); do
 		if [ -n "$root" ]; then
+			[ "$enable_services" = 1 ] || continue
 			${shell:-/bin/sh} "$root/etc/rc.common" "$root$i" enable
 		else
 			if [ "$PKG_UPGRADE" != "1" ]; then
+				[ "$enable_services" = 1 ] || continue
 				"$i" enable
 			elif ! "$i" enabled; then
 				continue
+			else
+				# Re-enable to handle any changed priorities
+				"$i" enable
 			fi
 			"$i" start
 		fi
@@ -630,6 +639,37 @@ path_normalize() {
 	done
 	[ -n "$noglob" ] || set +f
 	[ -n "$out" ] && echo "$root$out" || echo "${root:-.}"
+}
+
+restore_services() {
+	local file=/etc/restore_services
+	local action service name ret=0
+
+	[ -f "$file" ] || return 0
+
+	while read -r name action || [ -n "$name$action" ]; do
+		case "$name" in
+			'' | */* | . | ..) continue ;;
+		esac
+
+		case "$action" in
+			enable | disable) ;;
+			*) continue ;;
+		esac
+
+		service="/etc/init.d/$name"
+		[ -f "$service" ] && [ -x "$service" ] || continue
+
+		# </dev/null prevents the called script from consuming the rest of the file.
+		"$service" "$action" </dev/null >/dev/null || {
+			ret=$?
+			echo "Failed to $action service $name (exit $ret)" >&2
+		}
+	done < "$file" || return 1
+
+	rm -f "$file" || return 1
+
+	return "$ret"
 }
 
 [ -z "$IPKG_INSTROOT" ] && [ -f /lib/config/uci.sh ] && . /lib/config/uci.sh || true
