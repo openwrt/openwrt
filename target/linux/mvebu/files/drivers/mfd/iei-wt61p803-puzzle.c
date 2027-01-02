@@ -21,6 +21,7 @@
 #include <linux/sched.h>
 #include <linux/serdev.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/unaligned.h>
 
@@ -72,13 +73,18 @@ struct iei_wt61p803_puzzle_mcu_status {
  * struct iei_wt61p803_puzzle_reply - MCU reply
  * @size:	Size of the MCU reply
  * @data:	Full MCU reply buffer
- * @state:	Current state of the packet
- * @received:	Was the response fullfilled
+ * @received:	Completion for the current command attempt
+ * @rx_lock:	Serialize receive processing with opening and closing an attempt
+ * @accepting:	Allow incoming bytes to update the reply
+ * @fan_tag:	Expected fan reply tag, or zero for other commands
  */
 struct iei_wt61p803_puzzle_reply {
 	size_t size;
 	unsigned char data[IEI_WT61P803_PUZZLE_RESP_BUF_SIZE];
 	struct completion received;
+	spinlock_t rx_lock; /* Protect the reply across wait and receive contexts. */
+	bool accepting;
+	u8 fan_tag;
 };
 
 /**
@@ -133,15 +139,74 @@ static unsigned char iei_wt61p803_puzzle_checksum(unsigned char *buf, size_t len
 	return checksum;
 }
 
+/* RPM requests A..E return tags 0..4. PWM replies do not echo the channel. */
+static u8 iei_wt61p803_puzzle_fan_tag(const u8 *cmd, size_t size)
+{
+	if (size < 4 || cmd[0] != IEI_WT61P803_PUZZLE_CMD_HEADER_START ||
+	    cmd[1] != IEI_WT61P803_PUZZLE_CMD_FAN)
+		return 0;
+
+	if (size == 5 && cmd[2] == IEI_WT61P803_PUZZLE_CMD_FAN_PWM_READ)
+		return cmd[2];
+
+	if (size == 4 && cmd[2] >= IEI_WT61P803_PUZZLE_CMD_FAN_RPM(0) &&
+	    cmd[2] <= IEI_WT61P803_PUZZLE_CMD_FAN_RPM(4))
+		return '0' + cmd[2] - IEI_WT61P803_PUZZLE_CMD_FAN_RPM(0);
+
+	return 0;
+}
+
+/*
+ * A callback can contain partial or multiple frames. A payload byte may
+ * equal the header, and even a prefix can have a valid XOR checksum.
+ * Keep at most one frame and slide past noise or unrelated replies.
+ */
+static bool iei_wt61p803_puzzle_fan_frame(struct iei_wt61p803_puzzle_reply *r,
+					  const u8 *src, size_t size)
+{
+	size_t len = r->fan_tag == IEI_WT61P803_PUZZLE_CMD_FAN_PWM_READ ? 5 : 7;
+	u8 *data = r->data;
+
+	while (size--) {
+		data[r->size++] = *src++;
+		if (r->size < len)
+			continue;
+		if (data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_START &&
+		    data[1] == IEI_WT61P803_PUZZLE_CMD_FAN &&
+		    data[2] == r->fan_tag &&
+		    iei_wt61p803_puzzle_checksum(data, len - 1) == data[len - 1])
+			return true;
+
+		memmove(data, data + 1, len - 1);
+		r->size = len - 1;
+	}
+
+	return false;
+}
+
 static size_t iei_wt61p803_puzzle_process_resp(struct iei_wt61p803_puzzle *mcu,
 					    const u8 *raw_resp_data, size_t size)
 {
+	struct iei_wt61p803_puzzle_reply *reply = mcu->reply;
 	unsigned char checksum;
+
+	guard(spinlock_irqsave)(&reply->rx_lock);
+	if (!reply->accepting || !size)
+		return size;
+
+	if (reply->fan_tag) {
+		if (iei_wt61p803_puzzle_fan_frame(reply, raw_resp_data, size)) {
+			/* Do not let a second callback replace the first good reply. */
+			reply->accepting = false;
+			complete(&reply->received);
+		}
+		return size;
+	}
 
 	/* Check the incoming frame header */
 	if (!(raw_resp_data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_START ||
 	      raw_resp_data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_START_OTHER ||
-	     (raw_resp_data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_EEPROM &&
+	     (size >= 2 && raw_resp_data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_EEPROM &&
 	      raw_resp_data[1] == IEI_WT61P803_PUZZLE_CMD_EEPROM_READ))) {
 		if (mcu->reply->size + size >= sizeof(mcu->reply->data))
 			return -EIO;
@@ -240,8 +305,11 @@ int iei_wt61p803_puzzle_write_command(struct iei_wt61p803_puzzle *mcu,
 				      size_t *reply_size)
 {
 	struct device *dev = &mcu->serdev->dev;
+	struct iei_wt61p803_puzzle_reply *reply = mcu->reply;
+	unsigned long flags;
 	int ret;
 	int retries;
+	u8 fan_tag;
 
 	if (size <= 1 || size > IEI_WT61P803_PUZZLE_MAX_COMMAND_LENGTH)
 		return -EINVAL;
@@ -253,39 +321,53 @@ int iei_wt61p803_puzzle_write_command(struct iei_wt61p803_puzzle *mcu,
 	print_hex_dump_debug("puzzle-mcu tx: ", DUMP_PREFIX_NONE,
 			     16, 1, cmd, size, false);
 
-	retries = 3;
-	/* Initialize reply struct */
-	while (retries) {
-		reinit_completion(&mcu->reply->received);
-		mcu->reply->size = 0;
+	fan_tag = iei_wt61p803_puzzle_fan_tag(cmd, size);
+	for (retries = 3; retries; retries--) {
 		usleep_range(2000, 10000);
 		serdev_device_write_flush(mcu->serdev);
+
+		spin_lock_irqsave(&reply->rx_lock, flags);
+		reinit_completion(&reply->received);
+		reply->size = 0;
+		reply->fan_tag = fan_tag;
+		reply->accepting = true;
+		spin_unlock_irqrestore(&reply->rx_lock, flags);
+
 		ret = serdev_device_write_buf(mcu->serdev, cmd, size);
+		if (ret == (int)size) {
+			serdev_device_wait_until_sent(mcu->serdev,
+						      IEI_WT61P803_PUZZLE_GENERAL_TIMEOUT);
+			ret = wait_for_completion_timeout(&reply->received,
+							  IEI_WT61P803_PUZZLE_GENERAL_TIMEOUT);
+		} else if (ret >= 0) {
+			ret = -EIO;
+		}
+
+		spin_lock_irqsave(&reply->rx_lock, flags);
+		reply->accepting = false;
+		spin_unlock_irqrestore(&reply->rx_lock, flags);
+
 		if (ret < 0)
 			goto exit;
+		if (!ret) {
+			if (retries > 1)
+				continue;
+			dev_err(dev, "Command reply receive timeout\n");
+			ret = -ETIMEDOUT;
+			goto exit;
+		}
 
-		serdev_device_wait_until_sent(mcu->serdev, IEI_WT61P803_PUZZLE_GENERAL_TIMEOUT);
-		ret = wait_for_completion_timeout(&mcu->reply->received,
-						  IEI_WT61P803_PUZZLE_GENERAL_TIMEOUT);
-		retries--;
-		if (ret == 0) {
-			if (retries == 0) {
-				dev_err(dev, "Command reply receive timeout\n");
-				ret = -ETIMEDOUT;
-				goto exit;
-			}
-		}
-		else {
-			if (mcu->reply->data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_START &&
-				mcu->reply->data[1] == IEI_WT61P803_PUZZLE_CMD_RESPONSE_OK &&
-				mcu->reply->data[2] == IEI_WT61P803_PUZZLE_CHECKSUM_RESPONSE_OK) {
-				break;
-			}
-		}
+		if (fan_tag)
+			break;
+
+		if (reply->size == 3 &&
+		    reply->data[0] == IEI_WT61P803_PUZZLE_CMD_HEADER_START &&
+		    reply->data[1] == IEI_WT61P803_PUZZLE_CMD_RESPONSE_OK &&
+		    reply->data[2] == IEI_WT61P803_PUZZLE_CHECKSUM_RESPONSE_OK)
+			break;
 	}
-	*reply_size = mcu->reply->size;
-	/* Copy the received data, as it will not be available after a new frame is received */
-	memcpy(reply_data, mcu->reply->data, mcu->reply->size);
+	*reply_size = reply->size;
+	memcpy(reply_data, reply->data, reply->size);
 	ret = 0;
 exit:
 	mutex_unlock(&mcu->reply_lock);
@@ -852,6 +934,7 @@ static int iei_wt61p803_puzzle_probe(struct serdev_device *serdev)
 	/* Initialize device struct data */
 	mcu->serdev = serdev;
 	mcu->dev = dev;
+	spin_lock_init(&mcu->reply->rx_lock);
 	init_completion(&mcu->reply->received);
 	ret = devm_mutex_init(dev, &mcu->reply_lock);
 	if (ret)
