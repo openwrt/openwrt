@@ -84,11 +84,16 @@ bcm53xx_setup_macs()
 		etXmacaddr=$(nvram get et0macaddr)
 		offset=1
 		;;
+	dlink,dir-868l-b1)
+		lan_macaddr=$(mtd_get_mac_ascii devdata lanmac)
+		wan_macaddr=$(mtd_get_mac_ascii devdata wanmac)
+		;;
 	esac
 
 	# If WAN MAC isn't explicitly set, calculate it using base MAC as reference.
 	[ -z "$wan_macaddr" -a -n "$etXmacaddr" ] && wan_macaddr=$(macaddr_add "$etXmacaddr" $offset)
 
+	[ -n "$lan_macaddr" ] && ucidef_set_interface_macaddr "lan" "$lan_macaddr"
 	[ -n "$wan_macaddr" ] && ucidef_set_interface_macaddr "wan" "$wan_macaddr"
 }
 
