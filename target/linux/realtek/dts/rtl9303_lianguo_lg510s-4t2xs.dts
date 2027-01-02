@@ -107,6 +107,23 @@
 
 	i2c_sfp0: i2c@0 { reg = <0>; };
 	i2c_sfp1: i2c@1 { reg = <1>; };
+
+	/*
+	 * SDA channel 2 (GPIO 11) carries an ADT7476 fan controller at 0x2e on
+	 * the LG510S/ZX510S units that have one (SCL GPIO 8, shared with the SFP
+	 * cages; the hardware master serialises access across SDA channels).
+	 * Units without the chip simply find nothing on this bus.
+	 */
+	i2c_fan: i2c@2 {
+		reg = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		hwmon@2e {
+			compatible = "adi,adt7476";
+			reg = <0x2e>;
+		};
+	};
 };
 
 &spi0 {
