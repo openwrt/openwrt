@@ -1,0 +1,134 @@
+From 1cb8e1b568c8f07e9d161f90172d5498d7c52f40 Mon Sep 17 00:00:00 2001
+From: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+Date: Fri, 25 Dec 2026 14:23:05 +0100
+Subject: [PATCH] wifi: ath9k: expose driver-managed antenna gain
+
+Report the antenna gain used by ath9k through the mac80211 callback and
+allow cfg80211 overrides to replace it. Convert the EEPROM half-dB value
+to dBi and use the maximum supported-band value as the PHY default.
+
+Keep get_antenna_gain read-only and restore the per-band EEPROM mode
+when -1 ("default") is passed to set_antenna_gain. Wake the chip via
+ath9k_ps_wakeup() before reapplying transmit power registers.
+
+Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+---
+--- a/drivers/net/wireless/ath/ath9k/hw.c
++++ b/drivers/net/wireless/ath/ath9k/hw.c
+@@ -666,6 +666,7 @@ int ath9k_hw_init(struct ath_hw *ah)
+ 	int ret;
+ 	struct ath_common *common = ath9k_hw_common(ah);
+ 
++	ah->antenna_gain = -1;
+ 	/* These are all the AR5008/AR9001/AR9002/AR9003 hardware family of chipsets */
+ 	switch (ah->hw_version.devid) {
+ 	case AR5416_DEVID_PCI:
+@@ -2937,6 +2938,9 @@ static int get_antenna_gain(struct ath_hw *ah, struct ath9k_channel *chan)
+ {
+ 	enum eeprom_param gain_param;
+ 
++	if (ah->antenna_gain >= 0)
++		return ah->antenna_gain;
++
+ 	if (IS_CHAN_2GHZ(chan))
+ 		gain_param = EEP_ANTENNA_GAIN_2G;
+ 	else
+@@ -2945,6 +2949,21 @@ static int get_antenna_gain(struct ath_hw *ah, struct ath9k_channel *chan)
+ 	return ah->eep_ops->get_eeprom(ah, gain_param);
+ }
+ 
++u32 ath9k_hw_get_default_antenna_gain(struct ath_hw *ah)
++{
++	u32 gain = 0;
++
++	if (ah->caps.hw_caps & ATH9K_HW_CAP_2GHZ)
++		gain = ah->eep_ops->get_eeprom(ah, EEP_ANTENNA_GAIN_2G);
++	if (ah->caps.hw_caps & ATH9K_HW_CAP_5GHZ)
++		gain = max(gain, ah->eep_ops->get_eeprom(ah,
++						     EEP_ANTENNA_GAIN_5G));
++
++	/* EEPROM antenna gain is stored in half-dB units. */
++	return DIV_ROUND_UP(gain, 2);
++}
++EXPORT_SYMBOL(ath9k_hw_get_default_antenna_gain);
++
+ void ath9k_hw_apply_txpower(struct ath_hw *ah, struct ath9k_channel *chan,
+ 			    bool test)
+ {
+@@ -2973,6 +2992,16 @@ void ath9k_hw_apply_txpower(struct ath_hw *ah, struct ath9k_channel *chan,
+ 				 ant_reduction, new_pwr, test);
+ }
+ 
++void ath9k_hw_set_antenna_gain(struct ath_hw *ah, int dbi)
++{
++	ah->antenna_gain = (dbi < 0) ? -1 : dbi * 2;
++
++	if (ah->curchan &&
++	    !test_bit(ATH_OP_INVALID, &ath9k_hw_common(ah)->op_flags))
++		ath9k_hw_apply_txpower(ah, ah->curchan, false);
++}
++EXPORT_SYMBOL(ath9k_hw_set_antenna_gain);
++
+ void ath9k_hw_set_txpowerlimit(struct ath_hw *ah, u32 limit, bool test)
+ {
+ 	struct ath_regulatory *reg = ath9k_hw_regulatory(ah);
+--- a/drivers/net/wireless/ath/ath9k/hw.h
++++ b/drivers/net/wireless/ath/ath9k/hw.h
+@@ -885,6 +885,7 @@ struct ath_hw {
+ 	u32 *analogBank6Data;
+ 
+ 	int coverage_class;
++	int antenna_gain;
+ 	u32 slottime;
+ 	u32 globaltxtimeout;
+ 
+@@ -1058,6 +1059,8 @@ void ath9k_hw_setrxfilter(struct ath_hw *ah, u32 bits);
+ bool ath9k_hw_phy_disable(struct ath_hw *ah);
+ bool ath9k_hw_disable(struct ath_hw *ah);
+ void ath9k_hw_set_txpowerlimit(struct ath_hw *ah, u32 limit, bool test);
++u32 ath9k_hw_get_default_antenna_gain(struct ath_hw *ah);
++void ath9k_hw_set_antenna_gain(struct ath_hw *ah, int dbi);
+ void ath9k_hw_setopmode(struct ath_hw *ah);
+ void ath9k_hw_setmcastfilter(struct ath_hw *ah, u32 filter0, u32 filter1);
+ void ath9k_hw_write_associd(struct ath_hw *ah);
+--- a/drivers/net/wireless/ath/ath9k/main.c
++++ b/drivers/net/wireless/ath/ath9k/main.c
+@@ -2787,6 +2787,30 @@ static int ath9k_get_txpower(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	return 0;
+ }
+ 
++static int ath9k_get_antenna_gain(struct ieee80211_hw *hw, u32 *dbi)
++{
++	struct ath_softc *sc = hw->priv;
++
++	mutex_lock(&sc->mutex);
++	*dbi = ath9k_hw_get_default_antenna_gain(sc->sc_ah);
++	mutex_unlock(&sc->mutex);
++
++	return 0;
++}
++
++static int ath9k_set_antenna_gain(struct ieee80211_hw *hw, int dbi)
++{
++	struct ath_softc *sc = hw->priv;
++
++	mutex_lock(&sc->mutex);
++	ath9k_ps_wakeup(sc);
++	ath9k_hw_set_antenna_gain(sc->sc_ah, dbi);
++	ath9k_ps_restore(sc);
++	mutex_unlock(&sc->mutex);
++
++	return 0;
++}
++
+ struct ieee80211_ops ath9k_ops = {
+ 	.add_chanctx = ieee80211_emulate_add_chanctx,
+ 	.remove_chanctx = ieee80211_emulate_remove_chanctx,
+@@ -2838,5 +2862,7 @@ struct ieee80211_ops ath9k_ops = {
+ 	.sw_scan_start	    = ath9k_sw_scan_start,
+ 	.sw_scan_complete   = ath9k_sw_scan_complete,
+ 	.get_txpower        = ath9k_get_txpower,
++	.get_antenna_gain   = ath9k_get_antenna_gain,
++	.set_antenna_gain   = ath9k_set_antenna_gain,
+ 	.wake_tx_queue      = ath9k_wake_tx_queue,
+ };

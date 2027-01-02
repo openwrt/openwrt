@@ -1,0 +1,282 @@
+From ff1c7d2869f715694d9b488f4d61407160248eec Mon Sep 17 00:00:00 2001
+From: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+Date: Fri, 25 Dec 2026 14:22:44 +0100
+Subject: [PATCH] wifi: cfg80211: add configurable antenna gain
+
+Allow mac80211 drivers to provide and manage a default antenna gain.
+Drivers implementing both callbacks remain responsible for applying the
+gain, avoiding a second mac80211 power reduction.
+
+For other drivers, read a fallback from the antenna-gain firmware
+property and apply the reduction in mac80211. Expose the active value
+through sysfs. Writing "default" restores the driver or firmware value
+(passing -1 to the driver callback), while numeric values, including
+zero, are explicit overrides.
+
+Signed-off-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -5018,6 +5018,8 @@ struct mgmt_frame_regs {
+  *	(as advertised by the nl80211 feature flag.)
+  * @get_tx_power: store the current TX power into the dbm variable;
+  *	return 0 if successful
++ * @set_antenna_gain: set the effective antenna gain in dBi (or -1 to
++ *	restore the driver default) and update the transmit power limit
+  *
+  * @rfkill_poll: polls the hw rfkill line, use cfg80211 reporting
+  *	functions to adjust rfkill hw state
+@@ -5405,6 +5407,7 @@ struct cfg80211_ops {
+ 				enum nl80211_tx_power_setting type, int mbm);
+ 	int	(*get_tx_power)(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 				int radio_idx, unsigned int link_id, int *dbm);
++	int	(*set_antenna_gain)(struct wiphy *wiphy, int dbi);
+ 
+ 	void	(*rfkill_poll)(struct wiphy *wiphy);
+ 
+@@ -6373,6 +6376,13 @@ struct wiphy_nan_capa {
+  * @max_sched_scan_plan_iterations: maximum number of iterations for a single
+  *	scan plan supported by the device.
+  * @coverage_class: current coverage class
++ * @antenna_gain: effective antenna gain in dBi
++ * @antenna_gain_default: default antenna gain supplied by the driver or read
++ *	from firmware properties
++ * @antenna_gain_default_set: the default gain was supplied by the driver or
++ *	firmware properties
++ * @antenna_gain_driver_managed: the low-level driver accounts for antenna
++ *	gain itself, so mac80211 must not apply an additional power reduction
+  * @fw_version: firmware version for ethtool reporting
+  * @hw_version: hardware version for ethtool reporting
+  * @max_num_pmkids: maximum number of PMKIDs supported by device
+@@ -6572,6 +6582,10 @@ struct wiphy {
+ 	u32 frag_threshold;
+ 	u32 rts_threshold;
+ 	u8 coverage_class;
++	u32 antenna_gain;
++	u32 antenna_gain_default;
++	bool antenna_gain_default_set;
++	bool antenna_gain_driver_managed;
+ 
+ 	char fw_version[ETHTOOL_FWVERS_LEN];
+ 	u32 hw_version;
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4610,6 +4610,12 @@ struct ieee80211_prep_tx_info {
+  *
+  * @get_txpower: get current maximum tx power (in dBm) based on configuration
+  *	and hardware limits.
++ * @get_antenna_gain: return the antenna gain currently used by the driver in
++ *	dBi. Drivers implementing this callback must also implement
++ *	@set_antenna_gain.
++ * @set_antenna_gain: replace the antenna gain used by the driver, in dBi (or
++ *	-1 to restore the driver's internal default), and apply the resulting
++ *	transmit power limit.
+  *
+  * @tdls_channel_switch: Start channel-switching with a TDLS peer. The driver
+  *	is responsible for continually initiating channel-switching operations
+@@ -5028,6 +5034,8 @@ struct ieee80211_ops {
+ 				       struct ieee80211_sta *sta);
+ 	int (*get_txpower)(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 			   unsigned int link_id, int *dbm);
++	int (*get_antenna_gain)(struct ieee80211_hw *hw, u32 *dbi);
++	int (*set_antenna_gain)(struct ieee80211_hw *hw, int dbi);
+ 
+ 	int (*tdls_channel_switch)(struct ieee80211_hw *hw,
+ 				   struct ieee80211_vif *vif,
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -3864,6 +3864,40 @@ static int ieee80211_get_tx_power(struct wiphy *wiphy,
+ 	return 0;
+ }
+ 
++static int ieee80211_set_antenna_gain(struct wiphy *wiphy, int dbi)
++{
++	struct ieee80211_local *local = wiphy_priv(wiphy);
++	struct ieee80211_sub_if_data *sdata;
++	int ret;
++
++	lockdep_assert_wiphy(wiphy);
++
++	if (local->ops->set_antenna_gain) {
++		ret = local->ops->set_antenna_gain(&local->hw, dbi);
++		if (ret)
++			return ret;
++	}
++
++	wiphy->antenna_gain = (dbi < 0) ? wiphy->antenna_gain_default : dbi;
++
++	list_for_each_entry(sdata, &local->interfaces, list) {
++		int link_id;
++
++		for (link_id = 0; link_id < ARRAY_SIZE(sdata->link); link_id++) {
++			struct ieee80211_link_data *link;
++
++			link = wiphy_dereference(wiphy, sdata->link[link_id]);
++			if (link)
++				ieee80211_recalc_txpower(link, false);
++		}
++	}
++
++	if (local->emulate_chanctx)
++		ieee80211_hw_conf_chan(local);
++
++	return 0;
++}
++
+ static void ieee80211_rfkill_poll(struct wiphy *wiphy)
+ {
+ 	struct ieee80211_local *local = wiphy_priv(wiphy);
+@@ -6044,6 +6078,7 @@ const struct cfg80211_ops mac80211_config_ops = {
+ 	.set_wiphy_params = ieee80211_set_wiphy_params,
+ 	.set_tx_power = ieee80211_set_tx_power,
+ 	.get_tx_power = ieee80211_get_tx_power,
++	.set_antenna_gain = ieee80211_set_antenna_gain,
+ 	.rfkill_poll = ieee80211_rfkill_poll,
+ 	CFG80211_TESTMODE_CMD(ieee80211_testmode_cmd)
+ 	CFG80211_TESTMODE_DUMP(ieee80211_testmode_dump)
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -57,6 +57,10 @@ bool __ieee80211_recalc_txpower(struct ieee80211_link_data *link)
+ 	}
+ 
+ 	power = ieee80211_chandef_max_power(&chanctx_conf->def);
++	if (!link->sdata->local->hw.wiphy->antenna_gain_driver_managed)
++		power = min(power, max(chanctx_conf->def.chan->max_reg_power -
++				       (int)link->sdata->local->hw.wiphy->antenna_gain,
++				       0));
+ 	rcu_read_unlock();
+ 
+ 	if (link->user_power_level != IEEE80211_UNSET_POWER_LEVEL)
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -167,6 +167,9 @@ static u32 ieee80211_calc_hw_conf_chan(struct ieee80211_local *local,
+ 	}
+ 
+ 	power = ieee80211_chandef_max_power(&chandef);
++	if (!local->hw.wiphy->antenna_gain_driver_managed)
++		power = min(power, max(chandef.chan->max_reg_power -
++				       (int)local->hw.wiphy->antenna_gain, 0));
+ 	if (local->user_power_level != IEEE80211_UNSET_POWER_LEVEL)
+ 		power = min(local->user_power_level, power);
+ 
+@@ -1624,6 +1627,29 @@ int ieee80211_register_hw(struct ieee80211_hw *hw)
+ 		wiphy_ext_feature_set(local->hw.wiphy,
+ 				      NL80211_EXT_FEATURE_EPPKE);
+ 
++	if (WARN_ON(!!local->ops->get_antenna_gain !=
++		    !!local->ops->set_antenna_gain)) {
++		result = -EINVAL;
++		goto fail_wiphy_register;
++	}
++
++	if (local->ops->get_antenna_gain) {
++		u32 gain;
++
++		result = local->ops->get_antenna_gain(hw, &gain);
++		if (result)
++			goto fail_wiphy_register;
++		if (gain > 100) {
++			result = -EINVAL;
++			goto fail_wiphy_register;
++		}
++
++		hw->wiphy->antenna_gain = gain;
++		hw->wiphy->antenna_gain_default = gain;
++		hw->wiphy->antenna_gain_default_set = true;
++		hw->wiphy->antenna_gain_driver_managed = true;
++	}
++
+ 	result = wiphy_register(local->hw.wiphy);
+ 	if (result < 0)
+ 		goto fail_wiphy_register;
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -19,6 +19,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/notifier.h>
+ #include <linux/device.h>
++#include <linux/property.h>
+ #include <linux/etherdevice.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/sched.h>
+@@ -852,6 +853,18 @@ int wiphy_register(struct wiphy *wiphy)
+ 	bool have_band = false;
+ 	int i;
+ 	u16 ifmodes = wiphy->interface_modes;
++	u32 antenna_gain;
++
++	if (!wiphy->antenna_gain_default_set && wiphy->dev.parent &&
++	    !device_property_read_u32(wiphy->dev.parent, "antenna-gain",
++				      &antenna_gain)) {
++		if (antenna_gain > 100)
++			return -EINVAL;
++
++		wiphy->antenna_gain = antenna_gain;
++		wiphy->antenna_gain_default = antenna_gain;
++		wiphy->antenna_gain_default_set = true;
++	}
+ 
+ #ifdef CONFIG_PM
+ 	if (WARN_ON(wiphy->wowlan &&
+--- a/net/wireless/sysfs.c
++++ b/net/wireless/sysfs.c
+@@ -47,6 +47,51 @@ static ssize_t name_show(struct device *dev,
+ }
+ static DEVICE_ATTR_RO(name);
+ 
++static ssize_t antenna_gain_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct wiphy *wiphy = &dev_to_rdev(dev)->wiphy;
++
++	return sysfs_emit(buf, "%u\n", wiphy->antenna_gain);
++}
++
++static ssize_t antenna_gain_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct cfg80211_registered_device *rdev = dev_to_rdev(dev);
++	struct wiphy *wiphy = &rdev->wiphy;
++	int gain;
++	int ret;
++
++	if (sysfs_streq(buf, "default")) {
++		gain = -1;
++	} else {
++		u32 val;
++
++		if (kstrtou32(buf, 10, &val) || val > 100)
++			return -EINVAL;
++		gain = val;
++	}
++
++	if (!rdev->ops->set_antenna_gain)
++		return -EOPNOTSUPP;
++
++	if (!rtnl_trylock())
++		return restart_syscall();
++	if (!mutex_trylock(&wiphy->mtx)) {
++		rtnl_unlock();
++		return restart_syscall();
++	}
++
++	ret = rdev->ops->set_antenna_gain(wiphy, gain);
++	wiphy_unlock(wiphy);
++	rtnl_unlock();
++
++	return ret ?: count;
++}
++static DEVICE_ATTR_RW(antenna_gain);
++
+ static ssize_t addresses_show(struct device *dev,
+ 			      struct device_attribute *attr,
+ 			      char *buf)
+@@ -69,6 +114,7 @@ static struct attribute *ieee80211_attrs[] = {
+ 	&dev_attr_index.attr,
+ 	&dev_attr_macaddress.attr,
+ 	&dev_attr_address_mask.attr,
++	&dev_attr_antenna_gain.attr,
+ 	&dev_attr_addresses.attr,
+ 	&dev_attr_name.attr,
+ 	NULL,
