@@ -1,0 +1,253 @@
+From 9db4570d50d64ac86a6ef9e9a1f0a38a5a28ed9b Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:36 -0700
+Subject: [PATCH] serial: 8250_dw: derive RX trigger thresholds from the FIFO
+ depth
+
+DW_apb_uart uses receive thresholds of one byte, one quarter full,
+one half full and two bytes below full. The generic 16550A table describes
+these encodings only for a 16-byte FIFO. For example, the half-full setting
+on a 64-byte DW FIFO is reported as eight bytes instead of 32, and a sysfs
+request for 32 bytes selects the 62-byte encoding.
+
+Build a per-port threshold table from the discovered FIFO depth in dwlib
+and install receive-trigger callbacks for CPR-described FIFOs, including
+LPSS ports. Keep the setup helper available to integrations which obtain
+the depth without probing the optional DW registers. Validate that each
+threshold is positive and representable before constructing the table.
+
+Serial core can reconfigure the port while rx_trig_bytes remains
+visible. Take the tty-port mutex in both callbacks to serialize with
+serial8250_config_port(), which resets the cached FCR without holding
+the UART lock. Reject accesses if the port type is unknown or the
+port no longer has a usable FIFO.
+
+Keep the UART lock around FCR accesses to serialize with termios.
+On writes, acquire a runtime PM reference before taking the UART lock
+and propagate resume errors without changing the shadow or hardware.
+Update only the trigger field to preserve the FIFO contents.
+
+Enable runtime PM before registering the platform port: registration
+publishes rx_trig_bytes, and its first write must be able to acquire a
+reference even before probe returns. Hold the UART active throughout
+registration and disable runtime PM again if registration fails.
+
+The FCR mapping is documented in the DW_apb_uart databook, section 6,
+FIFO Control Register. The existing default FCR encoding is unchanged.
+
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-5-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_dw.c    |  17 +++--
+ drivers/tty/serial/8250/8250_dwlib.c | 109 +++++++++++++++++++++++++++
+ drivers/tty/serial/8250/8250_dwlib.h |   2 +
+ 3 files changed, 122 insertions(+), 6 deletions(-)
+
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -850,9 +850,18 @@ static int dw8250_probe(struct platform_
+ 	/* Use the BUSY-safe sequence for both integer and fractional divisors. */
+ 	p->set_divisor = dw8250_set_divisor;
+ 
++	platform_set_drvdata(pdev, data);
++
++	pm_runtime_set_active(dev);
++	/* Keep the port active while registration publishes its attributes. */
++	guard(pm_runtime_noresume)(dev);
++	pm_runtime_enable(dev);
++
+ 	data->data.line = serial8250_register_8250_port(up);
+-	if (data->data.line < 0)
++	if (data->data.line < 0) {
++		pm_runtime_disable(dev);
+ 		return data->data.line;
++	}
+ 
+ 	/*
+ 	 * Some platforms may provide a reference clock shared between several
+@@ -863,16 +872,12 @@ static int dw8250_probe(struct platform_
+ 		err = clk_notifier_register(data->clk, &data->clk_notifier);
+ 		if (err) {
+ 			serial8250_unregister_port(data->data.line);
++			pm_runtime_disable(dev);
+ 			return dev_err_probe(dev, err, "Failed to set the clock notifier\n");
+ 		}
+ 		queue_work(system_unbound_wq, &data->clk_work);
+ 	}
+ 
+-	platform_set_drvdata(pdev, data);
+-
+-	pm_runtime_set_active(dev);
+-	pm_runtime_enable(dev);
+-
+ 	return 0;
+ }
+ 
+--- a/drivers/tty/serial/8250/8250_dwlib.c
++++ b/drivers/tty/serial/8250/8250_dwlib.c
+@@ -1,18 +1,27 @@
+ // SPDX-License-Identifier: GPL-2.0+
+ /* Synopsys DesignWare 8250 library. */
+ 
++#include <linux/array_size.h>
+ #include <linux/bitops.h>
+ #include <linux/bitfield.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/kernel.h>
++#include <linux/limits.h>
+ #include <linux/math.h>
++#include <linux/mutex.h>
++#include <linux/pm_runtime.h>
+ #include <linux/property.h>
+ #include <linux/serial_8250.h>
+ #include <linux/serial_core.h>
+ 
+ #include "8250_dwlib.h"
+ 
++/* DesignWare FIFO-relative receive thresholds */
++#define DW_UART_RXTRIG_QUARTER_DIV	4
++#define DW_UART_RXTRIG_HALF_DIV		2
++#define DW_UART_RXTRIG_FULL_MARGIN	2
++
+ /*
+  * divisor = div(I) + div(F)
+  * "I" means integer, "F" means fractional
+@@ -208,11 +217,107 @@ static const struct serial_rs485 dw8250_
+ 		 SER_RS485_ADDR_DEST,
+ };
+ 
++/* The trigger is the masked FCR receive trigger field, in register position */
++static unsigned int dw8250_rxtrig_bytes(struct uart_port *p, unsigned int trigger)
++{
++	switch (trigger) {
++	case UART_FCR_TRIGGER_1:
++		return 1;
++	case UART_FCR_TRIGGER_4:
++		return p->fifosize / DW_UART_RXTRIG_QUARTER_DIV;
++	case UART_FCR_TRIGGER_8:
++		return p->fifosize / DW_UART_RXTRIG_HALF_DIV;
++	default:
++		return p->fifosize - DW_UART_RXTRIG_FULL_MARGIN;
++	}
++}
++
++static int dw8250_check_rxtrig(struct uart_8250_port *up)
++{
++	lockdep_assert_held_once(&up->port.state->port.mutex);
++
++	if (up->port.type == PORT_UNKNOWN)
++		return -EOPNOTSUPP;
++	if (!(up->capabilities & UART_CAP_FIFO) || up->port.fifosize <= 1)
++		return -EINVAL;
++
++	return 0;
++}
++
++static int dw8250_get_rxtrig(struct uart_port *p)
++{
++	struct dw8250_port_data *pd = p->private_data;
++	struct uart_8250_port *up = up_to_u8250p(p);
++	int ret;
++
++	guard(mutex)(&p->state->port.mutex);
++
++	ret = dw8250_check_rxtrig(up);
++	if (ret)
++		return ret;
++
++	guard(uart_port_lock_irqsave)(p);
++
++	return pd->rxtrig_bytes[UART_FCR_R_TRIG_BITS(up->fcr)];
++}
++
++static int dw8250_set_rxtrig(struct uart_port *p, u16 bytes)
++{
++	struct dw8250_port_data *pd = p->private_data;
++	struct uart_8250_port *up = up_to_u8250p(p);
++	int fcr, ret;
++
++	fcr = serial8250_bytes_to_fcr(pd->rxtrig_bytes, bytes);
++	if (fcr < 0)
++		return fcr;
++
++	guard(mutex)(&p->state->port.mutex);
++
++	ret = dw8250_check_rxtrig(up);
++	if (ret)
++		return ret;
++
++	PM_RUNTIME_ACQUIRE_IF_ENABLED(p->dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret)
++		return ret;
++
++	guard(uart_port_lock_irqsave)(p);
++
++	FIELD_MODIFY(UART_FCR_TRIGGER_MASK, &up->fcr, UART_FCR_R_TRIG_BITS(fcr));
++	/* Changing the trigger alone preserves the FIFO contents */
++	serial_port_out(p, UART_FCR, up->fcr);
++
++	return 0;
++}
++
++int dw8250_setup_rxtrig(struct uart_port *p)
++{
++	struct dw8250_port_data *pd = p->private_data;
++
++	/* Each FIFO-relative threshold must be positive and fit in the table */
++	if (p->fifosize < DW_UART_RXTRIG_QUARTER_DIV ||
++	    p->fifosize - DW_UART_RXTRIG_FULL_MARGIN > U16_MAX)
++		return -EINVAL;
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(pd->rxtrig_bytes); i++) {
++		unsigned int trigger = FIELD_PREP(UART_FCR_TRIGGER_MASK, i);
++
++		pd->rxtrig_bytes[i] = dw8250_rxtrig_bytes(p, trigger);
++	}
++	p->get_rxtrig = dw8250_get_rxtrig;
++	p->set_rxtrig = dw8250_set_rxtrig;
++
++	return 0;
++}
++EXPORT_SYMBOL_NS_GPL(dw8250_setup_rxtrig, "SERIAL_8250");
++
+ int dw8250_setup_port(struct uart_port *p)
+ {
+ 	struct dw8250_port_data *pd = p->private_data;
+ 	struct uart_8250_port *up = up_to_u8250p(p);
+ 	u32 reg, old_dlf;
++	int ret;
+ 
+ 	pd->hw_rs485_support = dw8250_detect_rs485_hw(p);
+ 	if (pd->hw_rs485_support) {
+@@ -258,6 +363,10 @@ int dw8250_setup_port(struct uart_port *
+ 		p->flags |= UPF_FIXED_TYPE;
+ 		p->fifosize = DW_UART_CPR_FIFO_SIZE(reg);
+ 		up->capabilities = UART_CAP_FIFO | UART_CAP_NOTEMT;
++
++		ret = dw8250_setup_rxtrig(p);
++		if (ret)
++			return dev_err_probe(p->dev, ret, "invalid FIFO size %u\n", p->fifosize);
+ 	}
+ 
+ 	if (reg & DW_UART_CPR_AFCE_MODE)
+--- a/drivers/tty/serial/8250/8250_dwlib.h
++++ b/drivers/tty/serial/8250/8250_dwlib.h
+@@ -79,6 +79,7 @@ struct dw8250_port_data {
+ 	struct uart_8250_dma	dma;
+ 
+ 	/* Hardware configuration */
++	u16			rxtrig_bytes[UART_FCR_R_TRIG_MAX_STATE];
+ 	u32			cpr_value;
+ 	u8			dlf_size;
+ 
+@@ -89,6 +90,7 @@ struct dw8250_port_data {
+ unsigned int dw8250_get_divisor_dlf(struct uart_port *p, unsigned int baud, unsigned int *frac);
+ void dw8250_set_divisor_dlf(struct uart_port *p, unsigned int quot_frac);
+ void dw8250_do_set_termios(struct uart_port *p, struct ktermios *termios, const struct ktermios *old);
++int dw8250_setup_rxtrig(struct uart_port *p);
+ int dw8250_setup_port(struct uart_port *p);
+ 
+ static inline u32 dw8250_readl_ext(struct uart_port *p, int offset)

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 16:23:53 +0000
+Subject: [PATCH] clk: sunxi-ng: h616: fix audio PLL and codec clock rates
+
+The sigma-delta table of the H616 audio PLL holds the PLL_AUDIO(4X)
+rates of 90.3168 and 98.304 MHz, which already include the M0 output
+divider of 2, and ccu_nm divides the table rate by fixed_post_div once
+more. The PLL and the 4x, 2x and 1x clocks derived from it are therefore
+reported at half their real frequency: N = 40, P = 5, M0 = 2 and
+pattern 0xc001eb85 (a fractional N of 40.96) give 24 MHz * 40.96 / 5 /
+2 = 98.304 MHz for PLL_AUDIO(4X). Store the rates in front of the post
+divider.
+
+The H616 codec only played at the right speed because of this: its DAC
+needs a module clock of 49.152 MHz for the 48 kHz family and 45.1584 MHz
+for the 44.1 kHz family, and the 24.576 MHz requested by the sun4i-codec
+rate table landed on pll-audio-2x running at 49.152 MHz. Request twice
+the table rate on the H616.
+
+The Audio Hub derives its I2S bit clocks from the audio-hub module clock
+and moves the audio PLL between the two rate families, so allow
+audio-hub to change the rate of its parent, as the I2S clocks of the H6
+do.
+
+Fixes: d0c322b6e4bf ("clk: sunxi-ng: h616: Add sigma-delta modulation settings for audio PLL")
+Fixes: 9155c321a1d0 ("ASoC: sun4i-codec: support allwinner H616 codec")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun50i-h616.c | 6 +++---
+ sound/soc/sunxi/sun4i-codec.c          | 8 ++++++++
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
++++ b/drivers/clk/sunxi-ng/ccu-sun50i-h616.c
+@@ -223,8 +223,8 @@ static struct ccu_nkmp pll_de_clk = {
+  * frequencies with less error.
+  */
+ static struct ccu_sdm_setting pll_audio_sdm_table[] = {
+-	{ .rate = 90316800, .pattern = 0xc001288d, .m = 3, .n = 22 },
+-	{ .rate = 98304000, .pattern = 0xc001eb85, .m = 5, .n = 40 },
++	{ .rate = 180633600, .pattern = 0xc001288d, .m = 3, .n = 22 },
++	{ .rate = 196608000, .pattern = 0xc001eb85, .m = 5, .n = 40 },
+ };
+ 
+ #define SUN50I_H616_PLL_AUDIO_REG	0x078
+@@ -566,7 +566,7 @@ static struct ccu_div audio_hub_clk = {
+ 		.hw.init	= CLK_HW_INIT_PARENTS("audio-hub",
+ 						      audio_parents,
+ 						      &ccu_div_ops,
+-						      0),
++						      CLK_SET_RATE_PARENT),
+ 	},
+ };
+ 
+--- a/sound/soc/sunxi/sun4i-codec.c
++++ b/sound/soc/sunxi/sun4i-codec.c
+@@ -333,6 +333,7 @@ struct sun4i_codec {
+ 	struct reset_control *rst;
+ 	struct gpio_desc *gpio_pa;
+ 	struct gpio_desc *gpio_hp;
++	bool double_mod_freq;
+ 
+ 	/* ADC_FIFOC register is at different offset on different SoCs */
+ 	struct regmap_field *reg_adc_fifoc;
+@@ -661,6 +662,9 @@ static int sun4i_codec_hw_params(struct
+ 	if (!clk_freq)
+ 		return -EINVAL;
+ 
++	if (scodec->double_mod_freq)
++		clk_freq *= 2;
++
+ 	ret = clk_set_rate(scodec->clk_module, clk_freq);
+ 	if (ret)
+ 		return ret;
+@@ -2147,6 +2151,7 @@ struct sun4i_codec_quirks {
+ 	unsigned int reg_adc_rxdata;	/* RX FIFO offset for DMA config */
+ 	bool has_reset;
+ 	bool playback_only;
++	bool double_mod_freq;
+ 	u32 dma_max_burst;
+ };
+ 
+@@ -2237,6 +2242,7 @@ static const struct sun4i_codec_quirks s
+ 	.reg_dac_txdata	= SUN8I_H3_CODEC_DAC_TXDATA,
+ 	.has_reset	= true,
+ 	.playback_only	= true,
++	.double_mod_freq = true,
+ 	.dma_max_burst	= SUN4I_DMA_MAX_BURST,
+ };
+ 
+@@ -2378,6 +2384,8 @@ static int sun4i_codec_probe(struct plat
+ 		return ret;
+ 	}
+ 
++	scodec->double_mod_freq = quirks->double_mod_freq;
++
+ 	/* DMA configuration for TX FIFO */
+ 	scodec->playback_dma_data.addr = res->start + quirks->reg_dac_txdata;
+ 	scodec->playback_dma_data.maxburst = quirks->dma_max_burst;

@@ -1,0 +1,197 @@
+From c9971b649c3777011c61268f58e3132c70b8116f Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 19 Jul 2026 16:14:15 +0200
+Subject: [PATCH] drm/sun4i: Drop mixer regmaps
+
+Mixer-global and blender state is written through register shadows and
+the remaining top and double-buffer registers use writel() directly.
+The only other users are register resets at bind time and DE3 CCSC
+setup. Convert them to plain MMIO accessors too and remove the mixer
+and top regmaps.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_csc.c   |  9 +--
+ drivers/gpu/drm/sun4i/sun8i_csc.h   |  3 +-
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 86 ++++++++---------------------
+ drivers/gpu/drm/sun4i/sun8i_mixer.h |  1 -
+ 4 files changed, 28 insertions(+), 71 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.c
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.c
+@@ -165,20 +165,21 @@ static const u32 identity_de3[12] = {
+ 	0x00000000, 0x00000000, 0x00020000, 0x00000000,
+ };
+ 
+-static void sun8i_de3_ccsc_set_identity(struct regmap *map, int layer)
++static void sun8i_de3_ccsc_set_identity(void __iomem *base, int layer)
+ {
+ 	u32 addr = DE3_BLD_BASE +
+ 		   SUN50I_MIXER_BLEND_CSC_COEFF(layer, 0);
+ 
+-	regmap_bulk_write(map, addr, identity_de3, ARRAY_SIZE(identity_de3));
++	__iowrite32_copy(base + addr, identity_de3,
++			 ARRAY_SIZE(identity_de3));
+ }
+ 
+-void sun8i_de3_ccsc_init(struct regmap *map)
++void sun8i_de3_ccsc_init(void __iomem *base)
+ {
+ 	int i;
+ 
+ 	for (i = 0; i < 4; i++)
+-		sun8i_de3_ccsc_set_identity(map, i);
++		sun8i_de3_ccsc_set_identity(base, i);
+ }
+ 
+ static void sun8i_csc_setup(struct sun8i_shadow_block *shadow,
+--- a/drivers/gpu/drm/sun4i/sun8i_csc.h
++++ b/drivers/gpu/drm/sun4i/sun8i_csc.h
+@@ -9,7 +9,6 @@
+ #include <drm/drm_color_mgmt.h>
+ 
+ struct drm_plane_state;
+-struct regmap;
+ struct sun8i_layer;
+ struct sun8i_shadow;
+ 
+@@ -32,7 +31,7 @@ struct sun8i_shadow;
+ 
+ void sun8i_csc_config(struct sun8i_layer *layer,
+ 		      struct drm_plane_state *state);
+-void sun8i_de3_ccsc_init(struct regmap *map);
++void sun8i_de3_ccsc_init(void __iomem *base);
+ int sun8i_csc_init(struct sun8i_layer *layer, struct sun8i_shadow *shadow,
+ 		   void __iomem *reg_base);
+ 
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -530,30 +530,6 @@ static const struct sunxi_engine_ops sun
+ 	.mode_set	= sun8i_mixer_mode_set,
+ };
+ 
+-static const struct regmap_config sun8i_mixer_regmap_config = {
+-	.name		= "layers",
+-	.reg_bits	= 32,
+-	.val_bits	= 32,
+-	.reg_stride	= 4,
+-	.max_register	= 0xffffc, /* guessed */
+-};
+-
+-static const struct regmap_config sun8i_top_regmap_config = {
+-	.name		= "top",
+-	.reg_bits	= 32,
+-	.val_bits	= 32,
+-	.reg_stride	= 4,
+-	.max_register	= 0x3c,
+-};
+-
+-static const struct regmap_config sun50i_mixer33_regmap_config = {
+-	.name		= "display",
+-	.reg_bits	= 32,
+-	.val_bits	= 32,
+-	.reg_stride	= 4,
+-	.max_register	= 0x1fffc,
+-};
+-
+ static int sun8i_mixer_of_get_id(struct device_node *node)
+ {
+ 	struct device_node *ep, *remote;
+@@ -634,7 +610,7 @@ static int sun8i_mixer_init(struct sun8i
+ 	 * time doesn't have negative effects.
+ 	 */
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE3) {
+-		sun8i_de3_ccsc_init(mixer->engine.regs);
++		sun8i_de3_ccsc_init(mixer->base);
+ 		sun8i_shadow_write(mixer->blender_shadow,
+ 				   SUN50I_MIXER_BLEND_CSC_CTL,
+ 				   SUN50I_MIXER_BLEND_CSC_CTL_EN(0) |
+@@ -725,28 +701,10 @@ static int sun8i_mixer_bind(struct devic
+ 	if (IS_ERR(mixer->base))
+ 		return PTR_ERR(mixer->base);
+ 
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
+-		mixer->engine.regs = devm_regmap_init_mmio(dev, mixer->base,
+-							   &sun50i_mixer33_regmap_config);
+-	else
+-		mixer->engine.regs = devm_regmap_init_mmio(dev, mixer->base,
+-							   &sun8i_mixer_regmap_config);
+-	if (IS_ERR(mixer->engine.regs)) {
+-		dev_err(dev, "Couldn't create the mixer regmap\n");
+-		return PTR_ERR(mixer->engine.regs);
+-	}
+-
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE33) {
+ 		mixer->top = devm_platform_ioremap_resource_byname(pdev, "top");
+ 		if (IS_ERR(mixer->top))
+ 			return PTR_ERR(mixer->top);
+-
+-		mixer->top_regs = devm_regmap_init_mmio(dev, mixer->top,
+-							&sun8i_top_regmap_config);
+-		if (IS_ERR(mixer->top_regs)) {
+-			dev_err(dev, "Couldn't create the top regmap\n");
+-			return PTR_ERR(mixer->top_regs);
+-		}
+ 	}
+ 
+ 	mixer->reset = devm_reset_control_get(dev, NULL);
+@@ -827,29 +785,29 @@ static int sun8i_mixer_bind(struct devic
+ 	/* Reset registers and disable unused sub-engines */
+ 	if (mixer->cfg->de_type == SUN8I_MIXER_DE3) {
+ 		for (i = 0; i < DE3_MIXER_UNIT_SIZE; i += 4)
+-			regmap_write(mixer->engine.regs, i, 0);
++			writel(0, mixer->base + i);
+ 
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_FCE_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_PEAK_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_LCTI_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_BLS_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_FCC_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_DNS_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_DRC_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_FMT_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_CDC0_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN50I_MIXER_CDC1_EN, 0);
++		writel(0, mixer->base + SUN50I_MIXER_FCE_EN);
++		writel(0, mixer->base + SUN50I_MIXER_PEAK_EN);
++		writel(0, mixer->base + SUN50I_MIXER_LCTI_EN);
++		writel(0, mixer->base + SUN50I_MIXER_BLS_EN);
++		writel(0, mixer->base + SUN50I_MIXER_FCC_EN);
++		writel(0, mixer->base + SUN50I_MIXER_DNS_EN);
++		writel(0, mixer->base + SUN50I_MIXER_DRC_EN);
++		writel(0, mixer->base + SUN50I_MIXER_FMT_EN);
++		writel(0, mixer->base + SUN50I_MIXER_CDC0_EN);
++		writel(0, mixer->base + SUN50I_MIXER_CDC1_EN);
+ 	} else if (mixer->cfg->de_type == SUN8I_MIXER_DE2) {
+ 		for (i = 0; i < DE2_MIXER_UNIT_SIZE; i += 4)
+-			regmap_write(mixer->engine.regs, i, 0);
++			writel(0, mixer->base + i);
+ 
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_FCE_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_BWS_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_LTI_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_PEAK_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_ASE_EN, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_FCC, 0);
+-		regmap_write(mixer->engine.regs, SUN8I_MIXER_DCSC_EN, 0);
++		writel(0, mixer->base + SUN8I_MIXER_FCE_EN);
++		writel(0, mixer->base + SUN8I_MIXER_BWS_EN);
++		writel(0, mixer->base + SUN8I_MIXER_LTI_EN);
++		writel(0, mixer->base + SUN8I_MIXER_PEAK_EN);
++		writel(0, mixer->base + SUN8I_MIXER_ASE_EN);
++		writel(0, mixer->base + SUN8I_MIXER_FCC);
++		writel(0, mixer->base + SUN8I_MIXER_DCSC_EN);
+ 	}
+ 
+ 	ret = sun8i_mixer_init(mixer);
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -219,7 +219,6 @@ struct sun8i_mixer {
+ 	struct clk			*bus_clk;
+ 	struct clk			*mod_clk;
+ 
+-	struct regmap			*top_regs;
+ 	struct device			*planes_dev;
+ 
+ 	struct sun8i_shadow		*shadow;

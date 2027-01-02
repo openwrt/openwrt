@@ -1,0 +1,538 @@
+From cdb502982ce5e9e0101d857df4e643b4014500e8 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 11:06:12 +0000
+Subject: [PATCH 03/16] aic8800: sdio: build against Linux 6.18 and the
+ mac80211 backports
+
+Follow the timer, module namespace and wakeup source API changes up to
+Linux 6.18, and the cfg80211 API of the mac80211 backports OpenWrt
+builds wireless drivers against, where the station and key callbacks
+take a wireless_dev and several calls gained a link or radio index.
+
+This is the SDIO part of
+package/kernel/aic8800/patches/020-wireless-6.16.patch by Tianling
+Shen <cnsztl@immortalwrt.org> in ImmortalWrt
+(https://github.com/immortalwrt/immortalwrt), as of commit 1811015941f1
+("aic8800: fix build with mac80211 7.3").
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_bsp/aic8800d80n_compat.c  |  2 +
+ .../aic8800/aic8800_bsp/aic_bsp_driver.c      |  2 +-
+ .../driver/aic8800/aic8800_bsp/aicsdio.c      |  4 +-
+ .../driver/aic8800/aic8800_fdrv/aic_btsdio.h  |  2 +-
+ .../driver/aic8800/aic8800_fdrv/aicwf_sdio.c  |  4 +-
+ .../aic8800/aic8800_fdrv/aicwf_tcp_ack.c      |  8 +--
+ .../driver/aic8800/aic8800_fdrv/btsdio.c      |  2 -
+ .../driver/aic8800/aic8800_fdrv/rwnx_main.c   | 63 ++++++++++++-------
+ .../aic8800/aic8800_fdrv/rwnx_platform.c      |  2 +-
+ .../driver/aic8800/aic8800_fdrv/rwnx_rx.c     | 16 ++---
+ .../driver/aic8800/aic8800_fdrv/rwnx_tdls.c   |  8 +--
+ .../aic8800/aic8800_fdrv/rwnx_wakelock.c      |  7 +--
+ 12 files changed, 67 insertions(+), 53 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80n_compat.c
+@@ -1,3 +1,5 @@
++#include <linux/vmalloc.h>
++
+ #include "aic8800d80n_compat.h"
+ #include "aic_bsp_export.h"
+ 
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
+@@ -472,7 +472,7 @@ void rwnx_rx_handle_msg(struct aic_sdio_
+ 							msg_hdlrs[MSG_T(msg->id)][MSG_I(msg->id)]);
+ }
+ 
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ 
+ #define MD5(x) x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15]
+ #define MD5PINRT "file md5:%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\r\n"
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
+@@ -1460,7 +1460,7 @@ int aicwf_sdio_busrx_thread(void *data)
+ #if defined(CONFIG_SDIO_PWRCTRL)
+ static void aicwf_sdio_bus_pwrctl(struct timer_list *t)
+ {
+-	struct aic_sdio_dev *sdiodev = from_timer(sdiodev, t, timer);
++	struct aic_sdio_dev *sdiodev = timer_container_of(sdiodev, t, timer);
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST) {
+ 		sdio_err("bus down\n");
+ 		return;
+@@ -1660,7 +1660,7 @@ void aicwf_sdio_pwrctl_timer(struct aic_
+ 	spin_lock_bh(&sdiodev->pwrctl_lock);
+ 	if (!duration) {
+ 		if (timer_pending(&sdiodev->timer))
+-			del_timer_sync(&sdiodev->timer);
++			timer_delete_sync(&sdiodev->timer);
+ 	} else {
+ 		sdiodev->active_duration = duration;
+ 		timeout = msecs_to_jiffies(sdiodev->active_duration);
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_btsdio.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_btsdio.h
+@@ -21,7 +21,7 @@
+ #ifdef CONFIG_PLATFORM_UBUNTU
+ #define CONFIG_BLUEDROID        0 /* bleuz 0, bluedroid 1, lbh 2 */
+ #else
+-#define CONFIG_BLUEDROID        1 /* bleuz 0, bluedroid 1, lbh 2 */
++#define CONFIG_BLUEDROID        0 /* bleuz 0, bluedroid 1, lbh 2 */
+ #endif
+ 
+ 
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
+@@ -2673,7 +2673,7 @@ static int aicwf_sdio_pwrctl_thread(void
+ 
+ static void aicwf_sdio_bus_pwrctl(struct timer_list *t)
+ {
+-	struct aic_sdio_dev *sdiodev = from_timer(sdiodev, t, timer);
++	struct aic_sdio_dev *sdiodev = timer_container_of(sdiodev, t, timer);
+ 
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST) {
+ 		sdio_err("bus down\n");
+@@ -2869,7 +2869,7 @@ void aicwf_sdio_pwrctl_timer(struct aic_
+ 	spin_lock_bh(&sdiodev->pwrctl_lock);
+ 	if (!duration) {
+ 		if (timer_pending(&sdiodev->timer))
+-			del_timer_sync(&sdiodev->timer);
++			timer_delete_sync(&sdiodev->timer);
+ 	} else {
+ 		sdiodev->active_duration = duration;
+ 		timeout = msecs_to_jiffies(sdiodev->active_duration);
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_tcp_ack.c
+@@ -93,7 +93,7 @@ void tcp_ack_deinit(struct rwnx_hw *priv
+ 		drop_msg = NULL;
+ 
+ 		write_seqlock_bh(&ack_m->ack_info[i].seqlock);
+-		del_timer(&ack_m->ack_info[i].timer);
++		timer_delete(&ack_m->ack_info[i].timer);
+ 		drop_msg = ack_m->ack_info[i].msgbuf;
+ 		ack_m->ack_info[i].msgbuf = NULL;
+ 		write_sequnlock_bh(&ack_m->ack_info[i].seqlock);
+@@ -362,7 +362,7 @@ int tcp_ack_handle(struct msg_buf *new_m
+ 				//printk("%lx \n",ack_info->msgbuf);
+ 				drop_msg = ack_info->msgbuf;
+ 				ack_info->msgbuf = NULL;
+-				del_timer(&ack_info->timer);
++				timer_delete(&ack_info->timer);
+ 			}else{
+ 				//printk("msgbuf is NULL \n");
+ 			}
+@@ -396,7 +396,7 @@ int tcp_ack_handle(struct msg_buf *new_m
+ 				   atomic_read(&ack_m->max_drop_cnt)))) {
+ 			ack_info->drop_cnt = 0;
+ 			ack_info->in_send_msg = new_msgbuf;
+-			del_timer(&ack_info->timer);
++			timer_delete(&ack_info->timer);
+ 		} else {
+ 			ret = 1;
+ 			ack_info->msgbuf = new_msgbuf;
+@@ -459,7 +459,7 @@ int tcp_ack_handle_new(struct msg_buf *n
+ 			ack_info->drop_cnt = 0;
+ 			//send_msg = new_msgbuf;
+ 			ack_info->in_send_msg = new_msgbuf;
+-			del_timer(&ack_info->timer);
++			timer_delete(&ack_info->timer);
+ 		}else{
+ 			ret = 1;
+ 			ack_info->msgbuf = new_msgbuf;
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/btsdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/btsdio.c
+@@ -254,8 +254,6 @@ int btsdio_init(void)
+ 	hdev->bus = HCI_SDIO;
+ 	hci_set_drvdata(hdev, data);
+ 
+-	hdev->dev_type = HCI_PRIMARY;
+-
+ 	data->hdev = hdev;
+ 
+ 	hdev->open     = btsdio_open;
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_main.c
+@@ -1636,7 +1636,7 @@ void aicwf_p2p_alive_timeout(struct time
+ 	struct rwnx_vif *rwnx_vif;
+ 	struct rwnx_vif *rwnx_vif1, *tmp;
+ 	u8_l p2p = 0;
+-	rwnx_hw = from_timer(rwnx_hw, t, p2p_alive_timer);
++	rwnx_hw = timer_container_of(rwnx_hw, t, p2p_alive_timer);
+ 	rwnx_vif = rwnx_hw->p2p_dev_vif;
+ 
+ 	list_for_each_entry_safe(rwnx_vif1, tmp, &rwnx_hw->vifs, list) {
+@@ -2051,7 +2051,7 @@ static void rwnx_cfgp2p_stop_p2p_device(
+ 	if (rwnx_vif == rwnx_hw->p2p_dev_vif) {
+ 		rwnx_hw->is_p2p_alive = 0;
+ 		if (timer_pending(&rwnx_hw->p2p_alive_timer)) {
+-			del_timer_sync(&rwnx_hw->p2p_alive_timer);
++			timer_delete_sync(&rwnx_hw->p2p_alive_timer);
+ 		}
+ 
+ 		if (rwnx_vif->up) {
+@@ -2128,13 +2128,15 @@ bool key_flag = false;
+  * @add_key: add a key with the given parameters. @mac_addr will be %NULL
+  *	when adding a group key.
+  */
+-	static int rwnx_cfg80211_add_key(struct wiphy *wiphy, struct net_device *netdev,
++	static int rwnx_cfg80211_add_key(struct wiphy *wiphy,
++					 struct wireless_dev *wdev,
+ 																	 int link_id,
+ 									 u8 key_index, bool pairwise, const u8 *mac_addr,
+ 									 struct key_params *params)
+ 
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++	struct net_device *netdev = wdev->netdev;
+ 	struct rwnx_vif *vif = netdev_priv(netdev);
+ 	int i, error = 0;
+ 	struct mm_key_add_cfm key_add_cfm;
+@@ -2241,7 +2243,8 @@ bool key_flag = false;
+  *	not possible to retrieve the key, -ENOENT if it doesn't exist.
+  *
+  */
+-static int rwnx_cfg80211_get_key(struct wiphy *wiphy, struct net_device *netdev,
++static int rwnx_cfg80211_get_key(struct wiphy *wiphy,
++				  struct wireless_dev *wdev,
+                                                                  int link_id,
+ 								 u8 key_index, bool pairwise, const u8 *mac_addr,
+ 								 void *cookie,
+@@ -2257,11 +2260,13 @@ static int rwnx_cfg80211_get_key(struct
+  * @del_key: remove a key given the @mac_addr (%NULL for a group key)
+  *	and @key_index, return -ENOENT if the key doesn't exist.
+  */
+-static int rwnx_cfg80211_del_key(struct wiphy *wiphy, struct net_device *netdev,
++static int rwnx_cfg80211_del_key(struct wiphy *wiphy,
++				  struct wireless_dev *wdev,
+                                                                  int link_id,
+ 								 u8 key_index, bool pairwise, const u8 *mac_addr)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++	struct net_device *netdev = wdev->netdev;
+ 	struct rwnx_vif *vif = netdev_priv(netdev);
+ 	int error;
+ 	struct rwnx_sta *sta = NULL;
+@@ -2307,7 +2312,7 @@ static int rwnx_cfg80211_set_default_key
+  * @set_default_mgmt_key: set the default management frame key on an interface
+  */
+ static int rwnx_cfg80211_set_default_mgmt_key(struct wiphy *wiphy,
+-											  struct net_device *netdev,
++											  struct wireless_dev *wdev,
+                                                                                           int link_id,
+ 											  u8 key_index)
+ {
+@@ -2392,7 +2397,8 @@ static int rwnx_cfg80211_connect(struct
+ 		key_params.key_len = sme->key_len;
+ 		key_params.seq_len = 0;
+ 		key_params.cipher = sme->crypto.cipher_group;
+-		rwnx_cfg80211_add_key(wiphy, dev, 
++		rwnx_cfg80211_add_key(wiphy,
++						  &rwnx_vif->wdev,
+                                 0,
+ 				sme->key_idx, false, NULL, &key_params);
+ 	}
+@@ -2609,11 +2615,12 @@ static int rwnx_cfg80211_external_auth(s
+  * @add_station: Add a new station.
+  */
+ static int rwnx_cfg80211_add_station(struct wiphy *wiphy,
+-	struct net_device *dev,
++	struct wireless_dev *wdev,
+ 	const u8 *mac,
+ 	struct station_parameters *params)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++	struct net_device *dev = wdev->netdev;
+ 	struct rwnx_vif *rwnx_vif = netdev_priv(dev);
+ 	struct me_sta_add_cfm me_sta_add_cfm;
+ 	int error = 0;
+@@ -2687,7 +2694,7 @@ static int rwnx_cfg80211_add_station(str
+ 			memset(&sinfo, 0, sizeof(struct station_info));
+ 			sinfo.assoc_req_ies = NULL;
+ 			sinfo.assoc_req_ies_len = 0;
+-			cfg80211_new_sta(rwnx_vif->ndev, sta->mac_addr, &sinfo, GFP_KERNEL);
++			cfg80211_new_sta(&rwnx_vif->wdev, sta->mac_addr, &sinfo, GFP_KERNEL);
+ 		}
+ 
+ #ifdef CONFIG_BAND_STEERING
+@@ -2737,12 +2744,13 @@ static int rwnx_cfg80211_add_station(str
+  * @del_station: Remove a station
+  */
+ static int rwnx_cfg80211_del_station_compat(struct wiphy *wiphy,
+-	struct net_device *dev,
++	struct wireless_dev *wdev,
+ 	struct station_del_parameters *params
+ 
+ )
+ {
+     struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++    struct net_device *dev = wdev->netdev;
+     struct rwnx_vif *rwnx_vif = netdev_priv(dev);
+     struct rwnx_sta *cur, *tmp;
+     int error = 0, found = 0;
+@@ -2793,7 +2801,7 @@ static int rwnx_cfg80211_del_station_com
+ 				}
+ 			}
+ 			if (rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP || rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO) {
+-				cfg80211_del_sta(rwnx_vif->ndev, cur->mac_addr, GFP_KERNEL);
++				cfg80211_del_sta(&rwnx_vif->wdev, cur->mac_addr, GFP_KERNEL);
+ 			}
+ 
+ #ifdef AICWF_RX_REORDER
+@@ -2998,11 +3006,12 @@ void apm_probe_sta_work_process(struct w
+  *	cfg80211_check_station_change() to validate the information.
+  */
+ static int rwnx_cfg80211_change_station(struct wiphy *wiphy,
+-	struct net_device *dev,
++	struct wireless_dev *wdev,
+ 	const u8 *mac,
+ 	struct station_parameters *params)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++	struct net_device *dev = wdev->netdev;
+ 	struct rwnx_vif *vif = netdev_priv(dev);
+ 	struct rwnx_sta *sta;
+ 
+@@ -3317,7 +3326,9 @@ static int rwnx_cfg80211_stop_ap(struct
+ 
+ 	/* delete any remaining STA*/
+ 	while (!list_empty(&rwnx_vif->ap.sta_list)) {
+-		rwnx_cfg80211_del_station_compat(wiphy, dev, NULL);
++		rwnx_cfg80211_del_station_compat(wiphy,
++						 &rwnx_vif->wdev,
++						 NULL);
+ 	}
+ 
+ #ifdef CONFIG_BAND_STEERING
+@@ -3364,6 +3375,7 @@ static int rwnx_cfg80211_stop_ap(struct
+  * configured at firmware level.
+  */
+ static int rwnx_cfg80211_set_monitor_channel(struct wiphy *wiphy,
++											 struct net_device *,
+ 											 struct cfg80211_chan_def *chandef)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+@@ -3418,7 +3430,7 @@ static int rwnx_cfg80211_set_monitor_cha
+ 
+ int rwnx_cfg80211_set_monitor_channel_(struct wiphy *wiphy,
+                                              struct cfg80211_chan_def *chandef){
+-    return rwnx_cfg80211_set_monitor_channel(wiphy, chandef);
++    return rwnx_cfg80211_set_monitor_channel(wiphy, NULL, chandef);
+ }
+ 
+ 
+@@ -3475,7 +3487,7 @@ void rwnx_cfg80211_mgmt_frame_register(s
+  *	have changed. The actual parameter values are available in
+  *	struct wiphy. If returning an error, no value should be changed.
+  */
+-static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, u32 changed)
++static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)
+ {
+ 	return 0;
+ }
+@@ -3489,7 +3501,7 @@ static int rwnx_cfg80211_set_wiphy_param
+  *	(as advertised by the nl80211 feature flag.)
+  */
+ static int rwnx_cfg80211_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
+-									  enum nl80211_tx_power_setting type, int mbm)
++									  int radio_idx, enum nl80211_tx_power_setting type, int mbm)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_vif *vif;
+@@ -3518,6 +3530,8 @@ static int rwnx_cfg80211_set_tx_power(st
+ 
+ static int rwnx_cfg80211_get_tx_power(struct wiphy *wiphy,
+  struct wireless_dev *wdev,
++ int radio_idx,
++ unsigned int link_id,
+ 	int *mbm)
+ {
+     //struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+@@ -3712,7 +3726,9 @@ rwnx_cfg80211_remain_on_channel_(struct
+ static int
+ rwnx_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								struct ieee80211_channel *chan,
+-								unsigned int duration, u64 *cookie)
++								unsigned int duration, u64 *cookie
++								, const u8 *rx_addr
++								)
+ {
+ 	return rwnx_cfg80211_remain_on_channel_(wiphy, wdev, chan, duration, cookie, false);
+ }
+@@ -3830,7 +3846,7 @@ static int rwnx_cfg80211_get_channel(str
+ 
+ 	if (rwnx_vif->vif_index == rwnx_hw->monitor_vif) {
+ 		//retrieve channel from firmware
+-		rwnx_cfg80211_set_monitor_channel(wiphy, NULL);
++		rwnx_cfg80211_set_monitor_channel(wiphy, NULL, chandef);
+ 	}
+ 
+ 	//Check if channel context is valid
+@@ -4488,10 +4504,11 @@ static int rwnx_fill_station_info(struct
+  * @get_station: get station information for the station identified by @mac
+  */
+ static int rwnx_cfg80211_get_station(struct wiphy *wiphy,
+-	struct net_device *dev,
++	struct wireless_dev *wdev,
+ 	const u8 *mac,
+ 	struct station_info *sinfo)
+ {
++	struct net_device *dev = wdev->netdev;
+ 	struct rwnx_vif *vif = netdev_priv(dev);
+ 	struct rwnx_sta *sta = NULL;
+ 
+@@ -4523,9 +4540,11 @@ static int rwnx_cfg80211_get_station(str
+ /**
+  * @dump_station: dump station callback -- resume dump at index @idx
+  */
+-static int rwnx_cfg80211_dump_station(struct wiphy *wiphy, struct net_device *dev,
++static int rwnx_cfg80211_dump_station(struct wiphy *wiphy,
++								  struct wireless_dev *wdev,
+ 									  int idx, u8 *mac, struct station_info *sinfo)
+ {
++	struct net_device *dev = wdev->netdev;
+ 	struct rwnx_vif *rwnx_vif = netdev_priv(dev);
+ 	//struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_sta *sta_iter, *sta = NULL;
+@@ -5878,7 +5897,7 @@ void rwnx_cfg80211_deinit(struct rwnx_hw
+ 		list_for_each_entry(defrag_ctrl, &rwnx_hw->defrag_list, list) {
+ 			list_del_init(&defrag_ctrl->list);
+ 			if (timer_pending(&defrag_ctrl->defrag_timer))
+-				del_timer_sync(&defrag_ctrl->defrag_timer);
++				timer_delete_sync(&defrag_ctrl->defrag_timer);
+ 			dev_kfree_skb(defrag_ctrl->skb);
+ 			kfree(defrag_ctrl);
+ 		}
+@@ -6009,7 +6028,7 @@ static void __exit rwnx_mod_exit(void)
+ }
+ 
+ 
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ 
+ module_init(rwnx_mod_init);
+ module_exit(rwnx_mod_exit);
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_platform.c
+@@ -547,7 +547,7 @@ static int rwnx_plat_tl4_fw_upload(struc
+ }
+ #endif
+ 
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ 
+ #if 0
+ /**
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c
+@@ -1490,7 +1490,7 @@ int reord_flush_tid(struct aicwf_rx_priv
+ 	preorder_ctrl->enable = false;
+ 	spin_unlock_irqrestore(&preorder_ctrl->reord_list_lock, flags);
+ 	if (timer_pending(&preorder_ctrl->reord_timer))
+-		ret = del_timer_sync(&preorder_ctrl->reord_timer);
++		ret = timer_delete_sync(&preorder_ctrl->reord_timer);
+ 	cancel_work_sync(&preorder_ctrl->reord_timer_work);
+ 
+ 	return 0;
+@@ -1515,7 +1515,7 @@ void reord_deinit_sta(struct aicwf_rx_pr
+ 		if(preorder_ctrl->enable){
+ 			preorder_ctrl->enable = false;
+ 			if (timer_pending(&preorder_ctrl->reord_timer)) {
+-				ret = del_timer_sync(&preorder_ctrl->reord_timer);
++				ret = timer_delete_sync(&preorder_ctrl->reord_timer);
+ 			}
+ 			cancel_work_sync(&preorder_ctrl->reord_timer_work);
+ 		}
+@@ -1707,7 +1707,7 @@ module_param(reorder_timeout, int, 0660)
+ 
+ void reord_timeout_handler (struct timer_list *t)
+ {
+-	struct reord_ctrl *preorder_ctrl = from_timer(preorder_ctrl, t, reord_timer);
++	struct reord_ctrl *preorder_ctrl = timer_container_of(preorder_ctrl, t, reord_timer);
+ 
+ #if 0 //AIDEN
+ 	struct aicwf_rx_priv *rx_priv = preorder_ctrl->rx_priv;
+@@ -1855,7 +1855,7 @@ int reord_process_unit(struct aicwf_rx_p
+ 		}
+ 	} else {
+ 	if (timer_pending(&preorder_ctrl->reord_timer)) {
+-			ret = del_timer(&preorder_ctrl->reord_timer);
++			ret = timer_delete(&preorder_ctrl->reord_timer);
+ 	}
+ 	}
+ 	
+@@ -1950,7 +1950,7 @@ void remove_sec_hdr_mgmt_frame(struct hw
+ void defrag_timeout_cb(struct timer_list *t)
+ {
+ 	struct defrag_ctrl_info *defrag_ctrl = NULL;
+-	defrag_ctrl = from_timer(defrag_ctrl, t, defrag_timer);
++	defrag_ctrl = timer_container_of(defrag_ctrl, t, defrag_timer);
+ 
+ 	printk("%s:%p\r\n", __func__, defrag_ctrl);
+ 	spin_lock_bh(&defrag_ctrl->rwnx_hw->defrag_lock);
+@@ -2176,7 +2176,7 @@ check_len_update:
+ 		hdr = (struct ieee80211_hdr *)(skb->data + msdu_offset);
+ 		rwnx_vif = rwnx_rx_get_vif(rwnx_hw, hw_rxhdr->flags_vif_idx);
+ 		if (rwnx_vif) {
+-            cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, GFP_ATOMIC);
++            cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, -1, GFP_ATOMIC);
+ 		}
+ 		goto end;
+ 	}
+@@ -2488,7 +2488,7 @@ check_len_update:
+ 							skb_tmp = defrag_info->skb;
+ 							list_del_init(&defrag_info->list);
+ 							if (timer_pending(&defrag_info->defrag_timer)) {
+-								ret = del_timer(&defrag_info->defrag_timer);
++								ret = timer_delete(&defrag_info->defrag_timer);
+ 							}
+ 							kfree(defrag_info);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+@@ -2541,7 +2541,7 @@ check_len_update:
+ 				if (hw_rxhdr->flags_is_4addr && !rwnx_vif->use_4addr) {
+ 					printk("aicwf: 4addr flag error\n");
+                     cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,
+-                                                       sta->mac_addr, GFP_ATOMIC);
++                                                       sta->mac_addr, -1, GFP_ATOMIC);
+ 				}
+ 			}
+ 
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tdls.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_tdls.c
+@@ -115,11 +115,11 @@ rwnx_prep_tdls_direct(struct rwnx_hw *rw
+ 
+ 	switch (action_code) {
+ 	case WLAN_PUB_ACTION_TDLS_DISCOVER_RES:
+-		skb_put(skb, 1 + sizeof(mgmt->u.action.u.tdls_discover_resp));
++		skb_put(skb, 2 + sizeof(mgmt->u.action.tdls_discover_resp));
+ 		mgmt->u.action.category = WLAN_CATEGORY_PUBLIC;
+-		mgmt->u.action.u.tdls_discover_resp.action_code = WLAN_PUB_ACTION_TDLS_DISCOVER_RES;
+-		mgmt->u.action.u.tdls_discover_resp.dialog_token = dialog_token;
+-		mgmt->u.action.u.tdls_discover_resp.capability =
++		mgmt->u.action.action_code = WLAN_PUB_ACTION_TDLS_DISCOVER_RES;
++		mgmt->u.action.tdls_discover_resp.dialog_token = dialog_token;
++		mgmt->u.action.tdls_discover_resp.capability =
+ 			cpu_to_le16(rwnx_get_tdls_sta_capab(rwnx_vif, status_code));
+ 		break;
+ 	default:
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_wakelock.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_wakelock.c
+@@ -7,18 +7,13 @@
+ 
+ struct wakeup_source *rwnx_wakeup_init(const char *name)
+ {
+-	struct wakeup_source *ws;
+-	ws = wakeup_source_create(name);
+-	wakeup_source_add(ws);
+-	return ws;
++	return NULL;
+ }
+ 
+ void rwnx_wakeup_deinit(struct wakeup_source *ws)
+ {
+ 	if (ws && ws->active)
+ 		__pm_relax(ws);
+-	wakeup_source_remove(ws);
+-	wakeup_source_destroy(ws);
+ }
+ 
+ struct wakeup_source *rwnx_wakeup_register(struct device *dev, const char *name)

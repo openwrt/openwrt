@@ -1,0 +1,34 @@
+From 3a88dd0c8505d23e8e0c07bf16546d577cb7e6a9 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 9 Oct 2026 08:48:47 +1100
+Subject: [PATCH] refactor(allwinner): use 1KB per-core stack size
+
+The previous definition (0x1000 / PLATFORM_CORE_COUNT) allocated 1 KB
+per core on existing 4-core SoCs. However, upcoming SoCs like the A523
+and A733 have 8 cores, which would reduce the per-core stack to 512 bytes.
+This is dangerously tight for multi-core exception handling and PSCI
+power management routines.
+
+Define PLATFORM_STACK_SIZE directly as 0x400 (1 KB) per core. This is a
+NOP for existing 4-core platforms, while ensuring upcoming SoCs with
+higher core counts have adequate stack headroom.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Assisted-by: Antigravity:gemini-3.8-flash
+Change-Id: Ia2c21e2f0a054f66a42211411dc59c9a72be11a5
+(cherry picked from commit 78d2d927db799348b6d3a8ed9b2fb7ec5f689738)
+---
+ plat/allwinner/common/include/platform_def.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/plat/allwinner/common/include/platform_def.h
++++ b/plat/allwinner/common/include/platform_def.h
+@@ -71,7 +71,7 @@
+ 
+ #define PLATFORM_CLUSTER_COUNT		U(1)
+ #define PLATFORM_CORE_COUNT		SUNXI_CPU_COUNT
+-#define PLATFORM_STACK_SIZE		(0x1000 / PLATFORM_CORE_COUNT)
++#define PLATFORM_STACK_SIZE		0x400
+ 
+ #ifndef SPD_none
+ #ifndef BL32_BASE

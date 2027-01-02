@@ -1,0 +1,37 @@
+From f7cddb9abc01f4f2d72ced5b1fcce0ef47932fa4 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:34 +1100
+Subject: [PATCH] sunxi: Add NVMe to distro boot targets
+
+Add BOOT_TARGET_DEVICES_NVME to BOOT_TARGET_DEVICES in sunxi-common.h
+guarded by #ifdef CONFIG_NVME so sunxi boards with PCIe/NVMe enabled
+automatically probe and boot from NVMe devices.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ include/configs/sunxi-common.h | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/include/configs/sunxi-common.h
++++ b/include/configs/sunxi-common.h
+@@ -187,6 +187,12 @@
+ #define BOOT_TARGET_DEVICES_MMC(func)
+ #endif
+ 
++#ifdef CONFIG_NVME
++#define BOOT_TARGET_DEVICES_NVME(func) func(NVME, nvme, 0)
++#else
++#define BOOT_TARGET_DEVICES_NVME(func)
++#endif
++
+ #ifdef CONFIG_AHCI
+ #define BOOT_TARGET_DEVICES_SCSI(func) func(SCSI, scsi, 0)
+ #else
+@@ -224,6 +230,7 @@
+ #define BOOT_TARGET_DEVICES(func) \
+ 	func(FEL, fel, na) \
+ 	BOOT_TARGET_DEVICES_MMC(func) \
++	BOOT_TARGET_DEVICES_NVME(func) \
+ 	BOOT_TARGET_DEVICES_SCSI(func) \
+ 	BOOT_TARGET_DEVICES_USB(func) \
+ 	BOOT_TARGET_DEVICES_PXE(func) \

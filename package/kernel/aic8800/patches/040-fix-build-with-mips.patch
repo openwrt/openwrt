@@ -1,0 +1,35 @@
+From abe6898e983bb35cc96ff3019a0beea0e09012c4 Mon Sep 17 00:00:00 2001
+From: Tianling Shen <cnsztl@immortalwrt.org>
+Date: Thu, 21 May 2026 09:21:18 +0000
+Subject: [PATCH 05/16] aic8800: fix build with mips
+
+Fix conflict with mips PC marco.
+
+Signed-off-by: Tianling Shen <cnsztl@immortalwrt.org>
+[SDIO part of package/kernel/aic8800/patches/070-fix-mips-pc-macro-conflict.patch
+ from ImmortalWrt commit cec44a8d8512]
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+@@ -409,7 +409,7 @@ struct fault_ctxt {
+     uint32_t reg_i[13];
+     uint32_t SP;
+     uint32_t LR;
+-    uint32_t PC;
++    uint32_t pc;
+     uint32_t xPSR;
+     uint32_t PSP;
+     uint32_t MSP;
+@@ -438,7 +438,7 @@ static inline int rwnx_fw_panic_ind(stru
+         printk("REG %d = [%x]\n", i, fault.reg_i[i]);
+     printk("SP = [%x]\n", fault.SP);
+     printk("LR = [%x]\n", fault.LR);
+-    printk("PC = [%x]\n", fault.PC);
++    printk("PC = [%x]\n", fault.pc);
+     printk("PSP = [%x]\n", fault.PSP);
+     printk("xPSR = [%x]\n", fault.xPSR);
+     printk("EXC_RETURN = [%x]\n", fault.EXC_RETURN);

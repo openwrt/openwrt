@@ -1,0 +1,36 @@
+From 0a1f851d5f5454c780265bf617a58a851bc2c0d2 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:52:13 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add I2S3
+
+I2S3 is wired to the audio input of the HDMI transmitter inside the
+SoC and uses DMA request line 6.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -547,6 +547,20 @@
+ 			status = "disabled";
+ 		};
+ 
++		i2s3: i2s@2535000 {
++			compatible = "allwinner,sun60i-a733-i2s",
++				     "allwinner,sun50i-r329-i2s";
++			reg = <0x02535000 0x1000>;
++			interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_I2SPCM3>, <&ccu CLK_I2SPCM3>;
++			clock-names = "apb", "mod";
++			resets = <&ccu RST_BUS_I2SPCM3>;
++			dmas = <&dma 6>, <&dma 6>;
++			dma-names = "rx", "tx";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
+ 		syscon: syscon@3000000 {
+ 			compatible = "allwinner,sun60i-a733-system-controller",
+ 				     "syscon";

@@ -1,0 +1,305 @@
+From 29999456375eccc7559ffb7b540291d50b898d01 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Wed, 2 Sep 2026 10:33:47 +0200
+Subject: [PATCH] feat(allwinner): add A733 support
+
+The A733 is an octa-core Allwinner SoC with six Cortex-A55 and two
+Cortex-A76 cores in a single DynamIQ cluster, so it reuses the same
+GICv3 and PPU power scheme as the A523 with both CPU libraries built in.
+
+What it moves is the per-core state: the execution state and the reset
+vector each get a 4 KB stride of their own in the CPU subsystem instead
+of sitting in packed arrays. Everything else - a power domain per core,
+the cluster ahead of them, and the registers that request a domain -
+matches the A523.
+
+Also enable applicable errata workarounds for the Cortex-A76 r4p1 cores.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Assisted-by: Antigravity:gemini-3.8-flash
+Change-Id: I0ac6352ae6c22b98d90cc6ef5e213a957f74b9c4
+(cherry picked from commit 903bd3e02adafc6bc7c96873e6fe785feda4fcfa)
+---
+ docs/plat/allwinner.rst                       | 12 ++++-
+ .../common/include/sunxi_cpucfg_ncat3.h       | 33 ++++++++++++
+ plat/allwinner/common/include/sunxi_def.h     |  1 +
+ plat/allwinner/common/sunxi_bl31_setup.c      |  3 ++
+ .../allwinner/sun60i_a733/include/sunxi_ccu.h | 14 ++++++
+ .../sun60i_a733/include/sunxi_cpucfg.h        |  7 +++
+ .../sun60i_a733/include/sunxi_mmap.h          | 50 +++++++++++++++++++
+ .../allwinner/sun60i_a733/include/sunxi_spc.h | 16 ++++++
+ plat/allwinner/sun60i_a733/platform.mk        | 33 ++++++++++++
+ .../allwinner/sun60i_a733/sunxi_idle_states.c | 11 ++++
+ plat/allwinner/sun60i_a733/sunxi_power.c      | 17 +++++++
+ 11 files changed, 195 insertions(+), 2 deletions(-)
+ create mode 100644 plat/allwinner/common/include/sunxi_cpucfg_ncat3.h
+ create mode 100644 plat/allwinner/sun60i_a733/include/sunxi_ccu.h
+ create mode 100644 plat/allwinner/sun60i_a733/include/sunxi_cpucfg.h
+ create mode 100644 plat/allwinner/sun60i_a733/include/sunxi_mmap.h
+ create mode 100644 plat/allwinner/sun60i_a733/include/sunxi_spc.h
+ create mode 100644 plat/allwinner/sun60i_a733/platform.mk
+ create mode 100644 plat/allwinner/sun60i_a733/sunxi_idle_states.c
+ create mode 100644 plat/allwinner/sun60i_a733/sunxi_power.c
+
+--- a/docs/plat/allwinner.rst
++++ b/docs/plat/allwinner.rst
+@@ -25,6 +25,8 @@ There is one build target per supported
+ +-------------------+-------------------------------+
+ | sun55i_a523       | A523, A527, T527, H728        |
+ +-------------------+-------------------------------+
++| sun60i_a733       | A733                          |
+++-------------------+-------------------------------+
+ 
+ To build with the default settings for a particular SoC:
+ 
+@@ -88,14 +90,20 @@ See the respective `U-Boot documentation
+ Memory layout
+ -------------
+ 
+-A64, H5, H6, and A523 SoCs
+-~~~~~~~~~~~~~~~~~~~~~~~~~~
++A64, H5, H6, A523, and A733 SoCs
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 
+ On the A523, SRAM A2 is 144 KB, with U-Boot SPL loaded into the lower section.
+ BL31 is loaded at offset 0x14000 (0x00054000), using ``SEPARATE_NOBITS_REGION := 1``
+ so that uninitialized data (BSS and stacks) resides in SRAM A1
+ (0x00021000–0x00040000).
+ 
++On the A733, SRAM A2 is 208 KB, with U-Boot SPL loaded at 0x00047000 and its
++disposable DRAM training data extending past 0x00058000 during early init.
++BL31 is loaded at offset 0x18000 (0x00058000) once DRAM initialization is
++complete, leaving 0x00047000–0x00058000 free for SPL and U-Boot's initial
++pre-relocation stack and heap.
++
+ 
+ BL31 lives in SRAM A2, which is documented to be accessible from secure
+ world only. Since this SRAM region is very limited (48 KB), we take
+--- /dev/null
++++ b/plat/allwinner/common/include/sunxi_cpucfg_ncat3.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_CPUCFG_H
++#define SUNXI_CPUCFG_H
++
++#include <lib/utils_def.h>
++
++#include <sunxi_mmap.h>
++
++/*
++ * Each core is given a kilobyte of its own in the CPU subsystem, holding
++ * the state it comes up in and the address it starts from, where earlier
++ * parts packed those into arrays.
++ */
++#define SUNXI_CPU_INITARCH_REG(n)	(SUNXI_CPUCFG_BASE + 0x1000 + \
++					 (n) * 0x1000)
++#define SUNXI_CPU_INITARCH_AA64		BIT(0)
++
++#define SUNXI_CPUCFG_RVBAR_LO_REG(n)	(SUNXI_CPUCFG_BASE + 0x1004 + \
++					 (n) * 0x1000)
++#define SUNXI_CPUCFG_RVBAR_HI_REG(n)	(SUNXI_CPUCFG_BASE + 0x1008 + \
++					 (n) * 0x1000)
++
++static inline bool sunxi_cpucfg_has_per_cluster_regs(void)
++{
++	return true;
++}
++
++#endif /* SUNXI_CPUCFG_H */
+--- a/plat/allwinner/common/include/sunxi_def.h
++++ b/plat/allwinner/common/include/sunxi_def.h
+@@ -21,6 +21,7 @@
+ #define SUNXI_SOC_H616			0x1823
+ #define SUNXI_SOC_R329			0x1851
+ #define SUNXI_SOC_A523			0x1890
++#define SUNXI_SOC_A733			0x1903
+ 
+ #define SUNXI_VER_BITS_MASK		0xffU
+ #define JEDEC_ALLWINNER_BKID		9U
+--- a/plat/allwinner/common/sunxi_bl31_setup.c
++++ b/plat/allwinner/common/sunxi_bl31_setup.c
+@@ -144,6 +144,9 @@ void bl31_platform_setup(void)
+ 	case SUNXI_SOC_R329:
+ 		soc_name = "R329";
+ 		break;
++	case SUNXI_SOC_A733:
++		soc_name = "A733";
++		break;
+ 	case SUNXI_SOC_A523:
+ 		soc_name = "A523";
+ 		break;
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/include/sunxi_ccu.h
+@@ -0,0 +1,14 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_CCU_H
++#define SUNXI_CCU_H
++
++#define SUNXI_CCU_SEC_SWITCH_REG	(SUNXI_CCU_BASE + 0x1f00)
++
++#define SUNXI_R_PRCM_SEC_SWITCH_REG	(SUNXI_R_PRCM_BASE + 0x0290)
++
++#endif /* SUNXI_CCU_H */
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/include/sunxi_cpucfg.h
+@@ -0,0 +1,7 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include <sunxi_cpucfg_ncat3.h>
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/include/sunxi_mmap.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_MMAP_H
++#define SUNXI_MMAP_H
++
++/* Memory regions */
++#define SUNXI_ROM_BASE			0x00000000
++#define SUNXI_ROM_SIZE			0x00010000
++#define SUNXI_SRAM_BASE			0x00040000
++#define SUNXI_SRAM_SIZE			0x00034000
++#define SUNXI_SRAM_A2_BASE		0x00040000
++#define SUNXI_SRAM_A2_BL31_OFFSET	0x00018000
++#define SUNXI_SRAM_A2_SIZE		0x00034000
++#define SUNXI_DEV_BASE			0x01000000
++#define SUNXI_DEV_SIZE			0x09000000
++#define SUNXI_DRAM_BASE			0x40000000
++#define SUNXI_DRAM_VIRT_BASE		0x0a000000
++
++/* Memory-mapped devices */
++#define SUNXI_PIO_BASE			0x02000000
++#define SUNXI_CCU_BASE			0x02002000
++#define SUNXI_WDOG_BASE			0x02050000
++#define SUNXI_SPC_BASE			0x02054000
++#define SUNXI_UART0_BASE		0x02500000
++#define SUNXI_SYSCON_BASE		0x03000000
++#define SUNXI_MSGBOX_BASE		0x03004000
++#define SUNXI_SID_BASE			0x03006000
++#define SUNXI_GICD_BASE			0x03400000
++#define SUNXI_GICR_BASE			0x03460000
++#define SUNXI_DMA_BASE			0x04601000
++#define SUNXI_R_SPC_BASE		0x07002000
++#define SUNXI_R_TZMA_BASE		0x07003000
++#define SUNXI_R_PRCM_BASE		0x07010000
++#define SUNXI_R_WDOG_BASE		0x07021000
++#define SUNXI_R_PIO_BASE		0x07025000
++#define SUNXI_R_CPUCFG_BASE		0x07050000
++#define SUNXI_PPU_BASE			0x07051000
++#define SUNXI_R_UART_BASE		0x07080000
++#define SUNXI_R_I2C_BASE		0x07083000
++#define SUNXI_RTC_BASE			0x07090000
++#define SUNXI_R_MSGBOX_BASE		0x07094000
++#define SUNXI_CPUCFG_BASE		0x08000000
++#define SUNXI_CLUSTER_CFG_BASE		0x08860000
++#define SUNXI_CPU_PLL_CFG_BASE		0x08870000
++
++#endif /* SUNXI_MMAP_H */
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/include/sunxi_spc.h
+@@ -0,0 +1,16 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef SUNXI_SPC_H
++#define SUNXI_SPC_H
++
++#define SUNXI_SPC_NUM_PORTS		24
++
++#define SUNXI_SPC_DECPORT_STA_REG(p)	(SUNXI_SPC_BASE + 0x0000 + 0x10 * (p))
++#define SUNXI_SPC_DECPORT_SET_REG(p)	(SUNXI_SPC_BASE + 0x0004 + 0x10 * (p))
++#define SUNXI_SPC_DECPORT_CLR_REG(p)	(SUNXI_SPC_BASE + 0x0008 + 0x10 * (p))
++
++#endif /* SUNXI_SPC_H */
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/platform.mk
+@@ -0,0 +1,33 @@
++#
++# Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++#
++
++# Allwinner A733 supports Armv8.2 extensions
++ARM_ARCH_MAJOR := 8
++ARM_ARCH_MINOR := 2
++
++# Six Cortex-A55 and two Cortex-A76 cores, in one cluster
++SUNXI_CPU_COUNT := 8
++
++SUNXI_SETUP_REGULATORS := 0
++
++# No ARISC SCP support at the moment
++SUNXI_PSCI_USE_SCPI     :=      0
++SUNXI_PSCI_USE_NATIVE   :=      1
++
++# The differences between the platforms are covered by the include files.
++include plat/allwinner/common/allwinner-common.mk
++include plat/allwinner/common/allwinner-common-a55.mk
++
++BL31_SOURCES		+=	lib/cpus/${ARCH}/cortex_a76.S
++
++# Enable workarounds for Cortex-A76 errata. Allwinner uses r4p1.
++ERRATA_A76_1946160	:=	1
++ERRATA_A76_2356586	:=	1
++ERRATA_A76_2743102	:=	1
++ERRATA_A76_3888013	:=	1
++
++# The Cortex-A76 has no 32-bit state to save
++CTX_INCLUDE_AARCH32_REGS	:=	0
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/sunxi_idle_states.c
+@@ -0,0 +1,11 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include <sunxi_private.h>
++
++const struct psci_cpu_idle_state sunxi_idle_states[] = {
++	{}
++};
+--- /dev/null
++++ b/plat/allwinner/sun60i_a733/sunxi_power.c
+@@ -0,0 +1,17 @@
++/*
++ * Copyright (c) 2026, ARM Limited and Contributors. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include <sunxi_private.h>
++
++int sunxi_pmic_setup(uint16_t socid, const void *fdt)
++{
++	/* PMIC not yet supported */
++	return 0;
++}
++
++void sunxi_power_down(void)
++{
++}

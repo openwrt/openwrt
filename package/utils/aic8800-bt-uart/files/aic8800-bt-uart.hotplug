@@ -1,0 +1,59 @@
+#!/bin/sh
+
+phy="${DEVPATH##*/}"
+serdevfile="/var/run/aic8800-bt-$phy.serdev"
+
+bt_serdev() {
+	local dev
+
+	for dev in /sys/bus/serial/devices/*; do
+		[ -e "$dev/of_node/compatible" ] || continue
+		tr '\0' '\n' < "$dev/of_node/compatible" | grep -qx 'aic,aic8800d80-bt' || continue
+		echo "${dev##*/}"
+		return 0
+	done
+
+	return 1
+}
+
+bt_serdev_bind() {
+	local dev
+
+	grep -qx 'SDIO_ID=C8A1:0082' "/sys/$DEVPATH/device/uevent" 2>/dev/null || return 0
+
+	dev="$(bt_serdev)" || {
+		logger -t aic8800-bt "no aic,aic8800d80-bt node below a serial port"
+		return 0
+	}
+
+	# btaic may only talk to the controller once this PHY's driver has
+	# downloaded the Bluetooth firmware, which is done when the PHY appears
+	echo "$dev" > "$serdevfile"
+	[ -e "/sys/bus/serial/devices/$dev/driver" ] && return 0
+
+	if [ -d /sys/bus/serial/drivers/bt_aic_uart ]; then
+		echo "$dev" > /sys/bus/serial/drivers/bt_aic_uart/bind
+		return
+	fi
+
+	modprobe btaic || logger -t aic8800-bt "cannot load btaic for $dev"
+}
+
+bt_serdev_unbind() {
+	local dev
+
+	[ -f "$serdevfile" ] || return 0
+	read -r dev < "$serdevfile"
+	rm -f "$serdevfile"
+	[ -e "/sys/bus/serial/devices/$dev/driver" ] || return 0
+	echo "$dev" > /sys/bus/serial/drivers/bt_aic_uart/unbind
+}
+
+case "$ACTION" in
+add)
+	bt_serdev_bind
+	;;
+remove)
+	bt_serdev_unbind
+	;;
+esac

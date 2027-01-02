@@ -1,0 +1,54 @@
+From 051892611ceef6eb62dd0ff4b77badcb0f8f80e0 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 18 Jul 2026 13:34:35 +0200
+Subject: [PATCH] drm/sun4i: Enable DE33 plane scalers
+
+Describe the H616 scaler attached to each routed VI and UI
+channel. Channel 0 uses the edge-detection VSU10 variant while the
+remaining channels use VSU8.
+
+This also exposes YUV formats on DE33 VI planes now that their required
+chroma upsampling path is available.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c  | 13 ++++++++-----
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c |  4 ----
+ 2 files changed, 8 insertions(+), 9 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -29,11 +29,14 @@ static const struct sun50i_planes_quirks
+ 	},
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+-		/*
+-		 * TODO: All planes support scaling, but driver needs
+-		 * improvements to properly support it.
+-		 */
+-		.scaler_type    = {},
++		.scaler_type    = {
++			[0] = SUN8I_SCALER_VI_ED,
++			[1] = SUN8I_SCALER_VI_8,
++			[2] = SUN8I_SCALER_VI_8,
++			[6] = SUN8I_SCALER_VI_8,
++			[7] = SUN8I_SCALER_VI_8,
++			[8] = SUN8I_SCALER_VI_8,
++		},
+ 		.scanline_yuv	= {4096, 2048, 2048},
+ 		/*
+ 		 * Vendor driver lists 4096 pixels for channel 0, but second
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -473,10 +473,6 @@ struct sun8i_layer *sun8i_vi_layer_init_
+ 	}
+ 
+ 	if (layer->cfg->de_type >= SUN8I_MIXER_DE3) {
+-		/*
+-		 * TODO: DE33 drivers doesn't support scaling yet, which is a
+-		 * requirement for YUV support.
+-		 */
+ 		yuv_support = layer->cfg->scaler_type[phy_index] !=
+ 			      SUN8I_SCALER_NONE;
+ 		if (yuv_support) {

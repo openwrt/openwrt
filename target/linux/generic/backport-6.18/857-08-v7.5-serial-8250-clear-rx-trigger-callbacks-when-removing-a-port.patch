@@ -1,0 +1,45 @@
+From 566e5a587085bd0e7f69f1a569f70308b01df7b7 Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Tue, 15 Dec 2026 19:26:41 -0700
+Subject: [PATCH] serial: 8250: clear RX trigger callbacks when removing a port
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+After a driver is unloaded, reading or writing rx_trig_bytes on the
+replacement legacy port can call into freed module text. Accessing the
+sysfs attribute does not require opening the port, and the FIFO checks
+in the generic handlers do not guard calls to a driver's callbacks.
+
+serial8250_unregister_port() normally re-registers the persistent slot
+as an unknown legacy port. The slot retains its RX trigger callbacks
+and sysfs attribute group.
+
+Clear both callbacks after uart_remove_one_port() has drained the old
+sysfs users and before registering the fallback port. Its RX trigger
+attribute then uses the generic handlers, which reject a port without
+FIFO capabilities.
+
+Fixes: 8a6c543cf8b3 ("serial: 8250: allow UART drivers to override rx_trig_bytes handling")
+Cc: Crescent Hsieh <crescentcy.hsieh@moxa.com>
+Cc: Ilpo Järvinen <ilpo.jarvinen@linux.intel.com>
+Cc: Andy Shevchenko <andriy.shevchenko@linux.intel.com>
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261215-submit-serial-8250-fixes-v1-v2-4-db317bdfd2f9@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/tty/serial/8250/8250_core.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/tty/serial/8250/8250_core.c
++++ b/drivers/tty/serial/8250/8250_core.c
+@@ -912,6 +912,9 @@ void serial8250_unregister_port(int line
+ 	uart_remove_one_port(&serial8250_reg, &uart->port);
+ 	uart->port.get_divisor = NULL;
+ 	uart->port.set_divisor = NULL;
++	/* The fallback port must use the generic RX trigger handlers. */
++	uart->port.get_rxtrig = NULL;
++	uart->port.set_rxtrig = NULL;
+ 	if (serial8250_isa_devs) {
+ 		uart->port.flags &= ~UPF_BOOT_AUTOCONF;
+ 		uart->port.type = PORT_UNKNOWN;

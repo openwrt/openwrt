@@ -1,0 +1,256 @@
+From b31a4f001d7b7770d995dbf998d453d4a046f5d7 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 11 Jul 2026 12:47:30 +0200
+Subject: [PATCH] media: cedrus: Add P010 capture format and shared 10-bit
+ output helpers
+
+Advertise the P010 capture format for 10-bit capable decoders and add
+the shared helpers used to produce it.  For 10-bit output the hardware
+reconstructs into an 8-bit NV12 surface plus an appended low-2-bit
+plane; P010 is produced by the secondary ("scale-down/rotate") output
+engine, which converts that reconstruction into the userspace-visible
+P010 surface placed at the start of the capture buffer.
+
+The reconstruction addressing, buffer sizing and secondary-output
+register programming are identical for the VP9 and H.265 decoders,
+which drive the same video engine, so factor them into common helpers.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.h   | 75 +++++++++++++++++++
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    | 35 +++++++++
+ .../staging/media/sunxi/cedrus/cedrus_hw.h    |  3 +
+ .../staging/media/sunxi/cedrus/cedrus_regs.h  |  4 +
+ .../staging/media/sunxi/cedrus/cedrus_video.c | 40 ++++++++++
+ 5 files changed, 157 insertions(+)
+
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -297,6 +297,81 @@ static inline dma_addr_t cedrus_dst_buf_
+ 	return buf ? cedrus_buf_addr(buf, &ctx->dst_fmt, plane) : 0;
+ }
+ 
++/*
++ * Size of the low-2-bit plane the hardware appends after the 8-bit NV12
++ * planes for 10-bit reconstruction.  Shared by all codecs.
++ */
++static inline u32 cedrus_dst_2bit_size(unsigned int width, unsigned int height)
++{
++	return ALIGN(width / 4, 32) * height * 3 / 2;
++}
++
++static inline bool cedrus_dst_is_p010(struct cedrus_ctx *ctx)
++{
++	return ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_P010;
++}
++
++/* Size of the userspace-visible P010 surface at the buffer start. */
++static inline u32 cedrus_dst_p010_size(struct cedrus_ctx *ctx)
++{
++	return ctx->dst_fmt.bytesperline * ctx->dst_fmt.height * 3 / 2;
++}
++
++/*
++ * Format describing the 8-bit NV12 reconstruction/reference surface.
++ * For P010 output this is a hidden surface (NV12 planes plus an appended
++ * 2-bit plane) that follows the visible P010 data; otherwise it is the
++ * capture format itself.
++ */
++static inline struct v4l2_pix_format
++cedrus_dst_frame_fmt(struct cedrus_ctx *ctx)
++{
++	struct v4l2_pix_format fmt = ctx->dst_fmt;
++
++	if (cedrus_dst_is_p010(ctx)) {
++		fmt.pixelformat = V4L2_PIX_FMT_NV12;
++		fmt.bytesperline = ALIGN(fmt.width, 16);
++	}
++
++	return fmt;
++}
++
++/*
++ * Address of a plane of the reconstruction/reference surface.  Identical
++ * to cedrus_dst_buf_addr() for non-P010 output; for P010 it points past
++ * the visible P010 data to the hidden NV12 surface.
++ */
++static inline dma_addr_t cedrus_dst_frame_addr(struct cedrus_ctx *ctx,
++					       struct vb2_buffer *buf,
++					       unsigned int plane)
++{
++	struct v4l2_pix_format fmt = cedrus_dst_frame_fmt(ctx);
++	dma_addr_t addr;
++
++	if (!buf)
++		return 0;
++
++	addr = vb2_dma_contig_plane_dma_addr(buf, 0);
++	if (cedrus_dst_is_p010(ctx))
++		addr += cedrus_dst_p010_size(ctx);
++
++	return addr + (dma_addr_t)fmt.bytesperline * fmt.height * plane;
++}
++
++/*
++ * Extra capture-buffer space needed for P010 output beyond the visible
++ * plane: the hidden 8-bit NV12 reconstruction surface.  The appended
++ * low-2-bit plane is sized by each codec.
++ */
++static inline unsigned int
++cedrus_dst_p010_extra_size(struct v4l2_pix_format *pix_fmt)
++{
++	if (pix_fmt->pixelformat != V4L2_PIX_FMT_P010)
++		return 0;
++
++	return ALIGN(pix_fmt->width, 16) * pix_fmt->height * 3 / 2;
++}
++
+ static inline void cedrus_write_ref_buf_addr(struct cedrus_ctx *ctx,
+ 					     struct vb2_queue *q,
+ 					     u64 timestamp,
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -153,6 +153,41 @@ void cedrus_dst_format_set(struct cedrus
+ 	}
+ }
+ 
++/*
++ * Program the secondary ("scale-down/rotate") output engine to convert
++ * the 8-bit NV12 reconstruction into the userspace-visible P010 surface
++ * at the start of the capture buffer.  The caller must already have
++ * configured the primary output (which writes the hidden NV12
++ * reconstruction/reference surface after the P010 data) and must still
++ * set the per-codec 10-bit configuration and the second-output enable
++ * bit in the function control register.  Shared by the VP9 and H.265
++ * decoders, which drive the same video engine.
++ */
++void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
++				struct vb2_buffer *dst_buf)
++{
++	struct cedrus_dev *dev = ctx->dev;
++	u32 stride = ctx->dst_fmt.bytesperline;
++	u32 chroma_size = stride * ctx->dst_fmt.height / 2;
++	dma_addr_t luma = cedrus_dst_buf_addr(ctx, dst_buf, 0);
++	dma_addr_t chroma = cedrus_dst_buf_addr(ctx, dst_buf, 1);
++	u32 reg;
++
++	reg = VE_PRIMARY_FB_LINE_STRIDE_LUMA(stride) |
++	      VE_PRIMARY_FB_LINE_STRIDE_CHROMA(stride);
++	cedrus_write(dev, VE_SECONDARY_FB_LINE_STRIDE, reg);
++
++	reg = VE_SECONDARY_OUT_FMT_EXT | VE_CHROMA_BUF_LEN_SDRT(chroma_size);
++	cedrus_write(dev, VE_CHROMA_BUF_LEN, reg);
++
++	reg = VE_PRIMARY_OUT_FMT_NV12 | VE_SECONDARY_OUT_FMT_EXT_NV12;
++	cedrus_write(dev, VE_PRIMARY_OUT_FMT, reg);
++
++	cedrus_write(dev, VE_DEC_H265_SDRT_CTRL, 0);
++	cedrus_write(dev, VE_DEC_H265_SDRT_LUMA_ADDR, luma >> 8);
++	cedrus_write(dev, VE_DEC_H265_SDRT_CHROMA_ADDR, chroma >> 8);
++}
++
+ static irqreturn_t cedrus_irq(int irq, void *data)
+ {
+ 	struct cedrus_dev *dev = data;
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.h
+@@ -23,6 +23,9 @@ void cedrus_engine_reset(struct cedrus_d
+ void cedrus_dst_format_set(struct cedrus_dev *dev,
+ 			   struct v4l2_pix_format *fmt);
+ 
++void cedrus_dst_p010_output_set(struct cedrus_ctx *ctx,
++				struct vb2_buffer *dst_buf);
++
+ int cedrus_hw_suspend(struct device *device);
+ int cedrus_hw_resume(struct device *device);
+ 
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_regs.h
+@@ -71,6 +71,7 @@
+ #define VE_INTRAPRED_DRAM_BUF_ADDR		0x58
+ #define VE_PRIMARY_CHROMA_BUF_LEN		0xc4
+ #define VE_PRIMARY_FB_LINE_STRIDE		0xc8
++#define VE_SECONDARY_FB_LINE_STRIDE 0xcc
+ 
+ #define VE_PRIMARY_FB_LINE_STRIDE_CHROMA(s)	SHIFT_AND_MASK_BITS(s, 31, 16)
+ #define VE_PRIMARY_FB_LINE_STRIDE_LUMA(s)	SHIFT_AND_MASK_BITS(s, 15, 0)
+@@ -526,6 +527,9 @@
+ 	SHIFT_AND_MASK_BITS(v, 10, 0)
+ #define VE_DEC_H265_10BIT_CONFIGURE		(VE_ENGINE_DEC_H265 + 0x8c)
+ 
++/* Convert the secondary output to P010; same bit for VP9 and H.265. */
++#define VE_DEC_10BIT_CFG_P010 BIT(12)
++
+ #define VE_DEC_H265_LOW_ADDR_PRIMARY_CHROMA(a) \
+ 	SHIFT_AND_MASK_BITS(a, 31, 24)
+ #define VE_DEC_H265_LOW_ADDR_SECONDARY_CHROMA(a) \
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_video.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_video.c
+@@ -56,6 +56,12 @@ static struct cedrus_format cedrus_forma
+ 		.capabilities	= CEDRUS_CAPABILITY_VP9_DEC,
+ 	},
+ 	{
++		.pixelformat = V4L2_PIX_FMT_P010,
++		.directions = CEDRUS_DECODE_DST,
++		.capabilities = CEDRUS_CAPABILITY_UNTILED |
++				CEDRUS_CAPABILITY_H265_10_DEC,
++	},
++	{
+ 		.pixelformat	= V4L2_PIX_FMT_NV12,
+ 		.directions	= CEDRUS_DECODE_DST,
+ 		.capabilities	= CEDRUS_CAPABILITY_UNTILED,
+@@ -83,6 +89,17 @@ static struct cedrus_format cedrus_forma
+ 
+ #define CEDRUS_FORMATS_COUNT	ARRAY_SIZE(cedrus_formats)
+ 
++static bool cedrus_is_10bit_dst_format_supported(struct cedrus_ctx *ctx)
++{
++	if (ctx->bit_depth <= 8)
++		return false;
++
++	switch (ctx->src_fmt.pixelformat) {
++	default:
++		return false;
++	}
++}
++
+ static bool cedrus_check_format(struct cedrus_ctx *ctx,
+ 				const struct cedrus_format *fmt,
+ 				u32 directions)
+@@ -91,6 +108,17 @@ static bool cedrus_check_format(struct c
+ 	    !(fmt->directions & directions))
+ 		return false;
+ 
++	/*
++	 * The 10-bit P010 format is only usable when the current
++	 * stream is actually 10-bit; skip it otherwise so the
++	 * default (first matching) format falls through to an
++	 * 8-bit one.  Its early position in the array makes it the
++	 * preferred default for 10-bit streams.
++	 */
++	if (fmt->pixelformat == V4L2_PIX_FMT_P010 &&
++	    !cedrus_is_10bit_dst_format_supported(ctx))
++		return false;
++
+ 	/* The 10-bit VP9 2-bit plane would overlap the tiled chroma plane. */
+ 	if (ctx->src_fmt.pixelformat == V4L2_PIX_FMT_VP9_FRAME &&
+ 	    ctx->bit_depth > 8 &&
+@@ -186,6 +214,18 @@ void cedrus_prepare_format(struct v4l2_p
+ 		sizeimage += bytesperline * height / 2;
+ 
+ 		break;
++
++	case V4L2_PIX_FMT_P010:
++		/* 16-aligned stride, two bytes per luma sample. */
++		bytesperline = ALIGN(width, 16) * 2;
++
++		/* 16-aligned height. */
++		height = ALIGN(height, 16);
++
++		/* Luma plane plus interleaved 4:2:0 chroma plane. */
++		sizeimage = bytesperline * height * 3 / 2;
++
++		break;
+ 	}
+ 
+ 	pix_fmt->width = width;

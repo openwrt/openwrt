@@ -1,0 +1,30 @@
+From c662fe734e275eef84ddc8bb2d117b1615371e25 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Mon, 27 Oct 2025 20:18:59 +0100
+Subject: [PATCH] feat(gicv2): make IRQ groups optional
+
+Not all platforms define Group 0 interrupts. Make G0 and G1S groups
+optional so such platforms can use generic driver.
+
+Change-Id: I4320afcfb514f6aef0c4a1bcbec847772233cd34
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+(cherry picked from commit f20dcb11ff3311de2cda80b09909bb6f2c79ae18)
+---
+ drivers/arm/gic/v2/gicv2_base.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/drivers/arm/gic/v2/gicv2_base.c
++++ b/drivers/arm/gic/v2/gicv2_base.c
+@@ -20,8 +20,12 @@
+  * interrupts.
+  *****************************************************************************/
+ static const interrupt_prop_t arm_interrupt_props[] = {
++#ifdef PLAT_ARM_G1S_IRQ_PROPS
+ 	PLAT_ARM_G1S_IRQ_PROPS(GICV2_INTR_GROUP0),
++#endif
++#ifdef PLAT_ARM_G0_IRQ_PROPS
+ 	PLAT_ARM_G0_IRQ_PROPS(GICV2_INTR_GROUP0)
++#endif
+ };
+ 
+ static unsigned int target_mask_array[PLATFORM_CORE_COUNT];

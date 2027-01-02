@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 02:37:57 +0000
+Subject: [PATCH] net: phy: xpowers: drop disable_autonomous_eee on the 6.18
+ backport
+
+struct phy_driver gained the disable_autonomous_eee callback after 6.18,
+so the AC200/AC300 EPHY driver backported from net-next does not build
+against this kernel. Drop the callback and its helper. The PHY still
+comes up and links; only the driver-initiated disable of the PHY's
+autonomous EEE is skipped, which the networking stack's own EEE handling
+covers.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/net/phy/xpowers/acx00.c | 15 ---------------
+ 1 file changed, 15 deletions(-)
+
+--- a/drivers/net/phy/xpowers/acx00.c
++++ b/drivers/net/phy/xpowers/acx00.c
+@@ -313,20 +313,6 @@ out_put_node:
+ 	return ret;
+ }
+ 
+-static int acx00_ephy_disable_autonomous_eee(struct phy_device *phydev)
+-{
+-	struct acx00_ephy_priv *priv = phydev->priv;
+-	int ret;
+-
+-	mutex_lock(&priv->state_lock);
+-	ret = phy_modify_paged(phydev, ACX00_PAGE_1,
+-			       ACX00_PAGE1_INTELLIGENT_EEE_CONTROL_REG,
+-			       ACX00_PAGE1_INTELLIGENT_EEE_ENABLE, 0);
+-	mutex_unlock(&priv->state_lock);
+-
+-	return ret;
+-}
+-
+ static int acx00_ephy_probe(struct phy_device *phydev)
+ {
+ 	struct device *dev = &phydev->mdio.dev;
+@@ -633,7 +619,6 @@ static struct phy_driver acx00_ephy_driv
+ 		.write_page = acx00_ephy_write_page,
+ 		.soft_reset = acx00_ephy_soft_reset,
+ 		.config_init = acx00_ephy_config_init,
+-		.disable_autonomous_eee = acx00_ephy_disable_autonomous_eee,
+ 		.suspend = acx00_ephy_suspend,
+ 		.resume = acx00_ephy_resume,
+ 	},

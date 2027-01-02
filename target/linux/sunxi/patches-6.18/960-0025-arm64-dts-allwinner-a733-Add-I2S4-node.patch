@@ -1,0 +1,40 @@
+From 03b8f88d777ef5e13fd77e2b3a0d6e300e6f0b90 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 03:06:21 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add I2S4 node
+
+I2S4 sits at 0x02536000, the fifth of the I2S/PCM blocks spaced 0x1000
+apart from 0x02532000, and uses DMA request line 7 for both directions.
+The vendor device tree lists no interrupt for these blocks; SPI 46
+follows I2S3, which was measured at SPI 45. The node refers to the DMA
+controller at 0x04601000 by the label dma and builds once that node is
+part of the tree.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -561,6 +561,20 @@
+ 			status = "disabled";
+ 		};
+ 
++		i2s4: i2s@2536000 {
++			compatible = "allwinner,sun60i-a733-i2s",
++				     "allwinner,sun50i-r329-i2s";
++			reg = <0x02536000 0x1000>;
++			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_I2SPCM4>, <&ccu CLK_I2SPCM4>;
++			clock-names = "apb", "mod";
++			resets = <&ccu RST_BUS_I2SPCM4>;
++			dmas = <&dma 7>, <&dma 7>;
++			dma-names = "rx", "tx";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
+ 		syscon: syscon@3000000 {
+ 			compatible = "allwinner,sun60i-a733-system-controller",
+ 				     "syscon";

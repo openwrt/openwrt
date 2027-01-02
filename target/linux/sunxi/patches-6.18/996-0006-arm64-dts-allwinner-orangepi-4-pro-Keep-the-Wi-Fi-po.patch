@@ -1,0 +1,26 @@
+From f85e6d6933f79b5cd6c713a0893feaf79a2c0fbe Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 10:04:09 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Keep the Wi-Fi power
+ in suspend
+
+The rails and the WL_REG_ON line of the AIC8800D80 on MMC1 stay on in
+suspend-to-idle, so the host can keep the chip powered while the
+system sleeps. Declare that, so that its driver can keep the Bluetooth
+controller able to wake the system.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -291,6 +291,7 @@
+ 
+ &mmc1 {
+ 	bus-width = <4>;
++	keep-power-in-suspend;
+ 	mmc-pwrseq = <&wifi_pwrseq>;
+ 	non-removable;
+ 	vmmc-supply = <&reg_dcdc1>;

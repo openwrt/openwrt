@@ -1,0 +1,32 @@
+From aeb752b87cfff454e5e86bafef6df997d52bbede Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 11:35:57 +0000
+Subject: [PATCH] serial: 8250_dw: set the A733 UART up like the A523
+
+The A733 UART has no CPR register, so the generic setup leaves the port
+without automatic flow control and honours CTS in software only. A peer
+that drops RTS then still receives the rest of the TX FIFO, which made
+the AIC8800D80 Bluetooth controller on the Orange Pi 4 Pro lose the end
+of a 245-byte HCI command.
+
+The A733 FIFO Clock Control register at 0xf0 has the A523 layout, with
+the FIFO depth in bits 31:8, so use the platform data of the A523 and
+D1, dw8250_sunxi_fcc_data: the sunxi setup with automatic flow control,
+the per-port FIFO depth from FCC and SKIP_SET_RATE.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/tty/serial/8250/8250_dw.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -1075,7 +1075,7 @@ static const struct of_device_id dw8250_
+ 	{ .compatible = "allwinner,sun20i-d1-uart", .data = &dw8250_sunxi_fcc_data },
+ 	{ .compatible = "allwinner,sun50i-h616-uart", .data = &dw8250_h616_data },
+ 	{ .compatible = "allwinner,sun55i-a523-uart", .data = &dw8250_sunxi_fcc_data },
+-	{ .compatible = "allwinner,sun60i-a733-uart", .data = &dw8250_skip_set_rate_data },
++	{ .compatible = "allwinner,sun60i-a733-uart", .data = &dw8250_sunxi_fcc_data },
+ 	{ .compatible = "cavium,octeon-3860-uart", .data = &dw8250_octeon_3860_data },
+ 	{ .compatible = "marvell,armada-38x-uart", .data = &dw8250_armada_38x_data },
+ 	{ .compatible = "renesas,rzn1-uart", .data = &dw8250_renesas_rzn1_data },

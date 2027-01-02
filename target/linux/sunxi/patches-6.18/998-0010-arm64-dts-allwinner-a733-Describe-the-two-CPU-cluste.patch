@@ -1,0 +1,33 @@
+From a4ecfe5a68e549f47d548778931eb719eba02b05 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:52:26 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Describe the two CPU clusters
+
+The A733 has six Cortex-A55 cores and two Cortex-A76 cores with their
+own clock and supply each. Describe them as two clusters in the CPU
+map, so that the topology the scheduler sees matches the hardware.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -46,12 +46,14 @@
+ 				core5 {
+ 					cpu = <&cpu5>;
+ 				};
++			};
+ 
+-				core6 {
++			cluster1 {
++				core0 {
+ 					cpu = <&cpu6>;
+ 				};
+ 
+-				core7 {
++				core1 {
+ 					cpu = <&cpu7>;
+ 				};
+ 			};

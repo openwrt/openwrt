@@ -1,0 +1,44 @@
+From bd4dc42983b80ae2b71cd7b28042567d4b2ad19f Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 11:06:56 +0000
+Subject: [PATCH 06/16] aic8800: sdio: use IS_ENABLED() for the user config
+ switches
+
+CFG_USER_CHAN_MAX_TXPWR_EN and CFG_USER_APM_PRBRSP_OFFLOAD_DISABLE
+expand to defined() and are then evaluated in #if, which is undefined
+behaviour and trips -Wexpansion-to-defined. IS_ENABLED() gives the same
+result for the options the driver Makefiles pass as -D flags.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c  | 4 ++--
+ .../driver/aic8800/aic8800_bsp/aic8800d80x2_compat.c          | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80_compat.c
+@@ -60,9 +60,9 @@ u32 adaptivity_patch_tbl_8800d80[][2] =
+ #define USER_EXT_FLAGS_DEFAULT_D80      (USER_PWROFST_COVER_CALIB_FLAG)
+ 
+ #define CFG_USER_PWROFST_COVER_CALIB_EN     (1)
+-#define CFG_USER_CHAN_MAX_TXPWR_EN          (defined(CONFIG_POWER_LIMIT))
++#define CFG_USER_CHAN_MAX_TXPWR_EN          IS_ENABLED(CONFIG_POWER_LIMIT)
+ #define CFG_USER_TX_USE_ANA_F_EN            (0)
+-#define CFG_USER_APM_PRBRSP_OFFLOAD_DISABLE (defined(CONFIG_PRBREQ_REPORT))
++#define CFG_USER_APM_PRBRSP_OFFLOAD_DISABLE IS_ENABLED(CONFIG_PRBREQ_REPORT)
+ #define CFG_USER_HE_MU_EDCA_UPDATE_DISABLE  (0)
+ #define CFG_USER_LOFT_CALIB_DISABLE_DISABLE (0)
+ #define CFG_USER_CAPA_CALIB_DISABLE_DISABLE (0)
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80x2_compat.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic8800d80x2_compat.c
+@@ -18,8 +18,8 @@
+      USER_SETCH_LOFT_CALIB_EN_FLAG)
+ 
+ #define CFG_USER_PWROFST_COVER_CALIB_EN     (1)
+-#define CFG_USER_CHAN_MAX_TXPWR_EN          (defined(CONFIG_POWER_LIMIT))
+-#define CFG_USER_APM_PRBRSP_OFFLOAD_DISABLE (defined(CONFIG_PRBREQ_REPORT))
++#define CFG_USER_CHAN_MAX_TXPWR_EN          IS_ENABLED(CONFIG_POWER_LIMIT)
++#define CFG_USER_APM_PRBRSP_OFFLOAD_DISABLE IS_ENABLED(CONFIG_PRBREQ_REPORT)
+ #define CFG_USER_HE_MU_EDCA_UPDATE_DISABLE  (0)
+ #define CFG_USER_RF_WITH_SAW_EN             (0)
+ #define CFG_USER_SETCH_LOFT_CALIB_EN        (1)

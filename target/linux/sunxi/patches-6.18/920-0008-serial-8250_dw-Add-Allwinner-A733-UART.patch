@@ -1,0 +1,32 @@
+From 5b4325b295621b4d451ad0d7ebd166ffdac398a0 Mon Sep 17 00:00:00 2001
+From: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Date: Mon, 19 Oct 2026 17:06:13 -0300
+Subject: [PATCH] serial: 8250_dw: Add Allwinner A733 UART
+
+On the A733, dw8250_set_termios() stops the UART clock around
+clk_set_rate() on every termios change that reaches the driver. If TX is
+active at that moment, the character being shifted out is corrupted.
+
+No baud rate change is required to trigger the problem. Toggling only
+CLOCAL or CSTOPB 300 times during continuous console output corrupted
+bytes in every run without the quirk and in none with it.
+
+Use the existing SKIP_SET_RATE quirk, as the JH7100 and SG2044 UARTs do.
+
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+Link: https://patch.msgid.link/a3505ad8e74a08faa270881f0efbfe0d0d82d6e0.1792439398.git.vinicius.eduardo.pedrosa@gmail.com
+---
+ drivers/tty/serial/8250/8250_dw.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/tty/serial/8250/8250_dw.c
++++ b/drivers/tty/serial/8250/8250_dw.c
+@@ -1075,6 +1075,7 @@ static const struct of_device_id dw8250_
+ 	{ .compatible = "allwinner,sun20i-d1-uart", .data = &dw8250_sunxi_fcc_data },
+ 	{ .compatible = "allwinner,sun50i-h616-uart", .data = &dw8250_h616_data },
+ 	{ .compatible = "allwinner,sun55i-a523-uart", .data = &dw8250_sunxi_fcc_data },
++	{ .compatible = "allwinner,sun60i-a733-uart", .data = &dw8250_skip_set_rate_data },
+ 	{ .compatible = "cavium,octeon-3860-uart", .data = &dw8250_octeon_3860_data },
+ 	{ .compatible = "marvell,armada-38x-uart", .data = &dw8250_armada_38x_data },
+ 	{ .compatible = "renesas,rzn1-uart", .data = &dw8250_renesas_rzn1_data },

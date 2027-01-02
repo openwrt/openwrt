@@ -1,0 +1,36 @@
+From f3159be601270d94bc40dd665bab42ae862bce14 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:19:41 +0000
+Subject: [PATCH] drm/sun4i: planes: Enable the ASU scaler of the A733
+
+Video channel 0 of the A733 has an ASU scaler. The vendor BSP gives it
+line buffers of 4096 pixels for YUV and RGB and 2048 pixels for the
+edge directed mode, where the other channels have VSU8 units with
+smaller buffers. Describe it, which makes scaling and the YUV formats
+available on that channel up to 4k.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun50i_planes.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/sun4i/sun50i_planes.c
++++ b/drivers/gpu/drm/sun4i/sun50i_planes.c
+@@ -135,6 +135,7 @@ static const struct sun50i_planes_quirks
+ 	.cfg = {
+ 		.de_type	= SUN8I_MIXER_DE33,
+ 		.scaler_type    = {
++			[0] = SUN8I_SCALER_VI_ASU,
+ 			[1] = SUN8I_SCALER_VI_8,
+ 			[2] = SUN8I_SCALER_VI_8,
+ 			[6] = SUN8I_SCALER_VI_8,
+@@ -143,7 +144,8 @@ static const struct sun50i_planes_quirks
+ 			[9] = SUN8I_SCALER_VI_8,
+ 		},
+ 		.scanline_yuv	= {4096, 2048, 2048},
+-		.scanline_rgb	= {0, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
++		.scanline_rgb	= {4096, 2048, 2048, 0, 0, 0, 2048, 2048, 2048, 2048},
++		.scanline_ed	= {2048},
+ 	},
+ 	.init_mapping = sun60i_a733_planes_init_mapping,
+ 	.has_tcon_mux = true,

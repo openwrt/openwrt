@@ -1,0 +1,36 @@
+From d7f2ba72c4b8431a924388c80fac2abc693497e2 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:30:15 +0000
+Subject: [PATCH] clk: sunxi-ng: a733: Parent the GPU bus gate to its AHB gate
+
+The GPU sits behind two bus gates: ahb-gpu0 in the AHB gate register
+and bus-gpu0 next to its module clock. The PowerVR binding has room for
+one bus clock, which leaves ahb-gpu0 without a consumer and switched off
+with the unused clocks. Make ahb-gpu0 the parent of bus-gpu0, the way
+ahb-store parents the storage controller bus gates, so that the GPU bus
+clock opens both.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -563,6 +563,7 @@ static SUNXI_CCU_GATE_HWS(ahb_npu_clk, "
+ 			  0x5c0, BIT(6), 0);
+ static SUNXI_CCU_GATE_HWS(ahb_gpu0_clk, "ahb-gpu0", ahb_hws,
+ 			  0x5c0, BIT(7), 0);
++static const struct clk_hw *ahb_gpu0_hws[] = { &ahb_gpu0_clk.common.hw };
+ static SUNXI_CCU_GATE_HWS(ahb_serdes_clk, "ahb-serdes", ahb_hws,
+ 			  0x5c0, BIT(8), 0);
+ static SUNXI_CCU_GATE_HWS(ahb_usb_sys_clk, "ahb-usb-sys", ahb_hws,
+@@ -894,7 +895,7 @@ static struct ccu_div gpu0_clk = {
+ 							   &ccu_div_ops, 0),
+ 	}
+ };
+-static SUNXI_CCU_GATE_HWS(bus_gpu0_clk, "bus-gpu0", ahb_hws, 0xb24, BIT(0), 0);
++static SUNXI_CCU_GATE_HWS(bus_gpu0_clk, "bus-gpu0", ahb_gpu0_hws, 0xb24, BIT(0), 0);
+ 
+ static const struct clk_parent_data dram_parents[] = {
+ 	{ .hw = &pll_ddr_clk.common.hw, },

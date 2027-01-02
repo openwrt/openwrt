@@ -1,0 +1,26 @@
+From c52b5090bf1e3b88745f8a81f264f34100ecde42 Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Mon, 6 Jul 2026 11:32:15 +0200
+Subject: [PATCH] clk: sunxi-ng: mux: remove unneeded export
+
+The export ccu_mux_helper_apply_prediv() symbol is actually not
+necessary. No module other than sunxi-ccu would use it at the moment
+so just remove the export.
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Link: https://patch.msgid.link/20260706-a733-rtc-v4-7-f330728db3d3@baylibre.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/clk/sunxi-ng/ccu_mux.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/drivers/clk/sunxi-ng/ccu_mux.c
++++ b/drivers/clk/sunxi-ng/ccu_mux.c
+@@ -66,7 +66,6 @@ unsigned long ccu_mux_helper_apply_predi
+ {
+ 	return parent_rate / ccu_mux_get_prediv(common, cm, parent_index);
+ }
+-EXPORT_SYMBOL_NS_GPL(ccu_mux_helper_apply_prediv, "SUNXI_CCU");
+ 
+ static unsigned long ccu_mux_helper_unapply_prediv(struct ccu_common *common,
+ 					    struct ccu_mux_internal *cm,

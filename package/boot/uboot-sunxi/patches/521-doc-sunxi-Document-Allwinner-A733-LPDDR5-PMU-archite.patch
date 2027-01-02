@@ -1,0 +1,367 @@
+From 0bae4e57b50eff6729634bbcc0c84be5f3a03cf9 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:31 +1100
+Subject: [PATCH] doc: sunxi: Document Allwinner A733 LPDDR5 PMU architecture
+
+Add documentation for the Allwinner A733 LPDDR5 PHY Management Unit
+(PMU), covering its clean-room two-team specification and C
+reimplementation provenance, hardware architecture, 4-phase Synopsys
+mailbox handshake, failure diagnostics, ARCv2 toolchain / PMU_FW /
+BINMAN_ALLOW_MISSING Kbuild integration, and SRAM A2 .init.rodata
+layout, and update the general sunxi board guide with A523/A733 TF-A
+platform targets.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ doc/board/allwinner/a733-pmu.rst | 299 +++++++++++++++++++++++++++++++
+ doc/board/allwinner/index.rst    |   1 +
+ doc/board/allwinner/sunxi.rst    |  14 +-
+ 3 files changed, 309 insertions(+), 5 deletions(-)
+ create mode 100644 doc/board/allwinner/a733-pmu.rst
+
+--- /dev/null
++++ b/doc/board/allwinner/a733-pmu.rst
+@@ -0,0 +1,299 @@
++.. SPDX-License-Identifier: GPL-2.0+
++.. Copyright (C) 2026 Alastair D'Silva <alastair@d-silva.org>
++
++Allwinner A733 LPDDR5 PHY Management Unit (PMU)
++===============================================
++
++Introduction
++------------
++The Allwinner A733 (sun60iw2) SoC introduces a redesigned memory subsystem
++differing substantially from earlier sunxi SoCs (such as the H6, H616, and A523).
++While earlier generations performed DRAM delay line calibration directly on the
++main ARM core, the A733 pairs a Synopsys DesignWare uMCTL2 controller with a
++Synopsys DDR PHY containing an integrated 32-bit ARC EM4 microcontroller,
++termed the PHY Management Unit (PMU).
++
++U-Boot provides a clean-room freestanding C training firmware implementation
++(``arch/arm/mach-sunxi/pmu/``) that is compiled from source during the SPL
++build (or optionally supplied via ``PMU_FW``) and loaded into the ARC EM4 PMU
++at boot.
++
++Clean-Room Specification & Reimplementation Provenance
++------------------------------------------------------
++The ARC EM4 LPDDR5 training firmware in ``arch/arm/mach-sunxi/pmu/`` is an
++original clean-room C implementation authored under ``GPL-2.0+`` using a strict
++two-team clean-room process:
++
++1. **Specification Phase**: Hardware behavior, PHY register apertures, the DCCM
++   message block ABI (``struct pmu_message_block``), the 4-phase Synopsys
++   mailbox handshake, and the stage-by-stage LPDDR5 training state machine were
++   documented as hardware/protocol specifications without transferring vendor
++   source or machine code.
++2. **Independent Implementation Phase**: The 7 freestanding C translation units
++   and headers in ``arch/arm/mach-sunxi/pmu/`` were written independently from
++   those functional specifications and the JEDEC JESD209-5 LPDDR5 standard, and
++   validated against physical Allwinner A733 hardware.
++
++Background & Theory of Operation
++--------------------------------
++
++Why High-Speed LPDDR5 Requires Training
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++On the A733 at 3600 MT/s (1800 MHz WCK), each individual data bit (DQ) is valid
++for only ~278 picoseconds (the unit interval or "data eye").
++
++Because copper PCB traces have slightly different physical lengths, and silicon
++transistors inside the SoC and DRAM vary with manufacturing process, operating
++voltage, and temperature (PVT), signals arrive at slightly different times.
++If the memory controller sampled data with fixed delays, electrical noise and
++clock skew would corrupt reads and writes immediately.
++
++DRAM training electronically calibrates:
++
++* **Timing Deskew**: Adjusting per-bit programmable Local Clock Delay Lines
++  (LCDLs) so all bits (DQ0..DQ7, DM) and byte strobes (DQS/DQSN) arrive aligned
++  within the sampling window.
++* **Vref Voltage Centering**: Adjusting internal DAC reference voltages to place
++  the logic 0/1 decision threshold at the vertical center of the eye.
++* **Command/Address (CA) Training**: Synchronizing command lines with the memory
++  clock via Command Bus Training (CBT) and Low-Power CA (LPCA) training.
++* **ZQ Impedance Calibration**: Matching output driver (Ron) and on-die termination
++  (ODT) impedance against an external 240-ohm precision calibration resistor to
++  suppress transmission line reflections.
++
++Role of the Integrated ARC PMU Core
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++Performing microsecond-precision analog delay line sweeps from the host ARM CPU
++would require millions of slow cross-domain APB bus round-trips. Instead, the
++PHY integrates a dedicated 32-bit ARC EM4 RISC core (the PMU) with direct
++access to the PHY CSR bus, allowing it to sweep timing and voltage envelopes,
++evaluate BIST patterns, and commit calibrated delays autonomously.
++
++Hardware Architecture
++---------------------
++The memory subsystem consists of:
++
++* **Synopsys DesignWare uMCTL2**: Dual-channel memory controller managing queuing,
++  scheduling, refresh, low-power states, and AXI port arbitration.
++* **Synopsys DesignWare DDR PHY**: High-speed physical layer interface supporting
++  LPDDR5/LPDDR5X and LPDDR4X across two independent 16-bit channels.
++* **ARC EM4 PMU Core**: Embedded 32-bit RISC core with Harvard architecture:
++
++  - **IMEM (Instruction Memory / ICCM)**: 64 KiB tightly coupled SRAM.
++  - **DMEM (Data Memory / DCCM)**: 64 KiB tightly coupled SRAM.
++  - **APB Master & Slave Interfaces**: Multiplexed PHY CSR bus shared between
++    the host ARM CPU (when ``PMU_REG_APB_MUX == 0``) and the ARC EM4 core
++    (when ``PMU_REG_APB_MUX == 1``).
++
++PHY Silicon Architecture & Slices
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++Inside the Synopsys DesignWare DDR PHY on the Allwinner A733:
++
++* **DBYTE Slices (Data Byte Slices 0..3)**:
++  Each DBYTE slice manages one 8-bit byte lane (DQ0..DQ7, DMI, and differential
++  strobe WCK/RDQS). Across the two 16-bit channels there are 4 DBYTE slices:
++
++  - **Slice 0**: Channel 0 Byte Lane 0 (DQ0..DQ7)
++  - **Slice 1**: Channel 0 Byte Lane 1 (DQ8..DQ15)
++  - **Slice 2**: Channel 1 Byte Lane 0 (DQ0..DQ7)
++  - **Slice 3**: Channel 1 Byte Lane 1 (DQ8..DQ15)
++
++* **AC Slices (Address/Command Slices 0..1)**:
++  Manage differential clocks (CK_t/CK_c), chip selects, and Command/Address
++  (CA0..CA6) lines for each channel.
++* **PUB (PHY Utility Block)**:
++  Central control block housing master PLL configuration, clock gating, PMU
++  mailboxes, analog bias generators, and the host APB mux.
++* **LCDL (Local Clock Delay Line)**:
++  Tapped analog delay lines at each pin driver and receiver compensating for
++  PCB trace skew and PVT variation.
++
++Memory Map & Addressing
++-----------------------
++
++PMU Microsequencer Register Offsets (PUB)
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++All PUB register accesses over the host APB interface are 16-bit wide
++(``readw`` / ``writew``) relative to ``SUNXI_DRAM_PHY_CTRL_BASE``
++(``0x0aaa0000``):
++
++===========================  ==================  ========================================
++Register Name                Offset              Description
++===========================  ==================  ========================================
++``PMU_REG_APB_MUX``          ``0x0000``          0 = Host ARM owns APB; 1 = PMU ARC owns
++``PMU_REG_POLL_STAT``        ``0x0008``          ``UctShadowRegs`` bit 0: 0 = msg pending
++``PMU_REG_HANDOFF_0``        ``0x0060``          Handshake status 0
++``PMU_REG_HANDOFF_1``        ``0x0062``          ``DctWriteProt`` (0 = ack, 1 = release)
++``PMU_REG_STATUS_LO``        ``0x0064``          ``UctWriteOnlyShadow`` (status [15:0])
++``PMU_REG_MAILBOX_INT``      ``0x0066``          ``UctDatWriteOnlyShadow`` / init trigger
++``PMU_REG_STATUS_HI``        ``0x0068``          Status [31:16]
++``PMU_REG_RESET``            ``0x0132``          ``MicroReset`` (bit 0: stall, bit 3: rst)
++===========================  ==================  ========================================
++
++Related System Controllers:
++
++* **CCU Base (0x02002000)**:
++
++  - ``PLL_DDR_CTRL_REG`` (``0x02002020``): DRAM subsystem PLL control, programmed
++    from ``CONFIG_DRAM_CLK`` in ``dram_sun60i_a733.c``.
++  - ``MBUS_CLK_REG`` (``0x02002580``): MBUS clock control.
++  - ``DRAM0_CLK_REG`` (``0x02002c00``): DRAM0 module clock control.
++  - ``DRAM0_BGR_REG`` (``0x02002c0c``): DRAM0 bus gating and reset.
++
++* **STBY_PRCM Base (0x07010000)**:
++
++  - ``VCC_DRAM_ISO_REG`` (``0x07010250``): DRAM power domain isolation release.
++  - ``CH0_DMC_CLK_REG`` (``0x07010310``): DMC clock and reset pulse control.
++
++* **CPUCFG Base (0x08000000)**:
++
++  - ``SUNXI_CPU_DA_DDR_CTRL_REG`` (``0x08000200``): CPU Direct Access DDR path
++    mux, set to ``1`` (AXI2HIF) early in ``boot0.h`` and ``rmr_switch.S`` prior
++    to the AArch32-to-AArch64 warm reset.
++
++Address Mapping from Host ARM Core
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++The host ARM CPU accesses the DDR PHY and PMU SRAMs over the internal APB
++interconnect:
++
++=======================  ==================  ========================================
++Region                   ARM Physical Base   ARC EM4 Local Address
++=======================  ==================  ========================================
++PMU IMEM (ICCM, 64 KiB)  ``0x0a9a0000``      ``0x00000000`` (vector table and code)
++PMU DMEM (DCCM, 64 KiB)  ``0x0a9b0000``      ``0x80000000`` (message block & state)
++PHY Control Registers    ``0x0aaa0000``      Internal CSR bus via APB master
++uMCTL2 Channel 0         ``0x0a110000``      N/A (Host ARM only)
++uMCTL2 Channel 1         ``0x0a510000``      N/A (Host ARM only)
++=======================  ==================  ========================================
++
++Training Sequence & Firmware State Machine
++------------------------------------------
++
++Training Sequence Flags (SequenceCtrl)
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++The host specifies the requested calibration stages via ``sequence_ctrl``
++(offset ``0x10`` in ``struct pmu_message_block``):
++
++===========================  ======  ====================================================
++Flag Name                    Bit     Description
++===========================  ======  ====================================================
++``PMU_SEQ_DEV_INIT``         Bit 0   Device init, PLL lock, CBT entry, ZQ calibration
++``PMU_SEQ_STAGE_VREF``       Bit 1   Receiver Vref voltage centering sweep
++``PMU_SEQ_STAGE_DCD``        Bit 2   Duty cycle distortion (DCD) correction
++``PMU_SEQ_STAGE_DQS``        Bit 3   Read/Write DQS strobe timing centering
++``PMU_SEQ_BIST_SEARCH_WIN``  Bit 4   BIST test pattern search window setup
++``PMU_SEQ_SEARCH_WIN``       Bit 6   High-resolution 2D eye margin search
++``PMU_SEQ_ZQ_CAL``           Bit 7   Standalone ZQ pad impedance calibration
++``PMU_SEQ_DESKEW_SWEEP``     Bit 8   Per-bit DQ deskew delay line tuning
++``PMU_SEQ_MARGIN_STEP``      Bit 9   Margin envelope boundary evaluation
++``PMU_SEQ_LANE_WIN_SWEEP``   Bit 10  Lane window sweep & cross-lane matrix scan
++``PMU_SEQ_LPCA_INIT``        Bit 12  Low-Power Command/Address (LPCA) training
++===========================  ======  ====================================================
++
++SPL invokes ``PMU_SEQ_FULL_TRAIN`` (``0x125f``: bits 0, 1, 2, 3, 4, 6, 9, 12)
++during cold boot. ``sunxi_dram_init()`` first attempts dual-rank training
++(``rank_mask = 0x03``); if unpopulated Rank 1 causes training to fail on a
++single-rank SKU, SPL pulses the DMC reset and automatically retries single-rank
++training (``rank_mask = 0x01``).
++
++Execution & 4-Phase Mailbox Handshake
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++1. **Firmware & Message Block Loading**:
++   ``mctl_phy_init()`` invokes ``mctl_pmu_load_sram()`` to set
++   ``PMU_REG_APB_MUX = 0`` (host owns APB) and write all 32,768 16-bit
++   halfwords (64 KiB) of IMEM (``0x0a9a0000``), applies pre-DMEM PHY
++   configuration (``dram_phy_pre_dmem_regs``), loads DMEM (``0x0a9b0000``)
++   with ``struct pmu_message_block`` (deriving ``dram_rate_mts`` from
++   ``CONFIG_DRAM_CLK``), and programs the CA/DQ pin swizzle via
++   ``mctl_phy_load_pin_swizzle()`` (when ``CONFIG_DRAM_SUN60I_A733_PIN_SWIZZLE=y``)
++   while initializing SRAM parity bits across the full 64 KiB apertures.
++2. **ARC Reset Release**:
++   ``mctl_pmu_run_training()`` switches ``PMU_REG_APB_MUX = 1`` (PMU owns APB),
++   sequences ``PMU_REG_RESET`` through ``0x0009 -> 0x0001 -> 0x0001 -> 0x0000``
++   (asserting ``ResetToMicro`` + ``StallToMicro``, clearing ``ResetToMicro``,
++   then releasing ``StallToMicro``), sets ``PMU_REG_HANDOFF_1 = 1`` and
++   ``PMU_REG_MAILBOX_INT = 1``, and waits for ``PMU_REG_POLL_STAT`` bit 0 to
++   rise to ``1``.
++3. **4-Phase Synopsys Mailbox Loop**:
++   Whenever the ARC core posts a streaming or terminal mailbox message, it
++   writes the status word and clears ``UctWriteProt`` so ``PMU_REG_POLL_STAT``
++   bit 0 drops to ``0``:
++
++   - Host reads ``status`` from ``PMU_REG_STATUS_LO`` and ``PMU_REG_STATUS_HI``.
++   - Host writes ``0x0000`` to ``PMU_REG_HANDOFF_1`` (``DctWriteProt = 0``) to
++     acknowledge receipt.
++   - Host polls ``PMU_REG_POLL_STAT`` until the ARC core sets ``UctWriteProt = 1``
++     (bit 0 returns to ``1``).
++   - Host writes ``0x0001`` to ``PMU_REG_HANDOFF_1`` (``DctWriteProt = 1``) to
++     re-arm the mailbox.
++   - If ``status == PMU_STATUS_SUCCESS`` (``0x00000007``),
++     ``mctl_pmu_run_training()`` stalls the ARC core (``PMU_REG_RESET = 1``)
++     and ``mctl_phy_init()`` reclaims APB ownership (``PMU_REG_APB_MUX = 0``)
++     immediately upon return.
++   - If ``status == PMU_STATUS_FATAL_ERROR`` (``0x000000ff``), host stalls the
++     ARC core (``PMU_REG_RESET = 1``), reclaims APB ownership
++     (``PMU_REG_APB_MUX = 0``), logs diagnostics via ``mctl_pmu_log_error()``
++     (when ``log_err`` is true, i.e., not a speculative dual-rank probe), and
++     aborts the current rank attempt.
++   - Intermediate messages (such as ``0x08`` streaming traces when
++     ``post_threshold != 0xff``) are logged via ``debug()`` and the loop
++     continues until terminal status.
++
++Diagnostics & Telemetry
++-----------------------
++* **Failure Diagnostics (``mctl_pmu_log_error``)**:
++  On a fatal assertion or timeout, SPL stalls the ARC core
++  (``PMU_REG_RESET = 1``), switches the APB mux back to host ARM access
++  (``PMU_REG_APB_MUX = 0``), and reads both ``train_mode`` (DMEM offset
++  ``0x14``) and ``assert_code`` (DMEM offset ``0x0c``) before printing an
++  error diagnostic.
++* **Trained Slice Inspection (``mctl_phy_dump_slices``)**:
++  After successful training, SPL logs calibrated delay registers across DBYTE
++  slices 0..3 via ``debug()`` while host APB access is active.
++
++Build System, Toolchain & SRAM Layout
++-------------------------------------
++The PMU firmware source resides in ``arch/arm/mach-sunxi/pmu/``:
++
++* ``pmu_primitives.c``: Reset vector, MMIO helpers, delays, and runtime primitives.
++* ``pmu_clock.c``: PHY PLL control, bounded clock-gate handoff, and ratio math.
++* ``pmu_telemetry.c``: 4-phase host mailbox IPC and diagnostic trace dispatch.
++* ``pmu_cbt.c``: Command Bus Training (CBT) and LPCA calibration routines.
++* ``pmu_deskew.c``: DBYTE & AC slice LCDL delay sweeps and BIST engines.
++* ``pmu_eye.c``: 1D/2D eye margin search and Vref/delay centroid calculation.
++* ``pmu_train.c``: Top-level firmware entry and ``sequence_ctrl`` state machine.
++* ``pmu_fw.h``, ``dwc_ddrphy_pmu_regs.h``, ``sunxi_pmu_abi.h``, ``pmu.ld``:
++  Internal prototypes, PHY register definitions, host/ARC ABI, and linker script.
++* ``build_pmu_fw.py``: Standalone builder and C header generator.
++
++Kbuild Variables & Toolchain Resolution
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++During SPL builds with ``CONFIG_DRAM_SUN60I_A733=y``, ``arch/arm/mach-sunxi/Makefile``
++generates ``spl/arch/arm/mach-sunxi/dram_sun60i_a733_pmu_fw.h`` in the build
++tree via ``$(call if_changed,pmu_fw)``:
++
++* **In-tree source build (default)**: ``build_pmu_fw.py`` locates an ARCv2 GCC
++  toolchain via ``ARC_CROSS_COMPILE``, ``~/.buildman`` (or
++  ``/home/uboot/.buildman``) ``[toolchain]`` / ``[toolchain-prefix]`` entries,
++  standard ``buildman-toolchains`` / ``/opt/gcc-*-nolibc/arc-linux/bin/``
++  paths, or ``arc-elf32-`` / ``arc-linux-`` prefixes on ``PATH``.
++* **Pre-built firmware override (``PMU_FW``)**: Passing
++  ``make PMU_FW=/path/to/pmu_fw.bin`` wraps an existing raw ARC PMU binary
++  directly without invoking an ARC cross-compiler.
++* **Missing-blob CI fallback (``BINMAN_ALLOW_MISSING=1``)**: When building on a
++  host without an ARCv2 compiler and ``BINMAN_ALLOW_MISSING=1`` (or
++  ``ALLOW_MISSING=1``) is set, ``build_pmu_fw.py`` emits a zero-filled stub
++  marked with ``SUN60I_A733_PMU_FW_MISSING`` so ``arm64`` compile-test CI
++  completes cleanly without errors; booting such a stub image prints a clear
++  runtime error in SPL.
++
++Disposable ``.init.rodata`` & SRAM A2 Layout
++~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
++On the A733, SPL runs in SRAM A2 starting at ``0x00047000`` while Trusted
++Firmware-A ``BL31`` loads at ``CONFIG_SUNXI_BL31_BASE`` (``0x00058000``).
++``MACH_SUN60I_A733`` enables ``CONFIG_SPL_DISPOSABLE_INIT_RODATA``, placing the
++~52 KiB ``sun60i_a733_pmu_imem`` array and one-time PHY register tables into
++``.init.rodata`` *after* ``_image_binary_end``. ``CONFIG_SPL_ACTIVE_MAX_SIZE``
++(``0x10fa0``) enforces at link time that persistent SPL code, rodata, and data
++remain below ``0x00058000``, allowing ``BL31`` to safely reclaim the
++``.init.rodata`` tail once ``sunxi_dram_init()`` has finished training DRAM.
+--- a/doc/board/allwinner/index.rst
++++ b/doc/board/allwinner/index.rst
+@@ -7,3 +7,4 @@ Allwinner (sunxi) boards
+    :maxdepth: 2
+ 
+    sunxi
++   a733-pmu
+--- a/doc/board/allwinner/sunxi.rst
++++ b/doc/board/allwinner/sunxi.rst
+@@ -35,9 +35,9 @@ For more details, and alternative boot l
+ 
+ Building Arm Trusted Firmware (TF-A)
+ ------------------------------------
+-Boards using a 64-bit Soc (A64, H5, H6, H616, R329) require the BL31 stage of
+-the `Arm Trusted Firmware-A`_ firmware. This provides the reference
+-implementation of secure software for Armv8-A, offering PSCI and SMCCC
++Boards using a 64-bit SoC (A64, H5, H6, H616, R329, A523, A733) require the
++BL31 stage of the `Arm Trusted Firmware-A`_ firmware. This provides the
++reference implementation of secure software for Armv8-A, offering PSCI and SMCCC
+ services. Allwinner support is fully mainlined. To build bl31.bin::
+ 
+   $ git clone https://git.trustedfirmware.org/TF-A/trusted-firmware-a.git
+@@ -46,7 +46,8 @@ services. Allwinner support is fully mai
+   $ export BL31=$(pwd)/build/sun50i_a64/debug/bl31.bin
+ 
+ The target platform (``PLAT=``) for A64 and H5 SoCs is sun50i_a64, for the H6
+-sun50i_h6, for the H616 sun50i_h616, and for the R329 sun50i_r329. Use::
++sun50i_h6, for the H616 sun50i_h616, for the R329 sun50i_r329, for the A523
++sun55i_a523, and for the A733 sun60i_a733 (pending upstream TF-A support). Use::
+ 
+   $ find plat/allwinner -name platform.mk
+ 
+@@ -97,7 +98,10 @@ build command line::
+ 
+     $ make BL31=/src/tf-a.git/build/sun50i_h616/debug/bl31.bin
+ 
+-The same applies to the (optional) SCP firmware.
++The same applies to the (optional) SCP firmware. Boards based on the Allwinner
++A733 additionally compile the LPDDR5 PHY Management Unit (PMU) firmware during
++the SPL build using an ARCv2 GCC cross-compiler (``ARC_CROSS_COMPILE``) or an
++external ``PMU_FW`` binary; see :doc:`a733-pmu` for details.
+ 
+ The file containing everything you need is called ``u-boot-sunxi-with-spl.bin``,
+ you will find it in the root folder of your U-Boot (build) tree. Except for

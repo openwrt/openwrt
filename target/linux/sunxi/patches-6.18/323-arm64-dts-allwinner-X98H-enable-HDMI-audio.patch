@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 15:03:08 +0000
+Subject: [PATCH] arm64: dts: allwinner: X98H: enable HDMI audio
+
+Enable the Audio Hub and the HDMI sound card, so that the HDMI output
+carries audio.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
+@@ -195,6 +195,10 @@
+ 	};
+ };
+ 
++&ahub {
++	status = "okay";
++};
++
+ &codec {
+ 	allwinner,audio-routing = "Line Out", "LINEOUT";
+ 	status = "okay";
+@@ -236,6 +240,10 @@
+ 	};
+ };
+ 
++&hdmi_sound {
++	status = "okay";
++};
++
+ &ir {
+ 	linux,rc-map-name = "rc-x96max";
+ 	status = "okay";

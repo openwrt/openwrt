@@ -1,0 +1,70 @@
+From e6edd56a39881198ad9d501f0e5ebad3102ab3b3 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 23:37:02 +0000
+Subject: [PATCH] Bluetooth: btaic: Make the SDIO loader a build option
+
+The SDIO loader matches the AIC8800D80 by its SDIO ID and binds
+function 1, which is also the function a Wi-Fi driver for the chip
+binds. With both drivers present, whichever registers first owns the
+function, and if it is the loader, the Wi-Fi driver cannot bind.
+
+Add BT_AIC_SDIO, enabled by default, so that a kernel whose Wi-Fi
+driver handles the chip can build btaic with the UART transport only.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/bluetooth/Kconfig  | 11 +++++++++++
+ drivers/bluetooth/Makefile |  3 ++-
+ drivers/bluetooth/btaic.h  | 12 ++++++++++++
+ 3 files changed, 25 insertions(+), 1 deletion(-)
+
+--- a/drivers/bluetooth/Kconfig
++++ b/drivers/bluetooth/Kconfig
+@@ -527,4 +527,15 @@ config BT_AIC
+ 	  Say Y here to compile support into the kernel or M to build it as
+ 	  a module named btaic.
+ 
++config BT_AIC_SDIO
++	bool "AIC8800D80 Bluetooth firmware loading through SDIO"
++	depends on BT_AIC
++	default y
++	help
++	  Bind SDIO function 1 of the AIC8800D80 and load the Bluetooth
++	  firmware through it.
++
++	  Say N if a Wi-Fi driver for the chip owns that function and loads
++	  the Bluetooth firmware itself.
++
+ endmenu
+--- a/drivers/bluetooth/Makefile
++++ b/drivers/bluetooth/Makefile
+@@ -55,4 +55,5 @@ hci_uart-$(CONFIG_BT_HCIUART_MRVL)	+= hc
+ hci_uart-$(CONFIG_BT_HCIUART_AML)	+= hci_aml.o
+ hci_uart-objs				:= $(hci_uart-y)
+ 
+-btaic-y				:= btaic_core.o btaic_sdio.o btaic_uart.o
++btaic-y				:= btaic_core.o btaic_uart.o
++btaic-$(CONFIG_BT_AIC_SDIO)	+= btaic_sdio.o
+--- a/drivers/bluetooth/btaic.h
++++ b/drivers/bluetooth/btaic.h
+@@ -18,8 +18,20 @@ void aic_bt_boot_put(struct aic_bt_boot
+ int aic_bt_boot_wait(struct aic_bt_boot *boot, unsigned long timeout);
+ struct device *aic_bt_boot_device(struct aic_bt_boot *boot);
+ 
++#if IS_ENABLED(CONFIG_BT_AIC_SDIO)
+ int aic_bt_sdio_register(void);
+ void aic_bt_sdio_unregister(void);
++#else
++static inline int aic_bt_sdio_register(void)
++{
++	return 0;
++}
++
++static inline void aic_bt_sdio_unregister(void)
++{
++}
++#endif
++
+ int aic_bt_uart_register(void);
+ void aic_bt_uart_unregister(void);
+ 

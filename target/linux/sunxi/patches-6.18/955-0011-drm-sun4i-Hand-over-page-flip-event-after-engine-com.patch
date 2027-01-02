@@ -1,0 +1,230 @@
+From 35e7970b35d81d796dd5a5f99c770242262359d7 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sat, 28 Nov 2026 20:34:47 +0100
+Subject: [PATCH] drm/sun4i: Hand over page flip event after engine commit
+
+The page flip event is taken in atomic_begin and sent by the first
+vblank interrupt after that. Plane and engine registers are written
+later, so a vblank interrupt in between sends the event before the update
+is even submitted.
+
+Hand the event over in atomic_flush, after the engine commit, and let the
+engine take part: the new arm() callback makes the committed state take
+effect at the next vblank and is called under the event lock, together
+with the event handover. The new vblank() callback is called from the
+vblank interrupt and tells if the armed update is done. The event is
+sent only then.
+
+Both callbacks are told where scanout is relative to the start delay
+period, since that decides in which frame an update takes effect.
+
+Engines without these callbacks get the event at the first vblank after
+the commit, as intended before.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_crtc.c   | 56 +++++++++++++++++-----------
+ drivers/gpu/drm/sun4i/sun4i_crtc.h   |  1 +
+ drivers/gpu/drm/sun4i/sun4i_tcon.c   | 25 +++++++++++--
+ drivers/gpu/drm/sun4i/sunxi_engine.h | 32 ++++++++++++++++
+ 4 files changed, 90 insertions(+), 24 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.c
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.c
+@@ -66,18 +66,7 @@ static void sun4i_crtc_atomic_begin(stru
+ 	struct drm_crtc_state *old_state = drm_atomic_get_old_crtc_state(state,
+ 									 crtc);
+ 	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(crtc);
+-	struct drm_device *dev = crtc->dev;
+ 	struct sunxi_engine *engine = scrtc->engine;
+-	unsigned long flags;
+-
+-	if (crtc->state->event) {
+-		WARN_ON(drm_crtc_vblank_get(crtc) != 0);
+-
+-		spin_lock_irqsave(&dev->event_lock, flags);
+-		scrtc->event = crtc->state->event;
+-		spin_unlock_irqrestore(&dev->event_lock, flags);
+-		crtc->state->event = NULL;
+-	}
+ 
+ 	if (engine->ops->atomic_begin)
+ 		engine->ops->atomic_begin(engine, old_state);
+@@ -88,21 +77,36 @@ static void sun4i_crtc_atomic_flush(stru
+ {
+ 	struct sun4i_crtc *scrtc = drm_crtc_to_sun4i_crtc(crtc);
+ 	struct drm_pending_vblank_event *event = crtc->state->event;
++	struct sunxi_engine *engine = scrtc->engine;
+ 
+ 	DRM_DEBUG_DRIVER("Committing plane changes\n");
+ 
+-	sunxi_engine_commit(scrtc->engine, crtc, state);
++	sunxi_engine_commit(engine, crtc, state);
+ 
+-	if (event) {
+-		crtc->state->event = NULL;
++	crtc->state->event = NULL;
++
++	/*
++	 * Arm the update and hand the event over to the vblank interrupt in
++	 * one step, so the interrupt which latches the update is also the
++	 * one which sends the event.
++	 */
++	spin_lock_irq(&crtc->dev->event_lock);
++
++	if (engine->ops->arm)
++		engine->ops->arm(engine,
++				 sun4i_tcon_in_start_delay(scrtc->tcon, 0));
+ 
+-		spin_lock_irq(&crtc->dev->event_lock);
+-		if (drm_crtc_vblank_get(crtc) == 0)
+-			drm_crtc_arm_vblank_event(crtc, event);
++	if (!scrtc->flip_pending && drm_crtc_vblank_get(crtc) == 0)
++		scrtc->flip_pending = true;
++
++	if (event) {
++		if (scrtc->flip_pending && !scrtc->event)
++			scrtc->event = event;
+ 		else
+ 			drm_crtc_send_vblank_event(crtc, event);
+-		spin_unlock_irq(&crtc->dev->event_lock);
+ 	}
++
++	spin_unlock_irq(&crtc->dev->event_lock);
+ }
+ 
+ static void sun4i_crtc_atomic_disable(struct drm_crtc *crtc,
+@@ -117,13 +121,23 @@ static void sun4i_crtc_atomic_disable(st
+ 
+ 	sun4i_tcon_set_status(scrtc->tcon, encoder, false);
+ 
++	spin_lock_irq(&crtc->dev->event_lock);
++
++	/* No vblank interrupt will complete a flip which is still pending. */
++	if (scrtc->flip_pending) {
++		if (scrtc->event)
++			drm_crtc_send_vblank_event(crtc, scrtc->event);
++		drm_crtc_vblank_put(crtc);
++		scrtc->event = NULL;
++		scrtc->flip_pending = false;
++	}
++
+ 	if (crtc->state->event && !crtc->state->active) {
+-		spin_lock_irq(&crtc->dev->event_lock);
+ 		drm_crtc_send_vblank_event(crtc, crtc->state->event);
+-		spin_unlock_irq(&crtc->dev->event_lock);
+-
+ 		crtc->state->event = NULL;
+ 	}
++
++	spin_unlock_irq(&crtc->dev->event_lock);
+ }
+ 
+ static void sun4i_crtc_atomic_enable(struct drm_crtc *crtc,
+--- a/drivers/gpu/drm/sun4i/sun4i_crtc.h
++++ b/drivers/gpu/drm/sun4i/sun4i_crtc.h
+@@ -12,6 +12,7 @@
+ struct sun4i_crtc {
+ 	struct drm_crtc			crtc;
+ 	struct drm_pending_vblank_event	*event;
++	bool				flip_pending;
+ 
+ 	struct sunxi_engine		*engine;
+ 	struct sun4i_tcon		*tcon;
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -807,14 +807,19 @@ static void sun4i_tcon_finish_page_flip(
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&dev->event_lock, flags);
+-	if (scrtc->event) {
+-		drm_crtc_send_vblank_event(&scrtc->crtc, scrtc->event);
++	if (scrtc->flip_pending) {
++		if (scrtc->event)
++			drm_crtc_send_vblank_event(&scrtc->crtc, scrtc->event);
+ 		drm_crtc_vblank_put(&scrtc->crtc);
+ 		scrtc->event = NULL;
++		scrtc->flip_pending = false;
+ 	}
+ 	spin_unlock_irqrestore(&dev->event_lock, flags);
+ }
+ 
++/* Time which a display engine may need to update its registers */
++#define SUN4I_TCON_UPDATE_TIME_NS	50000
++
+ static irqreturn_t sun4i_tcon_handler(int irq, void *private)
+ {
+ 	struct sun4i_tcon *tcon = private;
+@@ -822,6 +827,8 @@ static irqreturn_t sun4i_tcon_handler(in
+ 	struct sun4i_crtc *scrtc = tcon->crtc;
+ 	struct sunxi_engine *engine = scrtc->engine;
+ 	unsigned int status;
++	unsigned long flags;
++	bool done = true;
+ 
+ 	regmap_read(tcon->regs, SUN4I_TCON_GINT0_REG, &status);
+ 
+@@ -830,8 +837,20 @@ static irqreturn_t sun4i_tcon_handler(in
+ 			SUN4I_TCON_GINT0_TCON0_TRI_FINISH_INT)))
+ 		return IRQ_NONE;
+ 
++	/* The engine may update its registers before they are latched. */
++	if (engine->ops->vblank) {
++		bool in_time;
++
++		spin_lock_irqsave(&drm->event_lock, flags);
++		in_time = sun4i_tcon_in_start_delay(tcon,
++						    SUN4I_TCON_UPDATE_TIME_NS);
++		done = engine->ops->vblank(engine, in_time);
++		spin_unlock_irqrestore(&drm->event_lock, flags);
++	}
++
+ 	drm_crtc_handle_vblank(&scrtc->crtc);
+-	sun4i_tcon_finish_page_flip(drm, scrtc);
++	if (done)
++		sun4i_tcon_finish_page_flip(drm, scrtc);
+ 
+ 	/* Acknowledge the interrupt */
+ 	regmap_update_bits(tcon->regs, SUN4I_TCON_GINT0_REG,
+--- a/drivers/gpu/drm/sun4i/sunxi_engine.h
++++ b/drivers/gpu/drm/sun4i/sunxi_engine.h
+@@ -65,6 +65,38 @@ struct sunxi_engine_ops {
+ 		       struct drm_atomic_state *state);
+ 
+ 	/**
++	 * @arm:
++	 *
++	 * This callback makes the configuration prepared by @commit take
++	 * effect at the next vblank. It is called with the DRM event lock
++	 * held, right before the page flip event is handed over to the
++	 * vblank interrupt.
++	 *
++	 * @in_start_delay tells if scanout is in the start delay period,
++	 * between vsync and the moment the engine latches its registers.
++	 * Anything given to the hardware at that time takes effect one
++	 * frame before the vblank interrupt completes the page flip.
++	 *
++	 * This function is optional.
++	 */
++	void (*arm)(struct sunxi_engine *engine, bool in_start_delay);
++
++	/**
++	 * @vblank:
++	 *
++	 * This callback is run from the vblank interrupt with the DRM event
++	 * lock held. It returns true if the engine has no armed update left,
++	 * which means that the pending page flip is complete.
++	 *
++	 * @in_time tells if the interrupt is served early enough in the
++	 * start delay period to update registers before the engine latches
++	 * them.
++	 *
++	 * This function is optional.
++	 */
++	bool (*vblank)(struct sunxi_engine *engine, bool in_time);
++
++	/**
+ 	 * @layers_init:
+ 	 *
+ 	 * This callback is used to allocate, initialize and register

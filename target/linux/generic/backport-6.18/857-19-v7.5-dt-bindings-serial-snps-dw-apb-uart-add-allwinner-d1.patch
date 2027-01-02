@@ -1,0 +1,34 @@
+From 1a0defaa83220cef523c27cc056b45a8851204db Mon Sep 17 00:00:00 2001
+From: James Hilliard <james.hilliard1@gmail.com>
+Date: Thu, 17 Dec 2026 11:58:41 -0700
+Subject: [PATCH] dt-bindings: serial: snps-dw-apb-uart: add Allwinner D1
+
+Allwinner D1 uses the same receive trigger encoding across its six UARTs,
+but their FIFO capacities differ: UART0 has 64-byte transmit and receive
+FIFOs, while UART1 through UART5 have 256-byte FIFOs.
+
+Each UART reports its FIFO depth in the FIFO Clock Control register,
+as on A523. The D1 and T113-S3 register maps omit the A523 RS485
+control and address match registers at 0xc0 and 0xc4, so sharing the
+FIFO depth field does not imply compatibility with A523.
+
+Add a compatible for the D1 integration, also used by D1s, T113 and
+R528, with snps,dw-apb-uart as a fallback.
+
+Signed-off-by: James Hilliard <james.hilliard1@gmail.com>
+Link: https://patch.msgid.link/20261217-submit-h616-uart-fifo-v1-v15-10-61903c94db4a@gmail.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml
++++ b/Documentation/devicetree/bindings/serial/snps-dw-apb-uart.yaml
+@@ -51,6 +51,7 @@ properties:
+           - const: renesas,rzn1-uart
+       - items:
+           - enum:
++              - allwinner,sun20i-d1-uart
+               - allwinner,sun50i-h616-uart
+               - allwinner,sun55i-a523-uart
+               - brcm,bcm11351-dw-apb-uart

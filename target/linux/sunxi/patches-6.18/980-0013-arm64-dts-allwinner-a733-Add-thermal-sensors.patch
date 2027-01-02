@@ -1,0 +1,117 @@
+From c937f2086961c8d0389a6c085b46f0b04ee20e3d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 05:48:32 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add thermal sensors
+
+Describe the thermal sensor controller and a thermal zone for each of
+its five sensors: big CPU cluster, DRAM interface, NPU, little CPU
+cluster and GPU. The CPU and GPU zones carry the passive trip points
+of the vendor BSP.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 86 +++++++++++++++++++
+ 1 file changed, 86 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -150,6 +150,80 @@
+ 		arm,no-tick-in-suspend;
+ 	};
+ 
++	thermal-zones {
++		cpub-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ths 0>;
++
++			trips {
++				cpub_threshold: cpu-trip-0 {
++					temperature = <70000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++
++				cpub_target: cpu-trip-1 {
++					temperature = <90000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++			};
++		};
++
++		ddr-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <0>;
++			thermal-sensors = <&ths 1>;
++		};
++
++		npu-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <0>;
++			thermal-sensors = <&ths 2>;
++		};
++
++		cpul-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ths 3>;
++
++			trips {
++				cpul_threshold: cpu-trip-0 {
++					temperature = <70000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++
++				cpul_target: cpu-trip-1 {
++					temperature = <90000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++			};
++		};
++
++		gpu-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ths 4>;
++
++			trips {
++				gpu_threshold: gpu-trip-0 {
++					temperature = <60000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++
++				gpu_target: gpu-trip-1 {
++					temperature = <90000>;
++					type = "passive";
++					hysteresis = <2000>;
++				};
++			};
++		};
++	};
++
+ 	soc@0 {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;
+@@ -575,6 +649,18 @@
+ 			status = "disabled";
+ 		};
+ 
++		ths: thermal-sensor@2522000 {
++			compatible = "allwinner,sun60i-a733-ths";
++			reg = <0x02522000 0x400>;
++			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_THS0>, <&ccu CLK_GPADC0_24M>;
++			clock-names = "bus", "mod";
++			resets = <&ccu RST_BUS_THS0>;
++			nvmem-cells = <&ths_calibration>;
++			nvmem-cell-names = "calibration";
++			#thermal-sensor-cells = <1>;
++		};
++
+ 		i2s3: i2s@2535000 {
+ 			compatible = "allwinner,sun60i-a733-i2s",
+ 				     "allwinner,sun50i-r329-i2s";

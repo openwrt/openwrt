@@ -1,0 +1,50 @@
+From 8364961795ec033336c455d3281f5869cd3d7989 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 15:39:43 +0000
+Subject: [PATCH] dt-bindings: gpu: img,powervr-rogue: Add Allwinner A733 GPU
+
+The Allwinner A733 integrates an IMG BXM-4-64 MC1. It takes a core
+clock, a memory bus clock and a bus gate from the CCU, a bus reset, and
+sits in the GPU_TOP domain of the PCK-600 power controller.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bindings/gpu/img,powervr-rogue.yaml       | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+--- a/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml
++++ b/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml
+@@ -23,6 +23,7 @@ properties:
+           - const: img,img-rogue
+       - items:
+           - enum:
++              - allwinner,sun60i-a733-gpu
+               - thead,th1520-gpu
+           - const: img,img-bxm-4-64
+           - const: img,img-rogue
+@@ -100,6 +101,25 @@ allOf:
+ 
+   - if:
+       properties:
++        compatible:
++          contains:
++            const: allwinner,sun60i-a733-gpu
++    then:
++      properties:
++        clocks:
++          minItems: 3
++        clock-names:
++          minItems: 3
++        power-domains:
++          items:
++            - description: The GPU_TOP domain of the PCK-600 power controller.
++        power-domain-names: false
++      required:
++        - power-domains
++        - resets
++
++  - if:
++      properties:
+         compatible:
+           contains:
+             const: thead,th1520-gpu

@@ -406,6 +406,15 @@ define U-Boot/orangepi_zero3
   ATF:=h616
 endef
 
+define U-Boot/orangepi_4_pro
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Xunlong Orange Pi 4 Pro
+  BUILD_DEVICES:=xunlong_orangepi-4-pro
+  DEPENDS:=+PACKAGE_u-boot-orangepi_4_pro:trusted-firmware-a-sunxi-a733
+  UENV:=a523
+  ATF:=a733
+endef
+
 define U-Boot/Bananapi_M2_Ultra
   BUILD_SUBTARGET:=cortexa7
   NAME:=Bananapi M2 Ultra
@@ -455,6 +464,15 @@ define U-Boot/rongpin_rp_t113
   NAME:=Rongpin RP-T113
   BUILD_DEVICES:=rongpin_rp-t113
   UENV:=t113.ttyS3
+endef
+
+define U-Boot/x98h
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Amediatech X98H
+  BUILD_DEVICES:=amediatech_x98h
+  DEPENDS:=+PACKAGE_u-boot-x98h:trusted-firmware-a-sunxi-h616
+  UENV:=h616
+  ATF:=h616
 endef
 
 UBOOT_TARGETS := \
@@ -512,6 +530,7 @@ UBOOT_TARGETS := \
 	orangepi_zero2 \
 	orangepi_zero2w \
 	orangepi_zero3 \
+	orangepi_4_pro \
 	pangolin \
 	pinecube \
 	popstick \
@@ -520,7 +539,8 @@ UBOOT_TARGETS := \
 	Sinovoip_BPI_M3 \
 	sopine_baseboard \
 	orangepi_zero_plus \
-	libretech_all_h3_cc_h5
+	libretech_all_h3_cc_h5 \
+	x98h
 
 UBOOT_CONFIGURE_VARS += USE_PRIVATE_LIBGCC=yes
 
@@ -531,6 +551,36 @@ UBOOT_CUSTOMIZE_CONFIG := \
 
 UBOOT_MAKE_FLAGS += \
 	BL31=$(STAGING_DIR_IMAGE)/bl31_sunxi-$(ATF).bin SCP=/dev/null
+
+# The A733 trains its LPDDR5 from an ARC EM4 core inside the DDR PHY; the
+# firmware for it is compiled from the U-Boot tree.
+A733_TARGETS := orangepi_4_pro
+
+ifneq ($(filter $(A733_TARGETS),$(BUILD_VARIANT)),)
+  ARC_GCC_RELEASE:=15.2.0
+  ARC_GCC_HOST:=$(if $(filter aarch64,$(HOST_ARCH)),arm64,$(HOST_ARCH))
+  ARC_GCC_SOURCE:=$(ARC_GCC_HOST)-gcc-$(ARC_GCC_RELEASE)-nolibc-arc-linux.tar.xz
+
+  define Download/arc-gcc
+    FILE:=$(ARC_GCC_SOURCE)
+    URL:=@KERNEL/tools/crosstool/files/bin/$(ARC_GCC_HOST)/$(ARC_GCC_RELEASE)
+  ifeq ($(HOST_ARCH),aarch64)
+    HASH:=6b06caec63764e1d12f1042986dd697b1b1d533ee65a990fd9bff8fe88bb3016
+  else
+    HASH:=5d6dc5cb179c9ceae1fc1a35b0f655a1091a538f44524a4886c417a01fa72b81
+  endif
+  endef
+
+  define Build/Prepare
+	$(eval $(call Download,arc-gcc))
+	$(call Build/Prepare/Default)
+
+	xzcat $(DL_DIR)/$(ARC_GCC_SOURCE) | $(HOST_TAR) -C $(PKG_BUILD_DIR)/ $(TAR_OPTIONS)
+  endef
+
+  UBOOT_MAKE_FLAGS += \
+	ARC_CROSS_COMPILE=$(PKG_BUILD_DIR)/gcc-$(ARC_GCC_RELEASE)-nolibc/arc-linux/bin/arc-linux-
+endif
 
 define Build/InstallDev
 	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)

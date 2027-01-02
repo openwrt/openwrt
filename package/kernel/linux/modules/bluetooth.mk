@@ -163,3 +163,23 @@ define KernelPackage/btsdio/description
 endef
 
 $(eval $(call KernelPackage,btsdio))
+
+
+define KernelPackage/btaic
+  SUBMENU:=$(BLUETOOTH_MENU)
+  TITLE:=AIC8800D80 Bluetooth UART driver
+  DEPENDS:=@TARGET_sunxi +kmod-hci-uart +kmod-mmc
+  KCONFIG:= \
+	CONFIG_BT_AIC \
+	CONFIG_BT_AIC_SDIO=n
+  FILES:= \
+	$(LINUX_DIR)/drivers/bluetooth/btaic.ko
+endef
+
+define KernelPackage/btaic/description
+ Kernel support for the Bluetooth part of the AIC8800D80 over a serdev
+ UART, with the firmware loaded by the chip's Wi-Fi driver, which also
+ loads this module once the firmware is in
+endef
+
+$(eval $(call KernelPackage,btaic))

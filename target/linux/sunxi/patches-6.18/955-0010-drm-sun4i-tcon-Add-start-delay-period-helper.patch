@@ -1,0 +1,129 @@
+From e851e8fdfd2467fc3abc64d1f6a227cd27587358 Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Sun, 29 Nov 2026 15:21:11 +0100
+Subject: [PATCH] drm/sun4i: tcon: Add start delay period helper
+
+TCON raises the vblank interrupt at vsync and tells the display engine
+to start processing the next frame a few lines later. Length of that
+period, the start delay, is set by the driver. Display engine registers
+are latched at its end, so this is the time when they can be updated
+safely.
+
+TCON also has a counter of the current scan line. Add a helper which uses
+it to tell whether scanout is in the start delay period and how much of
+it is left. Display engine code needs that to decide if registers can
+still be updated for the next frame.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun4i_tcon.c | 48 ++++++++++++++++++++++++++++++
+ drivers/gpu/drm/sun4i/sun4i_tcon.h | 10 +++++++
+ 2 files changed, 58 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.c
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.c
+@@ -6,8 +6,10 @@
+  * Maxime Ripard <maxime.ripard@free-electrons.com>
+  */
+ 
++#include <linux/bitfield.h>
+ #include <linux/component.h>
+ #include <linux/ioport.h>
++#include <linux/math64.h>
+ #include <linux/media-bus-format.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -255,6 +257,39 @@ void sun4i_tcon_enable_vblank(struct sun
+ }
+ EXPORT_SYMBOL(sun4i_tcon_enable_vblank);
+ 
++/**
++ * sun4i_tcon_in_start_delay - check if scanout is in the start delay period
++ * @tcon: TCON to check
++ * @margin_ns: time which must be left until the end of the period
++ *
++ * The start delay period begins with vsync, where the vblank interrupt is
++ * raised, and ends when the display engine starts to process the next frame.
++ * Display engine registers are latched at its end.
++ *
++ * Returns: true if scanout is in the start delay period and at least
++ * @margin_ns is left until its end.
++ */
++bool sun4i_tcon_in_start_delay(struct sun4i_tcon *tcon, unsigned int margin_ns)
++{
++	unsigned int line, margin;
++	u32 val;
++
++	/* No mode was set yet */
++	if (!tcon->line_ns)
++		return false;
++
++	regmap_read(tcon->regs, SUN4I_TCON_DEBUG_REG, &val);
++	if (tcon->channel)
++		line = FIELD_GET(SUN4I_TCON_DEBUG_TCON1_LINE_MASK, val);
++	else
++		line = FIELD_GET(SUN4I_TCON_DEBUG_TCON0_LINE_MASK, val);
++
++	margin = DIV_ROUND_UP(margin_ns, tcon->line_ns);
++
++	return line + margin < tcon->start_delay;
++}
++EXPORT_SYMBOL(sun4i_tcon_in_start_delay);
++
+ /*
+  * This function is a helper for TCON output muxing. The TCON output
+  * muxing control register in earlier SoCs (without the TCON TOP block)
+@@ -729,6 +764,19 @@ void sun4i_tcon_mode_set(struct sun4i_tc
+ 			 const struct drm_display_mode *mode)
+ {
+ 	switch (encoder->encoder_type) {
++	case DRM_MODE_ENCODER_TVDAC:
++	case DRM_MODE_ENCODER_TMDS:
++		tcon->channel = 1;
++		break;
++	default:
++		tcon->channel = 0;
++	}
++
++	tcon->start_delay = sun4i_tcon_get_clk_delay(mode, tcon->channel);
++	tcon->line_ns = div_u64((u64)mode->htotal * NSEC_PER_MSEC,
++				mode->clock);
++
++	switch (encoder->encoder_type) {
+ 	case DRM_MODE_ENCODER_DSI:
+ 		/* DSI is tied to special case of CPU interface */
+ 		sun4i_tcon0_mode_set_cpu(tcon, encoder, mode);
+--- a/drivers/gpu/drm/sun4i/sun4i_tcon.h
++++ b/drivers/gpu/drm/sun4i/sun4i_tcon.h
+@@ -194,6 +194,10 @@
+ #define SUN4I_TCON0_CPU_TRI2_START_DELAY(delay)		(((delay) & 0xffff) << 16)
+ #define SUN4I_TCON0_CPU_TRI2_TRANS_START_SET(set)	((set) & 0xfff)
+ 
++#define SUN4I_TCON_DEBUG_REG			0xfc
++#define SUN4I_TCON_DEBUG_TCON0_LINE_MASK		GENMASK(27, 16)
++#define SUN4I_TCON_DEBUG_TCON1_LINE_MASK		GENMASK(11, 0)
++
+ #define SUN4I_TCON_SAFE_PERIOD_REG		0x1f0
+ #define SUN4I_TCON_SAFE_PERIOD_NUM(num)			(((num) & 0xfff) << 16)
+ #define SUN4I_TCON_SAFE_PERIOD_MODE(mode)		((mode) & 0x3)
+@@ -286,6 +290,11 @@ struct sun4i_tcon {
+ 
+ 	int				id;
+ 
++	/* Scanout timing of the current mode */
++	unsigned int			channel;
++	unsigned int			start_delay;
++	unsigned int			line_ns;
++
+ 	/* TCON list management */
+ 	struct list_head		list;
+ };
+@@ -294,6 +303,7 @@ struct drm_bridge *sun4i_tcon_find_bridg
+ struct drm_panel *sun4i_tcon_find_panel(struct device_node *node);
+ 
+ void sun4i_tcon_enable_vblank(struct sun4i_tcon *tcon, bool enable);
++bool sun4i_tcon_in_start_delay(struct sun4i_tcon *tcon, unsigned int margin_ns);
+ void sun4i_tcon_mode_set(struct sun4i_tcon *tcon,
+ 			 const struct drm_encoder *encoder,
+ 			 const struct drm_display_mode *mode);

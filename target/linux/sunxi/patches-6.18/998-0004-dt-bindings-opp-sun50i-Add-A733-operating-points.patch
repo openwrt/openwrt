@@ -1,0 +1,23 @@
+From e880c78b9df1d117fda9dc2b5fb0d5fe20b86d8e Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 03:19:02 +0000
+Subject: [PATCH] dt-bindings: opp: sun50i: Add A733 operating points
+
+The Allwinner A733 selects its CPU voltages by a speed bin blown into
+the SID efuse, the same way as the H6 and H616. Add its compatible.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../bindings/opp/allwinner,sun50i-h6-operating-points.yaml       | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/opp/allwinner,sun50i-h6-operating-points.yaml
++++ b/Documentation/devicetree/bindings/opp/allwinner,sun50i-h6-operating-points.yaml
+@@ -25,6 +25,7 @@ properties:
+       - allwinner,sun50i-a100-operating-points
+       - allwinner,sun50i-h6-operating-points
+       - allwinner,sun50i-h616-operating-points
++      - allwinner,sun60i-a733-operating-points
+ 
+   nvmem-cells:
+     description: |

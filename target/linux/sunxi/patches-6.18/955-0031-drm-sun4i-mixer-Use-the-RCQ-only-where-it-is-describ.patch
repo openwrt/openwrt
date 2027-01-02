@@ -1,0 +1,86 @@
+From a735b66bcafea74774b4ca988310acfa18351803 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 1 Dec 2026 19:13:44 +0000
+Subject: [PATCH] drm/sun4i: mixer: Use the RCQ only where it is described
+
+The register command queue is enabled for every DE33 mixer, but its
+registers and update protocol are only known for the H616. The A733 DE
+3.52 is driven with the H616 mixer configuration and has a queue at the
+same offsets, but its vendor driver triggers it under different
+conditions, which have not been verified with this driver.
+
+Add a has_rcq flag to the mixer configuration and set it for the H616.
+Mixers without it update their registers from the vblank interrupt with
+the CPU.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_mixer.c | 10 +++++-----
+ drivers/gpu/drm/sun4i/sun8i_mixer.h |  2 ++
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c
+@@ -357,7 +357,7 @@ static void sun8i_mixer_commit(struct su
+ 	 */
+ 	if (drm_atomic_crtc_needs_modeset(crtc_state)) {
+ 		sun8i_shadow_invalidate(mixer->shadow);
+-		if (mixer->cfg->de_type != SUN8I_MIXER_DE33)
++		if (!mixer->cfg->has_rcq)
+ 			sun8i_mixer_write_regs(mixer);
+ 	}
+ }
+@@ -385,7 +385,7 @@ static void sun8i_mixer_arm(struct sunxi
+ 	 * yet. Right after that period the queue is busy for a few lines
+ 	 * with the previous update and must be left alone too.
+ 	 */
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33 && !in_start_delay &&
++	if (mixer->cfg->has_rcq && !in_start_delay &&
+ 	    sun8i_shadow_done(mixer->shadow)) {
+ 		sun8i_shadow_flush(mixer->shadow);
+ 		mixer->update_flushed = true;
+@@ -403,8 +403,7 @@ static bool sun8i_mixer_vblank(struct su
+ 	if (!mixer->update_pending)
+ 		return true;
+ 
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33 &&
+-	    !mixer->update_flushed) {
++	if (mixer->cfg->has_rcq && !mixer->update_flushed) {
+ 		/*
+ 		 * The queue is still busy with the previous update. Try
+ 		 * again at the next vblank, once.
+@@ -822,7 +821,7 @@ static int sun8i_mixer_bind(struct devic
+ 			goto err_put_device;
+ 	}
+ 
+-	if (mixer->cfg->de_type == SUN8I_MIXER_DE33)
++	if (mixer->cfg->has_rcq)
+ 		mixer->shadow = sun8i_shadow_init(dev, mixer->top +
+ 						  SUN50I_MIXER_RCQ_CTL,
+ 						  mixer->top +
+@@ -1132,6 +1131,7 @@ static const struct sun8i_mixer_cfg sun5
+ static const struct sun8i_mixer_cfg sun50i_h616_mixer0_cfg = {
+ 	.de_type	= SUN8I_MIXER_DE33,
+ 	.mod_rate	= 600000000,
++	.has_rcq	= true,
+ };
+ 
+ static const struct of_device_id sun8i_mixer_of_table[] = {
+--- a/drivers/gpu/drm/sun4i/sun8i_mixer.h
++++ b/drivers/gpu/drm/sun4i/sun8i_mixer.h
+@@ -208,6 +208,7 @@ struct sun8i_layer_cfg {
+  * @de_type: sun8i_mixer_type enum representing the display engine generation.
+  * @mod_rate: module clock rate that needs to be set in order to have
+  *	a functional block.
++ * @has_rcq: the register command queue is used for register updates.
+  */
+ 
+ struct sun8i_mixer_cfg {
+@@ -216,6 +217,7 @@ struct sun8i_mixer_cfg {
+ 	int			ui_num;
+ 	unsigned int		de_type;
+ 	unsigned long		mod_rate;
++	bool			has_rcq;
+ };
+ 
+ struct sun8i_mixer {

@@ -1,0 +1,42 @@
+From 70e4094c4fd8d1bbce4ea7d9c0046614bdfd5976 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:26:00 +0000
+Subject: [PATCH] sunxi: orangepi-4-pro: supply the eFuses with 1.8 V
+
+DLDO1 of the AXP318W is VCC-EFUSE on the Orange Pi 4 Pro, a 1.8 V rail
+according to the V1.3.2 schematic and the vendor device tree. The
+microSD slot is fed from SWOUT2. Program DLDO1 to 1.8 V from SPL and
+describe it as the eFuse supply.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/dts/sun60i-a733-orangepi-4-pro.dts | 6 +++---
+ configs/orangepi_4_pro_defconfig            | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+--- a/arch/arm/dts/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm/dts/sun60i-a733-orangepi-4-pro.dts
+@@ -182,9 +182,9 @@
+ 			};
+ 
+ 			reg_dldo1: dldo1 {
+-				regulator-name = "vcc-sd";
+-				regulator-min-microvolt = <3300000>;
+-				regulator-max-microvolt = <3300000>;
++				regulator-name = "vcc-efuse";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
+ 				regulator-always-on;
+ 			};
+ 
+--- a/configs/orangepi_4_pro_defconfig
++++ b/configs/orangepi_4_pro_defconfig
+@@ -30,7 +30,7 @@ CONFIG_AXP_DCDC7_VOLT=1080
+ CONFIG_AXP_BLDO1_VOLT=1800
+ CONFIG_AXP_BLDO2_VOLT=1800
+ CONFIG_AXP_BLDO4_VOLT=1800
+-CONFIG_AXP_DLDO1_VOLT=3300
++CONFIG_AXP_DLDO1_VOLT=1800
+ CONFIG_AXP_ELDO1_VOLT=1075
+ CONFIG_USB_EHCI_HCD=y
+ CONFIG_USB_OHCI_HCD=y

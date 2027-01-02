@@ -1,0 +1,23 @@
+From 219e453ffd3e46ecb48714620ae44d2a2a7d68af Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 21:27:53 +0000
+Subject: [PATCH 07/12] usb: dwc3: generic-plat: Add Allwinner A733 compatible
+
+The USB 3.1 controller of the A733 needs its clocks, its reset and the
+DWC3 core, which is what the generic platform glue provides.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/usb/dwc3/dwc3-generic-plat.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/usb/dwc3/dwc3-generic-plat.c
++++ b/drivers/usb/dwc3/dwc3-generic-plat.c
+@@ -143,6 +143,7 @@ static const struct dev_pm_ops dwc3_gene
+ };
+ 
+ static const struct of_device_id dwc3_generic_of_match[] = {
++	{ .compatible = "allwinner,sun60i-a733-dwc3", },
+ 	{ .compatible = "spacemit,k1-dwc3", },
+ 	{ /* sentinel */ }
+ };

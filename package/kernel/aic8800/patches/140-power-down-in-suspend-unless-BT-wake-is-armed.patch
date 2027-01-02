@@ -1,0 +1,227 @@
+From efa3098de6f8fa11c6c5037ee9ca7ea95466ba6d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 8 Dec 2026 10:02:36 +0000
+Subject: [PATCH 15/16] aic8800: sdio: power down in suspend unless BT wake is
+ armed
+
+Both SDIO drivers refuse to suspend unless the host can keep the chip
+powered, so a board without keep-power-in-suspend cannot suspend at
+all, and one with it keeps the whole chip powered while asleep.
+
+Keep the power only while the Bluetooth controller described in the
+device tree may wake the system. Otherwise let the MMC core power the
+chip down. It comes back without firmware, its functions disabled, so
+the firmware function schedules its own re-probe on resume with
+device_schedule_reprobe(). The Wi-Fi function belongs to the other
+driver and runs on the firmware function's state, so the re-probe
+unbinds it before that state goes, downloads the firmware again and
+then probes the Wi-Fi function again, as btintel_pcie does with its
+Wi-Fi sibling around a PLDR. Commands of the Wi-Fi device fail at once
+in its teardown, as the firmware that would answer them is gone.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../aic8800/aic8800_bsp/aic_bsp_export.h      |  2 +
+ .../driver/aic8800/aic8800_bsp/aicsdio.c      | 86 ++++++++++++++++++-
+ .../aic8800/aic8800_fdrv/aic_bsp_export.h     |  2 +
+ .../driver/aic8800/aic8800_fdrv/aicwf_sdio.c  | 15 ++++
+ 4 files changed, 103 insertions(+), 2 deletions(-)
+
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_export.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_export.h
+@@ -67,5 +67,7 @@ int aicbsp_set_subsys(int, int);
+ int aicbsp_get_feature(struct aicbsp_feature_t *feature, char *fw_path);
+ struct sk_buff *aicbsp_resv_mem_alloc_skb(unsigned int length, uint32_t id);
+ void aicbsp_resv_mem_kfree_skb(struct sk_buff *skb, uint32_t id);
++bool aicbsp_bt_wake_armed(void);
++bool aicbsp_reprobe_pending(void);
+ 
+ #endif
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aicsdio.c
+@@ -15,6 +15,8 @@
+ #include <linux/semaphore.h>
+ #include <linux/debugfs.h>
+ #include <linux/kthread.h>
++#include <linux/of.h>
++#include <linux/pm_wakeup.h>
+ #include "aicsdio_txrxif.h"
+ #include "aicsdio.h"
+ #include "aic_bsp_driver.h"
+@@ -53,6 +55,7 @@ extern struct semaphore aicbsp_probe_sem
+ static const struct sdio_device_id aicbsp_sdmmc_ids[];
+ static bool aicbsp_load_fw_in_fdrv = false;
+ static bool fdrv_no_reg_sdio = false;
++static bool aicbsp_power_lost;
+ 
+ #define FW_PATH_MAX 200
+ 
+@@ -399,9 +402,22 @@ static int aicbsp_sdio_probe(struct sdio
+ 
+ 	aicbsp_platform_init(sdiodev);
+ 
+-	up(&aicbsp_probe_semaphore);
++	if (!aicbsp_power_lost) {
++		up(&aicbsp_probe_semaphore);
++		return 0;
++	}
+ 
+-	return 0;
++	aicbsp_power_lost = false;
++	err = aicbsp_driver_fw_init(sdiodev);
++	aicbsp_sdio_release(sdiodev);
++	if (!err) {
++		if (device_reprobe(&func->dev))
++			dev_err(&func->dev, "cannot bind the Wi-Fi function\n");
++		return 0;
++	}
++
++	aicwf_sdio_release(sdiodev);
++	aicbsp_sdiodev = NULL;
+ fail:
+ 	aicwf_sdio_func_deinit(sdiodev);
+ 	dev_set_drvdata(&func->dev, NULL);
+@@ -427,6 +443,10 @@ static void aicbsp_sdio_remove(struct sd
+ 		goto done;
+ 	}
+ 
++	/* the Wi-Fi function's driver runs on the state freed below */
++	if (aicbsp_power_lost)
++		device_release_driver(&func->card->sdio_func[0]->dev);
++
+ 	host = func->card->host;
+ 	host->caps &= ~MMC_CAP_NONREMOVABLE;
+ 
+@@ -456,6 +476,46 @@ done:
+ 	sdio_dbg("%s done\n", __func__);
+ }
+ 
++bool aicbsp_bt_wake_armed(void)
++{
++	struct device_node *np;
++	struct device *dev;
++	bool armed = false;
++
++	np = of_find_compatible_node(NULL, NULL, "aic,aic8800d80-bt");
++	if (!np)
++		return false;
++
++	if (of_device_is_available(np)) {
++		dev = get_dev_from_fwnode(of_fwnode_handle(np));
++		armed = dev && device_is_bound(dev) && device_may_wakeup(dev);
++		put_device(dev);
++	}
++	of_node_put(np);
++
++	return armed;
++}
++EXPORT_SYMBOL(aicbsp_bt_wake_armed);
++
++bool aicbsp_reprobe_pending(void)
++{
++	return aicbsp_power_lost;
++}
++EXPORT_SYMBOL(aicbsp_reprobe_pending);
++
++/* The chip disables its functions when it loses power */
++static bool aicbsp_wifi_func_enabled(struct sdio_func *func)
++{
++	struct sdio_func *wifi = func->card->sdio_func[0];
++	int err;
++	u8 ioe;
++
++	sdio_claim_host(func);
++	ioe = sdio_f0_readb(func, SDIO_CCCR_IOEx, &err);
++	sdio_release_host(func);
++
++	return !err && (ioe & BIT(wifi->num));
++}
+ 
+ static int aicbsp_sdio_suspend(struct device *dev)
+ {
+@@ -482,6 +542,11 @@ static int aicbsp_sdio_suspend(struct de
+ 		return 0;
+ 	}
+ 
++	if (!aicbsp_bt_wake_armed()) {
++		aicbsp_power_lost = true;
++		return 0;
++	}
++
+ 	sdio_flags = sdio_get_host_pm_caps(func);
+ 	if (!(sdio_flags & MMC_PM_KEEP_POWER)) {
+ 		sdio_dbg("%s: can't keep power while host is suspended\n", __func__);
+@@ -508,8 +573,25 @@ static int aicbsp_sdio_suspend(struct de
+ 
+ static int aicbsp_sdio_resume(struct device *dev)
+ {
++	struct sdio_func *func = dev_to_sdio_func(dev);
++	int err;
++
+ 	sdio_dbg("%s\n", __func__);
+ 
++	if (!aicbsp_power_lost)
++		return 0;
++
++	if (aicbsp_wifi_func_enabled(func)) {
++		aicbsp_power_lost = false;
++		return 0;
++	}
++
++	err = device_schedule_reprobe(dev, 0);
++	if (err) {
++		aicbsp_power_lost = false;
++		dev_err(dev, "cannot re-probe after the power-down: %d\n", err);
++	}
++
+ #if defined(CONFIG_PLATFORM_ROCKCHIP) || defined(CONFIG_PLATFORM_ROCKCHIP2)
+ #ifdef CONFIG_GPIO_WAKEUP
+ 		//BT_SLEEP:true,BT_WAKEUP:false
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_bsp_export.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_bsp_export.h
+@@ -60,5 +60,7 @@ int aicbsp_get_feature(struct aicbsp_fea
+ bool aicbsp_get_load_fw_in_fdrv(void);
+ struct sk_buff *aicbsp_resv_mem_alloc_skb(unsigned int length, uint32_t id);
+ void aicbsp_resv_mem_kfree_skb(struct sk_buff *skb, uint32_t id);
++bool aicbsp_bt_wake_armed(void);
++bool aicbsp_reprobe_pending(void);
+ 
+ #endif
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aicwf_sdio.c
+@@ -825,6 +825,12 @@ static void aicwf_sdio_platform_deinit(s
+ 			del_timer_sync(&sdiodev->netif_timer);
+ 		cancel_work_sync(&sdiodev->netif_work);
+ #endif
++		/* commands to a chip that lost its firmware fail at once */
++		if (aicbsp_reprobe_pending()) {
++			spin_lock_bh(&sdiodev->cmd_mgr.lock);
++			sdiodev->cmd_mgr.state = RWNX_CMD_MGR_STATE_CRASHED;
++			spin_unlock_bh(&sdiodev->cmd_mgr.lock);
++		}
+ 		rwnx_platform_deinit(sdiodev->rwnx_hw);
+ 		udelay(500);
+ 	}
+@@ -936,6 +942,11 @@ static int aicwf_sdio_suspend(struct dev
+ 			netif_device_detach(rwnx_vif->ndev);
+ 	}
+ 
++	if (!aicbsp_bt_wake_armed()) {
++		atomic_set(&sdiodev->is_bus_suspend, 1);
++		return 0;
++	}
++
+ 	sdio_flags = sdio_get_host_pm_caps(sdiodev->func);
+ 	if (!(sdio_flags & MMC_PM_KEEP_POWER)) {
+ 		return -EINVAL;
+@@ -1042,6 +1053,10 @@ static int aicwf_sdio_resume(struct devi
+ 
+ 	sdio_dbg("%s enter \n", __func__);
+ 
++	/* the chip lost its firmware; the re-probe replaces this device */
++	if (aicbsp_reprobe_pending())
++		return 0;
++
+ #ifdef CONFIG_TEMP_CONTROL
+ 	mod_timer(&sdiodev->tp_ctrl_timer, jiffies + msecs_to_jiffies(TEMP_GET_INTERVAL));
+ #endif

@@ -1,0 +1,30 @@
+From 52818132c8af8238fbfd759e83926d07672c487d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 12 Dec 2026 12:26:19 +0000
+Subject: [PATCH] arm64: dts: allwinner: x98h: Power the Wi-Fi card off when
+ unused
+
+The AIC8800D80 is reset only through its WL_REG_ON input on PG18,
+which the mmc-pwrseq drives. Without cap-power-off-card the MMC core
+powers the card once when the host starts and never again, so a reload
+of the Wi-Fi driver restarts only the Wi-Fi CPU and loads the Bluetooth
+patch into a Bluetooth core that is still running; its HCI_Reset then
+times out. Let the core power the card off once no SDIO function driver
+is bound, which takes WL_REG_ON low and resets the whole chip before the
+next probe.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h618-x98h.dts
+@@ -267,6 +267,7 @@
+ 	sd-uhs-ddr50;
+ 	sd-uhs-sdr104;
+ 	clk-phase-uhs-sdr104 = <90 180>;
++	cap-power-off-card;
+ 	cap-sdio-irq;
+ 	keep-power-in-suspend;
+ 	non-removable;

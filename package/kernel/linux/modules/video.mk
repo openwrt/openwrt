@@ -763,7 +763,8 @@ $(eval $(call KernelPackage,drm-dw-mipi-dsi2))
 define KernelPackage/drm-panfrost
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Panfrost (ARM Mali Midgard/Bifrost GPU) DRM support
-  DEPENDS:=video-support @TARGET_rockchip_armv8 +kmod-drm-sched +kmod-drm-shmem-helper
+  DEPENDS:=video-support @(TARGET_rockchip_armv8||TARGET_sunxi_cortexa53) \
+	+kmod-drm-sched +kmod-drm-shmem-helper
   KCONFIG:=CONFIG_DRM_PANFROST
   FILES:=$(LINUX_DIR)/drivers/gpu/drm/panfrost/panfrost.ko
   AUTOLOAD:=$(call AutoProbe,panfrost)
@@ -793,6 +794,24 @@ define KernelPackage/drm-panthor/description
 endef
 
 $(eval $(call KernelPackage,drm-panthor))
+
+
+define KernelPackage/drm-powervr
+  SUBMENU:=$(VIDEO_MENU)
+  TITLE:=Imagination PowerVR Rogue GPU DRM support
+  DEPENDS:=video-support @(aarch64||riscv64) +kmod-drm-sched +kmod-drm-exec \
+	+kmod-drm-gpuvm +kmod-drm-shmem-helper +powervr-firmware
+  KCONFIG:=CONFIG_DRM_POWERVR
+  FILES:=$(LINUX_DIR)/drivers/gpu/drm/imagination/powervr.ko
+  AUTOLOAD:=$(call AutoProbe,powervr)
+endef
+
+define KernelPackage/drm-powervr/description
+  Direct Rendering Manager (DRM) support for Imagination Technologies
+  PowerVR Series 6 and later and IMG A-series and B-series GPUs.
+endef
+
+$(eval $(call KernelPackage,drm-powervr))
 
 define KernelPackage/drm-amdgpu
   SUBMENU:=$(VIDEO_MENU)

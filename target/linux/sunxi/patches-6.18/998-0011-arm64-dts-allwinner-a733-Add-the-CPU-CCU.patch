@@ -1,0 +1,103 @@
+From 18c0befcd97c0b90fc3a2f7a18be1aa23308a3ec Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 11:52:26 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add the CPU CCU
+
+Add the clock unit of the CPU clusters and the DSU, and give the
+Cortex-A55 cores the cpu-l clock and the Cortex-A76 cores the cpu-b
+clock.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+ 
+ #include <dt-bindings/clock/allwinner,sun60i-a733-ccu.h>
++#include <dt-bindings/clock/allwinner,sun60i-a733-cpu-ccu.h>
+ #include <dt-bindings/clock/allwinner,sun60i-a733-dpss-top.h>
+ #include <dt-bindings/clock/allwinner,sun60i-a733-r-ccu.h>
+ #include <dt-bindings/clock/sun6i-rtc.h>
+@@ -63,6 +64,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -70,6 +72,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x100>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -77,6 +80,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x200>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -84,6 +88,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x300>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -91,6 +96,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x400>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -98,6 +104,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x500>;
++			clocks = <&cpu_ccu CLK_CPU_L>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -105,6 +112,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a76";
+ 			reg = <0x600>;
++			clocks = <&cpu_ccu CLK_CPU_B>;
+ 			enable-method = "psci";
+ 		};
+ 
+@@ -112,6 +120,7 @@
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a76";
+ 			reg = <0x700>;
++			clocks = <&cpu_ccu CLK_CPU_B>;
+ 			enable-method = "psci";
+ 		};
+ 	};
+@@ -1399,6 +1408,14 @@
+ 			clock-names = "bus", "hosc", "ahb";
+ 			#clock-cells = <1>;
+ 		};
++
++		cpu_ccu: clock-controller@8870000 {
++			compatible = "allwinner,sun60i-a733-cpu-ccu";
++			reg = <0x08870000 0x4000>;
++			clocks = <&hosc>, <&rtc CLK_OSC32K>, <&rtc CLK_IOSC>;
++			clock-names = "hosc", "losc", "iosc";
++			#clock-cells = <1>;
++		};
+ 	};
+ 
+ 	pcie: pcie@6000000 {
