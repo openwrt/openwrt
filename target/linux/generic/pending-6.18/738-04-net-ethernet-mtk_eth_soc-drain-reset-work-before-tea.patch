@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Wed, 30 Dec 2026 22:29:15 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: drain reset work before teardown
+
+The DMA monitor rearms itself and can queue pending_work. The TX
+watchdog can also queue pending_work. mtk_cleanup() currently frees
+the netdevs before draining either work item. A queued reset can
+then reach freed netdevs or run after the clocks are disabled.
+
+Disable and drain the monitor first, then the reset worker, before
+unregistration in both remove and failed-probe paths. Drain outside
+RTNL because the reset worker takes that lock.
+
+Submitted to netdev as "[PATCH net 2/2] net: ethernet: mtk_eth_soc:
+drain reset work before teardown".
+
+Fixes: 7c78b4ad9bbd ("net: mediatek: move the pending_work struct to the device generic struct")
+Assisted-by: Claude:claude-opus-5-6
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+---
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -4734,6 +4734,15 @@ static int mtk_free_dev(struct mtk_eth *
+ 	return 0;
+ }
+ 
++static void mtk_stop_reset_work(struct mtk_eth *eth)
++{
++	/* The monitor rearms itself and the TX watchdog can still queue
++	 * a reset. Drain both before taking RTNL, which the reset needs.
++	 */
++	disable_delayed_work_sync(&eth->reset.monitor_work);
++	disable_work_sync(&eth->pending_work);
++}
++
+ static int mtk_unreg_dev(struct mtk_eth *eth)
+ {
+ 	int i;
+@@ -4764,8 +4773,6 @@ static int mtk_cleanup(struct mtk_eth *e
+ 	mtk_unreg_dev(eth);
+ 	mtk_free_dev(eth);
+ 	mtk_sgmii_destroy(eth);
+-	cancel_work_sync(&eth->pending_work);
+-	cancel_delayed_work_sync(&eth->reset.monitor_work);
+ 
+ 	return 0;
+ }
+@@ -5715,13 +5722,9 @@ static int mtk_probe(struct platform_dev
+ 	return 0;
+ 
+ err_unreg_netdev:
++	mtk_stop_reset_work(eth);
+ 	mtk_unreg_dev(eth);
+ err_deinit_ppe:
+-	/* A netdev opened while probe was still registering can have queued
+-	 * the frame-engine reset worker, which takes rtnl and drives the
+-	 * hardware; cancel it before anything below is torn down.
+-	 */
+-	cancel_work_sync(&eth->pending_work);
+ 	if (eth->dummy_dev) {
+ 		netif_napi_del(&eth->tx_napi);
+ 		netif_napi_del(&eth->rx_napi);
+@@ -5746,6 +5749,8 @@ static void mtk_remove(struct platform_d
+ 	struct mtk_mac *mac;
+ 	int i;
+ 
++	mtk_stop_reset_work(eth);
++
+ 	/* stop all devices to make sure that dma is properly shut down */
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
+ 		if (!eth->netdev[i])
