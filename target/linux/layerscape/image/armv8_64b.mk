@@ -25,7 +25,7 @@ define Device/fsl-sdboot
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 
-DEVICE_VARS += T40_ROOTFS_PARTSIZE T40_BOOTFS_PARTSIZE
+DEVICE_VARS += T40_ROOTFS_PARTSIZE T40_BOOTFS_PARTSIZE T40_KERNEL_FILENAME
 
 # The T40 vendor boot path is fixed to a FIT at /kernel_T20_T40_prod.itb on sda3.
 # Keep the disk layout explicit here because the generic sdcard helpers assume a
@@ -65,7 +65,7 @@ define T40/mk-bootfs-ext2
 	tmpdir="$$(mktemp -d "$(KDIR_TMP)/t40-bootfs.XXXXXX")"; \
 	cmdfile="$$(mktemp "$(KDIR_TMP)/t40-bootfs-owner.XXXXXX")"; \
 	trap 'rm -rf "$$tmpdir"; rm -f "$$cmdfile"' EXIT HUP INT TERM; \
-	cp "$(2)" "$$tmpdir/kernel_T20_T40_prod.itb"; \
+	cp "$(2)" "$$tmpdir/$(or $(3),kernel_T20_T40_prod.itb)"; \
 	dd if=/dev/zero of="$(1)" bs=1M count="$(T40_BOOTFS_PARTSIZE)" >/dev/null 2>&1; \
 	$(STAGING_DIR_HOST)/bin/mkfs.ext2 -q -F -L SYSA \
 		-U $(T40_BOOTFS_UUID) -E hash_seed=$(T40_BOOTFS_UUID) \
@@ -78,7 +78,7 @@ endef
 
 define Build/t40-bootfs-image
 	set -e; \
-	$(call T40/mk-bootfs-ext2,$@,$(IMAGE_KERNEL))
+	$(call T40/mk-bootfs-ext2,$@,$(IMAGE_KERNEL),$(T40_KERNEL_FILENAME))
 endef
 
 define Build/t40-sdcard
@@ -96,7 +96,7 @@ define Build/t40-sdcard
 	p4_offset="$$(($$7 / 512))"; p4_size="$$(($$8 / 512))"; \
 	$(call T40/mk-placeholder-image,$@.p1,$(T40_P1_SIZE_MB)); \
 	$(call T40/mk-placeholder-image,$@.p2,$(T40_P2_SIZE_MB)); \
-	$(call T40/mk-bootfs-ext2,$@.p3,$(IMAGE_KERNEL)); \
+	$(call T40/mk-bootfs-ext2,$@.p3,$(IMAGE_KERNEL),$(T40_KERNEL_FILENAME)); \
 	dd if="$@.p1" of="$@" bs=512 seek="$$p1_offset" count="$$p1_size" conv=notrunc >/dev/null 2>&1; \
 	dd if="$@.p2" of="$@" bs=512 seek="$$p2_offset" count="$$p2_size" conv=notrunc >/dev/null 2>&1; \
 	dd if="$@.p3" of="$@" bs=512 seek="$$p3_offset" count="$$p3_size" conv=notrunc >/dev/null 2>&1; \
@@ -288,6 +288,19 @@ define Device/watchguard_firebox-t40
     kmod-spi-gpio
 endef
 TARGET_DEVICES += watchguard_firebox-t40
+
+define Device/watchguard_firebox-t45
+  $(Device/watchguard_firebox-t40)
+  DEVICE_MODEL := Firebox T45
+  SUPPORTED_DEVICES := watchguard,firebox-t45
+  DEVICE_DTS := fsl-ls1043a-watchguard-firebox-t45
+  # KERNEL uses := in the T40 block, so repeat it to pick up the T45 DTS
+  KERNEL := kernel-bin | gzip | fit gzip $$(DEVICE_DTS_DIR)/$$(DEVICE_DTS).dtb
+  KERNEL_INITRAMFS := kernel-bin | gzip | fit gzip $$(DEVICE_DTS_DIR)/$$(DEVICE_DTS).dtb with-initrd
+  T40_KERNEL_FILENAME := kernel_T25_T45_prod.itb
+  DEVICE_PACKAGES += kmod-hwmon-pwmfan kmod-pwm-fsl-ftm
+endef
+TARGET_DEVICES += watchguard_firebox-t45
 
 define Device/fsl_ls1046a-frwy
   DEVICE_VENDOR := NXP
