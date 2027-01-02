@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 /*
- * TP-Link EX220 v1, labelled "EX220(RU)MTS) Ver:1.30".
+ * TP-Link EX220 v1, labelled "EX220 (RU MTS) Ver:1.30".
  *
  * Not to be confused with tplink,ex220-v1: that one is built around
- * 16 MB of SPI-NOR and uses a completely different flash layout. This
- * revision carries 128 MB of parallel NAND behind NMBM and is recognisable
+ * 16 MiB of SPI-NOR and uses a completely different flash layout. This
+ * revision carries 128 MiB of parallel NAND behind NMBM and is recognisable
  * from the bootloader output - U-Boot prints "NAND:  128 MiB" followed
  * by "NMBM has been successfully attached".
  */
@@ -122,6 +122,7 @@
 		partition@80000 {
 			label = "boot_env";
 			reg = <0x80000 0x80000>;
+			read-only;
 		};
 
 		partition@100000 {
@@ -134,6 +135,11 @@
 				#address-cells = <1>;
 				#size-cells = <1>;
 
+				/*
+				 * Points into an uncompressed JFFS2 dnode payload
+				 * (file 0x0014F100, header 0x1985 at 0x5c5078) on
+				 * the tested unit; may shift if misc_ro is repacked.
+				 */
 				macaddr_misc_ro_5c50bc: macaddr@5c50bc {
 					compatible = "mac-base";
 					reg = <0x5c50bc 0x6>;
@@ -148,7 +154,7 @@
 		};
 
 		/*
-		 * The vendor firmware1 slot (0xd00000, 43 MB) is split in
+		 * The vendor firmware1 slot (0xd00000, 43 MiB) is split in
 		 * two: a raw kernel FIT at the start, which the bootloader
 		 * loads from that fixed address without looking at partition
 		 * names, and UBI for the rest.
@@ -166,6 +172,7 @@
 		partition@3800000 {
 			label = "firmware2";
 			reg = <0x3800000 0x2b00000>;
+			read-only;
 		};
 
 		partition@6300000 {
@@ -202,8 +209,8 @@
 		 * inside a JFFS2 file in the misc_ro partition, so it is
 		 * copied over the default EEPROM at boot by the target's
 		 * 11-mt76-caldata hotplug script. Both bands still need
-		 * their own address from here, otherwise the two PHYs end
-		 * up bridged together with an identical MAC.
+		 * their own address from here, otherwise both PHYs end
+		 * up with the same default MAC.
 		 */
 		band@0 {
 			/* 2.4 GHz */
