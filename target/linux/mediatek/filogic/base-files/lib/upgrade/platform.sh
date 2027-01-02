@@ -605,3 +605,11 @@ platform_pre_upgrade() {
 		;;
 	esac
 }
+
+# CASE B recovery hook for fitblk boards (DEVICE_DTBO_SUPPORT=1): recover every
+# overlay staged as an fdt-<name> image in the on-disk FIT, so an upgrade client
+# can re-request all of them.  Implemented by the shared get_dtbo_list_fit
+# helper in /lib/upgrade/common.sh.
+platform_get_dtbo_list() {
+	get_dtbo_list_fit
+}

@@ -397,23 +397,27 @@ EOF
 # luci-app-attendedsysupgrade / asu) can re-request the same overlays when
 # building the next generated image.  Two build-time strategies are recognised:
 #
-#  * Flatten mode (default for every non-FIT device-tree platform): overlays are
-#    merged into the base DTB and recorded in /chosen/openwrt,dtbo (property
-#    "overlays" holding the name list); the original blobs are kept at
+#  * CASE A - Flatten mode (default for every non-FIT device-tree platform):
+#    overlays are merged into the base DTB and recorded in /chosen/openwrt,dtbo
+#    (property "overlays" holding the name list); the original blobs are kept at
 #    /usr/lib/dtbo/<name>.dtbo, so each recorded name maps straight back to a
-#    file.
+#    file.  This works for any bootloader, because the record lives in the
+#    device tree itself.
 #
-#  * FIT mode (devices with DEVICE_DTBO_SUPPORT=1): every overlay is an
-#    fdt-<name> FIT image (the base tree is fdt-1).  The helper recovers all
-#    such overlay images from the on-disk FIT, so the generated image can keep
-#    offering every overlay the bootloader can apply (see get_dtbo_list_fit).
+#  * CASE B - Bootloader-configured overlays: one or more DTBO offered by the
+#    currently booted bootloader config (e.g. a U-Boot FIT on fitblk boards, or
+#    the Raspberry Pi firmware parsing /boot/config.txt).  The recovery
+#    mechanism is genuinely platform specific, so it is delegated to a
+#    per-target platform hook, platform_get_dtbo_list, defined by the target's
+#    lib/upgrade/platform.sh.  That file is sourced on demand here because some
+#    callers (notably procd's popen) only source common.sh.
 #
 # Prints nothing and returns 1 when no overlays are in effect.
 get_dtbo_list() {
 	local name file out= dtbo_dir="/usr/lib/dtbo"
 	local chosen="/sys/firmware/device-tree/base/chosen"
 
-	# --- Flatten mode -----------------------------------------------------
+	# --- CASE A: overlays flattened into the base DTB at image creation ----
 	if [ -e "$chosen/openwrt,dtbo/overlays" ]; then
 		for name in $(dt_read_prop "$chosen/openwrt,dtbo/overlays"); do
 			file="$dtbo_dir/$name.dtbo"
@@ -427,6 +431,16 @@ get_dtbo_list() {
 		return 1
 	fi
 
-	# --- FIT mode ---------------------------------------------------------
-	get_dtbo_list_fit
+	# --- CASE B: overlays offered by the bootloader configuration ----------
+	# Load the platform hook on demand (guarded: only if not already defined,
+	# e.g. by a caller that already sourced platform.sh) and dispatch to it.
+	if ! command -v platform_get_dtbo_list >/dev/null 2>&1; then
+		[ -e /lib/upgrade/platform.sh ] && . /lib/upgrade/platform.sh 2>/dev/null
+	fi
+	if command -v platform_get_dtbo_list >/dev/null 2>&1; then
+		platform_get_dtbo_list
+		return $?
+	fi
+
+	return 1
 }

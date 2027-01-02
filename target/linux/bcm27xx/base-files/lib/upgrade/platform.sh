@@ -55,3 +55,36 @@ platform_restore_backup() {
 	tar -C / -x${TAR_V}zf "$CONF_RESTORE"
 	bcm27xx_set_root_part
 }
+
+# CASE B recovery hook for bcm27xx: the Raspberry Pi firmware applies overlays
+# listed with "dtoverlay=<name>,<params>" lines in /boot/config.txt and
+# /boot/distroconfig.txt; the corresponding blobs live in /boot/overlays/<name>.dtbo.
+# Recover every applied overlay so an upgrade client can re-request the same
+# ones.  Returns 1 (no output) when no overlay blobs are in effect.
+platform_get_dtbo_list() {
+	local name file out= ov_dir="/boot/overlays"
+	local cfg cfg_list=""
+
+	for cfg in /boot/config.txt /boot/distroconfig.txt; do
+		[ -f "$cfg" ] && cfg_list="$cfg_list $cfg"
+	done
+	[ -n "$cfg_list" ] || return 1
+
+	while read -r line; do
+		case "$line" in
+			dtoverlay=*) ;;
+			*) continue ;;
+		esac
+		name="${line#dtoverlay=}"
+		name="${name%%,*}"
+		[ -n "$name" ] || continue
+		file="$ov_dir/$name.dtbo"
+		[ -f "$file" ] || continue
+		out="${out:+$out,}$name:$file"
+	done <<EOF
+$(grep -h '^[[:space:]]*dtoverlay=' $cfg_list 2>/dev/null)
+EOF
+
+	[ -n "$out" ] && { echo "DTBO=\"$out\""; return 0; }
+	return 1
+}
