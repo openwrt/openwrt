@@ -9,8 +9,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_VERSION:=2.14
 PKG_RELEASE:=1
-
-PKG_HASH:=14fb6101f2ef424ec84c0296c3cbdeb7f79b22f5fbb46529bea0e362d0fab0d5
+PKG_PARALLEL_VARIANTS:=1
+PKG_MIRROR_HASH:=23cf91bf45a5a96fa6d91b6a2f8d2306107939071e995870aca8cbb09e65d09a
 PKG_MAINTAINER:=Thomas Richard <thomas.richard@bootlin.com>
 
 include $(INCLUDE_DIR)/kernel.mk
