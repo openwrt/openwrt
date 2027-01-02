@@ -9,6 +9,13 @@
 	model = "Buffalo WSR-3200AX4S";
 	compatible = "buffalo,wsr-3200ax4s", "mediatek,mt7622";
 
+	leds {
+		led-3 {
+			linux,default-trigger = "network";
+			mode = "link";
+		};
+	};
+
 	memory@40000000 {
 		reg = <0 0x40000000 0 0x1f000000>;
 		device_type = "memory";
