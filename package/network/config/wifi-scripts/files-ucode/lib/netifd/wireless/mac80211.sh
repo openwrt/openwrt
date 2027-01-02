@@ -170,6 +170,14 @@ function config_add_mesh_params(config, data) {
 		config_add(config, param, data[param]);
 }
 
+function vif_uses_wpa(config, dev_config) {
+	/* parse a copy: supplicant.generate() has to see the options as configured */
+	config = { ...config };
+	iface.parse_encryption(config, dev_config);
+
+	return config.wpa > 0;
+}
+
 function setup() {
 	let data = json(ARGV[3]);
 
@@ -251,7 +259,7 @@ function setup() {
 
 		switch (mode) {
 		case 'adhoc':
-			if (config.frequency && !v.config.wpa)
+			if (config.frequency && !vif_uses_wpa(v.config, config))
 				break;
 			// fallthrough
 		case 'mesh':
