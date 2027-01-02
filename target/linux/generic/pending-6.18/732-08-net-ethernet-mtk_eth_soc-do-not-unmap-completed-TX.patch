@@ -1,0 +1,45 @@
+From 7da4b10260b8383d46e20948da611fe0167853de Mon Sep 17 00:00:00 2001
+From: Gleb Pesin <dormancygrace@gmail.com>
+Date: Wed, 9 Dec 2026 15:31:31 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: do not unmap completed PDMA TX
+ buffers twice
+
+On PDMA, mtk_tx_unmap() decides what to unmap from the lengths stored
+in the tx_buf, but only clears the flags and the data pointer when it
+is done. A buffer that has been completed by mtk_poll_tx_pdma() keeps
+its stale address and length until the slot is reused.
+
+mtk_tx_clean() walks the whole ring when the interface is closed or
+the hardware is reset, and unmaps every such buffer a second time.
+
+Clear the lengths once the buffers have been unmapped.
+
+[OpenWrt: adapted to the removal of tx_buf->flags. Without the flags,
+QDMA also relies on dma_len0, so both paths need the lengths cleared.]
+
+Fixes: 296c9120752b ("net: ethernet: mediatek: Add MT7628/88 SoC support")
+Reviewed-by: Ho Jie Feng <hjf3108@gmail.com>
+Signed-off-by: Gleb Pesin <dormancygrace@gmail.com>
+Link: https://patch.msgid.link/20261209-mt7620-pdma-net-20261208-v2-2-be0ed4f7627d@gmail.com
+Reviewed-by: Simon Horman <horms@kernel.org>
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -1421,6 +1421,7 @@ static void mtk_tx_unmap(struct mtk_eth
+ 			       dma_unmap_addr(tx_buf, dma_addr0),
+ 			       dma_unmap_len(tx_buf, dma_len0),
+ 			       DMA_TO_DEVICE);
++		dma_unmap_len_set(tx_buf, dma_len0, 0);
+ 	}
+ 
+ 	if (!MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA) &&
+@@ -1429,6 +1430,7 @@ static void mtk_tx_unmap(struct mtk_eth
+ 			       dma_unmap_addr(tx_buf, dma_addr1),
+ 			       dma_unmap_len(tx_buf, dma_len1),
+ 			       DMA_TO_DEVICE);
++		dma_unmap_len_set(tx_buf, dma_len1, 0);
+ 	}
+ 
+ 	if (tx_buf->data && tx_buf->data != (void *)MTK_DMA_DUMMY_DESC) {

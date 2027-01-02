@@ -1,0 +1,128 @@
+From 4b307e743f96561269d49f1b7209703aef28a6b2 Mon Sep 17 00:00:00 2001
+From: Alex Guo <alexguo1023@gmail.com>
+Date: Fri, 11 Dec 2026 04:52:55 +0000
+Subject: [PATCH] net: ethernet: mtk_eth_soc: Free netdevs when mtk_add_mac()
+ fails
+
+mtk_add_mac() allocates a net_device and returns -EPROBE_DEFER from
+of_get_ethdev_address() without freeing it, unlike its other error exits,
+which go through the free_netdev label. In addition, mtk_probe() jumps to
+err_deinit_hw when mtk_add_mac() fails, which is below err_free_dev, so
+the net_devices of MACs added by earlier loop iterations are never freed.
+This happens on every probe deferral, for example when the nvmem cell
+with the MAC address is not ready yet.
+
+Freeing those net_devices is not enough on its own:
+
+- Each MAC registers a netdevice notifier embedded in its private area,
+  but only mtk_unreg_dev() unregisters it. The other probe failures that
+  jump to err_free_dev (IRQ requests, mtk_mdio_init(), which can also
+  return -EPROBE_DEFER) skip mtk_unreg_dev(), so mtk_free_dev() frees
+  net_devices whose notifier is still on the netdev chain.
+- Each MAC has a phylink that points into its net_device and may be
+  registered as the upstream of an SFP bus, but the driver never calls
+  phylink_destroy(). Once the net_device is freed, a later SFP event
+  would write to the freed memory through the stale phylink.
+
+Make the -EPROBE_DEFER exit use the free_netdev label, and clear
+eth->netdev[id] and eth->mac[id] there so that the device is not freed a
+second time. Move the notifier unregistration from mtk_unreg_dev() into
+mtk_free_dev() and destroy the phylink there, so that every path that
+frees the net_devices, including mtk_remove() through mtk_cleanup(),
+does both first. In mtk_probe(), jump to err_free_dev when mtk_add_mac()
+fails.
+
+Fixes: 1d6d537dc55d ("net: ethernet: mtk_eth_soc: handle probe deferral")
+Signed-off-by: Alex Guo <alexguo1023@gmail.com>
+Link: https://patch.msgid.link/179696477524.2232737.1081229942572447236@gmail.com
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+[OpenWrt: the MAC address is assigned in mtk_probe(), so free the netdevs
+on deferral there. Destroy the LynxI PCS after the phylink, because
+phylink_destroy() unlinks the PCS from its list.]
+---
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -4714,8 +4714,14 @@ static int mtk_free_dev(struct mtk_eth *
+ 	int i;
+ 
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
++		struct mtk_mac *mac;
++
+ 		if (!eth->netdev[i])
+ 			continue;
++		mac = netdev_priv(eth->netdev[i]);
++		if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
++			unregister_netdevice_notifier(&mac->device_notifier);
++		phylink_destroy(mac->phylink);
+ 		free_netdev(eth->netdev[i]);
+ 	}
+ 
+@@ -4733,12 +4739,8 @@ static int mtk_unreg_dev(struct mtk_eth
+ 	int i;
+ 
+ 	for (i = 0; i < MTK_MAX_DEVS; i++) {
+-		struct mtk_mac *mac;
+ 		if (!eth->netdev[i])
+ 			continue;
+-		mac = netdev_priv(eth->netdev[i]);
+-		if (MTK_HAS_CAPS(eth->soc->caps, MTK_QDMA))
+-			unregister_netdevice_notifier(&mac->device_notifier);
+ 
+ 		if (eth->netdev[i]->reg_state != NETREG_REGISTERED)
+ 			continue;
+@@ -4759,9 +4761,9 @@ static void mtk_sgmii_destroy(struct mtk
+ 
+ static int mtk_cleanup(struct mtk_eth *eth)
+ {
+-	mtk_sgmii_destroy(eth);
+ 	mtk_unreg_dev(eth);
+ 	mtk_free_dev(eth);
++	mtk_sgmii_destroy(eth);
+ 	cancel_work_sync(&eth->pending_work);
+ 	cancel_delayed_work_sync(&eth->reset.monitor_work);
+ 
+@@ -5321,6 +5323,8 @@ no_pcs:
+ 
+ free_netdev:
+ 	free_netdev(eth->netdev[id]);
++	eth->netdev[id] = NULL;
++	eth->mac[id] = NULL;
+ 	return err;
+ }
+ 
+@@ -5600,7 +5604,7 @@ static int mtk_probe(struct platform_dev
+ 		err = mtk_add_mac(eth, mac_np);
+ 		if (err) {
+ 			of_node_put(mac_np);
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 		}
+ 	}
+ 
+@@ -5613,7 +5617,7 @@ static int mtk_probe(struct platform_dev
+ 
+ 		err = mtk_mac_assign_address(eth, i, true);
+ 		if (err)
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 	}
+ 
+ 	/* now actually assign MAC addresses to netdevs */
+@@ -5623,7 +5627,7 @@ static int mtk_probe(struct platform_dev
+ 
+ 		err = mtk_mac_assign_address(eth, i, false);
+ 		if (err)
+-			goto err_deinit_hw;
++			goto err_free_dev;
+ 	}
+ 
+ 	if (MTK_HAS_CAPS(eth->soc->caps, MTK_SHARED_INT)) {
+@@ -5727,7 +5731,6 @@ err_deinit_ppe:
+ 	mtk_mdio_cleanup(eth);
+ err_free_dev:
+ 	mtk_free_dev(eth);
+-err_deinit_hw:
+ 	mtk_hw_deinit(eth);
+ err_wed_exit:
+ 	mtk_wed_exit();
