@@ -87,6 +87,7 @@
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_0		(0xa344)
 #define RTETH_930X_QM_RSN2CPUQID_CTRL_CNT	11
 #define RTETH_930X_RMA_CTRL_0			(0x9e60)
+#define RTETH_930X_STAT_CPU_QUEUE_DROPS		(0xbd64)
 
 #define RTETH_931X_CPU_PORT			56
 #define RTETH_931X_DMA_IF_CTRL			(0x0928)
@@ -275,6 +276,7 @@ struct rteth_rx_info {
 	struct page_pool	*pool;
 	struct sk_buff		*skb; /* unprocessed SKB from last receive loop */
 	bool			more; /* last RX descriptor indicated a continuation */
+	u16			drops; /* drop counter of the CPU queue at the last poll */
 	struct page		*page[RTETH_RX_RING_SIZE];
 	unsigned int		offset[RTETH_RX_RING_SIZE];
 };
@@ -334,6 +336,7 @@ struct rteth_cfg {
 	int dma_if_intr_msk;
 	int dma_if_rx_ring_cntr;
 	int dma_if_rx_ring_size;
+	int stat_cpu_queue_drops;	/* one counter per CPU queue, 16 bits wide */
 	int l2_ntfy_if_intr_sts;
 	int l2_ntfy_if_intr_msk;
 	int dma_if_ctrl;
