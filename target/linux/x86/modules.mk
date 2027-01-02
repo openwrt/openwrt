@@ -177,7 +177,7 @@ $(eval $(call KernelPackage,it87-wdt))
 define KernelPackage/itco-wdt
   SUBMENU:=$(OTHER_MENU)
   TITLE:=Intel iTCO Watchdog Timer
-  DEPENDS:=@TARGET_x86
+  DEPENDS:=@TARGET_x86 +kmod-wdat-wdt
   KCONFIG:=\
 	CONFIG_ITCO_WDT \
 	CONFIG_ITCO_VENDOR_SUPPORT=y \
@@ -188,10 +188,31 @@ define KernelPackage/itco-wdt
 endef
 
 define KernelPackage/itco-wdt/description
-  Kernel module for Intel iTCO Watchdog Timer
+  Kernel module for Intel iTCO Watchdog Timer. If the firmware has an
+  ACPI WDAT table, the kernel may leave the watchdog to kmod-wdat-wdt.
+  If a working iTCO watchdog disappears, boot with acpi_no_watchdog.
 endef
 
 $(eval $(call KernelPackage,itco-wdt))
+
+
+define KernelPackage/wdat-wdt
+  SUBMENU:=$(OTHER_MENU)
+  TITLE:=ACPI Watchdog Action Table (WDAT) Watchdog
+  DEPENDS:=@TARGET_x86
+  KCONFIG:=\
+	CONFIG_WDAT_WDT \
+	CONFIG_WATCHDOG_CORE=y
+  FILES:=$(LINUX_DIR)/drivers/watchdog/wdat_wdt.ko
+  AUTOLOAD:=$(call AutoLoad,50,wdat_wdt,1)
+endef
+
+define KernelPackage/wdat-wdt/description
+  Kernel module for watchdogs that the firmware describes in the ACPI
+  Watchdog Action Table (WDAT).
+endef
+
+$(eval $(call KernelPackage,wdat-wdt))
 
 
 define KernelPackage/pcengines-apuv2
