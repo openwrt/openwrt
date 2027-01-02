@@ -1,0 +1,158 @@
+From 781dc7aac3c8844dc16bf9c56759396227c8da9e Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Sat, 12 Dec 2026 17:00:00 +0000
+Subject: [PATCH] pwm: samsung: add support for Siflower SF21
+
+The PWM controllers of the Siflower SF21A6826 and SF21H8898 SoCs are
+the Samsung PWM timer with 16-bit counters and one output each:
+
+- The TCFG1 mux values of the prescaler outputs (1/2 to 1/16) have
+  bit 3 set. Values 0 to 3 select no clock and stop the counter.
+- Both instances share a reset line, which is asserted after boot.
+
+With a 16-bit counter, a long period could also overflow TCNTB: the
+divisor was chosen by the frequency in whole Hz, but the ticks are
+counted in whole nanoseconds, and the largest divisor was used for any
+longer period. Choose the divisor by the ticks, and reject periods that
+do not fit before the divisor of a running channel is changed.
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ drivers/pwm/Kconfig               |  4 ++--
+ drivers/pwm/pwm-samsung.c         | 40 ++++++++++++++++++++++++-------
+ include/clocksource/samsung_pwm.h |  1 +
+ 3 files changed, 34 insertions(+), 11 deletions(-)
+
+--- a/drivers/pwm/Kconfig
++++ b/drivers/pwm/Kconfig
+@@ -617,11 +617,11 @@ config PWM_ROCKCHIP
+ 
+ config PWM_SAMSUNG
+ 	tristate "Samsung PWM support"
+-	depends on PLAT_SAMSUNG || ARCH_S5PV210 || ARCH_EXYNOS || COMPILE_TEST
++	depends on PLAT_SAMSUNG || ARCH_S5PV210 || ARCH_EXYNOS || ARCH_SIFLOWER || COMPILE_TEST
+ 	depends on HAS_IOMEM
+ 	help
+ 	  Generic PWM framework driver for Samsung S3C24xx, S3C64xx, S5Pv210
+-	  and Exynos SoCs.
++	  and Exynos SoCs, and for Siflower SF21 SoCs.
+ 	  Choose Y here only if you build for such Samsung SoC.
+ 
+ 	  To compile this driver as a module, choose M here: the module
+--- a/drivers/pwm/pwm-samsung.c
++++ b/drivers/pwm/pwm-samsung.c
+@@ -19,6 +19,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pwm.h>
++#include <linux/reset.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/time.h>
+@@ -145,7 +146,7 @@ static void pwm_samsung_set_divisor(stru
+ 
+ 	reg = readl(our_chip->base + REG_TCFG1);
+ 	reg &= ~(TCFG1_MUX_MASK << shift);
+-	reg |= bits << shift;
++	reg |= (bits | our_chip->variant.tdiv_sel) << shift;
+ 	writel(reg, our_chip->base + REG_TCFG1);
+ 
+ 	raw_spin_unlock_irqrestore(&samsung_pwm_lock, flags);
+@@ -180,7 +181,7 @@ static unsigned long pwm_samsung_get_tin
+ }
+ 
+ static unsigned long pwm_samsung_calc_tin(struct pwm_chip *chip,
+-					  unsigned int chan, unsigned long freq)
++					  unsigned int chan, unsigned int period_ns)
+ {
+ 	struct samsung_pwm_chip *our_chip = to_samsung_pwm_chip(chip);
+ 	struct samsung_pwm_variant *variant = &our_chip->variant;
+@@ -204,15 +205,18 @@ static unsigned long pwm_samsung_calc_ti
+ 	dev_dbg(pwmchip_parent(chip), "tin parent at %lu\n", rate);
+ 
+ 	/*
+-	 * Compare minimum PWM frequency that can be achieved with possible
+-	 * divider settings and choose the lowest divisor that can generate
+-	 * frequencies lower than requested.
++	 * Choose the lowest divisor with which the period fits the counter,
++	 * counted in ticks of whole nanoseconds as the caller does.
+ 	 */
+ 	if (variant->bits < 32) {
+-		/* Only for s3c24xx */
+-		for (div = variant->div_base; div < 4; ++div)
+-			if ((rate >> (variant->bits + div)) < freq)
++		/* Only for s3c24xx and SF21 */
++		for (div = variant->div_base; div <= 4; ++div)
++			if (period_ns / (NSEC_PER_SEC / (rate >> div)) <=
++			    BIT(variant->bits))
+ 				break;
++		/* Too long: leave the divisor in use alone. */
++		if (div > 4)
++			return 0;
+ 	} else {
+ 		/*
+ 		 * Other variants have enough counter bits to generate any
+@@ -328,7 +332,9 @@ static int __pwm_samsung_config(struct p
+ 		dev_dbg(pwmchip_parent(chip), "duty_ns=%d, period_ns=%d (%u)\n",
+ 						duty_ns, period_ns, period);
+ 
+-		tin_rate = pwm_samsung_calc_tin(chip, pwm->hwpwm, period);
++		tin_rate = pwm_samsung_calc_tin(chip, pwm->hwpwm, period_ns);
++		if (!tin_rate)
++			return -ERANGE;
+ 
+ 		dev_dbg(pwmchip_parent(chip), "tin_rate=%lu\n", tin_rate);
+ 
+@@ -495,12 +501,22 @@ static const struct samsung_pwm_variant
+ 	.tclk_mask	= BIT(5),
+ };
+ 
++/* the TCFG1 mux values of the prescaler outputs have bit 3 set */
++static const struct samsung_pwm_variant sf21_variant = {
++	.bits		= 16,
++	.div_base	= 1,
++	.has_tint_cstat	= true,
++	.tclk_mask	= 0,
++	.tdiv_sel	= BIT(3),
++};
++
+ static const struct of_device_id samsung_pwm_matches[] = {
+ 	{ .compatible = "samsung,s3c2410-pwm", .data = &s3c24xx_variant },
+ 	{ .compatible = "samsung,s3c6400-pwm", .data = &s3c64xx_variant },
+ 	{ .compatible = "samsung,s5p6440-pwm", .data = &s5p64x0_variant },
+ 	{ .compatible = "samsung,s5pc100-pwm", .data = &s5pc100_variant },
+ 	{ .compatible = "samsung,exynos4210-pwm", .data = &s5p64x0_variant },
++	{ .compatible = "siflower,sf21-pwm", .data = &sf21_variant },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, samsung_pwm_matches);
+@@ -541,6 +557,7 @@ static int pwm_samsung_probe(struct plat
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct samsung_pwm_chip *our_chip;
++	struct reset_control *rstc;
+ 	struct pwm_chip *chip;
+ 	unsigned int chan;
+ 	int ret;
+@@ -575,6 +592,11 @@ static int pwm_samsung_probe(struct plat
+ 		return dev_err_probe(dev, PTR_ERR(our_chip->base_clk),
+ 				     "failed to get timer base clk\n");
+ 
++	rstc = devm_reset_control_get_optional_shared_deasserted(dev, NULL);
++	if (IS_ERR(rstc))
++		return dev_err_probe(dev, PTR_ERR(rstc),
++				     "failed to deassert reset\n");
++
+ 	for (chan = 0; chan < SAMSUNG_PWM_NUM; ++chan)
+ 		if (our_chip->variant.output_mask & BIT(chan))
+ 			pwm_samsung_set_invert(our_chip, chan, true);
+--- a/include/clocksource/samsung_pwm.h
++++ b/include/clocksource/samsung_pwm.h
+@@ -23,6 +23,7 @@ struct samsung_pwm_variant {
+ 	u8 div_base;
+ 	u8 tclk_mask;
+ 	u8 output_mask;
++	u8 tdiv_sel;
+ 	bool has_tint_cstat;
+ };
+ 

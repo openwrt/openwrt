@@ -1,0 +1,39 @@
+From 9fc2e359e62c7ec5712215a280cf4e01eeee3d9c Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Sun, 20 Dec 2026 23:17:14 +0100
+Subject: [PATCH] pwm: samsung: Reenable the output running after a polarity change
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+pwm_samsung_apply() stops a running channel before it changes the
+polarity, but then decides whether to start it again by the old state,
+pwm->state.enabled, which still says that it runs. So the counter stays
+stopped while the PWM core reports the PWM as enabled, and the output
+holds a constant level until the PWM is disabled and enabled again.
+
+Start the channel when it was stopped for the polarity change.
+
+An AI assistant (Claude) found the cause, wrote the patch and tested it.
+
+Fixes: daa986d5f8d8 ("pwm: samsung: Implement .apply() callback")
+Reported-by: Rani Hod <rani.hod@gmail.com>
+Link: https://github.com/openwrt/openwrt/pull/27465#issuecomment-7895131898
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+Link: https://patch.msgid.link/20261220221714.982616-1-matjss3346@gmail.com
+Signed-off-by: Uwe Kleine-König <ukleinek@kernel.org>
+---
+ drivers/pwm/pwm-samsung.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/pwm/pwm-samsung.c
++++ b/drivers/pwm/pwm-samsung.c
+@@ -455,7 +455,7 @@ static int pwm_samsung_apply(struct pwm_
+ 	if (err)
+ 		return err;
+ 
+-	if (!pwm->state.enabled)
++	if (!enabled)
+ 		err = pwm_samsung_enable(chip, pwm);
+ 
+ 	return err;
