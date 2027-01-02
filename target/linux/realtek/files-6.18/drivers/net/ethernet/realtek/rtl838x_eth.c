@@ -406,7 +406,7 @@ static void rteth_hw_ring_setup(struct rteth_ctrl *ctrl)
  * what the driver receives is transmitted by the switch, but received by the NIC.
  *
  * - the DMA truncation length cuts a frame short. It still reaches the CPU, carrying only
- *   as many bytes as the field allows, so switch it off and leave the length to the others.
+ *   as many bytes as the field allows, so hw_en_rxtx() leaves it off.
  * - the largest frame the switch hands to the CPU, which drops the longer ones. Both
  *   measured on an RTL9303 by lowering one at a time while frames of growing size were
  *   sent into a user port.
@@ -418,7 +418,6 @@ static void rteth_838x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
 {
 	regmap_update_bits(ctrl->map, RTETH_838X_DMA_IF_PKT_RX_FLTR_CTRL, GENMASK(13, 0), len);
 	regmap_update_bits(ctrl->map, RTETH_838X_DMA_IF_PKT_TX_FLTR_CTRL, GENMASK(13, 0), len);
-	regmap_clear_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, RTETH_RX_TRUNCATE_EN_83XX);
 }
 
 static void rteth_839x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
@@ -426,7 +425,6 @@ static void rteth_839x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
 	regmap_update_bits(ctrl->map, RTETH_839X_DMA_IF_PKT_FLTR_CTRL,
 			   GENMASK(27, 14) | GENMASK(13, 0),
 			   FIELD_PREP(GENMASK(27, 14), len) | FIELD_PREP(GENMASK(13, 0), len));
-	regmap_clear_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, RTETH_RX_TRUNCATE_EN_83XX);
 }
 
 static void rteth_930x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
@@ -435,7 +433,6 @@ static void rteth_930x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
 	regmap_update_bits(ctrl->map, RTETH_930X_MAC_L2_PORT_MAX_LEN_CTRL,
 			   GENMASK(27, 14) | GENMASK(13, 0),
 			   FIELD_PREP(GENMASK(27, 14), len) | FIELD_PREP(GENMASK(13, 0), len));
-	regmap_clear_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, RTETH_RX_TRUNCATE_EN_93XX);
 }
 
 static void rteth_931x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
@@ -443,7 +440,6 @@ static void rteth_931x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
 	regmap_update_bits(ctrl->map, RTETH_931X_MAC_L2_CPU_MAX_LEN_CTRL,
 			   GENMASK(27, 14) | GENMASK(13, 0),
 			   FIELD_PREP(GENMASK(27, 14), len) | FIELD_PREP(GENMASK(13, 0), len));
-	regmap_clear_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, RTETH_RX_TRUNCATE_EN_93XX);
 }
 
 static void rteth_set_max_packet_length(struct rteth_ctrl *ctrl)
@@ -453,12 +449,8 @@ static void rteth_set_max_packet_length(struct rteth_ctrl *ctrl)
 
 static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 {
-	/* Pad TX */
-	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, RTETH_TX_PAD_EN_838X);
-
 	/* Enable DMA, engine expects empty FCS field */
-	regmap_update_bits(ctrl->map, ctrl->cfg->dma_if_ctrl,
-			   ctrl->cfg->tx_rx_enable, ctrl->cfg->tx_rx_enable);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3);
@@ -482,8 +474,7 @@ static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 static void rteth_839x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 {
 	/* Enable DMA */
-	regmap_update_bits(ctrl->map, ctrl->cfg->dma_if_ctrl,
-			   ctrl->cfg->tx_rx_enable, ctrl->cfg->tx_rx_enable);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_update_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(3), 0x3 | BIT(3));
@@ -499,7 +490,7 @@ static void rteth_839x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 static void rteth_930x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 {
 	/* Enable DMA */
-	regmap_set_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
@@ -521,7 +512,7 @@ static void rteth_930x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 static void rteth_931x_hw_en_rxtx(struct rteth_ctrl *ctrl)
 {
 	/* Enable DMA */
-	regmap_set_bits(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, ctrl->cfg->tx_rx_enable);
 
 	/* Restart TX/RX to CPU port, enable CRC checking */
 	regmap_set_bits(ctrl->map, ctrl->cfg->mac_l2_port_ctrl, 0x3 | BIT(4));
@@ -1165,7 +1156,7 @@ static int rteth_get_dsa_port(struct sk_buff *skb, struct net_device *dev)
 
 static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
-	int port, val, slot, len = skb->len, ring = skb_get_queue_mapping(skb);
+	int port, slot, len = skb->len, ring = skb_get_queue_mapping(skb);
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
 	struct sk_buff **packet_skb;
 	struct rteth_frag *frag;
@@ -1228,20 +1219,11 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 		mod_timer(&ctrl->tx_timer, jiffies + RTETH_TX_TIMER_DELAY);
 	wmb();
 
-	spin_lock(&ctrl->tx_lock);
-
-	/*
-	 * Issue send for 1 or 2 triggers. On some SoCs (especially RTL838x) there is a known
-	 * bug, where the hardware sometimes reads empty values from the register. Work around
-	 * that with a poll that checks if TX/RX is enabled in the register.
+	/* Do not read the register, on RTL838x that can return wrong data. RTL93xx have a bit to
+	 * start each ring: set both, not to clear the other one before the engine has seen it.
 	 */
-	if (regmap_read_poll_timeout(ctrl->map, ctrl->cfg->dma_if_ctrl,
-				     val, val & ctrl->cfg->tx_rx_enable, 0, 5000))
-		netdev_warn_once(dev, "DMA interface ctrl register read failed\n");
-
-	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, val | RTETH_TX_TRIGGER(ctrl, ring));
-
-	spin_unlock(&ctrl->tx_lock);
+	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl,
+		     ctrl->cfg->tx_rx_enable | ctrl->cfg->tx_trigger_mask);
 
 	dev_sw_netstats_tx_add(dev, 1, len - ETH_FCS_LEN);
 
@@ -1638,7 +1620,7 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.cpu_port		= RTETH_838X_CPU_PORT,
 	.max_mtu		= RTETH_838X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 8,
-	.tx_rx_enable		= 0xc,
+	.tx_rx_enable		= 0xc | RTETH_TX_PAD_EN_838X,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_838X_MAC_L2_PORT_CTRL,
 	.qm_pkt2cpu_intpri_map	= RTETH_838X_QM_PKT2CPU_INTPRI_MAP,
