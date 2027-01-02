@@ -1,0 +1,75 @@
+From 4b36224b0df54ddd3ab20fced0c058886e9ffd96 Mon Sep 17 00:00:00 2001
+From: Utku Erol <utkuerol71@gmail.com>
+Date: Tue, 29 Dec 2026 02:11:49 +0300
+Subject: [PATCH 1/8] bpf, powerpc: Do not merge MOV with the next ALU
+ instruction on PPC32
+
+When an ALU instruction follows a register MOV to the same destination,
+the powerpc32 JIT drops the MOV and lets the ALU instruction read the
+source of the MOV directly. The check for this only looks at the opcodes
+and the destination registers, so it also merges when that changes the
+result. For the merge to be correct, all of these would have to hold:
+
+ - insn[i] is not a jump target. Otherwise a branch that skips the MOV
+   lands on the merged instruction and still uses the source of the MOV
+   instead of the current value of the destination.
+
+ - The source register of insn[i], if it has one, is not its destination
+   register. Otherwise it is read as an operand while it still holds the
+   value from before the dropped MOV.
+
+ - The MOV is not sign extending (insn[i - 1].off == 0). Otherwise the
+   sign extension is lost.
+
+None of them is checked. The result then differs from the interpreter
+and from the value the verifier tracks for the register, so bounds
+established by the verifier may not hold at run time. The first case
+does not need unusual code, a conditional assignment followed by
+arithmetic on the same variable is enough.
+
+Remove the merge. This costs a register move in the cases where it was
+correct, but the JIT does not track jump targets, so keeping it would
+need new code that is harder to backport. src2_reg is now always dst_reg,
+it is left in place to keep the fix small.
+
+This was found and fixed with the assistance of an AI coding tool
+(Claude Code) while working on the shift fix in the next patch. Tested
+under qemu-system-ppc (mac99, G4) with pmac32_defconfig, BPF_JIT=y and
+BPF_JIT_ALWAYS_ON=n, comparing the JIT with the interpreter on 12 small
+programs that cover the three cases. Over three boots each, 10 differed
+before and none after. A reproducer is available to maintainers on
+request.
+
+Fixes: 19daf0aef84f ("powerpc/bpf/32: perform three operands ALU operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Utku Erol <utkuerol71@gmail.com>
+---
+ arch/powerpc/net/bpf_jit_comp32.c | 10 ----------
+ 1 file changed, 10 deletions(-)
+
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -296,7 +296,6 @@ int bpf_jit_build_body(struct bpf_prog *
+ 
+ 	for (i = 0; i < flen; i++) {
+ 		u32 code = insn[i].code;
+-		u32 prevcode = i ? insn[i - 1].code : 0;
+ 		u32 dst_reg = bpf_to_ppc(insn[i].dst_reg);
+ 		u32 dst_reg_h = dst_reg - 1;
+ 		u32 src_reg = bpf_to_ppc(insn[i].src_reg);
+@@ -314,15 +313,6 @@ int bpf_jit_build_body(struct bpf_prog *
+ 		u32 true_cond;
+ 		u32 tmp_idx;
+ 
+-		if (i && (BPF_CLASS(code) == BPF_ALU64 || BPF_CLASS(code) == BPF_ALU) &&
+-		    (BPF_CLASS(prevcode) == BPF_ALU64 || BPF_CLASS(prevcode) == BPF_ALU) &&
+-		    BPF_OP(prevcode) == BPF_MOV && BPF_SRC(prevcode) == BPF_X &&
+-		    insn[i - 1].dst_reg == insn[i].dst_reg && insn[i - 1].imm != 1) {
+-			src2_reg = bpf_to_ppc(insn[i - 1].src_reg);
+-			src2_reg_h = src2_reg - 1;
+-			ctx->idx = addrs[i - 1] / 4;
+-		}
+-
+ 		/*
+ 		 * addrs[] maps a BPF bytecode address into a real offset from
+ 		 * the start of the body code.

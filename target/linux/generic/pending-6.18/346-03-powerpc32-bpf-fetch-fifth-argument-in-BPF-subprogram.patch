@@ -1,0 +1,32 @@
+From dce51e08955385a8d36d22a398410115488e5f4b Mon Sep 17 00:00:00 2001
+From: Lukas Stockner <lukas@lukasstockner.de>
+Date: Tue, 1 Dec 2026 17:53:08 +0100
+Subject: [PATCH 3/8] powerpc32/bpf: fetch fifth argument in BPF subprograms
+
+Commit 7dd0e2848764 ("powerpc/bpf/32: BPF prog is never called with more
+than one arg") removed the BPF_REG_5 load since it's not used for program
+arguments, but that is only true for regular programs - subprograms may
+get up to five arguments, so the load is required there.
+
+Fixes: 7dd0e2848764 ("powerpc/bpf/32: BPF prog is never called with more than one arg")
+Signed-off-by: Lukas Stockner <lukas@lukasstockner.de>
+---
+ arch/powerpc/net/bpf_jit_comp32.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/arch/powerpc/net/bpf_jit_comp32.c
++++ b/arch/powerpc/net/bpf_jit_comp32.c
+@@ -164,6 +164,13 @@ void bpf_jit_build_prologue(u32 *image,
+ 		if (bpf_is_seen_register(ctx, i))
+ 			EMIT(PPC_RAW_STW(i, _R1, bpf_jit_stack_offsetof(ctx, i)));
+ 
++	/* If this is a subprogram, load fifth argument from the stack */
++	if (ctx->is_subprog && bpf_is_seen_register(ctx, bpf_to_ppc(BPF_REG_5))) {
++		int offset = bpf_has_stack_frame(ctx) ? BPF_PPC_STACKFRAME(ctx) : 0;
++		EMIT(PPC_RAW_LWZ(bpf_to_ppc(BPF_REG_5) - 1, _R1, offset + 8));
++		EMIT(PPC_RAW_LWZ(bpf_to_ppc(BPF_REG_5), _R1, offset + 12));
++	}
++
+ 	/* Setup frame pointer to point to the bpf stack area */
+ 	if (bpf_is_seen_register(ctx, bpf_to_ppc(BPF_REG_FP))) {
+ 		EMIT(PPC_RAW_LI(bpf_to_ppc(BPF_REG_FP) - 1, 0));
