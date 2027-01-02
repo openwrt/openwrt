@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+Date: Thu, 5 Nov 2026 15:04:26 +0800
+Subject: [PATCH] net: dsa: tag_8021q: unwind partial VLAN setup
+
+Roll back VLAN additions already performed on the switch when a
+later port fails. Tear down initialized user ports if setup fails,
+and clear the stored context when registration frees it.
+
+Signed-off-by: Hongjian Zhang <hongjian.zhang@gl-inet.com>
+---
+ net/dsa/tag_8021q.c |   24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+--- a/net/dsa/tag_8021q.c
++++ b/net/dsa/tag_8021q.c
+@@ -217,7 +217,7 @@ dsa_port_tag_8021q_vlan_match(struct dsa
+ int dsa_switch_tag_8021q_vlan_add(struct dsa_switch *ds,
+ 				  struct dsa_notifier_tag_8021q_vlan_info *info)
+ {
+-	struct dsa_port *dp;
++	struct dsa_port *dp, *rollback_dp;
+ 	int err;
+ 
+ 	/* Since we use dsa_broadcast(), there might be other switches in other
+@@ -239,11 +239,22 @@ int dsa_switch_tag_8021q_vlan_add(struct
+ 			err = dsa_port_do_tag_8021q_vlan_add(dp, info->vid,
+ 							     flags);
+ 			if (err)
+-				return err;
++				goto rollback;
+ 		}
+ 	}
+ 
+ 	return 0;
++
++rollback:
++	dsa_switch_for_each_port(rollback_dp, ds) {
++		if (rollback_dp == dp)
++			break;
++
++		if (dsa_port_tag_8021q_vlan_match(rollback_dp, info))
++			dsa_port_do_tag_8021q_vlan_del(rollback_dp, info->vid);
++	}
++
++	return err;
+ }
+ 
+ int dsa_switch_tag_8021q_vlan_del(struct dsa_switch *ds,
+@@ -398,11 +409,17 @@ static int dsa_tag_8021q_setup(struct ds
+ 			dev_err(ds->dev,
+ 				"Failed to setup VLAN tagging for port %d: %pe\n",
+ 				port, ERR_PTR(err));
+-			return err;
++			goto teardown;
+ 		}
+ 	}
+ 
+ 	return 0;
++
++teardown:
++	while (port--)
++		dsa_tag_8021q_port_teardown(ds, port);
++
++	return err;
+ }
+ 
+ static void dsa_tag_8021q_teardown(struct dsa_switch *ds)
+@@ -438,6 +455,7 @@ int dsa_tag_8021q_register(struct dsa_sw
+ 	return 0;
+ 
+ err_free:
++	ds->tag_8021q_ctx = NULL;
+ 	kfree(ctx);
+ 	return err;
+ }
