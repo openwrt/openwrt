@@ -340,8 +340,8 @@ ifneq ($(CONFIG_USE_APK),)
       APK_TAGS_$(1)+=openwrt:section=$(SECTION)
     endif
 
-    ifneq ($(PKG_CPE_ID),)
-      APK_TAGS_$(1)+=openwrt:cpe=$(PKG_CPE_ID)
+    ifneq ($(CPE_ID),)
+      APK_TAGS_$(1)+=openwrt:cpe=$(CPE_ID)
     endif
 endif
 
@@ -443,7 +443,7 @@ $$(call addfield,Depends,$$(Package/$(1)/DEPENDS)
 )$$(call addfield,SourceDateEpoch,$$(PKG_SOURCE_DATE_EPOCH)
 )$$(call addfield,URL,$(URL)
 )$$(if $$(ABIV_$(1)),ABIVersion: $$(ABIV_$(1))
-)$(if $(PKG_CPE_ID),CPE-ID: $(PKG_CPE_ID)
+)$(if $(CPE_ID),CPE-ID: $(CPE_ID)
 )$(if $(filter hold,$(PKG_FLAGS)),Status: unknown hold not-installed
 )$(if $(filter essential,$(PKG_FLAGS)),Essential: yes
 )$(if $(MAINTAINER),Maintainer: $(MAINTAINER)
