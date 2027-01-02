@@ -60,7 +60,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  		unsigned int enabled: 1;
 --- a/drivers/gpu/drm/vc4/vc4_kms.c
 +++ b/drivers/gpu/drm/vc4/vc4_kms.c
-@@ -385,6 +385,40 @@ static void vc6_hvs_pv_muxing_commit(str
+@@ -394,6 +394,40 @@ static void vc6_hvs_pv_muxing_commit(str
  	}
  }
  
@@ -101,7 +101,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  static void vc4_atomic_commit_tail(struct drm_atomic_state *state)
  {
  	struct drm_device *dev = state->dev;
-@@ -441,17 +475,19 @@ static void vc4_atomic_commit_tail(struc
+@@ -450,17 +484,19 @@ static void vc4_atomic_commit_tail(struc
  	if (vc4->gen == VC4_GEN_5 && !vc4->firmware_kms) {
  		unsigned long state_rate = max(old_hvs_state->core_clock_rate,
  					       new_hvs_state->core_clock_rate);
@@ -128,7 +128,7 @@ Signed-off-by: Dom Cobley <popcornmix@gmail.com>
  	}
  
  	drm_atomic_helper_commit_modeset_disables(dev, state);
-@@ -498,17 +534,11 @@ static void vc4_atomic_commit_tail(struc
+@@ -507,17 +543,11 @@ static void vc4_atomic_commit_tail(struc
  						hvs->max_core_rate,
  						new_hvs_state->core_clock_rate);
  

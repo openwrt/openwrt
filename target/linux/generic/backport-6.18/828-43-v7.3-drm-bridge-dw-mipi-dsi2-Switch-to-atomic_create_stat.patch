@@ -1,0 +1,31 @@
+From f765bcee1176a332a1c993cf6fe49f2da6df1320 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Fri, 19 Jun 2026 14:24:42 +0200
+Subject: [PATCH] drm/bridge: dw-mipi-dsi2: Switch to atomic_create_state
+
+The drm_bridge_funcs.atomic_reset callback and its
+drm_atomic_helper_bridge_reset() helper are deprecated.
+
+Switch to the atomic_create_state callback and its
+drm_atomic_helper_bridge_create_state() counterpart.
+
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Luca Ceresoli <luca.ceresoli@bootlin.com>
+Tested-by: Luca Ceresoli <luca.ceresoli@bootlin.com> # imx8mp + sn65dsi84 + bridge hotplug
+Link: https://patch.msgid.link/20260619-drm-no-more-bridge-reset-v3-37-ff399263111b@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi2.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi2.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi2.c
+@@ -889,7 +889,7 @@ static const struct drm_bridge_funcs dw_
+ 	.atomic_destroy_state	= drm_atomic_helper_bridge_destroy_state,
+ 	.atomic_get_input_bus_fmts = dw_mipi_dsi2_bridge_atomic_get_input_bus_fmts,
+ 	.atomic_check		= dw_mipi_dsi2_bridge_atomic_check,
+-	.atomic_reset		= drm_atomic_helper_bridge_reset,
++	.atomic_create_state		= drm_atomic_helper_bridge_create_state,
+ 	.atomic_pre_enable	= dw_mipi_dsi2_bridge_atomic_pre_enable,
+ 	.atomic_enable		= dw_mipi_dsi2_bridge_atomic_enable,
+ 	.atomic_post_disable	= dw_mipi_dsi2_bridge_post_atomic_disable,

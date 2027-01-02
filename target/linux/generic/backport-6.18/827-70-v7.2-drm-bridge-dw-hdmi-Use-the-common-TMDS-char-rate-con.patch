@@ -1,0 +1,68 @@
+From dad915b6d8bcfacd942b3d1af364224748b6e943 Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:38 +0200
+Subject: [PATCH] drm/bridge: dw-hdmi: Use the common TMDS char rate constant
+
+Replace the driver local HDMI14_MAX_TMDSCLK define with the shared
+constant defined in the <linux/hdmi.h> header.
+
+The local define incorrectly referenced HDMI 1.4, but the 340 MHz
+maximum TMDS character rate was actually introduced in HDMI 1.3.
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Heiko Stuebner <heiko@sntech.de>
+Reviewed-by: Neil Armstrong <neil.armstrong@linaro.org>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-3-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -49,8 +49,6 @@
+ /* DW-HDMI Controller >= 0x200a are at least compliant with SCDC version 1 */
+ #define SCDC_MIN_SOURCE_VERSION	0x1
+ 
+-#define HDMI14_MAX_TMDSCLK	340000000
+-
+ static const u16 csc_coeff_default[3][4] = {
+ 	{ 0x2000, 0x0000, 0x0000, 0x0000 },
+ 	{ 0x0000, 0x2000, 0x0000, 0x0000 },
+@@ -1409,7 +1407,7 @@ void dw_hdmi_set_high_tmds_clock_ratio(s
+ 
+ 	/* Control for TMDS Bit Period/TMDS Clock-Period Ratio */
+ 	if (dw_hdmi_support_scdc(hdmi, display)) {
+-		if (mtmdsclock > HDMI14_MAX_TMDSCLK)
++		if (mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ)
+ 			drm_scdc_set_high_tmds_clock_ratio(hdmi->curr_conn, 1);
+ 		else
+ 			drm_scdc_set_high_tmds_clock_ratio(hdmi->curr_conn, 0);
+@@ -1654,7 +1652,7 @@ static int hdmi_phy_configure(struct dw_
+ 	}
+ 
+ 	/* Wait for resuming transmission of TMDS clock and data */
+-	if (mtmdsclock > HDMI14_MAX_TMDSCLK)
++	if (mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ)
+ 		msleep(100);
+ 
+ 	return dw_hdmi_phy_power_on(hdmi);
+@@ -2015,7 +2013,7 @@ static void hdmi_av_composer(struct dw_h
+ 	/* Set up HDMI_FC_INVIDCONF */
+ 	inv_val = (hdmi->hdmi_data.hdcp_enable ||
+ 		   (dw_hdmi_support_scdc(hdmi, display) &&
+-		    (vmode->mtmdsclock > HDMI14_MAX_TMDSCLK ||
++		    (vmode->mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ ||
+ 		     hdmi_info->scdc.scrambling.low_rates)) ?
+ 		HDMI_FC_INVIDCONF_HDCP_KEEPOUT_ACTIVE :
+ 		HDMI_FC_INVIDCONF_HDCP_KEEPOUT_INACTIVE);
+@@ -2083,7 +2081,7 @@ static void hdmi_av_composer(struct dw_h
+ 
+ 	/* Scrambling Control */
+ 	if (dw_hdmi_support_scdc(hdmi, display)) {
+-		if (vmode->mtmdsclock > HDMI14_MAX_TMDSCLK ||
++		if (vmode->mtmdsclock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ ||
+ 		    hdmi_info->scdc.scrambling.low_rates) {
+ 			/*
+ 			 * HDMI2.0 Specifies the following procedure:

@@ -1,0 +1,91 @@
+From e723909e9d6426a7877cd0ea4cbfaeb408cab3e8 Mon Sep 17 00:00:00 2001
+From: Maxime Ripard <mripard@kernel.org>
+Date: Fri, 19 Jun 2026 14:24:08 +0200
+Subject: [PATCH] drm/atomic-state-helper: Rename
+ __drm_atomic_helper_bridge_reset()
+
+__drm_atomic_helper_bridge_reset() is used to initialize a
+newly allocated drm_bridge_state, and is being typically called by the
+drm_bridge_funcs.atomic_reset implementation.
+
+Since we want to consolidate DRM objects state allocation around the
+atomic_create_state callback that will only allocate and initialize a
+new drm_bridge_state instance, we will need to call
+__drm_atomic_helper_bridge_reset() from both the atomic_reset and
+atomic_create_state hooks.
+
+To avoid any confusion, we can thus rename
+__drm_atomic_helper_bridge_reset() to
+__drm_atomic_helper_bridge_state_init().
+
+Reviewed-by: Thomas Zimmermann <tzimmermann@suse.de>
+Reviewed-by: Laurent Pinchart <laurent.pinchart+renesas@ideasonboard.com>
+Reviewed-by: Luca Ceresoli <luca.ceresoli@bootlin.com>
+Tested-by: Luca Ceresoli <luca.ceresoli@bootlin.com> # imx8mp + sn65dsi84 + bridge hotplug
+Link: https://patch.msgid.link/20260619-drm-no-more-bridge-reset-v3-3-ff399263111b@kernel.org
+Signed-off-by: Maxime Ripard <mripard@kernel.org>
+---
+ drivers/gpu/drm/bridge/cadence/cdns-mhdp8546-core.c | 2 +-
+ drivers/gpu/drm/drm_atomic_state_helper.c           | 8 ++++----
+ include/drm/drm_atomic_state_helper.h               | 2 +-
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/cadence/cdns-mhdp8546-core.c
++++ b/drivers/gpu/drm/bridge/cadence/cdns-mhdp8546-core.c
+@@ -2090,7 +2090,7 @@ cdns_mhdp_bridge_atomic_reset(struct drm
+ 	if (!cdns_mhdp_state)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	__drm_atomic_helper_bridge_reset(bridge, &cdns_mhdp_state->base);
++	__drm_atomic_helper_bridge_state_init(bridge, &cdns_mhdp_state->base);
+ 
+ 	return &cdns_mhdp_state->base;
+ }
+--- a/drivers/gpu/drm/drm_atomic_state_helper.c
++++ b/drivers/gpu/drm/drm_atomic_state_helper.c
+@@ -881,7 +881,7 @@ void drm_atomic_helper_bridge_destroy_st
+ EXPORT_SYMBOL(drm_atomic_helper_bridge_destroy_state);
+ 
+ /**
+- * __drm_atomic_helper_bridge_reset() - Initialize a bridge state to its
++ * __drm_atomic_helper_bridge_state_init() - Initialize a bridge state to its
+  *					default
+  * @bridge: the bridge this state refers to
+  * @state: bridge state to initialize
+@@ -890,14 +890,14 @@ EXPORT_SYMBOL(drm_atomic_helper_bridge_d
+  * by the bridge &drm_bridge_funcs.atomic_reset hook for bridges that subclass
+  * the bridge state.
+  */
+-void __drm_atomic_helper_bridge_reset(struct drm_bridge *bridge,
++void __drm_atomic_helper_bridge_state_init(struct drm_bridge *bridge,
+ 				      struct drm_bridge_state *state)
+ {
+ 	memset(state, 0, sizeof(*state));
+ 	__drm_atomic_helper_private_obj_create_state(&bridge->base, &state->base);
+ 	state->bridge = bridge;
+ }
+-EXPORT_SYMBOL(__drm_atomic_helper_bridge_reset);
++EXPORT_SYMBOL(__drm_atomic_helper_bridge_state_init);
+ 
+ /**
+  * drm_atomic_helper_bridge_reset() - Allocate and initialize a bridge state
+@@ -917,7 +917,7 @@ drm_atomic_helper_bridge_reset(struct dr
+ 	if (!bridge_state)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	__drm_atomic_helper_bridge_reset(bridge, bridge_state);
++	__drm_atomic_helper_bridge_state_init(bridge, bridge_state);
+ 	return bridge_state;
+ }
+ EXPORT_SYMBOL(drm_atomic_helper_bridge_reset);
+--- a/include/drm/drm_atomic_state_helper.h
++++ b/include/drm/drm_atomic_state_helper.h
+@@ -102,7 +102,7 @@ struct drm_bridge_state *
+ drm_atomic_helper_bridge_duplicate_state(struct drm_bridge *bridge);
+ void drm_atomic_helper_bridge_destroy_state(struct drm_bridge *bridge,
+ 					    struct drm_bridge_state *state);
+-void __drm_atomic_helper_bridge_reset(struct drm_bridge *bridge,
++void __drm_atomic_helper_bridge_state_init(struct drm_bridge *bridge,
+ 				      struct drm_bridge_state *state);
+ struct drm_bridge_state *
+ drm_atomic_helper_bridge_reset(struct drm_bridge *bridge);

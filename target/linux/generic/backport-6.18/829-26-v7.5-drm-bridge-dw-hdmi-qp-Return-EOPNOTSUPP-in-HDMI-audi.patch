@@ -1,0 +1,57 @@
+From 247695b19afcea036873882ebe5db94a4e80e867 Mon Sep 17 00:00:00 2001
+From: Detlev Casanova <detlev.casanova@collabora.com>
+Date: Tue, 19 May 2026 14:00:11 -0400
+Subject: [PATCH] drm/bridge: dw-hdmi-qp: Return -EOPNOTSUPP in HDMI audio
+ functions
+
+-EOPNOTSUPP is not logged as an error by the ASoC subsystem, but -ENODEV
+is.
+It also better represents the situation: The operation is currently not
+supported (because clocks are not enabled and tmds_char_rate is
+unavailable), but the hardware is present.
+
+Using -EOPNOTSUPP in the audio_prepare callback removes possible repeated
+warning log lines when HDMI is not connected.
+
+Returning -EOPNOTSUPP in the audio_enable callback is also needed as it
+avoids logging 0-valued ELD errors.
+
+When tmds_char_rate is available, the clocks are enabled and the
+functions will keep returning 0 as before.
+
+Signed-off-by: Detlev Casanova <detlev.casanova@collabora.com>
+Reviewed-by: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+Tested-by: Igor Paunovic <royalnet026@gmail.com> # Orange Pi 5 Plus
+Tested-by: Diederik de Haas <diederik@cknow-tech.com>  # Rock 5B, NanoPC-T6 LTS & Plus
+Tested-by: Maud Spierings <maud_spierings@hotmail.com>
+Fixes: fd0141d1a8a2a ("drm/bridge: synopsys: Add audio support for dw-hdmi-qp")
+Link: https://patch.msgid.link/20260519-fix-hdmi-audio-warnings-v1-1-9608966c993f@collabora.com
+Signed-off-by: Cristian Ciocaltea <cristian.ciocaltea@collabora.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -262,8 +262,10 @@ static int dw_hdmi_qp_audio_enable(struc
+ {
+ 	struct dw_hdmi_qp *hdmi = dw_hdmi_qp_from_bridge(bridge);
+ 
+-	if (hdmi->tmds_char_rate)
+-		dw_hdmi_qp_mod(hdmi, 0, AVP_DATAPATH_PACKET_AUDIO_SWDISABLE, GLOBAL_SWDISABLE);
++	if (!hdmi->tmds_char_rate)
++		return -EOPNOTSUPP;
++
++	dw_hdmi_qp_mod(hdmi, 0, AVP_DATAPATH_PACKET_AUDIO_SWDISABLE, GLOBAL_SWDISABLE);
+ 
+ 	return 0;
+ }
+@@ -277,7 +279,7 @@ static int dw_hdmi_qp_audio_prepare(stru
+ 	bool ref2stream = false;
+ 
+ 	if (!hdmi->tmds_char_rate)
+-		return -ENODEV;
++		return -EOPNOTSUPP;
+ 
+ 	if (fmt->bit_clk_provider | fmt->frame_clk_provider) {
+ 		dev_err(hdmi->dev, "unsupported clock settings\n");

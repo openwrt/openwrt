@@ -1,0 +1,45 @@
+From 988369959e9cc6dad1c3260ebaeb7a3bb5653ab2 Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:37 +0200
+Subject: [PATCH] video/hdmi: Add common TMDS character rate constants
+
+Several DRM drivers already define their own constants for minimum and
+maximum TMDS character rates.
+
+By defining common rate constants in a shared header, drivers can just use
+them instead of having driver local define macros or use magic numbers.
+
+The values defined in the <linux/hdmi.h> header correspond to maximum TMDS
+character rates defined by each HDMI specification version:
+
+  - HDMI_TMDS_CHAR_RATE_MIN_HZ:     25 MHz (minimum for all versions)
+  - HDMI_1_0_TMDS_CHAR_RATE_MAX_HZ: 165 MHz (HDMI 1.0 maximum)
+  - HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ: 340 MHz (HDMI 1.3 maximum)
+  - HDMI_2_0_TMDS_CHAR_RATE_MAX_HZ: 600 MHz (HDMI 2.0 maximum)
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Heiko Stuebner <heiko@sntech.de>
+Reviewed-by: Neil Armstrong <neil.armstrong@linaro.org>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-2-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ include/linux/hdmi.h | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/include/linux/hdmi.h
++++ b/include/linux/hdmi.h
+@@ -50,6 +50,12 @@ enum hdmi_infoframe_type {
+ 	HDMI_INFOFRAME_TYPE_DRM = 0x87,
+ };
+ 
++/* HDMI spec maximum TMDS character rates, in Hz */
++#define HDMI_TMDS_CHAR_RATE_MIN_HZ         25000000
++#define HDMI_1_0_TMDS_CHAR_RATE_MAX_HZ    165000000
++#define HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ    340000000
++#define HDMI_2_0_TMDS_CHAR_RATE_MAX_HZ    600000000
++
+ #define HDMI_IEEE_OUI 0x000c03
+ #define HDMI_FORUM_IEEE_OUI 0xc45dd8
+ #define HDMI_INFOFRAME_HEADER_SIZE  4

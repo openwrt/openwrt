@@ -1,0 +1,45 @@
+From fb145be7964d4a602e5716e465cf9d9b4107b516 Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:39 +0200
+Subject: [PATCH] drm/bridge: dw-hdmi-qp: Use the common TMDS char rate
+ constant
+
+Replace the driver local HDMI14_MAX_TMDSCLK define with the shared
+constant defined in the <linux/hdmi.h> header.
+
+The local define incorrectly referenced HDMI 1.4, but the 340 MHz
+maximum TMDS character rate was actually introduced in HDMI 1.3.
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Neil Armstrong <neil.armstrong@linaro.org>
+Reviewed-by: Heiko Stuebner <heiko@sntech.de>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-4-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c
+@@ -38,8 +38,6 @@
+ #define DDC_CI_ADDR		0x37
+ #define DDC_SEGMENT_ADDR	0x30
+ 
+-#define HDMI14_MAX_TMDSCLK	340000000
+-
+ #define SCRAMB_POLL_DELAY_MS	3000
+ 
+ /*
+@@ -880,9 +878,9 @@ dw_hdmi_qp_bridge_tmds_char_rate_valid(c
+ 	/*
+ 	 * TODO: when hdmi->no_hpd is 1 we must not support modes that
+ 	 * require scrambling, including every mode with a clock above
+-	 * HDMI14_MAX_TMDSCLK.
++	 * HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ.
+ 	 */
+-	if (rate > HDMI14_MAX_TMDSCLK) {
++	if (rate > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ) {
+ 		dev_dbg(hdmi->dev, "Unsupported TMDS char rate: %lld\n", rate);
+ 		return MODE_CLOCK_HIGH;
+ 	}

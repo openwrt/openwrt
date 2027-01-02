@@ -1,0 +1,45 @@
+From b08582317ee24161a376359d81c096cd2dd8af50 Mon Sep 17 00:00:00 2001
+From: Javier Martinez Canillas <javierm@redhat.com>
+Date: Wed, 20 May 2026 16:43:41 +0200
+Subject: [PATCH] drm/sti: hdmi: Use the common TMDS char rate constants
+
+Replace the 340000000 and 165000000 magic numbers with the shared
+constants defined in the <linux/hdmi.h> header.
+
+Suggested-by: Maxime Ripard <mripard@kernel.org>
+Reviewed-by: Maxime Ripard <mripard@kernel.org>
+Link: https://patch.msgid.link/20260520144424.1633354-6-javierm@redhat.com
+Signed-off-by: Javier Martinez Canillas <javierm@redhat.com>
+---
+ drivers/gpu/drm/sti/sti_hdmi_tx3g4c28phy.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpu/drm/sti/sti_hdmi_tx3g4c28phy.c
++++ b/drivers/gpu/drm/sti/sti_hdmi_tx3g4c28phy.c
+@@ -4,6 +4,8 @@
+  * Author: Vincent Abriou <vincent.abriou@st.com> for STMicroelectronics.
+  */
+ 
++#include <linux/hdmi.h>
++
+ #include <drm/drm_print.h>
+ 
+ #include "sti_hdmi_tx3g4c28phy.h"
+@@ -102,7 +104,7 @@ static bool sti_hdmi_tx3g4c28phy_start(s
+ 	tmdsck = ckpxpll;
+ 	pllctrl |= 40 << PLL_CFG_NDIV_SHIFT;
+ 
+-	if (tmdsck > 340000000) {
++	if (tmdsck > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ) {
+ 		DRM_ERROR("output TMDS clock (%d) out of range\n", tmdsck);
+ 		goto err;
+ 	}
+@@ -135,7 +137,7 @@ static bool sti_hdmi_tx3g4c28phy_start(s
+ 	       HDMI_SRZ_CFG_EN_BIASRES_DETECTION |
+ 	       HDMI_SRZ_CFG_EN_SINK_TERM_DETECTION);
+ 
+-	if (tmdsck > 165000000)
++	if (tmdsck > HDMI_1_0_TMDS_CHAR_RATE_MAX_HZ)
+ 		val |= HDMI_SRZ_CFG_EN_SRC_TERMINATION;
+ 
+ 	/*
