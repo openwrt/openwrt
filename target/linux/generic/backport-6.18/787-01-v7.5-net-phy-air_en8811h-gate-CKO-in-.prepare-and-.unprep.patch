@@ -1,0 +1,89 @@
+From 9685e423e4ace025d0cf135c3ee540946c80f6aa Mon Sep 17 00:00:00 2001
+From: Dawid Czaja <czaja52@gmail.com>
+Date: Thu, 24 Dec 2026 02:58:17 +0100
+Subject: [PATCH] net: phy: air_en8811h: gate CKO in .prepare and .unprepare
+
+The CKO gate of the EN8811H and the AN8811HB is reached over MDIO:
+air_phy_buckpbus_reg_modify() and air_phy_buckpbus_reg_read() select a
+page and take the MDIO bus mutex. The clock framework calls .enable,
+.disable and .is_enabled with enable_lock held, a spinlock taken with
+interrupts disabled, and clk-provider.h documents that these callbacks
+must not sleep. clk_disable_unused() calls .is_enabled and .disable
+under the same lock.
+
+Implement the gate as .prepare, .unprepare and .is_prepared instead.
+These run under prepare_lock, a mutex, and are allowed to sleep.
+Consumers have to prepare a clock before they enable it, so
+clk_prepare_enable() keeps turning CKO on and clk_disable_unprepare()
+keeps turning it off.
+
+The change was prepared with the help of an AI assistant (Claude,
+Anthropic).
+
+Fixes: ba5560e53dac ("net: phy: air_en8811h: Add clk provider for CKO pin")
+Fixes: 0a55766b7711 ("net: phy: air_en8811h: Add clk provider for an8811hb")
+Signed-off-by: Dawid Czaja <czaja52@gmail.com>
+Link: https://patch.msgid.link/20261224-en8811h-cko-v3-1-59f82241dd1b@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+[ drop the AN8811HB part, which 6.18 does not support ]
+---
+ drivers/net/phy/air_en8811h.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -835,7 +835,7 @@ static unsigned long en8811h_clk_recalc_
+ 	return (pbus_value & EN8811H_HWTRAP1_CKO) ? 50000000 : 25000000;
+ }
+ 
+-static int en8811h_clk_enable(struct clk_hw *hw)
++static int en8811h_clk_prepare(struct clk_hw *hw)
+ {
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct phy_device *phydev = priv->phydev;
+@@ -845,7 +845,7 @@ static int en8811h_clk_enable(struct clk
+ 				       EN8811H_CLK_CGM_CKO);
+ }
+ 
+-static void en8811h_clk_disable(struct clk_hw *hw)
++static void en8811h_clk_unprepare(struct clk_hw *hw)
+ {
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct phy_device *phydev = priv->phydev;
+@@ -854,7 +854,7 @@ static void en8811h_clk_disable(struct c
+ 				EN8811H_CLK_CGM_CKO, 0);
+ }
+ 
+-static int en8811h_clk_is_enabled(struct clk_hw *hw)
++static int en8811h_clk_is_prepared(struct clk_hw *hw)
+ {
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 	struct phy_device *phydev = priv->phydev;
+@@ -872,7 +872,7 @@ static int en8811h_clk_save_context(stru
+ {
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 
+-	priv->cko_is_enabled = en8811h_clk_is_enabled(hw);
++	priv->cko_is_enabled = en8811h_clk_is_prepared(hw);
+ 
+ 	return 0;
+ }
+@@ -882,14 +882,14 @@ static void en8811h_clk_restore_context(
+ 	struct en8811h_priv *priv = clk_hw_to_en8811h_priv(hw);
+ 
+ 	if (!priv->cko_is_enabled)
+-		en8811h_clk_disable(hw);
++		en8811h_clk_unprepare(hw);
+ }
+ 
+ static const struct clk_ops en8811h_clk_ops = {
+ 	.recalc_rate		= en8811h_clk_recalc_rate,
+-	.enable			= en8811h_clk_enable,
+-	.disable		= en8811h_clk_disable,
+-	.is_enabled		= en8811h_clk_is_enabled,
++	.prepare		= en8811h_clk_prepare,
++	.unprepare		= en8811h_clk_unprepare,
++	.is_prepared		= en8811h_clk_is_prepared,
+ 	.save_context		= en8811h_clk_save_context,
+ 	.restore_context	= en8811h_clk_restore_context,
+ };
