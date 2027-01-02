@@ -1,0 +1,25 @@
+#!/bin/sh
+# Arista O-105: each radio LED follows its radio, found by device path.
+# Phy numbers follow the order the radios were first found in, so they
+# cannot be named in board.d. "phyNradio" lights the LED while the radio
+# is enabled.
+
+[ "$ACTION" = add ] || exit 0
+
+. /lib/functions.sh
+
+[ "$(board_name)" = arista,o-105 ] || exit 0
+
+case "$(readlink "/sys/class/ieee80211/$DEVICENAME/device")" in
+*/a000000.wifi)
+	led=green:wlan-2ghz
+	;;
+*/a800000.wifi)
+	led=green:wlan-5ghz
+	;;
+*)
+	exit 0
+	;;
+esac
+
+echo "${DEVICENAME}radio" > "/sys/class/leds/$led/trigger"
