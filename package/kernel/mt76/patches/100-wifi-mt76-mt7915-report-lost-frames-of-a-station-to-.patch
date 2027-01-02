@@ -1,0 +1,138 @@
+From 7d7a598fed1de760c5ad7c205a482ac0d27c18b1 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Wed, 23 Dec 2026 10:59:31 -0600
+Subject: [PATCH] wifi: mt76: mt7915: report lost frames of a station to
+ mac80211
+
+A station that leaves without a deauthentication, as when it roams to an
+AP of another make or walks out of range, stays associated on mt7915
+until hostapd's inactivity timer ends, five minutes by default. All that
+time the AP sends to it at the lowest rates, each frame with all its
+retries.
+
+mac80211 has a check for this: after 50 lost frames in a row, and a second
+without an ACK, it tells hostapd, which drops the station ("disconnected
+due to excessive missing ACKs"). On mt7915 it does not see the data
+frames. The driver gets the result of each MPDU in the TX free event, but
+only adds it to its own counters. mt7603 and mt7615 report it with
+ieee80211_tx_status_noskb().
+
+Do the same from the TX free event: one status for each station in the
+event, with an ACK if any of its MPDUs was acknowledged. A failed
+aggregate then counts as one lost frame and not as many.
+
+mac80211 leaves sleeping stations out of the check, but it does not know
+which stations sleep on mt7915: the firmware buffers for them and tells
+only the driver. So do not report what a sleeping station did not
+acknowledge.
+
+With WED the driver does not see the result of the offloaded frames, so
+nothing changes there.
+
+Tested on an OpenWrt One (MT7981, WED off) with Linux 6.18 and mt76
+2026-10-28 as in OpenWrt, with stations that roam to another AP without a
+deauthentication. They are now dropped 5 to 16 seconds after they came,
+on 2.4 GHz and on 5 GHz. Before, they stayed for five minutes. No station
+that was present was dropped. No station slept while it lost frames during
+the test, so the check for sleeping stations has not been exercised. On
+this tree the patch is compile-tested only.
+
+This patch and message were written with Claude, an AI coding assistant.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+ mt7915/mac.c | 47 ++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 42 insertions(+), 5 deletions(-)
+
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -890,6 +890,30 @@ mt7915_mac_tx_free_done(struct mt7915_de
+ 	}
+ }
+ 
++/* mac80211 tells hostapd to drop a station that has gone away once enough
++ * frames in a row were lost. Feed it one status per station and event. It
++ * does not know which stations sleep (the firmware buffers for them), so
++ * leave out what a sleeping station did not acknowledge.
++ */
++static void
++mt7915_mac_report_ack(struct mt7915_dev *dev, struct ieee80211_sta *sta,
++		      struct mt76_wcid *wcid, bool acked)
++{
++	struct ieee80211_tx_info info = {};
++
++	if (!acked && test_bit(MT_WCID_FLAG_PS, &wcid->flags))
++		return;
++
++	info.status.rates[0].idx = -1;
++	if (acked)
++		info.flags |= IEEE80211_TX_STAT_ACK;
++
++	spin_lock_bh(&dev->mt76.rx_lock);
++	ieee80211_tx_status_noskb(mt76_phy_hw(&dev->mt76, wcid->phy_idx), sta,
++				  &info);
++	spin_unlock_bh(&dev->mt76.rx_lock);
++}
++
+ static void
+ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
+ {
+@@ -900,6 +924,7 @@ mt7915_mac_tx_free(struct mt7915_dev *de
+ 	struct ieee80211_sta *sta = NULL;
+ 	struct mt76_wcid *wcid = NULL;
+ 	LIST_HEAD(free_list);
++	bool acked = false, lost = false;
+ 	void *end = data + len;
+ 	bool v3, wake = false;
+ 	u16 total, count = 0;
+@@ -927,6 +952,11 @@ mt7915_mac_tx_free(struct mt7915_dev *de
+ 			struct mt7915_sta *msta;
+ 			u16 idx;
+ 
++			if (sta && (acked || lost))
++				mt7915_mac_report_ack(dev, sta, wcid, acked);
++			acked = false;
++			lost = false;
++
+ 			idx = FIELD_GET(MT_TX_FREE_WLAN_ID, info);
+ 			wcid = mt76_wcid_ptr(dev, idx);
+ 			sta = wcid_to_sta(wcid);
+@@ -939,18 +969,22 @@ mt7915_mac_tx_free(struct mt7915_dev *de
+ 		}
+ 
+ 		if (!mtk_wed_device_active(&mdev->mmio.wed) && wcid) {
+-			u32 tx_retries = 0, tx_failed = 0, count;
++			u32 tx_retries = 0, tx_failed = 0, count, stat;
+ 
+ 			if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3)) {
+ 				count = FIELD_GET(MT_TX_FREE_COUNT_V3, info);
++				stat = FIELD_GET(MT_TX_FREE_STAT_V3, info);
+ 				tx_retries = count ? count - 1 : 0;
+-				tx_failed = tx_retries +
+-					!!FIELD_GET(MT_TX_FREE_STAT_V3, info);
++				tx_failed = tx_retries + !!stat;
++				acked |= !stat;
++				lost |= !!stat;
+ 			} else if (!v3 && (info & MT_TX_FREE_MPDU_HEADER)) {
+ 				count = FIELD_GET(MT_TX_FREE_COUNT, info);
++				stat = FIELD_GET(MT_TX_FREE_STAT, info);
+ 				tx_retries = count ? count - 1 : 0;
+-				tx_failed = tx_retries +
+-					!!FIELD_GET(MT_TX_FREE_STAT, info);
++				tx_failed = tx_retries + !!stat;
++				acked |= !stat;
++				lost |= !!stat;
+ 			}
+ 			wcid->stats.tx_retries += tx_retries;
+ 			wcid->stats.tx_failed += tx_failed;
+@@ -976,6 +1010,9 @@ mt7915_mac_tx_free(struct mt7915_dev *de
+ 		}
+ 	}
+ 
++	if (sta && (acked || lost))
++		mt7915_mac_report_ack(dev, sta, wcid, acked);
++
+ 	mt7915_mac_tx_free_done(dev, &free_list, wake);
+ }
+ 
