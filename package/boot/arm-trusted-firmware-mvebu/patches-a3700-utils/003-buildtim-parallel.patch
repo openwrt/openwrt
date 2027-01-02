@@ -1,0 +1,41 @@
+TF-A runs buildtim.sh concurrently for the flash and UART images.
+Both invocations truncate ddr_static.txt and its .info file while the
+other invocation may still be reading them. This can fail the build
+or produce an incorrect DDR description.
+
+Keep the generated files next to each output descriptor and read the
+clock settings directly from the selected input file.
+
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+
+--- a/script/buildtim.sh
++++ b/script/buildtim.sh
+@@ -42,7 +42,7 @@
+ 
+ # DDR static - auto-generated file according
+ # to the specified DDR topology map profile
+-DDRFILE=$CLOCKSPATH/ddr_static.$FILEEXT
++DDRFILE=$OUTFILE.ddr.$FILEEXT
+ 
+ 
+ # DLL tuning - same for all DDR frequencies
+@@ -260,7 +260,6 @@
+ 	usage
+ esac
+ 
+-CLOCKSFILE=$CLOCKSPATH/clocks_ddr.txt
+ # All DDR use the configuration for 800M
+ DDRTYPE=`$GETDDRPARAMS $DDRTOPFILE ddr_type`
+ 
+@@ -287,9 +286,9 @@
+ DDRVERSTR=`cat $CLOCKSPATH/ddr_tool.verstr`
+ 
+ if [ $DDRTYPE = "0" ]; then
+-		cp -f $CLOCKSPATH/clocks-ddr3.txt $CLOCKSPATH/clocks_ddr.txt
++		CLOCKSFILE=$CLOCKSPATH/clocks-ddr3.txt
+ elif [ $DDRTYPE = "1" ]; then
+-		cp -f $CLOCKSPATH/clocks-ddr4.txt $CLOCKSPATH/clocks_ddr.txt
++		CLOCKSFILE=$CLOCKSPATH/clocks-ddr4.txt
+ fi
+ 
+ if [ ! -e "$DDRFILE" ]; then
