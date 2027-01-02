@@ -45,7 +45,7 @@ property. This way, the MAC address can be accessed using procfs.
  /**
   * of_get_mac_address()
   * @np:		Caller's Device Node
-@@ -132,17 +153,23 @@ int of_get_mac_address(struct device_nod
+@@ -132,17 +153,24 @@ int of_get_mac_address(struct device_nod
  
  	ret = of_get_mac_addr(np, "mac-address", addr);
  	if (!ret)
@@ -68,8 +68,9 @@ property. This way, the MAC address can be accessed using procfs.
 +		return ret;
 +
 +found:
-+	ret = of_add_mac_address(np, addr);
-+	return ret;
++	/* the address is valid even if writing it back fails */
++	of_add_mac_address(np, addr);
++	return 0;
  }
  EXPORT_SYMBOL(of_get_mac_address);
  
