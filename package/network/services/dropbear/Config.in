@@ -250,7 +250,7 @@ config DROPBEAR_DELAY_HOSTKEY
 
 config DROPBEAR_SVR_AGENTFWD
 	bool "Authentication agent forwarding [SECURITY]"
-	default y
+	default y if !SMALL_FLASH
 	help
 		Enables support for authentication agent forwarding.
 
@@ -260,7 +260,7 @@ config DROPBEAR_SVR_AGENTFWD
 
 		Common example: ssh to a server and use git on that server to push to github using local ssh keys, not the keys installed on the server.
 
-		Default: enabled.
+		Default: enabled, except devices with very small flash.
 
 		SECURITY NOTES:
 
@@ -270,36 +270,36 @@ config DROPBEAR_SVR_AGENTFWD
 
 config DROPBEAR_SVR_REMOTETCPFWD
 	bool "Remote port forwarding: server -> client"
-	default y
+	default y if !SMALL_FLASH
 	help
 		Support remote port forwarding.
 
 		Server listens and forwards connections to client.
 		Server only; see DROPBEAR_CLI_REMOTETCPFWD for client.
 
-		Default: enabled.
+		Default: enabled, except devices with very small flash.
 
 config DROPBEAR_SVR_LOCALTCPFWD
 	bool "Local port forwarding: client -> server"
-	default y
+	default y if !SMALL_FLASH
 	help
 		Support local port forwarding.
 
 		Client listens and forwards connections to server.
 		Server only; see DROPBEAR_CLI_LOCALTCPFWD for client.
 
-		Default: enabled.
+		Default: enabled, except devices with very small flash.
 
 config DROPBEAR_SVR_LOCALSTREAMFWD
 	bool "Local port forwarding: client TCP socket -> server unix socket"
-	default y
+	default y if !SMALL_FLASH
 	help
 		Support local port forwarding to unix sockets.
 
 		Client listens and forwards connections to unix socket on server side.
 		Server only.
 
-		Default: enabled.
+		Default: enabled, except devices with very small flash.
 
 config DROPBEAR_X11FWD
 	bool "X11 forwarding"
@@ -316,6 +316,10 @@ config DROPBEAR_SCP
 	default y
 	help
 		Include the SCP file transfer program.
+
+		Initiating outbound transfers from the device requires
+		DROPBEAR_DBCLIENT; without it, only incoming (server-side)
+		SCP transfers are supported.
 
 		Default: enabled.
 
@@ -334,11 +338,11 @@ config DROPBEAR_SFTPSERVER
 ## <CLIENT>
 menuconfig DROPBEAR_DBCLIENT
 	bool "dbclient (Dropbear SSH client)"
-	default y
+	default y if !SMALL_FLASH
 	help
 		Build dbclient, the Dropbear SSH client.
 
-		Default: enabled.
+		Default: enabled, except devices with very small flash.
 
 	if DROPBEAR_DBCLIENT
 
