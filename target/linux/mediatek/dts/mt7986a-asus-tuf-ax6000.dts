@@ -67,20 +67,52 @@
 			color = <LED_COLOR_ID_RED>;
 			gpios = <&pio 12 GPIO_ACTIVE_LOW>;
 		};
+	};
 
-		cover-blue {
-			label = "blue:cover";
-			gpios = <&pio 20 GPIO_ACTIVE_HIGH>;
+	/*
+	 * The RGB LEDs behind the cover are connected to plain GPIOs.
+	 * Drive them with software PWM to allow dimming and color mixing.
+	 */
+	pwm_cover_blue: pwm-0 {
+		compatible = "pwm-gpio";
+		#pwm-cells = <3>;
+		gpios = <&pio 20 GPIO_ACTIVE_HIGH>;
+	};
+
+	pwm_cover_red: pwm-1 {
+		compatible = "pwm-gpio";
+		#pwm-cells = <3>;
+		gpios = <&pio 21 GPIO_ACTIVE_HIGH>;
+	};
+
+	pwm_cover_green: pwm-2 {
+		compatible = "pwm-gpio";
+		#pwm-cells = <3>;
+		gpios = <&pio 22 GPIO_ACTIVE_HIGH>;
+	};
+
+	pwm-leds {
+		compatible = "pwm-leds";
+
+		led-0 {
+			function = "cover";
+			color = <LED_COLOR_ID_BLUE>;
+			pwms = <&pwm_cover_blue 0 3333333 0>;
+			max-brightness = <255>;
 		};
 
-		cover-red {
-			label = "red:cover";
-			gpios = <&pio 21 GPIO_ACTIVE_HIGH>;
+		led-1 {
+			function = "cover";
+			color = <LED_COLOR_ID_RED>;
+			pwms = <&pwm_cover_red 0 3333333 0>;
+			max-brightness = <255>;
 		};
 
-		cover-green {
-			label = "green:cover";
-			gpios = <&pio 22 GPIO_ACTIVE_HIGH>;
+		led-2 {
+			function = "cover";
+			color = <LED_COLOR_ID_GREEN>;
+			pwms = <&pwm_cover_green 0 3333333 0>;
+			max-brightness = <255>;
 		};
 	};
 
