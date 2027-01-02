@@ -1,0 +1,212 @@
+From 6b247bafe187dce54fcbb9eab6b1dc361b635fff Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 23:39:44 -0800
+Subject: [PATCH] mwlwifi: pick the power table by country and regdomain
+ strings
+
+The power tables were properties of marvell,powertable named after a
+country, plus FCC and ETSI, and the country was matched on the first two
+characters of the property name. That also matched the region tables:
+with Ethiopia ("ET") the ETSI table was used whatever the DFS region.
+
+Select the table the way mt76 selects its power-limits node instead.
+Each table is a child node with a "table" property, and with "country"
+and/or "regdomain" string lists. The first child that names the new
+country or DFS region (FCC, ETSI or JP) is used, else the last one with
+neither property:
+
+	marvell,powertable {
+		r0 {
+			country = "AU";
+			table = <...>;
+		};
+		r1 {
+			regdomain = "ETSI";
+			table = <...>;
+		};
+		r2 {
+			/* FCC, and any region without its own table */
+			table = <...>;
+		};
+	};
+
+With countries listed first and FCC as the fallback, every existing
+table is picked as before, except that "ET" now follows its DFS region.
+
+Update the README for this layout and the wifi@0,0 node.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md | 47 ++++++++++++++++++++++++++++++----------
+ core.c    | 65 ++++++++++++++++++++++++++++++++++++++-----------------
+ 2 files changed, 80 insertions(+), 32 deletions(-)
+
+--- a/README.md
++++ b/README.md
+@@ -37,21 +37,44 @@ mac80211 driver for the Marvell 88W8x64
+ 
+ * WiFi device does not use HT rates when using TKIP as the encryption cipher. If you want to have good performance, please use AES only.
+ 
+-* DTS parameters for mwlwifi driver (pcie@X,0):
++* DTS parameters for mwlwifi driver. They go in the node of the PCI device, a child of the PCIe port with a matching reg (as for mt76):
+     ```sh
+-    #Disable 2g band
+-    marvell,2ghz = <0>;
++    &pcie1 {
++        wifi@0,0 {
++            reg = <0x0000 0 0 0 0>;
+ 
+-    #Disable 5g band
+-    marvell,5ghz = <0>;
+-    
+-    #Specify antenna number, default is 4x4. For WRT1200AC, you must set these values to 2x2.
+-    marvell,chainmask = <4 4>;
+-    
+-    #Specify external power table. If your device needs external power table, you must provide the power table via this parameter, otherwise the Tx power will be pretty low.
+-    marvell,powertable
++            #Disable 2g band
++            marvell,2ghz = <0>;
++
++            #Disable 5g band
++            marvell,5ghz = <0>;
++
++            #Specify antenna number, default is 4x4. For WRT1200AC, you must set these values to 2x2.
++            marvell,chainmask = <4 4>;
++
++            #Specify external power table. If your device needs external power table, you must provide the power table via this parameter, otherwise the Tx power will be pretty low.
++            marvell,powertable {
++                #Used for the countries listed
++                r0 {
++                    country = "AU";
++                    table = <...>;
++                };
++                #Used for the DFS regions listed (FCC, ETSI or JP)
++                r1 {
++                    regdomain = "ETSI";
++                    table = <...>;
++                };
++                #Neither country nor regdomain: used when nothing else matches
++                r2 {
++                    table = <...>;
++                };
++            };
++        };
++    };
+     ```
+ 
++    The first node whose country or regdomain matches is used, so list countries before regions. Each table entry is `<channel setcap power[16] cdd txantenna2>`. The generic `ieee80211-freq-limit` property is supported as well.
++
+     To see if your device needs/accepts an external power table or not, run the following:
+     ```sh
+     cat /sys/kernel/debug/ieee80211/phy0/mwlwifi/info
+--- a/core.c
++++ b/core.c
+@@ -273,31 +273,51 @@ static void mwl_process_of_dts(struct mw
+ #define MWL_PWR_TBL_ENTRY_SIZE \
+ 	((int)sizeof(__be32) * (2 + SYSADPT_TX_POWER_LEVEL_TOTAL + 2))
+ 
+-/* The table for the country if there is one, else the FCC or ETSI one
+- * depending on the DFS region.
++/* Pick the power table the way mt76 picks its power-limits node: the
++ * first child of marvell,powertable whose "country" or "regdomain" string
++ * list names the new country or DFS region, else the last child with
++ * neither property.
+  */
+-static struct property *mwl_find_pwr_prop(struct mwl_priv *priv,
+-					  const char *alpha2)
++static struct device_node *mwl_find_pwr_node(struct mwl_priv *priv,
++					     const char *alpha2)
+ {
+-	struct property *prop;
+-
+-	for_each_property_of_node(priv->pwr_node, prop) {
+-		if (!strncmp(prop->name, alpha2, 2))
+-			return prop;
++	static const char *const region_names[] = {
++		[NL80211_DFS_FCC] = "FCC",
++		[NL80211_DFS_ETSI] = "ETSI",
++		[NL80211_DFS_JP] = "JP",
++	};
++	struct device_node *cur, *fallback = NULL;
++	const char *region = NULL;
++
++	if (priv->dfs_region < ARRAY_SIZE(region_names))
++		region = region_names[priv->dfs_region];
++
++	for_each_child_of_node(priv->pwr_node, cur) {
++		if (!of_property_present(cur, "country") &&
++		    !of_property_present(cur, "regdomain")) {
++			of_node_put(fallback);
++			fallback = of_node_get(cur);
++			continue;
++		}
++
++		if (of_property_match_string(cur, "country", alpha2) >= 0 ||
++		    (region &&
++		     of_property_match_string(cur, "regdomain", region) >= 0)) {
++			of_node_put(fallback);
++			return cur;
++		}
+ 	}
+ 
+-	return of_find_property(priv->pwr_node,
+-				priv->dfs_region == NL80211_DFS_ETSI ?
+-				"ETSI" : "FCC", NULL);
++	return fallback;
+ }
+ 
+-static void mwl_dump_pwr_tbl(struct mwl_priv *priv, const char *name,
++static void mwl_dump_pwr_tbl(struct mwl_priv *priv, struct device_node *np,
+ 			     int entries)
+ {
+ 	char buf[SYSADPT_TX_POWER_LEVEL_TOTAL * 5 + 1];
+ 	int i, j, len;
+ 
+-	wiphy_debug(priv->hw->wiphy, "regdomain: %s\n", name);
++	wiphy_debug(priv->hw->wiphy, "power table: %pOF\n", np);
+ 	for (i = 0; i < entries; i++) {
+ 		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+ 
+@@ -318,22 +338,25 @@ static void mwl_dump_pwr_tbl(struct mwl_
+  */
+ static void mwl_load_pwr_tbl(struct mwl_priv *priv, const char *alpha2)
+ {
+-	struct property *prop;
++	struct device_node *np;
+ 	const __be32 *val;
+-	int entries, i, j;
++	int len, entries, i, j;
+ 
+ 	if (!priv->pwr_node)
+ 		return;
+ 
+-	prop = mwl_find_pwr_prop(priv, alpha2);
+-	if (!prop)
++	np = mwl_find_pwr_node(priv, alpha2);
++	if (!np)
+ 		return;
+ 
++	val = of_get_property(np, "table", &len);
++	if (!val)
++		goto out;
++
+ 	for (i = 0; i < SYSADPT_MAX_NUM_CHANNELS; i++)
+ 		memset(&priv->tx_pwr_tbl[i], 0, sizeof(struct mwl_tx_pwr_tbl));
+ 
+-	val = prop->value;
+-	entries = min_t(int, prop->length / MWL_PWR_TBL_ENTRY_SIZE,
++	entries = min_t(int, len / MWL_PWR_TBL_ENTRY_SIZE,
+ 			SYSADPT_MAX_NUM_CHANNELS);
+ 	for (i = 0; i < entries; i++) {
+ 		struct mwl_tx_pwr_tbl *tbl = &priv->tx_pwr_tbl[i];
+@@ -346,7 +369,9 @@ static void mwl_load_pwr_tbl(struct mwl_
+ 		tbl->txantenna2 = be32_to_cpup(val++);
+ 	}
+ 
+-	mwl_dump_pwr_tbl(priv, prop->name, entries);
++	mwl_dump_pwr_tbl(priv, np, entries);
++out:
++	of_node_put(np);
+ }
+ 
+ static void mwl_reg_notifier(struct wiphy *wiphy,

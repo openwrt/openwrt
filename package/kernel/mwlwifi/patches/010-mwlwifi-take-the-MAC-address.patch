@@ -1,0 +1,75 @@
+From ac2043b8154370be7904bc5c6409bb03b862b461 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 23:45:12 -0800
+Subject: [PATCH] mwlwifi: take the MAC address from the device tree if there
+ is one
+
+Like mt76, use the address of_get_mac_address() finds for the device's
+node (mac-address, local-mac-address or an nvmem cell) instead of the
+card's, and fall back to a random address when the card's isn't valid
+either. The 88W8964 derives its extra interface addresses from this one,
+so they follow.
+
+Read it at the start of mwl_init_hw(): a provider that isn't ready yet
+defers the probe, and that has to happen before the firmware download
+as the 88W8964 can't be given its firmware a second time without a cold
+boot.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ core.c | 19 +++++++++++++++++++
+ core.h |  1 +
+ 2 files changed, 20 insertions(+)
+
+--- a/core.c
++++ b/core.c
+@@ -16,6 +16,7 @@
+ /* Description:  This file implements core layer related functions. */
+ 
+ #include <linux/etherdevice.h>
++#include <linux/of_net.h>
+ 
+ #include "sysadpt.h"
+ #include "core.h"
+@@ -887,6 +888,16 @@ static int mwl_wl_init(struct mwl_priv *
+ 		goto err_thermal_register;
+ 	}
+ 
++	/* An address from the device tree overrides the card's, as in
++	 * mt76; a card without a valid one gets a random address.
++	 */
++	if (is_valid_ether_addr(priv->of_mac_addr))
++		ether_addr_copy(priv->hw_data.mac_addr, priv->of_mac_addr);
++	if (!is_valid_ether_addr(priv->hw_data.mac_addr)) {
++		wiphy_warn(hw->wiphy, "invalid MAC address %pM, using a random one\n",
++			   priv->hw_data.mac_addr);
++		eth_random_addr(priv->hw_data.mac_addr);
++	}
+ 	SET_IEEE80211_PERM_ADDR(hw, priv->hw_data.mac_addr);
+ 
+ 	if (priv->chip_type == MWL8964) {
+@@ -1123,6 +1134,14 @@ int mwl_init_hw(struct ieee80211_hw *hw,
+ 	int rc;
+ 	int tx_num = 4, rx_num = 4;
+ 
++	/* mac-address, local-mac-address or an nvmem cell. Read it before
++	 * the firmware download: an nvmem provider that isn't ready defers
++	 * the probe, and the 88W8964 can't take its firmware a second time
++	 * without a cold boot.
++	 */
++	rc = of_get_mac_address(priv->dev->of_node, priv->of_mac_addr);
++	if (rc == -EPROBE_DEFER)
++		return rc;
+ 
+ 	rc = mwl_prepare_cmd_buf(priv);
+ 	if (rc) {
+--- a/core.h
++++ b/core.h
+@@ -247,6 +247,7 @@ struct mwl_priv {
+ 
+ 	int irq;
+ 	struct mwl_hw_data hw_data;  /* Adapter HW specific info     */
++	u8 of_mac_addr[ETH_ALEN];    /* From the device tree, if any  */
+ 	/* GET_HW_SPEC result from probe. The 88W8964 firmware stops
+ 	 * beaconing if the command is sent again while it is running.
+ 	 */
