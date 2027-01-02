@@ -403,8 +403,9 @@ function iface_wps(config, band) {
 		}
 
 		append_vars(config, [
-			'wps_state', 'device_type', 'device_name', 'config_methods', 'wps_independent', 'eap_server',
-			'ap_pin', 'ap_setup_locked', 'upnp_iface', 'uuid'
+			'wps_state', 'device_type', 'device_name', 'manufacturer', 'config_methods',
+			'wps_independent', 'eap_server', 'ap_pin', 'ap_setup_locked', 'upnp_iface',
+			'uuid', 'pbc_in_m1'
 		]);
 	}
 }
