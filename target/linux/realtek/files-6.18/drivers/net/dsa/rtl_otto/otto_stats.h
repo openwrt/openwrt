@@ -11,9 +11,6 @@
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
-/* Packet statistics */
-#define RTL930X_STAT_PRVTE_DROP_COUNTER0	(0xB5B8)
-
 /* This interval needs to be short enough to prevent an undetected counter
  * overflow. The octet counters don't need to be considered for this, because
  * they are 64 bits on all platforms. Based on the possible packets per second
