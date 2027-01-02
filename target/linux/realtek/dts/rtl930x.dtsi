@@ -182,6 +182,20 @@
 
 	};
 
+	ethernet0: ethernet {
+		compatible = "realtek,rtl9301-eth";
+		interrupt-parent = <&intc>;
+		interrupts = <24 3>;
+		#interrupt-cells = <1>;
+		phy-mode = "internal";
+		realtek,switch = <&switch0>;
+
+		fixed-link {
+			speed = <1000>;
+			full-duplex;
+		};
+	};
+
 	switch0: ethernet-switch@1b000000 {
 		compatible = "realtek,rtl9301-switch", "realtek,otto-switch", "syscon", "simple-mfd";
 		reg = <0x1b000000 0x10000>;
@@ -189,19 +203,6 @@
 		interrupts = <23 2>;
 		#address-cells = <1>;
 		#size-cells = <1>;
-
-		ethernet0: ethernet {
-			compatible = "realtek,rtl9301-eth";
-			interrupt-parent = <&intc>;
-			interrupts = <24 3>;
-			#interrupt-cells = <1>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
 
 		i2c_mst1: i2c@36c {
 			compatible = "realtek,rtl9301-i2c";
