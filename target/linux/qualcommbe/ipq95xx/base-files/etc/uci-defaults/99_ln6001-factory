@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+[ "$(board_name)" = linksys,ln6001 ] || exit 0
+. /lib/upgrade/ln6001.sh
+
+# QSDK selects the new kernel and rootfs, but only switches WIFIFW
+# when the update contains radio firmware. Never write radio firmware.
+ln6001_factory_sync() {
+	local dir="$1" slot="$2" a="$3" b="$4" src file offset
+
+	for src in "$a" "$b"; do
+		file="$dir/${src##*/}"
+		dd if="$src" of="$file" bs=512 count=1 2>/dev/null || return 1
+		[ "$(wc -c < "$file")" = 512 ] || return 1
+		[ "$(ln6001_bootconfig_primaryboot "$file" 0:HLOS)" = "$slot" ] || return 1
+		[ "$(ln6001_bootconfig_primaryboot "$file" rootfs)" = "$slot" ] || return 1
+		[ "$(ln6001_bootconfig_primaryboot "$file" 0:WIFIFW)" = "$((1 - slot))" ] || return 1
+		offset="$(ln6001_bootconfig_offset "$file" 0:WIFIFW)" || return 1
+		ln6001_write_le32 "$file" "$offset" "$slot" || return 1
+	done
+
+	ln6001_check_bootconfig_pair "$dir/${a##*/}" "$dir/${b##*/}" "$slot" || return 1
+	ln6001_write_sector_verified "$dir/${b##*/}" "$b" "$dir/check" || return 1
+	ln6001_write_sector_verified "$dir/${a##*/}" "$a" "$dir/check" || return 1
+	ln6001_check_bootconfig_pair "$a" "$b" "$slot"
+}
+
+ln6001_active_slot >/dev/null && exit 0
+# QSDK formats the new overlay as ext4. OpenWrt removes the files
+# left by the stock updater when it initializes this overlay.
+grep -q '^/dev/loop[0-9][0-9]* /overlay ext4 ' /proc/mounts || exit 0
+ln6001_check_layout || exit 1
+slot="$(ln6001_cmdline_slot)" || exit 1
+[ "$(ln6001_bootenv_slot)" = "$slot" ] || exit 1
+cmp -s /dev/mmcblk0p26 /dev/mmcblk0p27 || exit 1
+dir="$(mktemp -d /tmp/ln6001-factory.XXXXXX)" || exit 1
+ln6001_factory_sync "$dir" "$slot" /dev/mmcblk0p3 /dev/mmcblk0p4
+rc=$?
+rm -f "$dir/mmcblk0p3" "$dir/mmcblk0p4" "$dir/check"
+rmdir "$dir"
+exit "$rc"
