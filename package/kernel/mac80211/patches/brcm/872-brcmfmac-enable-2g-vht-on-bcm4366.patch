@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Boos <danielboos37@gmail.com>
+Date: Sat, 2 Jan 2027 18:00:00 +1100
+Subject: [PATCH] brcmfmac: enable 2.4 GHz VHT on BCM4366 family APs
+
+The BCM4366 firmware starts with the 2.4 GHz VHT sub-features on but the
+feature itself off. Clients then lose the link once they pass traffic.
+Turn the feature on before the access point starts.
+
+This follows the fix 5ocworkshop found and posted for the Asus RT-AC86U.
+
+Link: https://github.com/openwrt/openwrt/issues/26197#issuecomment-6620735505
+
+Signed-off-by: Daniel Boos <danielboos37@gmail.com>
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -5252,6 +5252,35 @@ static void brcmf_set_mchan_stago_disab(
+ 			  err);
+ }
+ 
++#define BRCMF_VHT_FEATURES_2G_ENAB	BIT(0)
++
++/*
++ * The BCM4366 firmware defaults to 2.4 GHz VHT sub-features on with the
++ * feature itself off. Clients then lose the link once they pass traffic.
++ */
++static void brcmf_cfg80211_4366_2g_vht(struct brcmf_if *ifp,
++				       const struct cfg80211_chan_def *chandef)
++{
++	u32 chip = ifp->drvr->bus_if->chip;
++	u32 val;
++	s32 err;
++
++	if (chandef->chan->band != NL80211_BAND_2GHZ)
++		return;
++	if (chip != BRCM_CC_4366_CHIP_ID && chip != BRCM_CC_43664_CHIP_ID &&
++	    chip != BRCM_CC_43666_CHIP_ID)
++		return;
++
++	err = brcmf_fil_iovar_int_get(ifp, "vht_features", &val);
++	if (err < 0 || (val & BRCMF_VHT_FEATURES_2G_ENAB))
++		return;
++
++	err = brcmf_fil_iovar_int_set(ifp, "vht_features",
++				      val | BRCMF_VHT_FEATURES_2G_ENAB);
++	if (err < 0)
++		bphy_err(ifp->drvr, "enabling 2.4 GHz VHT failed (%d)\n", err);
++}
++
+ static s32
+ brcmf_cfg80211_start_ap(struct wiphy *wiphy, struct net_device *ndev,
+ 			struct cfg80211_ap_settings *settings)
+@@ -5396,6 +5425,8 @@ brcmf_cfg80211_start_ap(struct wiphy *wi
+ 				goto exit;
+ 			}
+ 		}
++		if (!mbss)
++			brcmf_cfg80211_4366_2g_vht(ifp, &settings->chandef);
+ 		err = brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+ 		if (err < 0) {
+ 			bphy_err(drvr, "BRCMF_C_UP error (%d)\n", err);
