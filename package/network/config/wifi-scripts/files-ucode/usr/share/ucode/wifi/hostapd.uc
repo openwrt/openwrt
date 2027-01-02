@@ -67,11 +67,16 @@ function device_log_append(config) {
 
 /* setup country code */
 function device_country_code(config) {
-	let status = global.ubus.call('network.wireless', 'status');
-	for (let name, radio in status) {
-		if (!radio.config.country)
-			continue;
-		config.country_code = radio.config.country;
+	/* without a country of its own, use the one of another radio in use;
+	 * hostapd rejects the world domain '00', so it counts as none */
+	if (!config.country_code || config.country_code == '00') {
+		let status = global.ubus.call('network.wireless', 'status');
+		for (let name, radio in status) {
+			let country = radio.config.country;
+			if (radio.disabled || !length(radio.interfaces) || !country || country == '00')
+				continue;
+			config.country_code = country;
+		}
 	}
 
 	if (!exists(config, 'country_code'))
