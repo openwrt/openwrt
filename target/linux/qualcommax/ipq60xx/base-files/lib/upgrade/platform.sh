@@ -234,6 +234,25 @@ platform_do_upgrade() {
 		fw_setenv bootcount 0
 		nand_do_upgrade "$1"
 		;;
+	edgecore,eap101)
+		case "$(fw_printenv -n active)" in
+		1)
+			CI_UBIPART="rootfs2"
+			;;
+		2)
+			CI_UBIPART="rootfs1"
+			;;
+		*)
+			echo "Unable to determine active firmware partition"
+			nand_do_upgrade_failed
+			return 1
+			;;
+		esac
+		fw_setenv bootcount 3
+		fw_setenv upgrade_available 1
+		remove_oem_ubi_volume ubi_rootfs
+		nand_do_upgrade "$1"
+		;;
 	glinet,gl-ax1800|\
 	glinet,gl-axt1800|\
 	netgear,rbr350|\
