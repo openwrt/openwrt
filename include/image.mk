@@ -248,6 +248,143 @@ define Image/BuildDTBO
 	$(call Image/BuildDTB/sub,$(1),$(2),$(3),$(DTCO_FLAGS) $(DEVICE_DTCO_FLAGS) $(4))
 endef
 
+# ---------------------------------------------------------------------------
+# User-supplied DTBO overlays, set from menuconfig (CONFIG_DTBO) or the
+# ImageBuilder command line (DTBO="name:file,...").  These are independent of
+# the board-owned DEVICE_DTS_OVERLAY.  DTBO is a comma-separated list of
+# "name:file" entries with host-absolute paths (no commas); .dtso is compiled
+# with cpp+dtc, .dtbo is copied verbatim.  Entry validation (grammar, existence,
+# duplicates) happens earlier in the ImageBuilder Makefile (_check_dtbo).
+#
+# Profiles in DTBO_SUPPORTED_DEVICES get each overlay as a runtime-selectable
+# fit-<name> node + named FIT config.  Every other device-tree platform
+# flattens the overlays into the device base DTB at image-build time, with no
+# runtime toggle.  Name collisions with built-in overlays or the default FIT
+# configuration are rejected (see Device/Build/kernel).
+#
+# DTBO on the make command line wins over CONFIG_DTBO because ?= only assigns
+# when the variable is still undefined.  qstrip strips the quotes kconfig wraps
+# around string values, which would otherwise poison the name and path.
+DTBO ?= $(call qstrip,$(CONFIG_DTBO))
+DTBO_ENTRIES := $(subst $(comma),$(space),$(strip $(DTBO)))
+DTBO_NAMES   := $(foreach e,$(DTBO_ENTRIES),$(firstword $(subst :, ,$(e))))
+DTBO_FILES   := $(foreach e,$(DTBO_ENTRIES),$(word 2,$(subst :, ,$(e))))
+
+# $(1): source file (.dtso to compile, .dtbo to copy)
+# $(2): target .dtbo path ($$(KDIR)/image-<name>.dtbo)
+# The cpp fallback chain is arch-independent, so a host /usr/bin/cpp is a
+# safe final fallback that keeps the ImageBuilder self-contained even when
+# the bundled cross cpp cannot run on its own.
+define Image/CompileUserDTBO
+	@mkdir -p "$$(dirname $(2))"
+	( set -e; \
+		case "$(1)" in \
+		*.dtso) \
+			compiled=0; \
+			for cpp_bin in "$(STAGING_DIR_HOST)/bin/$(TARGET_CROSS)cpp" \
+					"$(TOOLCHAIN_DIR)/bin/$(TARGET_CROSS)cpp" \
+					"/usr/bin/cpp"; do \
+				if [ -x "$$cpp_bin" ] && "$$cpp_bin" -nostdinc -x assembler-with-cpp \
+					$(DTS_CPPFLAGS) \
+					-I$(DTS_DIR) -I$(DTS_DIR)/include \
+					-I$(LINUX_DIR)/include/ \
+					-I$(LINUX_DIR)/scripts/dtc/include-prefixes \
+					-undef -D__DTS__ -o $(2).tmp $(1); then \
+					compiled=1; break; \
+				fi; \
+			done; \
+			if [ "$$compiled" != "1" ]; then \
+				echo "DTBO: failed to preprocess '$(1)' with any available cpp" >&2; \
+				exit 1; \
+			fi; \
+			$(LINUX_DIR)/scripts/dtc/dtc -O dtb \
+				-i$$(dir $(1)) $(DTCO_FLAGS) $(DEVICE_DTCO_FLAGS) \
+				-@ \
+				-o $(2) $(2).tmp; \
+			$(RM) $(2).tmp ;; \
+		*.dtbo) \
+			$(CP) $(1) $(2) ;; \
+		*) \
+			echo "DTBO: unsupported overlay suffix for '$(1)'; need .dtso or .dtbo" >&2; \
+			exit 1 ;; \
+		esac \
+	)
+endef
+
+# Register the staging rule + prerequisite for one user overlay.
+# Names may contain '-', so the per-entry guard variable is mangled to a valid
+# make identifier ( '-' -> '_' ).
+# $(1): overlay name (safe identifier)
+# $(2): source file (.dtso or .dtbo)
+define Device/Build/user-dtbo
+  ifndef BUILD_USER_DTSO_$(subst -,_,$(1))
+  BUILD_USER_DTSO_$(subst -,_,$(1)) := 1
+  $(KDIR)/image-$(1).dtbo: $(2)
+	$$(call Image/CompileUserDTBO,$(2),$$@)
+  ifndef IB
+  compile-dtb: $(KDIR)/image-$(1).dtbo
+  else
+  image_prepare: $(KDIR)/image-$(1).dtbo
+  endif
+  endif
+
+endef
+
+# Flatten all user-supplied overlays into the device base DTB in place, and
+# also persist the original overlay blobs into the rootfs so the running
+# system (and upgrade clients such as owut / luci-app-attendedsysupgrade) can
+# recover them and re-request the same DTBO on the next generated image.  The
+# FIT path does not need this: there the overlays live in the FIT itself and
+# are read back from /chosen/u-boot,bootconf.
+# The base DTB is re-merged through a temp file (never read and written on the
+# same path) and the stamp is touched so the rule is not re-run needlessly.
+# Blobs are stored as /usr/lib/dtbo/<name>.dtbo (filename stem == DTBO name)
+# in both the live rootfs ($(TARGET_DIR)) and the base rootfs snapshot
+# ($(TARGET_DIR_ORIG)): the per-device rootfs build derives its directory from
+# $(TARGET_DIR_ORIG), so both must carry the blobs for them to reach the image.
+# $(1): base DTB name (firstword of DEVICE_DTS), i.e. image-$(1).dtb
+define Device/Build/flatten-dtbo
+  ifndef BUILD_FLATTEN_DTBO_$(1)
+  BUILD_FLATTEN_DTBO_$(1) := 1
+  $(KDIR)/image-$(1).dtb.flatten-stamp: $(KDIR)/image-$(1).dtb \
+	$(foreach e,$(DTBO_ENTRIES),$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo)
+	@mkdir -p $(KDIR)
+	$(LINUX_DIR)/scripts/dtc/fdtoverlay -i "$(KDIR)/image-$(1).dtb" \
+		-o "$(KDIR)/image-$(1).dtb.flatten.tmp" \
+		$(foreach e,$(DTBO_ENTRIES),$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo)
+	mv "$(KDIR)/image-$(1).dtb.flatten.tmp" "$(KDIR)/image-$(1).dtb"
+# Record the applied overlays in the device tree itself so the running OS can
+# discover them without scanning the rootfs: add a /chosen/openwrt,dtbo node
+# carrying the list of overlay names.  The bootloader knows nothing about
+# build-time flattening, so this is the only channel that tells Linux (and
+# upgrade clients such as owut / luci-app-attendedsysupgrade) which DTBOs were
+# applied.  The FIT path needs no such node: there the active configuration is
+# exposed via /chosen/u-boot,bootconf and the overlays live in the FIT itself.
+	{ printf '%s\n' '/dts-v1/;' '/plugin/;' '&{/chosen} {' \
+		'    openwrt,dtbo {' \
+		'        overlays = $(subst $(space),$(comma),$(strip $(patsubst %, "%", $(DTBO_NAMES))));' \
+		'    };' \
+		'};' ; } > "$(KDIR)/image-$(1).dtbo.chosen.dts"
+	$(LINUX_DIR)/scripts/dtc/dtc $(DTCO_FLAGS) $(DEVICE_DTCO_FLAGS) -O dtb \
+		-o "$(KDIR)/image-$(1).dtbo.chosen.dtbo" "$(KDIR)/image-$(1).dtbo.chosen.dts"
+	$(LINUX_DIR)/scripts/dtc/fdtoverlay -i "$(KDIR)/image-$(1).dtb" \
+		-o "$(KDIR)/image-$(1).dtb.flatten.tmp" \
+		"$(KDIR)/image-$(1).dtbo.chosen.dtbo"
+	mv "$(KDIR)/image-$(1).dtb.flatten.tmp" "$(KDIR)/image-$(1).dtb"
+	@mkdir -p "$(TARGET_DIR)/usr/lib/dtbo"
+	$(foreach e,$(DTBO_ENTRIES),$(CP) "$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo" "$(TARGET_DIR)/usr/lib/dtbo/$(firstword $(subst :, ,$(e))).dtbo";)
+	@mkdir -p "$(TARGET_DIR_ORIG)/usr/lib/dtbo"
+	$(foreach e,$(DTBO_ENTRIES),$(CP) "$(KDIR)/image-$(firstword $(subst :, ,$(e))).dtbo" "$(TARGET_DIR_ORIG)/usr/lib/dtbo/$(firstword $(subst :, ,$(e))).dtbo";)
+	@touch "$(KDIR)/image-$(1).dtb.flatten-stamp"
+  ifndef IB
+  compile-dtb: $(KDIR)/image-$(1).dtb.flatten-stamp
+  else
+  image_prepare: $(KDIR)/image-$(1).dtb.flatten-stamp
+  endif
+  endif
+
+endef
+
 define Image/mkfs/jffs2/sub-raw
 	$(STAGING_DIR_HOST)/bin/mkfs.jffs2 \
 		$(2) \
@@ -394,7 +531,7 @@ apk_target = \
 		--repositories-file /dev/null --repository file://$(PACKAGE_DIR_ALL)/packages.adb
 
 
-target-dir-%: FORCE
+target-dir-%: FORCE image_prepare
 ifneq ($(CONFIG_USE_APK),)
 	rm -rf $(mkfs_cur_target_dir)
 	$(CP) $(TARGET_DIR_ORIG) $(mkfs_cur_target_dir)
@@ -536,6 +673,10 @@ define Device/Init
   DEVICE_FDT_NUM :=
   DEVICE_DTC_FLAGS :=
   DEVICE_DTCO_FLAGS :=
+  DEVICE_DTBO_SUPPORT := $(if $(filter $(1),$(DTBO_SUPPORTED_DEVICES)),1,)
+  # Names that become fit-<name> nodes (capable mode only).  Empty on every
+  # other DT profile, where overlays are instead flattened into the base DTB.
+  DEVICE_DTBO_FIT := $(if $(filter $(1),$(DTBO_SUPPORTED_DEVICES)),$(DTBO_NAMES),)
   SOC :=
 
   BOARD_NAME :=
@@ -563,7 +704,8 @@ DEFAULT_DEVICE_VARS := \
   CMDLINE UBOOTENV_IN_UBI KERNEL_IN_UBI BLOCKSIZE PAGESIZE SUBPAGESIZE \
   VID_HDR_OFFSET UBINIZE_OPTS UBINIZE_PARTS MKUBIFS_OPTS DEVICE_DTC_FLAGS \
   DEVICE_DTCO_FLAGS DEVICE_DTS DEVICE_DTS_CONFIG DEVICE_DTS_DELIMITER \
-  DEVICE_DTS_DIR DEVICE_DTS_OVERLAY DEVICE_DTS_LOADADDR \
+  DEVICE_DTS_DIR DEVICE_DTS_OVERLAY DEVICE_DTS_LOADADDR DEVICE_DTBO_SUPPORT \
+  DEVICE_DTBO_FIT \
   DEVICE_FDT_NUM DEVICE_IMG_PREFIX SOC BOARD_NAME UIMAGE_MAGIC UIMAGE_NAME \
   UIMAGE_TIME SUPPORTED_DEVICES IMAGE_METADATA KERNEL_ENTRY KERNEL_LOADADDR \
   UBOOT_PATH IMAGE_SIZE NAND_SIZE \
@@ -752,6 +894,35 @@ define Device/Build/kernel
 		$$(dtso) \
 	) \
   ))
+
+  # User-supplied DTBO overlays (DTBO="name:file,...").
+  ifneq ($$(strip $$(DTBO)),)
+    # In the ImageBuilder the board Makefile is parsed for every device, but
+    # only the selected profile has _PROFILE_SET; gate on it so unrelated
+    # profiles are neither rejected nor staged.
+    ifneq ($$(strip $$(_PROFILE_SET)),)
+      ifneq ($$(strip $$(DEVICE_DTS)),)
+        ifeq ($$(DEVICE_DTBO_SUPPORT),1)
+          # FIT mode: reject name collisions, then stage each overlay as a fit-<name> node.
+          $$(foreach n,$$(DTBO_NAMES),\
+            $$(if $$(filter $$(n),$$(DEVICE_DTS_OVERLAY)),\
+              $$(error DTBO: name '$$(n)' collides with a built-in DEVICE_DTS_OVERLAY)))
+          $$(foreach n,$$(DTBO_NAMES),\
+            $$(if $$(filter $$(n),$$(if $$(DEVICE_DTS_CONFIG),$$(DEVICE_DTS_CONFIG),config-1)),\
+              $$(error DTBO: name '$$(n)' collides with the default FIT configuration)))
+          $$(eval $$(foreach e,$$(DTBO_ENTRIES),\
+            $$(call Device/Build/user-dtbo,$$(firstword $$(subst :, ,$$(e))),$$(word 2,$$(subst :, ,$$(e))))))
+        else
+          # Flatten mode: merge all overlays into the base DTB (needs __symbols__).
+          $$(eval $$(call Device/Build/flatten-dtbo,$$(firstword $$(DEVICE_DTS))))
+          $$(eval $$(foreach e,$$(DTBO_ENTRIES),\
+            $$(call Device/Build/user-dtbo,$$(firstword $$(subst :, ,$$(e))),$$(word 2,$$(subst :, ,$$(e))))))
+        endif
+      else
+        $$(error DTBO: profile '$$(DEVICE_NAME)' does not produce a base device tree; cannot apply overlays)
+      endif
+    endif
+  endif
 
   $(KDIR)/$$(KERNEL_NAME):: image_prepare
   $$(_TARGET): $$(if $$(KERNEL_INSTALL),$(BIN_DIR)/$$(KERNEL_IMAGE))

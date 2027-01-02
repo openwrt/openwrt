@@ -3,6 +3,19 @@ DEVICE_VARS += SUPPORTED_TELTONIKA_DEVICES
 DEVICE_VARS += SUPPORTED_TELTONIKA_HW_MODS
 DEVICE_VARS += ZYXEL_MODEL_IDS
 
+# Profiles that expose user-supplied DTBO overlays as runtime-selectable
+# fit-<name> nodes + named FIT configs (the ImageBuilder DTBO="name:file,..."
+# knob). DEVICE_DTBO_SUPPORT is derived from this list in Device/Init; other
+# device-tree platforms flatten the overlays into the base DTB instead.
+DTBO_SUPPORTED_DEVICES := \
+	bananapi_bpi-r3 \
+	bananapi_bpi-r4 \
+	bananapi_bpi-r4-poe \
+	bananapi_bpi-r4-pro-4e \
+	bananapi_bpi-r4-pro-8x \
+	bananapi_bpi-r4-lite \
+	openwrt_one
+
 define Image/Prepare
 	# For UBI we want only one extra block
 	rm -f $(KDIR)/ubi_mark

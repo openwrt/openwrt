@@ -316,3 +316,131 @@ default_do_upgrade() {
 	fi
 	[ $? -ne 0 ] && exit 1
 }
+
+# Read a device-tree property from /sys/firmware/device-tree and print it.
+# String-list properties (multiple NUL-terminated entries) are emitted one
+# entry per line, which makes them safe to iterate with "for".  A property may
+# be passed either as a path under the live tree or as a plain node/property
+# path (it is resolved under /sys/firmware/device-tree/base when not absolute).
+# Prints nothing and returns 1 if the property does not exist.
+dt_read_prop() { # <sysfs property path>
+	local p="$1"
+	case "$p" in
+		/*) ;;
+		*) p="/sys/firmware/device-tree/base/$p" ;;
+	esac
+	[ -e "$p" ] || return 1
+	tr '\0' '\n' < "$p" 2>/dev/null | sed '/^$/d'
+}
+
+# Locate the on-disk FIT image for DEVICE_DTBO_SUPPORT=1 devices.  The exact
+# location is target specific; allow an explicit override via $DTBO_FIT and
+# otherwise probe the conventional OpenWrt FIT boot locations.  Prints the path
+# and returns 0 when found, otherwise returns 1.
+find_dtbo_fit() {
+	local fit
+	[ -n "$DTBO_FIT" ] && [ -e "$DTBO_FIT" ] && { echo "$DTBO_FIT"; return 0; }
+	for fit in /dev/fit0 /boot/openwrt.fit /boot/firmware.fit /boot/fit.itb; do
+		[ -e "$fit" ] && { echo "$fit"; return 0; }
+	done
+	return 1
+}
+
+# Recover the DTBO overlays of a DEVICE_DTBO_SUPPORT=1 build from the running
+# system.  Every overlay is staged by mkits.sh's -O option as an fdt-<name> FIT
+# image (the base device tree is always fdt-1, produced by -d).  The runtime
+# helper must recover *all* overlays the bootloader can apply -- not just the
+# single configuration reported in /chosen/u-boot,bootconf -- so a board whose
+# overlays live in the FIT can re-create a generated image that still offers
+# every one of them.  Each stored fdt-<name> overlay (everything but fdt-1) is
+# extracted from the on-disk FIT with dumpimage and emitted as "name:file",
+# comma-joined into a single DTBO="..." assignment.  Best effort: returns 1 (no
+# output) when the FIT, dumpimage or any overlay blob is unavailable.
+get_dtbo_list_fit() {
+	local fit list out= idx name ovname tmp
+
+	fit="$(find_dtbo_fit)" || return 1
+	command -v dumpimage >/dev/null 2>&1 || return 1
+
+	# Enumerate every fdt-<name> overlay image stored in the FIT.  dumpimage -l
+	# renders each as " Image <idx> (fdt-<name>)"; the base is fdt-1, so every
+	# other fdt-* image is an overlay the upgrade client can re-request.  Print
+	# "<idx> <fdt-name>" pairs for the overlays so both the extraction index
+	# and the bare overlay name survive into the loop below.
+	list="$(dumpimage -l "$fit" 2>/dev/null | awk '
+		$1 == "Image" && $3 ~ /^\(fdt-/ {
+			n = $3; gsub(/[()]/, "", n)
+			if (n != "fdt-1") print $2" "n
+		}')"
+	[ -n "$list" ] || return 1
+
+	while read -r idx name; do
+		[ -n "$idx" ] || continue
+		ovname="${name#fdt-}"
+		[ -n "$ovname" ] || continue
+		tmp="$(mktemp -t dtbo.XXXXXX.dtbo 2>/dev/null)" || continue
+		if dumpimage -T flat_dt -p "$idx" -o "$tmp" "$fit" >/dev/null 2>&1 && [ -s "$tmp" ]; then
+			out="${out:+$out,}$ovname:$tmp"
+		else
+			rm -f "$tmp"
+		fi
+	done <<EOF
+$list
+EOF
+
+	[ -n "$out" ] && echo "DTBO=\"$out\"" && return 0
+	return 1
+}
+
+# Emit a DTBO="name:file,..." assignment describing the device-tree overlays
+# applied to the running system, so an upgrade client (owut /
+# luci-app-attendedsysupgrade / asu) can re-request the same overlays when
+# building the next generated image.  Two build-time strategies are recognised:
+#
+#  * CASE A - Flatten mode (default for every non-FIT device-tree platform):
+#    overlays are merged into the base DTB and recorded in /chosen/openwrt,dtbo
+#    (property "overlays" holding the name list); the original blobs are kept at
+#    /usr/lib/dtbo/<name>.dtbo, so each recorded name maps straight back to a
+#    file.  This works for any bootloader, because the record lives in the
+#    device tree itself.
+#
+#  * CASE B - Bootloader-configured overlays: one or more DTBO offered by the
+#    currently booted bootloader config (e.g. a U-Boot FIT on fitblk boards, or
+#    the Raspberry Pi firmware parsing /boot/config.txt).  The recovery
+#    mechanism is genuinely platform specific, so it is delegated to a
+#    per-target platform hook, platform_get_dtbo_list, defined by the target's
+#    lib/upgrade/platform.sh.  That file is sourced on demand here because some
+#    callers (notably procd's popen) only source common.sh.
+#
+# Prints nothing and returns 1 when no overlays are in effect.
+get_dtbo_list() {
+	local name file out= dtbo_dir="/usr/lib/dtbo"
+	local chosen="/sys/firmware/device-tree/base/chosen"
+
+	# --- CASE A: overlays flattened into the base DTB at image creation ----
+	if [ -e "$chosen/openwrt,dtbo/overlays" ]; then
+		for name in $(dt_read_prop "$chosen/openwrt,dtbo/overlays"); do
+			file="$dtbo_dir/$name.dtbo"
+			[ -f "$file" ] || continue
+			out="${out:+$out,}$name:$file"
+		done
+		if [ -n "$out" ]; then
+			echo "DTBO=\"$out\""
+			return 0
+		fi
+		return 1
+	fi
+
+	# --- CASE B: overlays offered by the bootloader configuration ----------
+	# Load the platform hook on demand (guarded: only if not already defined,
+	# e.g. by a caller that already sourced platform.sh) and dispatch to it.
+	if ! command -v platform_get_dtbo_list >/dev/null 2>&1; then
+		[ -e /lib/upgrade/platform.sh ] && . /lib/upgrade/platform.sh 2>/dev/null
+	fi
+	if command -v platform_get_dtbo_list >/dev/null 2>&1; then
+		platform_get_dtbo_list
+		return $?
+	fi
+
+	return 1
+}
