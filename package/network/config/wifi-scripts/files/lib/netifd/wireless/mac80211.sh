@@ -543,7 +543,11 @@ mac80211_hostapd_setup_base() {
 		}
 	fi
 
-	hostapd_prepare_device_config "$hostapd_conf_file" nl80211
+	hostapd_prepare_device_config "$hostapd_conf_file" nl80211 || {
+		json_select ..
+		return 1
+	}
+	json_select ..
 	cat >> "$hostapd_conf_file" <<EOF
 ${channel:+channel=$channel}
 ${channel_list:+chanlist=$channel_list}
@@ -555,7 +559,6 @@ ${multiple_bssid:+mbssid=$multiple_bssid}
 $base_cfg
 
 EOF
-	json_select ..
 }
 
 mac80211_hostapd_setup_bss() {
@@ -579,7 +582,7 @@ mac80211_hostapd_setup_bss() {
 	}
 	[ "$staidx" -gt 0 -o "$start_disabled" -eq 1 ] && append hostapd_cfg "start_disabled=1" "$N"
 
-	cat >> /var/run/hostapd-$phy$vif_phy_suffix.conf <<EOF
+	if ! cat >> "$hostapd_conf_file" <<EOF
 $hostapd_cfg
 ${macaddr:+bssid=$macaddr}
 ${default_macaddr:+#default_macaddr}
@@ -587,6 +590,11 @@ ${random_macaddr:+#random_macaddr}
 ${dtim_period:+dtim_period=$dtim_period}
 ${max_listen_int:+max_listen_interval=$max_listen_int}
 EOF
+	then
+		# A partial BSS entry invalidates the shared configuration.
+		hostapd_conf_failed=1
+		return 1
+	fi
 }
 
 get_board_phy_name() (
@@ -697,6 +705,7 @@ mac80211_set_ifname() {
 }
 
 mac80211_prepare_vif() {
+	[ -z "$hostapd_conf_failed" ] || return 1
 	json_select config
 
 	json_get_vars ifname mode ssid wds powersave macaddr enable wpa_psk_file sae_password_file vlan_file
@@ -713,10 +722,8 @@ mac80211_prepare_vif() {
 		mac80211_set_ifname "$ifname_prefix" "$prefix"
 	}
 
-	append active_ifnames "$ifname"
 	set_default wds 0
 	set_default powersave 0
-	json_add_string _ifname "$ifname"
 
 	default_macaddr=
 	random_macaddr=
@@ -736,8 +743,14 @@ mac80211_prepare_vif() {
 		wireless_vif_parse_encryption
 		json_select ..
 
-		[ -z "$wpa_psk_file" ] && hostapd_set_psk "$ifname"
-		[ -z "$sae_password_file" ] && hostapd_set_sae "$ifname"
+		[ -n "$wpa_psk_file" ] || hostapd_set_psk "$ifname" || {
+			wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+			return 1
+		}
+		[ -n "$sae_password_file" ] || hostapd_set_sae "$ifname" || {
+			wireless_setup_vif_failed HOSTAPD_CONFIG_FAILED
+			return 1
+		}
 		[ -z "$vlan_file" ] && hostapd_set_vlan "$ifname"
 	}
 
@@ -754,7 +767,10 @@ mac80211_prepare_vif() {
 				type=interface
 			fi
 
-			mac80211_hostapd_setup_bss "$phy" "$ifname" "$macaddr" "$type" || return
+			mac80211_hostapd_setup_bss "$phy" "$ifname" "$macaddr" "$type" || {
+				json_select ..
+				return 1
+			}
 
 			[ -n "$hostapd_ctrl" ] || {
 				ap_ifname="${ifname}"
@@ -763,6 +779,8 @@ mac80211_prepare_vif() {
 		;;
 	esac
 
+	append active_ifnames "$ifname"
+	json_add_string _ifname "$ifname"
 	json_select ..
 }
 
@@ -940,6 +958,7 @@ mac80211_set_vif_txpower() {
 	json_get_var ifname _ifname
 	json_get_vars vif_txpower
 	json_select ..
+	[ -n "$ifname" ] || return 0
 
 	set_default vif_txpower "$txpower"
 	if [ -n "$vif_txpower" ]; then
@@ -1067,6 +1086,10 @@ mac80211_setup_vif() {
 
 	json_select config
 	json_get_var ifname _ifname
+	[ -n "$ifname" ] || {
+		json_select ..
+		return 0
+	}
 	json_get_var macaddr _macaddr
 	json_get_var default_macaddr _default_macaddr
 	json_get_vars mode wds powersave
@@ -1236,10 +1259,22 @@ drv_mac80211_setup() {
 	wpa_supp_init=
 	for_each_interface "ap" mac80211_check_ap
 
-	[ -f "$hostapd_conf_file" ] && mv "$hostapd_conf_file" "$hostapd_conf_file.prev"
+	if [ -f "$hostapd_conf_file" ] && ! mv "$hostapd_conf_file" "$hostapd_conf_file.prev"; then
+		wireless_setup_failed HOSTAPD_CONFIG_FAILED
+		return 1
+	fi
+	[ -f "$hostapd_conf_file.prev" ] && {
+		hostapd_config_file "$hostapd_conf_file.prev" || {
+			wireless_setup_failed HOSTAPD_CONFIG_FAILED
+			return 1
+		}
+	}
 
 	for_each_interface "sta adhoc mesh" mac80211_set_noscan
-	[ -n "$has_ap" ] && mac80211_hostapd_setup_base "$phy"
+	if [ -n "$has_ap" ] && ! mac80211_hostapd_setup_base "$phy"; then
+		wireless_setup_failed HOSTAPD_CONFIG_FAILED
+		return 1
+	fi
 
 	local prev
 	json_set_namespace wdev_uc prev
@@ -1249,8 +1284,13 @@ drv_mac80211_setup() {
 	wpa_supplicant_init_config
 
 	mac80211_prepare_iw_htmode
+	local hostapd_conf_failed=
 	active_ifnames=
 	for_each_interface "ap sta adhoc mesh monitor" mac80211_prepare_vif
+	if [ -n "$hostapd_conf_failed" ] || { [ -n "$has_ap" ] && [ -z "$active_ifnames" ]; }; then
+		wireless_setup_failed HOSTAPD_CONFIG_FAILED
+		return 1
+	fi
 	for_each_interface "ap sta adhoc mesh monitor" mac80211_setup_vif
 
 	[ -x /usr/sbin/wpa_supplicant ] && wpa_supplicant_set_config "$phy" "$radio"
