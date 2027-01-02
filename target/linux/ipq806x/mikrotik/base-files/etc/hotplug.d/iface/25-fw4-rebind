@@ -1,0 +1,11 @@
+#!/bin/sh
+# RB3011: at boot fw4 can load before br-lan / ether1 exist, so the lan
+# and wan zones bind to no device and every input packet falls through to
+# handle_reject (LAN answers port-unreachable until a manual "fw4 reload").
+# Re-resolve the zones whenever a firewall-relevant interface comes up.
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	lan|wan|wan6)
+		fw4 reload >/dev/null 2>&1
+		;;
+esac

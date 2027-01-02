@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * MikroTik RB3011UiAS-RM — OpenWrt overlay on top of the upstream
+ * qcom-ipq8064-rb3011.dts (Jonathan McDowell).
+ *
+ * Hardware notes taken from Serhii Serhieiev's (adron) RB3011 port
+ * for OpenWrt 22.03: SPI-NOR layout, SFP/I2C, PoE-out and LCD GPIOs.
+ *
+ * Boot flow: RouterBOOT loads an ELF (arch/arm/boot/compressed/vmlinux
+ * with the DTB stored in the .appended_dtb section) from the UBIFS
+ * "kernel" volume in the first 16 MiB of NAND. No ATAGs are passed.
+ */
+
+#include "qcom-ipq8064-rb3011.dts"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "MikroTik RB3011UiAS-RM";
+	compatible = "mikrotik,rb3011uias-rm", "mikrotik,rb3011", "qcom,ipq8064";
+
+	aliases {
+		led-boot = &led_user;
+		led-failsafe = &led_user;
+		led-running = &led_user;
+		led-upgrade = &led_user;
+	};
+
+	chosen {
+		bootargs = "console=ttyMSM0,115200n8";
+		stdout-path = "serial0:115200n8";
+	};
+
+	leds {
+		pinctrl-0 = <&leds_pins &lcd_bl_pin>;
+
+		led_user: led-0 {
+		};
+
+		/* EXPERIMENTAL: LCD backlight ("lcd" LED in RouterOS GPL) */
+		led-lcd {
+			label = "rb3011::lcd-backlight";
+			gpios = <&qcom_pinmux 48 GPIO_ACTIVE_HIGH>;
+			default-state = "keep";
+		};
+	};
+
+	/* Front-panel beeper (BEEP_GPIO 14 in RouterOS GPL). Silent at boot. */
+	beeper {
+		compatible = "gpio-beeper";
+		pinctrl-0 = <&beeper_pins>;
+		pinctrl-names = "default";
+		gpios = <&qcom_pinmux 14 GPIO_ACTIVE_HIGH>;
+	};
+
+	/*
+	 * CPU core voltage regulator ("rb3011_vreg" @ I2C 0x60 in RouterOS
+	 * GPL) on a dedicated bit-banged I2C bus (gpio53 SDA / gpio54 SCL).
+	 * No mainline driver for the chip, so the bus is only exposed via
+	 * i2c-dev for identification. CPU runs at the voltage RouterBOOT
+	 * left; cpufreq only scales frequency down, so this is safe to leave
+	 * undriven. WARNING: this is a live CPU supply — probe read-only
+	 * (i2cdetect -r / i2cget), never i2cset.
+	 */
+	i2c_vreg: i2c-vreg {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pinctrl-0 = <&i2c_vreg_pins>;
+		pinctrl-names = "default";
+
+		sda-gpios = <&qcom_pinmux 53 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&qcom_pinmux 54 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	};
+
+	/* SFP cage on gmac1 (SGMII). Module EEPROM/LOS via bit-banged I2C. */
+	i2c_sfp: i2c-sfp {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pinctrl-0 = <&i2c_sfp_pins>;
+		pinctrl-names = "default";
+
+		sda-gpios = <&qcom_pinmux 8 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&qcom_pinmux 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	};
+
+	sfp1: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c_sfp>;
+		maximum-power-milliwatt = <2000>;
+
+		pinctrl-0 = <&sfp_pins>;
+		pinctrl-names = "default";
+
+		los-gpios = <&qcom_pinmux 68 GPIO_ACTIVE_HIGH>;
+		mod-def0-gpios = <&qcom_pinmux 63 GPIO_ACTIVE_LOW>;
+		tx-fault-gpios = <&qcom_pinmux 67 GPIO_ACTIVE_HIGH>;
+		/*
+		 * gmac1 is not linked to the cage via phylink (fixed-link
+		 * below), so the sfp driver keeps TX_DISABLE "asserted".
+		 * Declaring it active-low keeps the laser enabled; same
+		 * trick as the 22.03 RB3011 port.
+		 */
+		tx-disable-gpios = <&qcom_pinmux 49 GPIO_ACTIVE_LOW>;
+	};
+
+	gpio-export {
+		compatible = "gpio-export";
+		#size-cells = <0>;
+
+		pinctrl-0 = <&poe_out_pin>;
+		pinctrl-names = "default";
+
+		poe-out {
+			gpio-export,name = "poe-out-ether10";
+			gpio-export,output = <1>;	/* PoE out disabled */
+			gpios = <&qcom_pinmux 26 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/* Port names follow the case print: ether1 ... ether10 */
+&switch0 {
+	ports {
+		port@1 { label = "ether1"; };
+		port@2 { label = "ether2"; };
+		port@3 { label = "ether3"; };
+		port@4 { label = "ether4"; };
+		port@5 { label = "ether5"; };
+	};
+};
+
+&switch1 {
+	ports {
+		port@1 { label = "ether6"; };
+		port@2 { label = "ether7"; };
+		port@3 { label = "ether8"; };
+		port@4 { label = "ether9"; };
+		port@5 { label = "ether10"; };
+	};
+};
+
+&gmac0 {
+	pinctrl-0 = <&rgmii2_pins>;
+	pinctrl-names = "default";
+};
+
+&gmac1 {
+	status = "okay";
+
+	phy-mode = "sgmii";
+	qcom,id = <1>;
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};
+
+&qcom_pinmux {
+	/* EXPERIMENTAL: GSBI6 -> gpio55-58 ("copy B"), needs patch 905 */
+	qcom,gsbi6-port-sel = <1>;
+
+	lcd_bl_pin: lcd-bl-state {
+		pins = "gpio48";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+	};
+
+	/* LCD SPI (GSBI6 copy B): gpio55 = MOSI, gpio58 = CLK */
+	lcd_spi_pins: lcd-spi-state {
+		pins = "gpio55", "gpio58";
+		function = "gsbi6";
+		drive-strength = <12>;
+		bias-pull-down;
+	};
+
+	/*
+	 * RouterOS keeps these as plain GPIOs with pull-up. Candidates for
+	 * LCD CS / D/C / RESET (gpio57 is GSBI6 CS in copy B, but RouterOS
+	 * does not mux it to GSBI6). Left free for userspace testing.
+	 */
+	lcd_ctrl_pins: lcd-ctrl-state {
+		pins = "gpio57", "gpio64", "gpio65";
+		function = "gpio";
+		drive-strength = <12>;
+		bias-pull-up;
+	};
+
+	/* Touch SPI (GSBI2): gpio22 MOSI, gpio23 MISO, gpio24 CS, gpio25 CLK */
+	ts_spi_pins: ts-spi-state {
+		data-pins {
+			pins = "gpio22", "gpio23", "gpio25";
+			function = "gsbi2";
+			drive-strength = <10>;
+			bias-pull-down;
+		};
+
+		cs-pins {
+			pins = "gpio24";
+			function = "gsbi2";
+			drive-strength = <10>;
+			bias-pull-up;
+		};
+	};
+
+	ts_irq_pin: ts-irq-state {
+		pins = "gpio13";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	i2c_sfp_pins: i2c-sfp-state {
+		pins = "gpio8", "gpio9";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	sfp_pins: sfp-state {
+		pins = "gpio49", "gpio63", "gpio67", "gpio68";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+	};
+
+	poe_out_pin: poe-out-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	beeper_pins: beeper-state {
+		pins = "gpio14";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	i2c_vreg_pins: i2c-vreg-state {
+		pins = "gpio53", "gpio54";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+};
+
+&norflash {
+	/delete-property/ #address-cells;
+	/delete-property/ #size-cells;
+	/delete-node/ partition@0;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "qcom-boot";
+			reg = <0x0 0x1c0000>;	/* SBL1..RPM, never touch */
+			read-only;
+		};
+
+		partition@1c0000 {
+			compatible = "mikrotik,routerboot-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			label = "RouterBoot";
+			reg = <0x1c0000 0x40000>;
+
+			partition@0 {
+				label = "bootloader";
+				reg = <0x0 0x0>;
+				read-only;
+			};
+
+			hard_config {
+				read-only;
+			};
+
+			soft_config {
+			};
+		};
+	};
+};
+
+&nand {
+	nand@0 {
+		/delete-node/ partitions;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* UBI with a UBIFS "kernel" volume, read by RouterBOOT */
+			partition@0 {
+				label = "kernel";
+				reg = <0x0000000 0x1000000>;
+			};
+
+			partition@1000000 {
+				label = "ubi";
+				reg = <0x1000000 0x7000000>;
+			};
+		};
+	};
+};
+
+/*
+ * EXPERIMENTAL LCD + touchscreen, based on RouterOS 6.44 GPL
+ * arch/arm/mach-rb/ipq806x/board-ipq806x.c:
+ *   "rb2011-spi-lcd" on SPI bus 6 (GSBI6), CS0, mode 0, 15 MHz
+ *   "rb2011-spi-ts"  on SPI bus 2 (GSBI2), CS0, mode 0, 2 MHz, IRQ gpio13
+ * Both exposed as spidev for probing from userspace.
+ */
+&gsbi6 {
+	qcom,mode = <GSBI_PROT_SPI>;
+	status = "okay";
+};
+
+&gsbi6_spi {
+	pinctrl-0 = <&lcd_spi_pins &lcd_ctrl_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	lcd@0 {
+		compatible = "rohm,dh2228fv";	/* spidev */
+		reg = <0>;
+		spi-max-frequency = <15000000>;
+	};
+
+	/*
+	 * Once controller and pins are known, replace spidev with e.g.:
+	 *
+	 * display@0 {
+	 *	compatible = "sitronix,st7735r";	// or panel-mipi-dbi-spi
+	 *	reg = <0>;
+	 *	spi-max-frequency = <15000000>;
+	 *	dc-gpios = <&qcom_pinmux 64 GPIO_ACTIVE_HIGH>;
+	 *	reset-gpios = <&qcom_pinmux 65 GPIO_ACTIVE_LOW>;
+	 *	backlight = <...>;
+	 * };
+	 */
+};
+
+&gsbi2 {
+	qcom,mode = <GSBI_PROT_SPI>;
+	status = "okay";
+
+	gsbi2_spi: spi@124a0000 {
+		compatible = "qcom,spi-qup-v1.1.1";
+		reg = <0x124a0000 0x1000>;
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH>;
+
+		clocks = <&gcc GSBI2_QUP_CLK>, <&gcc GSBI2_H_CLK>;
+		clock-names = "core", "iface";
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		pinctrl-0 = <&ts_spi_pins &ts_irq_pin>;
+		pinctrl-names = "default";
+
+		touch@0 {
+			compatible = "rohm,dh2228fv";	/* spidev */
+			reg = <0>;
+			spi-max-frequency = <2000000>;
+		};
+
+		/*
+		 * If it turns out to be XPT2046/ADS7846 compatible:
+		 *
+		 * touchscreen@0 {
+		 *	compatible = "ti,ads7846";
+		 *	reg = <0>;
+		 *	spi-max-frequency = <2000000>;
+		 *	interrupts-extended = <&qcom_pinmux 13 IRQ_TYPE_EDGE_FALLING>;
+		 *	pendown-gpio = <&qcom_pinmux 13 GPIO_ACTIVE_LOW>;
+		 *	ti,x-plate-ohms = /bits/ 16 <60>;
+		 * };
+		 */
+	};
+};
