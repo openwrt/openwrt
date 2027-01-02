@@ -84,6 +84,8 @@ define Device/asus_gt-ac5300
   ASUS_BUILD_NO := 384
   ASUS_FW_REV := 3.0.0.4
   ASUS_EXT_NO := 21140
+  DEVICE_PACKAGES := kmod-brcmfmac kmod-gtac-lanports kmod-pcie-bcm4908 \
+	brcmfmac-firmware-4366c0-pcie wpad-basic-mbedtls
 endef
 TARGET_DEVICES += asus_gt-ac5300
 

@@ -1,0 +1,23 @@
+# LAN 3, 4, 7 and 8 of the GT-AC5300 used to be one port, "sw". Now they are
+# separate, and "sw" must not be part of a bridge anymore.
+
+. /lib/functions.sh
+
+[ "$(board_name)" = "asus,gt-ac5300" ] || exit 0
+
+split_sw() {
+	local port
+
+	config_get ports "$1" ports
+	list_contains ports sw || return 0
+	uci del_list "network.$1.ports=sw"
+	for port in lan3 lan4 lan7 lan8; do
+		list_contains ports $port || uci add_list "network.$1.ports=$port"
+	done
+}
+
+config_load network
+config_foreach split_sw device
+uci commit network
+
+exit 0
