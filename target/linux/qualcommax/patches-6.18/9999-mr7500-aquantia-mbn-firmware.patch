@@ -1,0 +1,143 @@
+From 804e00257d6bc478b1dbb87b753cac0d4ae2b278 Mon Sep 17 00:00:00 2001
+From: simon green <eggmister@gmail.com>
+Date: Mon, 28 Dec 2026 06:59:35 +0000
+Subject: [PATCH] net: phy: aquantia: support unsigned Qualcomm MBN firmware
+
+Read the declared payload size from a validated version-3
+MBN header. Preserve the existing Aquantia CRC verification,
+raw NVMEM firmware support and filesystem fallback.
+
+Use named header fields and unaligned little-endian accesses
+rather than hardcoded byte offsets.
+
+Signed-off-by: simon green <eggmister@gmail.com>
+---
+ drivers/net/phy/aquantia/aquantia_firmware.c | 85 +++++++++++++++++++-
+ 1 file changed, 83 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/phy/aquantia/aquantia_firmware.c
++++ b/drivers/net/phy/aquantia/aquantia_firmware.c
+@@ -1,10 +1,12 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
+ #include <linux/bitfield.h>
++#include <linux/build_bug.h>
+ #include <linux/of.h>
+ #include <linux/firmware.h>
+ #include <linux/crc-itu-t.h>
+ #include <linux/nvmem-consumer.h>
++#include <linux/property.h>
+ 
+ #include <linux/unaligned.h>
+ 
+@@ -34,6 +36,29 @@
+ 	u8 dram_size[3];
+ } __packed;
+ 
++/*
++ * Qualcomm MBN version-3 header as stored in the MR7500
++ * Ethernet PHY firmware partition.
++ */
++#define AQR_MBN_IMAGE_ID		0x13
++#define AQR_MBN_HEADER_VERSION		3
++#define AQR_MBN_V3_HEADER_SIZE		40
++
++struct aqr_mbn_header {
++	__le32 image_id;
++	__le32 header_version;
++	__le32 image_src;
++	__le32 image_dest;
++	__le32 image_size;
++	__le32 code_size;
++	__le32 signature_ptr;
++	__le32 signature_size;
++	__le32 cert_chain_ptr;
++	__le32 cert_chain_size;
++};
++
++static_assert(sizeof(struct aqr_mbn_header) == AQR_MBN_V3_HEADER_SIZE);
++
+ enum aqr_fw_src {
+ 	AQR_FW_SRC_NVMEM = 0,
+ 	AQR_FW_SRC_FS,
+@@ -293,14 +318,67 @@
+ 	return 0;
+ }
+ 
++static int aqr_fw_boot_mbn(struct phy_device *phydev, const u8 *buf,
++			   size_t size)
++{
++	const size_t header_size = sizeof(struct aqr_mbn_header);
++	u32 image_id, header_version;
++	u32 image_size, code_size;
++	u32 signature_size, cert_chain_size;
++
++	if (size < header_size)
++		goto invalid;
++
++	image_id = get_unaligned_le32(buf +
++				      offsetof(struct aqr_mbn_header, image_id));
++	header_version = get_unaligned_le32(buf +
++					    offsetof(struct aqr_mbn_header, header_version));
++	image_size = get_unaligned_le32(buf +
++					offsetof(struct aqr_mbn_header, image_size));
++	code_size = get_unaligned_le32(buf +
++				       offsetof(struct aqr_mbn_header, code_size));
++	signature_size = get_unaligned_le32(buf +
++					    offsetof(struct aqr_mbn_header, signature_size));
++	cert_chain_size = get_unaligned_le32(buf +
++					     offsetof(struct aqr_mbn_header, cert_chain_size));
++
++	/* Only the MBN format observed on the MR7500 is supported. */
++	if (image_id != AQR_MBN_IMAGE_ID ||
++	    header_version != AQR_MBN_HEADER_VERSION)
++		goto invalid;
++
++	/*
++	 * The unsigned payload must be complete and contain data
++	 * in addition to its trailing Aquantia CRC.
++	 */
++	if (image_size != code_size || signature_size || cert_chain_size ||
++	    code_size <= sizeof(u16) || code_size > size - header_size)
++		goto invalid;
++
++	phydev_info(phydev, "MBN firmware payload: %u bytes\n", code_size);
++
++	return aqr_fw_boot(phydev, buf + header_size, code_size,
++			   AQR_FW_SRC_NVMEM);
++
++invalid:
++	phydev_err(phydev, "invalid Qualcomm MBN firmware header\n");
++	return -EINVAL;
++}
++
+ static int aqr_firmware_load_nvmem(struct phy_device *phydev)
+ {
+ 	struct nvmem_cell *cell;
++	bool mbn;
+ 	size_t size;
+ 	u8 *buf;
+ 	int ret;
+ 
+-	cell = nvmem_cell_get(&phydev->mdio.dev, "firmware");
++	mbn = device_property_match_string(&phydev->mdio.dev,
++					   "nvmem-cell-names",
++					   "firmware-mbn") >= 0;
++
++	cell = nvmem_cell_get(&phydev->mdio.dev,
++			      mbn ? "firmware-mbn" : "firmware");
+ 	if (IS_ERR(cell))
+ 		return PTR_ERR(cell);
+ 
+@@ -310,7 +388,10 @@
+ 		goto exit;
+ 	}
+ 
+-	ret = aqr_fw_boot(phydev, buf, size, AQR_FW_SRC_NVMEM);
++	if (mbn)
++		ret = aqr_fw_boot_mbn(phydev, buf, size);
++	else
++		ret = aqr_fw_boot(phydev, buf, size, AQR_FW_SRC_NVMEM);
+ 	if (ret)
+ 		phydev_err(phydev, "firmware loading failed: %d\n", ret);
+ 
