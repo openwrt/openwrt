@@ -196,7 +196,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_color_change_settings {
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -5569,9 +5569,10 @@ void ieee80211_mgmt_tx_sta_prof_cntdwn(s
+@@ -5575,9 +5575,10 @@ void ieee80211_mgmt_tx_sta_prof_cntdwn(s
  
  static void ieee80211_set_beacon_cntdwn(struct ieee80211_sub_if_data *sdata,
  					struct beacon_data *beacon,
@@ -209,7 +209,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	struct probe_resp *resp;
  	size_t beacon_data_len;
  	u16 *bcn_offsets;
-@@ -5597,7 +5598,6 @@ static void ieee80211_set_beacon_cntdwn(
+@@ -5603,7 +5604,6 @@ static void ieee80211_set_beacon_cntdwn(
  	resp = rcu_dereference(link->u.ap.probe_resp);
  
  	bcn_offsets = beacon->cntdwn_counter_offsets;
@@ -217,7 +217,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (link->conf->csa_active)
  		max_count = IEEE80211_MAX_CNTDWN_COUNTERS_NUM;
  
-@@ -5639,6 +5639,46 @@ static u8 __ieee80211_beacon_update_cntd
+@@ -5645,6 +5645,46 @@ static u8 __ieee80211_beacon_update_cntd
  	return beacon->cntdwn_current_counter;
  }
  
@@ -264,7 +264,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  u8 ieee80211_beacon_update_cntdwn(struct ieee80211_vif *vif, unsigned int link_id)
  {
  	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
-@@ -5655,9 +5695,16 @@ u8 ieee80211_beacon_update_cntdwn(struct
+@@ -5661,9 +5701,16 @@ u8 ieee80211_beacon_update_cntdwn(struct
  	if (!link)
  		goto unlock;
  
@@ -283,7 +283,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		beacon = rcu_dereference(sdata->u.ibss.presp);
  	else if (ieee80211_vif_is_mesh(&sdata->vif))
  		beacon = rcu_dereference(sdata->u.mesh.beacon);
-@@ -5680,9 +5727,16 @@ void ieee80211_beacon_set_cntdwn(struct
+@@ -5686,9 +5733,16 @@ void ieee80211_beacon_set_cntdwn(struct
  
  	rcu_read_lock();
  
@@ -302,7 +302,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		beacon = rcu_dereference(sdata->u.ibss.presp);
  	else if (ieee80211_vif_is_mesh(&sdata->vif))
  		beacon = rcu_dereference(sdata->u.mesh.beacon);
-@@ -6315,28 +6369,12 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6321,28 +6375,12 @@ __ieee80211_beacon_get_ap(struct ieee802
  {
  	struct ieee80211_local *local = hw_to_local(hw);
  	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
@@ -332,7 +332,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	ieee80211_set_beacon_sta_prof_cntdwn(sdata, beacon, is_template);
  
  	/* headroom, head length,
-@@ -6575,7 +6613,8 @@ __ieee80211_beacon_get(struct ieee80211_
+@@ -6581,7 +6619,8 @@ __ieee80211_beacon_get(struct ieee80211_
  			if (!is_template)
  				__ieee80211_beacon_update_cntdwn(link, beacon);
  
@@ -342,7 +342,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		}
  
  		skb = dev_alloc_skb(local->tx_headroom + beacon->head_len +
-@@ -6607,7 +6646,8 @@ __ieee80211_beacon_get(struct ieee80211_
+@@ -6613,7 +6652,8 @@ __ieee80211_beacon_get(struct ieee80211_
  				 */
  				__ieee80211_beacon_update_cntdwn(link, beacon);
  

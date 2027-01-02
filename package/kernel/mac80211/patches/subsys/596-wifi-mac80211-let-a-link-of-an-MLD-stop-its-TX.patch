@@ -147,7 +147,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	    (sdata->vif.type == NL80211_IFTYPE_AP ||
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -1805,6 +1805,32 @@ static bool ieee80211_queue_skb(struct i
+@@ -1811,6 +1811,32 @@ static bool ieee80211_queue_skb(struct i
  	return true;
  }
  
@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool ieee80211_tx_frags(struct ieee80211_local *local,
  			       struct ieee80211_vif *vif,
  			       struct sta_info *sta,
-@@ -1819,6 +1845,12 @@ static bool ieee80211_tx_frags(struct ie
+@@ -1825,6 +1851,12 @@ static bool ieee80211_tx_frags(struct ie
  		struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
  		int q = info->hw_queue;
  
@@ -193,7 +193,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #ifdef CPTCFG_MAC80211_VERBOSE_DEBUG
  		if (WARN_ON_ONCE(q >= local->hw.queues)) {
  			__skb_unlink(skb, skbs);
-@@ -4056,7 +4088,10 @@ static bool ieee80211_drop_unauth_port(s
+@@ -4062,7 +4094,10 @@ static bool ieee80211_drop_unauth_port(s
  	return true;
  }
  
@@ -205,7 +205,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static bool ieee80211_ap_link_running(struct ieee80211_sub_if_data *sdata,
  				      unsigned int link_id)
  {
-@@ -4064,7 +4099,8 @@ static bool ieee80211_ap_link_running(st
+@@ -4070,7 +4105,8 @@ static bool ieee80211_ap_link_running(st
  					   struct ieee80211_sub_if_data, u.ap);
  	struct ieee80211_link_data *link = rcu_dereference(ap->link[link_id]);
  
@@ -215,7 +215,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  /* the AP of the link of a group addressed frame can stop after the enqueue */
-@@ -4151,9 +4187,15 @@ begin:
+@@ -4157,9 +4193,15 @@ begin:
  		goto begin;
  	}
  

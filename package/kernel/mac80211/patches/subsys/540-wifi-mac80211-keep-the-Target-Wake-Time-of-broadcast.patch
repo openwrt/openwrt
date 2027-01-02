@@ -185,7 +185,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  				     bool dur_tu)
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -6158,6 +6158,32 @@ static void ieee80211_beacon_adv_ttlm(st
+@@ -6164,6 +6164,32 @@ static void ieee80211_beacon_adv_ttlm(st
  	}
  }
  
@@ -218,7 +218,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static struct sk_buff *
  __ieee80211_beacon_get_ap(struct ieee80211_hw *hw,
  			  struct ieee80211_vif *vif,
-@@ -6235,6 +6261,7 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6241,6 +6267,7 @@ __ieee80211_beacon_get_ap(struct ieee802
  		skb_put_data(skb, beacon->tail, beacon->tail_len);
  
  	ieee80211_beacon_adv_ttlm(link, skb);

@@ -518,7 +518,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  struct ieee80211_link_data_ap {
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -5979,6 +5979,151 @@ static void ieee80211_beacon_crit_update
+@@ -5985,6 +5985,151 @@ static void ieee80211_beacon_crit_update
  	}
  }
  
@@ -670,7 +670,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_beacon_adv_ttlm(struct ieee80211_link_data *link,
  				      struct sk_buff *skb)
  {
-@@ -6077,6 +6222,9 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6083,6 +6228,9 @@ __ieee80211_beacon_get_ap(struct ieee802
  		if (mbssid_len) {
  			ieee80211_beacon_add_mbssid(skb, beacon, ema_index);
  			offs->mbssid_off = skb->len - mbssid_len;

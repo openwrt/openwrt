@@ -180,7 +180,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -5464,6 +5464,102 @@ static int ieee80211_beacon_add_tim(stru
+@@ -5470,6 +5470,102 @@ static int ieee80211_beacon_add_tim(stru
  	return 0;
  }
  
@@ -283,7 +283,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void ieee80211_set_beacon_cntdwn(struct ieee80211_sub_if_data *sdata,
  					struct beacon_data *beacon,
  					struct ieee80211_link_data *link)
-@@ -5739,6 +5835,23 @@ int ieee80211_encrypt_tx_skb(struct sk_b
+@@ -5745,6 +5841,23 @@ int ieee80211_encrypt_tx_skb(struct sk_b
  EXPORT_SYMBOL_GPL(ieee80211_encrypt_tx_skb);
  
  static void
@@ -307,7 +307,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  ieee80211_beacon_get_finish(struct ieee80211_hw *hw,
  			    struct ieee80211_vif *vif,
  			    struct ieee80211_link_data *link,
-@@ -5766,6 +5879,8 @@ ieee80211_beacon_get_finish(struct ieee8
+@@ -5772,6 +5885,8 @@ ieee80211_beacon_get_finish(struct ieee8
  
  			offs->cntdwn_counter_offs[i] = csa_off_base + csa_off;
  		}
@@ -316,7 +316,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	}
  
  	band = chanctx_conf->def.chan->band;
-@@ -5910,11 +6025,16 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -5916,11 +6031,16 @@ __ieee80211_beacon_get_ap(struct ieee802
  {
  	struct ieee80211_local *local = hw_to_local(hw);
  	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
@@ -333,7 +333,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (beacon->cntdwn_counter_offsets[0]) {
  		if (!is_template)
  			ieee80211_beacon_update_cntdwn(vif, link->link_id);
-@@ -5922,6 +6042,13 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -5928,6 +6048,13 @@ __ieee80211_beacon_get_ap(struct ieee802
  		ieee80211_set_beacon_cntdwn(sdata, beacon, link);
  	}
  

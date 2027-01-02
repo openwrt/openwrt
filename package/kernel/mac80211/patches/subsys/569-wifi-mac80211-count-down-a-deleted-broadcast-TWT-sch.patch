@@ -1324,7 +1324,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (ieee80211_btwt_restricted(sched)) {
 --- a/net/mac80211/tx.c
 +++ b/net/mac80211/tx.c
-@@ -6289,6 +6289,18 @@ static void ieee80211_beacon_btwt(struct
+@@ -6295,6 +6295,18 @@ static void ieee80211_beacon_btwt(struct
  	if (list && tbtt)
  		ieee80211_btwt_update_elems(mgmt->u.beacon.variable,
  					    skb->len - hdr_len, list, tbtt);
@@ -1343,7 +1343,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  }
  
  static struct sk_buff *
-@@ -6369,6 +6381,9 @@ __ieee80211_beacon_get_ap(struct ieee802
+@@ -6375,6 +6387,9 @@ __ieee80211_beacon_get_ap(struct ieee802
  
  	ieee80211_beacon_adv_ttlm(link, skb);
  	ieee80211_beacon_btwt(link, skb, offs);
