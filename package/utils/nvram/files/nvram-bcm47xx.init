@@ -41,6 +41,8 @@ fixup_linksys() {
 			fi
 		;;
 		"1127") #0x467
+			# other vendors use this board type too, linksys sets boardnum 42
+			[ "$boardnum" = 42 ] || return
 			nvram_set sdram_init "$(printf 0x%04x $(( $(/usr/sbin/nvram get sdram_init) | 0x0100 )))"
 			[ "$COMMIT" = 1 ] && {
 				nvram_set sdram_ncdl 0x0
