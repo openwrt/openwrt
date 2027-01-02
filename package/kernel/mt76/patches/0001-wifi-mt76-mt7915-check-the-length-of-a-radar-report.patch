@@ -1,0 +1,27 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Date: Sat, 31 Oct 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mt76: mt7915: check the length of a radar report
+
+mt7915_mcu_rx_radar_detected() reads rdd_idx from the event without
+checking that the event is long enough to hold it. The length comes from
+the DMA descriptor.
+
+Drop a report that is too short. The check does not cover the whole
+struct, since the pulse arrays that follow are not used.
+
+Fixes: e57b7901469f ("mt76: add mac80211 driver for MT7915 PCIe-based chipsets")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Lukasz M <lukasz1992m+openwrt@gmail.com>
+---
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -361,6 +361,9 @@ mt7915_mcu_rx_radar_detected(struct mt79
+ 	struct mt7915_mcu_rdd_report *r;
+ 	u32 sku;
+ 
++	if (skb->len < offsetofend(struct mt7915_mcu_rdd_report, rdd_idx))
++		return;
++
+ 	r = (struct mt7915_mcu_rdd_report *)skb->data;
+ 
+ 	switch (r->rdd_idx) {

@@ -1,0 +1,196 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: restart the NPU around a chip reset
+
+The DMA reset of mt7915_mac_restart() programs the data rx rings with the
+host's descriptors and only the L1 reset path told the NPU about them again.
+Their interrupts are off with the NPU, so there was no data rx until the
+module was reloaded.  The NPU also kept its state of the old rings.
+
+Reset the NPU before the chip is reset, as on unload, start it again and
+set it up as at probe.  The chip's WFDMA is stopped first, so that it does
+not write into the NPU's ring meanwhile.
+
+The L1 reset frees the NPU's rx buffers as well: restart the NPU there too,
+do not poll the host queues whose rings the NPU owns, and fall back to the
+full reset when the NPU cannot be set up again.
+---
+--- a/mt76.h
++++ b/mt76.h
+@@ -1894,6 +1894,7 @@ void mt76_npu_disable_irqs(struct mt76_d
+ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type);
+ void mt76_npu_deinit(struct mt76_dev *dev);
+ int mt76_npu_reset(struct mt76_dev *dev);
++int mt76_npu_restart(struct mt76_dev *dev);
+ void mt76_npu_queue_setup(struct mt76_dev *dev, struct mt76_queue *q);
+ void mt76_npu_txdesc_cleanup(struct mt76_queue *q, int index);
+ int mt76_npu_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+@@ -1945,6 +1946,10 @@ static inline int mt76_npu_reset(struct
+ {
+ 	return 0;
+ }
++static inline int mt76_npu_restart(struct mt76_dev *dev)
++{
++	return 0;
++}
+ 
+ static inline void mt76_npu_queue_setup(struct mt76_dev *dev,
+ 					struct mt76_queue *q)
+--- a/mt7915/dma.c
++++ b/mt7915/dma.c
+@@ -249,7 +249,7 @@ void mt7915_dma_prefetch(struct mt7915_d
+ 		__mt7915_dma_prefetch(dev, MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0));
+ }
+ 
+-static void mt7915_dma_disable(struct mt7915_dev *dev, bool rst)
++void mt7915_dma_disable(struct mt7915_dev *dev, bool rst)
+ {
+ 	struct mt76_dev *mdev = &dev->mt76;
+ 	u32 hif1_ofs = 0;
+--- a/mt7915/mac.c
++++ b/mt7915/mac.c
+@@ -1351,7 +1351,7 @@ mt7915_mac_restart(struct mt7915_dev *de
+ 	struct mt76_phy *ext_phy;
+ 	struct mt76_dev *mdev = &dev->mt76;
+ 	bool run_main, run_ext;
+-	int i, ret;
++	int i, ret, npu_err = 0;
+ 
+ 	ext_phy = dev->mt76.phys[MT_BAND1];
+ 	phy2 = ext_phy ? ext_phy->priv : NULL;
+@@ -1394,6 +1394,12 @@ mt7915_mac_restart(struct mt7915_dev *de
+ 	mt76_connac2_tx_token_put(&dev->mt76);
+ 	idr_init(&dev->mt76.token);
+ 
++	/* the NPU must not work on rings of the chip that are being reset */
++	if (is_mt7916(mdev)) {
++		mt7915_dma_disable(dev, true);
++		npu_err = mt76_npu_restart(mdev);
++	}
++
+ 	mt7915_dma_reset(dev, true);
+ 
+ 	mt76_for_each_q_rx(mdev, i) {
+@@ -1447,6 +1453,29 @@ mt7915_mac_restart(struct mt7915_dev *de
+ 	mt7915_init_txpower(phy2);
+ 	ret = mt7915_txbf_init(dev);
+ 
++	/* the DMA reset left the data rx rings on the host's descriptors:
++	 * point them at the NPU's again.  Their interrupts are off with the
++	 * NPU, so without it there is no rx: fail the restart.
++	 */
++	if (mt76_npu_device_active(mdev)) {
++		napi_disable(&mdev->napi[MT_RXQ_MAIN]);
++		if (mdev->q_rx[MT_RXQ_BAND1].ndesc)
++			napi_disable(&mdev->napi[MT_RXQ_BAND1]);
++
++		if (!npu_err)
++			npu_err = __mt7915_npu_hw_init(dev);
++
++		napi_enable(&mdev->napi[MT_RXQ_MAIN]);
++		if (mdev->q_rx[MT_RXQ_BAND1].ndesc)
++			napi_enable(&mdev->napi[MT_RXQ_BAND1]);
++
++		if (npu_err) {
++			dev_err(mdev->dev, "NPU restart failed: %d\n", npu_err);
++			ret = npu_err;
++			goto out;
++		}
++	}
++
+ 	run_main = test_and_clear_bit(MT76_STATE_RUNNING, &dev->mphy.state);
+ 	run_ext = ext_phy &&
+ 		  test_and_clear_bit(MT76_STATE_RUNNING, &ext_phy->state);
+@@ -1627,6 +1656,14 @@ mt7915_mac_reset_napi_enable(struct mt79
+ 
+ 	local_bh_disable();
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
++		/*
++		 * The chip's data rx rings are the NPU's: a poll of the host
++		 * queue would refill them.
++		 */
++		if (is_mt7916(&dev->mt76) &&
++		    mt76_npu_device_active(&dev->mt76) &&
++		    (i == MT_RXQ_MAIN || i == MT_RXQ_BAND1))
++			continue;
+ 		napi_schedule(&dev->mt76.napi[i]);
+ 	}
+ 	local_bh_enable();
+@@ -1670,6 +1707,7 @@ void mt7915_mac_reset_work(struct work_s
+ 	struct mt7915_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7915_dev *dev;
++	int npu_err = 0;
+ 	int i;
+ 
+ 	dev = container_of(work, struct mt7915_dev, reset_work);
+@@ -1733,6 +1771,10 @@ void mt7915_mac_reset_work(struct work_s
+ 	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE))
+ 		goto abort;
+ 
++	/* the DMA reset frees the NPU's rx buffers: stop it first */
++	if (is_mt7916(&dev->mt76))
++		npu_err = mt76_npu_restart(&dev->mt76);
++
+ 	mt7915_dma_reset(dev, false);
+ 
+ 	mt76_connac2_tx_token_put(&dev->mt76);
+@@ -1753,7 +1795,12 @@ void mt7915_mac_reset_work(struct work_s
+ 	 * NPU offers its descriptors at once, while the chip's ring still has
+ 	 * the base of the host until the end of this.
+ 	 */
+-	__mt7915_npu_hw_init(dev);
++	if (!npu_err)
++		npu_err = __mt7915_npu_hw_init(dev);
++	if (npu_err) {
++		dev_err(dev->mt76.dev, "NPU restart failed: %d\n", npu_err);
++		goto abort;
++	}
+ 
+ 	/* enable DMA Tx/Rx and interrupt */
+ 	mt7915_dma_start(dev, false, false);
+--- a/mt7915/mt7915.h
++++ b/mt7915/mt7915.h
+@@ -509,6 +509,7 @@ int mt7915_dma_init(struct mt7915_dev *d
+ void mt7915_dma_npu_fallback(struct mt7915_dev *dev);
+ void mt7915_dma_prefetch(struct mt7915_dev *dev);
+ void mt7915_dma_cleanup(struct mt7915_dev *dev);
++void mt7915_dma_disable(struct mt7915_dev *dev, bool rst);
+ int mt7915_dma_reset(struct mt7915_dev *dev, bool force);
+ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset);
+ int mt7915_txbf_init(struct mt7915_dev *dev);
+--- a/npu.c
++++ b/npu.c
+@@ -651,6 +651,33 @@ int mt76_npu_reset(struct mt76_dev *dev)
+ }
+ EXPORT_SYMBOL_GPL(mt76_npu_reset);
+ 
++/*
++ * Around a full reset of the chip, with dev->mutex held and the NPU rx NAPI
++ * disabled: stop the NPU as on unload and start it again, so that nothing of
++ * the old rings is left in it.  The caller then writes the host rings and
++ * tells it about the chip's ones, as at probe.
++ */
++int mt76_npu_restart(struct mt76_dev *dev)
++{
++	struct airoha_npu *npu;
++	int err;
++
++	npu = rcu_dereference_protected(dev->mmio.npu,
++					lockdep_is_held(&dev->mutex));
++	if (!npu)
++		return 0;
++
++	mt76_npu_disable_irqs(dev);
++	err = mt76_npu_reset_npu(npu);
++	if (!err)
++		err = airoha_npu_start(npu);
++	if (!err)
++		err = airoha_npu_wlan_init_reserved_memory(npu);
++
++	return err;
++}
++EXPORT_SYMBOL_GPL(mt76_npu_restart);
++
+ int mt76_npu_init(struct mt76_dev *dev, phys_addr_t phy_addr, int type)
+ {
+ 	struct airoha_ppe_dev *ppe_dev;

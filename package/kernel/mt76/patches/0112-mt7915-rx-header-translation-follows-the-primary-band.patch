@@ -1,0 +1,36 @@
+From: Lukasz M <lukasz1992m+openwrt@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7915: configure rx header translation with the primary band only
+
+It is a per device setting: stopping the second band turned it off for the
+first one as well.
+
+Backport of softmac_mt76 e5defe3f and b03b1b41.
+---
+--- a/mt7915/mcu.c
++++ b/mt7915/mcu.c
+@@ -3465,13 +3465,19 @@ int mt7915_mcu_set_mac(struct mt7915_dev
+ 	};
+ 	int ret;
+ 
+-	ret = mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(RX_HDR_TRANS),
+-				&req_trans, sizeof(req_trans), false);
+-	if (ret)
+-		return ret;
++	/* rx header translation is a setting of the whole device: follow the
++	 * primary band only, which is enabled first and disabled last, so that
++	 * stopping the other band does not turn it off
++	 */
++	if (band == dev->phy.mt76->band_idx) {
++		ret = mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(RX_HDR_TRANS),
++					&req_trans, sizeof(req_trans), false);
++		if (ret)
++			return ret;
+ 
+-	if (hdr_trans)
+-		mt7915_mcu_set_rx_hdr_trans_blacklist(dev, band);
++		if (hdr_trans)
++			mt7915_mcu_set_rx_hdr_trans_blacklist(dev, band);
++	}
+ 
+ 	return mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(MAC_INIT_CTRL),
+ 				 &req_mac, sizeof(req_mac), true);
