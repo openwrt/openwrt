@@ -218,7 +218,8 @@ define KernelPackage/lib-raid6
   TITLE:=RAID6 algorithm support
   HIDDEN:=1
   KCONFIG:=CONFIG_RAID6_PQ
-  FILES:=$(LINUX_DIR)/lib/raid6/raid6_pq.ko
+  FILES:=$(LINUX_DIR)/lib/raid6/raid6_pq.ko@lt7.3 \
+	$(LINUX_DIR)/lib/raid/raid6/raid6_pq.ko@ge7.3
   AUTOLOAD:=$(call AutoProbe,raid6_pq)
 endef
 
@@ -237,11 +238,13 @@ define KernelPackage/lib-xor
 XOR_NEON_FILES := $(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon*.ko)
 ifneq ($(XOR_NEON_FILES),)
   FILES:= \
-    $(LINUX_DIR)/crypto/xor.ko \
+    $(LINUX_DIR)/crypto/xor.ko@lt7.3 \
+    $(LINUX_DIR)/lib/raid/xor/xor.ko@ge7.3 \
     $(XOR_NEON_FILES)
   AUTOLOAD:=$(call AutoProbe,$(patsubst $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/%.ko,%,$(XOR_NEON_FILES)) xor)
 else
-  FILES:=$(LINUX_DIR)/crypto/xor.ko
+  FILES:=$(LINUX_DIR)/crypto/xor.ko@lt7.3 \
+	$(LINUX_DIR)/lib/raid/xor/xor.ko@ge7.3
   AUTOLOAD:=$(call AutoProbe,xor)
 endif
 endef

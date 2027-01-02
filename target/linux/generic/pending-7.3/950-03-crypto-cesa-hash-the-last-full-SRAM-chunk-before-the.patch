@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 27 Nov 2026 20:40:45 -0800
+Subject: [PATCH] crypto: cesa - hash the last full SRAM chunk before the
+ padding
+
+When a hash is longer than the engine's total length field (0xffff),
+mv_cesa_ahash_dma_last_req() pads it by hand. The padding is placed in
+SRAM right behind the outstanding data and the two are hashed by one
+operation, or, if only part of the padding fits, in two.
+
+If the outstanding data fills the SRAM payload exactly, none of the
+padding fits behind it. That case adds no operation for the outstanding
+data at all and transfers the padding to the start of the SRAM data
+area, overwriting the last payload-sized chunk of the message before it
+was hashed. Every message longer than 0xffff bytes whose last chunk ends
+exactly at the payload size (1920 bytes with the default 2 KiB SRAM),
+for example any one-shot digest of a multiple of 1920 bytes, gets a
+wrong digest.
+
+Hash the outstanding data with its own operation first, as was done
+before the padding handling was rearranged.
+
+Verified on an Armada 385 (WRT3200ACM) against the software hashes,
+with random lengths up to 140000 bytes: about 10 of 40000 SHA1,
+SHA256, HMAC-SHA1 and HMAC-SHA256 digests were wrong before, all of
+them of that shape, and none of 60000 after.
+
+Fixes: ab270e7055e0 ("crypto: marvell/cesa - rearrange handling for sw padded hashes")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/marvell/cesa/hash.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/drivers/crypto/marvell/cesa/hash.c
++++ b/drivers/crypto/marvell/cesa/hash.c
+@@ -607,6 +607,16 @@ mv_cesa_ahash_dma_last_req(struct mv_ces
+ 			return op;
+ 
+ 		padoff += len;
++	} else if (frag_len) {
++		/*
++		 * The outstanding data fills the SRAM payload, so none of the
++		 * padding fits behind it. Hash that data on its own before the
++		 * padding transfer below overwrites it.
++		 */
++		op = mv_cesa_dma_add_frag(chain, &creq->op_tmpl, frag_len,
++					  flags);
++		if (IS_ERR(op))
++			return op;
+ 	}
+ 
+ 	ret = mv_cesa_dma_add_data_transfer(chain,

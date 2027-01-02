@@ -1,0 +1,18 @@
+From: John Audia <therealgraysky@proton.me>
+Subject: [PATCH] wifi: mt76: mt7615: include linux/hex.h for mac_pton()
+
+linux/kernel.h no longer includes it since Linux 7.0. Same place as in
+mainline.
+
+Signed-off-by: John Audia <therealgraysky@proton.me>
+---
+--- a/mt7615/mt7615.h
++++ b/mt7615/mt7615.h
+@@ -5,6 +5,7 @@
+ #define __MT7615_H
+ 
+ #include <linux/completion.h>
++#include <linux/hex.h>
+ #include <linux/interrupt.h>
+ #include <linux/ktime.h>
+ #include <linux/regmap.h>
