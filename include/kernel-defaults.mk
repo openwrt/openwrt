@@ -253,7 +253,7 @@ define Kernel/CompileImage/Initramfs
 					$(STAGING_DIR_HOST)/bin/lz4c -l -c1 -fz --favor-decSpeed $(KERNEL_BUILD_DIR)/initrd$(2).cpio $(KERNEL_BUILD_DIR)/initrd$(2).cpio.lz4;) \
 				$(if $(CONFIG_TARGET_INITRAMFS_COMPRESSION_LZMA), \
 					$(call Kernel/CacheInitrd,$(2),lzma) \
-					$(STAGING_DIR_HOST)/bin/lzma e -lc1 -lp2 -pb2 $(KERNEL_BUILD_DIR)/initrd$(2).cpio $(KERNEL_BUILD_DIR)/initrd$(2).cpio.lzma;) \
+					$(STAGING_DIR_HOST)/bin/lzma e -mt -lc1 -lp2 -pb2 $(KERNEL_BUILD_DIR)/initrd$(2).cpio $(KERNEL_BUILD_DIR)/initrd$(2).cpio.lzma;) \
 				$(if $(CONFIG_TARGET_INITRAMFS_COMPRESSION_LZO), \
 					$(STAGING_DIR_HOST)/bin/lzop -9 -f $(KERNEL_BUILD_DIR)/initrd$(2).cpio;) \
 				$(if $(CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ), \

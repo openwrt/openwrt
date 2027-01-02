@@ -2538,7 +2538,7 @@ TARGET_DEVICES += keenetic_kap-630
 kn1012_uboot_pad := 1024k
 
 define Build/kn1012-prepend-uboot
-	$(STAGING_DIR_HOST)/bin/lzma e \
+	$(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(STAGING_DIR_IMAGE)/mt7981_keenetic_kn-1012-u-boot.bin $@.uboot.lzma
 	( \
 		printf '/dts-v1/;\n\n/ {\n'; \

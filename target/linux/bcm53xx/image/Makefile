@@ -16,7 +16,7 @@ define Image/Prepare
 endef
 
 define Build/lzma-d16
-	$(STAGING_DIR_HOST)/bin/lzma e $@ -d16 $(1) $@.new
+	$(STAGING_DIR_HOST)/bin/lzma e -mt -d16 $(1) $@ $@.new
 	mv $@.new $@
 endef
 
@@ -91,7 +91,7 @@ endef
 # Outputs a lzma compressed U-Boot that start at 0x00008000
 # just like the D-Link boot loaders expect
 define Build/dlink-uboot-bin
-	$(STAGING_DIR_HOST)/bin/lzma e $(STAGING_DIR_IMAGE)/$(DEVICE_NAME)-u-boot.bin -d16 $@
+	$(STAGING_DIR_HOST)/bin/lzma e -mt -d16 $(STAGING_DIR_IMAGE)/$(DEVICE_NAME)-u-boot.bin $@
 endef
 
 define Build/seama-nand

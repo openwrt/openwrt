@@ -172,7 +172,7 @@ define Package/trusted-firmware-a/bl2/install
 	dd if=/dev/null of=$(PKG_BUILD_DIR)/bl21.bin bs=1 count=0 seek=14336
 
 	(cd $(PKG_BUILD_DIR); $(STAGING_DIR_HOST)/bin/airoha-atf-gen-flash-table)
-	$(STAGING_DIR_HOST)/bin/lzma e \
+	$(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(PKG_BUILD_DIR)/flash_table.bin \
 		$(PKG_BUILD_DIR)/flash_table.lzma
 
@@ -187,7 +187,7 @@ endef
 
 define Package/trusted-firmware-a/bl31/install
 	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)
-	$(STAGING_DIR_HOST)/bin/lzma e \
+	$(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(PKG_BUILD_DIR)/build/$(PLAT)/release/bl31.bin \
 		$(STAGING_DIR_IMAGE)/$(BUILD_SUBTARGET)-bl31.lzma
 endef

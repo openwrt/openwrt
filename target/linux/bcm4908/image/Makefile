@@ -14,7 +14,7 @@ define Image/Prepare
 endef
 
 define Build/bootfs
-	cat $@ | $(STAGING_DIR_HOST)/bin/lzma e -eos -si -so > $@.tmp
+	cat $@ | $(STAGING_DIR_HOST)/bin/lzma e -mt -eos -si -so > $@.tmp
 	mv $@.tmp $@
 	sed -i "s=\$${kernel}=$@=" $(KDIR)/bootfs*.its*
 	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $(KDIR)/bootfs-bcm4908.its $(KDIR)/bootfs-bcm4908.itb
@@ -49,7 +49,7 @@ define Build/bcm4908kernel
 endef
 
 define Build/bcm4908lzma
-	$(STAGING_DIR_HOST)/bin/lzma e -lc1 -lp2 -pb2 -d22 $@ $@.new
+	$(STAGING_DIR_HOST)/bin/lzma e -mt -lc1 -lp2 -pb2 -d22 $@ $@.new
 	mv $@.new $@
 endef
 

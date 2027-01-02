@@ -359,7 +359,7 @@ UBOOT_TARGETS:= \
 	vigor2860_ram
 
 define CompressVR9Firmware
-	$(STAGING_DIR_HOST)/bin/lzma e \
+	$(STAGING_DIR_HOST)/bin/lzma e -mt \
 		$(FIRMWARE_LANTIQ_SOURCE)/xrx200_phy$(1)_a$(2)$(3).bin \
 		$(PKG_BUILD_DIR)/arch/mips/cpu/mips32/vrx200/fw_phy$(1)_a$(2)x.blob
 endef
