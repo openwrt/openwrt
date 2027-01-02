@@ -39,6 +39,21 @@
 		pses = <&pi>; \
 	};
 
+/*
+ * Four-port C45 PHY such as the RTL8224. Takes the switch port and the PHY
+ * address of each port. The package has the address of its first PHY.
+ */
+#define PHY_C45_QUAD(p0, n0, p1, n1, p2, n2, p3, n3) \
+	ethernet-phy-package@n0 { \
+		reg = <n0>; \
+		#address-cells = <1>; \
+		#size-cells = <0>; \
+		PHY_C45(p0, n0) \
+		PHY_C45(p1, n1) \
+		PHY_C45(p2, n2) \
+		PHY_C45(p3, n3) \
+	};
+
 #define HASH_PSE_CELLS #pse-cells
 
 #define PSE_PI(p) \
