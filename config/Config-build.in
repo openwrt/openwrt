@@ -129,6 +129,15 @@ menu "Global build settings"
 		  This removes all ipkg/opkg status data files from the target directory
 		  before building the root filesystem.
 
+	config MINIFY_UCODE
+		bool
+		prompt "Strip comments from ucode scripts in final images"
+		default y if SMALL_FLASH
+		help
+		  This strips comments from ucode (.uc) scripts and templates in the
+		  target directory before building the root filesystem while preserving
+		  line numbers for stack traces.
+
 	config IPK_FILES_CHECKSUMS
 		bool
 		prompt "Record files checksums in package metadata"
