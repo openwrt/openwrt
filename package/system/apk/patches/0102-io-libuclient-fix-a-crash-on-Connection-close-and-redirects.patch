@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Morkel <john@morkel.me>
+Date: Mon, 30 Nov 2026 18:35:45 -0800
+Subject: [PATCH] io: libuclient: fix a crash on Connection: close and
+ redirects
+
+Two fixes to the libuclient io_url backend:
+
+uclient_stream_read() called uclient_pending_bytes() before it checked
+s->done. When the server answers with "Connection: close", uclient's
+EOF handling queues the data_eof callback and a disconnect on 1 ms
+timers, armed microseconds apart. They usually fire in the same uloop
+pass (uloop runs every expired timer before it looks at uloop_end()),
+and the disconnect frees the connection's ustream (uh->us = NULL).
+The next iteration of uclient_stream_read()'s loop then calls
+uclient_pending_bytes() and ustream_pending_data(NULL) segfaults.
+Backtrace from the first revision of this backend (apk-tools 3.0.5,
+before the move to libapk/, and an older uclient, so the line numbers
+differ today):
+
+  #0 ustream_pending_data (s=0x0, write=false) at libubox/ustream.h:178
+  #1 uclient_http_pending_bytes () at uclient-http.c:1368
+  #2 uclient_pending_bytes () at uclient.c:426
+  #3 uclient_stream_read (s=...) at src/io_url_libuclient_spec.c:357
+     s = {redirects = 0, done = true, err = 0, status = 200}
+
+uclient signals EOF only once its read buffer is drained, so nothing
+is left to read: return 0 as soon as s->done is set, before touching
+the client.
+
+uclient_handle_redirect() looked up the "Location" header, but uclient
+stores response header names lower-cased and blobmsg_parse() compares
+names with strcmp(), so the lookup never matched and every 301, 302,
+303, 307 and 308 answer failed with -EIO ("I/O error") without
+following the redirect. Look up "location".
+
+Signed-off-by: John Morkel <john@morkel.me>
+---
+ libapk/io_url_libuclient_spec.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+--- a/libapk/io_url_libuclient_spec.c
++++ b/libapk/io_url_libuclient_spec.c
+@@ -160,7 +160,8 @@ static int uclient_handle_redirect(struc
+ 	char *url;
+ 	int ret;
+ 
+-	location = uclient_get_header(cl, "Location");
++	/* uclient stores response header names in lower case */
++	location = uclient_get_header(cl, "location");
+ 	if (!location)
+ 		return -EIO;
+ 
+@@ -358,6 +359,15 @@ ssize_t uclient_stream_read(struct uclie
+ 		return 0;
+ 
+ 	while (!s->err) {
++		/*
++		 * uclient signals EOF only once its read buffer is drained,
++		 * and on "Connection: close" it may free the connection's
++		 * ustream right after: uclient_pending_bytes() must not be
++		 * called once we are done.
++		 */
++		if (s->done)
++			return 0;
++
+ 		pending = uclient_pending_bytes(s->cl, false);
+ 
+ 		if (pending > 0) {
+@@ -371,9 +381,6 @@ ssize_t uclient_stream_read(struct uclie
+ 				return ret;
+ 		}
+ 
+-		if (s->done)
+-			return 0;
+-
+ 		ret = uloop_run();
+ 		if (ret) {
+ 			s->err = -EINTR;
