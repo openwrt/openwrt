@@ -924,7 +924,7 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
 +static u16 rtl826x_mmd_convert(u16 page, u16 addr)
 +{
 +	if (addr < 16)
-+		return 0xA400 + (page * 2);
++		return 0xA400 + (addr * 2);
 +
 +	if (addr < 24)
 +		return (16 * page) + ((addr - 16) * 2);
