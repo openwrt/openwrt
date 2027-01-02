@@ -1,0 +1,75 @@
+#!/bin/sh
+# apk does not stop a service when it upgrades its package, and procd does not
+# restart one that only has a new program. So default_postinst() makes a list of
+# the upgraded services and they are restarted here, when apk is done.
+
+list=/var/run/apk-restart-services
+
+# The list begins with the PID of apk, and default_postinst() uses it only if it
+# finds its own apk there. So with --no-commit-hooks, or with a list left behind
+# by an interrupted upgrade, it starts the services itself.
+if [ "$1" = pre-commit ]; then
+	echo "$PPID" 2>/dev/null > "$list"
+	exit 0
+fi
+
+[ "$1" = post-commit ] && [ -f "$list" ] || exit 0
+
+# Number of running instances. procd knows only the services that use it. The
+# init scripts have an action "running", but with some of them it waits for the
+# service and reloads it.
+running() {
+	ubus call service list "{\"name\":\"$1\"}" |
+		jsonfilter -e "@['$1'].instances[*].running" | grep -c true
+}
+
+services="$(grep / "$list" | sort -u)"
+rm -f "$list"
+restarted=
+
+for i in $services; do
+	# Each line is ON_UPGRADE of the package, a colon and the script.
+	mode="${i%%:*}"
+	service="${i#*:}"
+	name="${service##*/}"
+	before="$(running "$name")"
+
+	# A service that was started by hand can run without being enabled.
+	"$service" enabled 2>/dev/null || [ "$before" -gt 0 ] || continue
+
+	if [ "$mode" = nothing ]; then
+		[ "$before" -eq 0 ] ||
+			echo "$name is not restarted. It uses the new version after a reboot."
+		continue
+	fi
+
+	# When procd stops a service, it kills everything that runs in it. That
+	# is also apk, if it was started from an SSH session or from LuCI.
+	if grep -qs "/services/$name/" /proc/self/cgroup; then
+		echo "$name is not restarted, because this upgrade runs in it. It uses the new version after a reboot."
+		continue
+	fi
+
+	# A reload can fail if the service was stopped.
+	if [ "$mode" = reload ]; then
+		"$service" reload || "$service" start
+		continue
+	fi
+
+	restarted="$restarted $name:$before"
+	"$service" restart || [ "$before" -eq 0 ] ||
+		echo "WARNING: the restart of $name failed."
+done
+
+# Give a program that ends right away the time to do so. The restart itself
+# does not notice that.
+[ -n "$restarted" ] && sleep 1
+for i in $restarted; do
+	name="${i%:*}"
+	before="${i##*:}"
+	now="$(running "$name")"
+	[ "$now" -ge "$before" ] ||
+		echo "WARNING: only $now of $before instances of $name run after the upgrade."
+done
+
+exit 0

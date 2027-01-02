@@ -24,6 +24,7 @@ define Package/netifd
   DEPENDS:=+libuci +libnl-tiny +libubus +ubus +ubusd +jshn +libubox +libudebug \
 	+ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uloop +ucode-mod-uci
   TITLE:=OpenWrt Network Interface Configuration Daemon
+  ON_UPGRADE:=nothing
 endef
 
 define Package/netifd/conffiles
