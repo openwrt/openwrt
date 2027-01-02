@@ -1,0 +1,40 @@
+From 54f35402fdd93ddf56601e59f6b7753a49cf243f Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Sat, 28 Nov 2026 18:00:00 +0000
+Subject: [PATCH] hwmon: add support for the Siflower SF21 PVT monitor
+
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+ drivers/hwmon/Kconfig  | 10 ++++++++++
+ drivers/hwmon/Makefile |  1 +
+ 2 files changed, 11 insertions(+)
+
+--- a/drivers/hwmon/Kconfig
++++ b/drivers/hwmon/Kconfig
+@@ -2172,6 +2172,16 @@ config SENSORS_STTS751
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called stts751.
+ 
++config SENSORS_SF21_PVT
++	tristate "Siflower SF21 PVT monitor"
++	depends on ARCH_SIFLOWER || COMPILE_TEST
++	help
++	  If you say yes here you get support for the temperature sensor and
++	  the voltage monitor of the Siflower SF21A6826 and SF21H8898 SoCs.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called sf21-pvt.
++
+ config SENSORS_SFCTEMP
+ 	tristate "Starfive JH71x0 temperature sensor"
+ 	depends on ARCH_STARFIVE || COMPILE_TEST
+--- a/drivers/hwmon/Makefile
++++ b/drivers/hwmon/Makefile
+@@ -204,6 +204,7 @@ obj-$(CONFIG_SENSORS_SBRMI)	+= sbrmi.o
+ obj-$(CONFIG_SENSORS_SCH56XX_COMMON)+= sch56xx-common.o
+ obj-$(CONFIG_SENSORS_SCH5627)	+= sch5627.o
+ obj-$(CONFIG_SENSORS_SCH5636)	+= sch5636.o
++obj-$(CONFIG_SENSORS_SF21_PVT)	+= sf21-pvt.o
+ obj-$(CONFIG_SENSORS_SFCTEMP)	+= sfctemp.o
+ obj-$(CONFIG_SENSORS_SG2042_MCU) += sg2042-mcu.o
+ obj-$(CONFIG_SENSORS_SL28CPLD)	+= sl28cpld-hwmon.o
