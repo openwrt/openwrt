@@ -97,7 +97,9 @@ struct otto_dsa_port {
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
+	u32 rate_police_egress_police;
 	unsigned long rate_police_ingress;
+	u32 rate_police_ingress_police;
 	unsigned long storm_bcast;
 	u32 storm_bcast_police;
 	unsigned long sample_cookie;
@@ -459,6 +461,7 @@ struct otto_dsa_priv {
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
 	struct rtl83xx_flow **tc_rows;	/* the one in each PIE entry for tc, under tc_flow_lock */
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
+	DECLARE_BITMAP(pie_meter_use_bm, MAX_PIE_METERS);	/* under pie_mutex */
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);
 	DECLARE_BITMAP(packet_cntr_use_bm, MAX_COUNTERS * 2);
 	u16 intf_mtus[MAX_INTF_MTUS];

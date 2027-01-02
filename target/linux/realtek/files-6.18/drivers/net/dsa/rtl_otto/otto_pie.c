@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
+#include <linux/bitfield.h>
 #include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/errno.h>
@@ -65,6 +66,21 @@
 
 #define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
 #define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
+
+/* A meter in the table, the first word holds bits 95:64. LB1_RATE and LB1_BURST span two words */
+#define RTL930X_METER_WORDS			3
+#define RTL930X_METER_0_TYPE			GENMASK(31, 30)
+#define RTL930X_METER_0_TYPE_DLB		1	/* two leaky buckets */
+#define RTL930X_METER_0_PACKETS			BIT(29)
+#define RTL930X_METER_0_LB0_RATE		GENMASK(27, 8)
+#define RTL930X_METER_0_LB1_RATE_HI		GENMASK(7, 0)
+#define RTL930X_METER_1_LB1_RATE_LO		GENMASK(31, 20)
+#define RTL930X_METER_1_LB0_BURST		GENMASK(19, 3)
+#define RTL930X_METER_1_LB1_BURST_HI		GENMASK(2, 0)
+#define RTL930X_METER_2_LB1_BURST_LO		GENMASK(31, 18)
+#define RTL930X_METER_2_RESET			BIT(17)
+#define RTL930X_METER_RATE_MAX			GENMASK(19, 0)
+#define RTL930X_METER_BURST_MAX			GENMASK(16, 0)
 
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
@@ -702,6 +718,41 @@ int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int i
 	return 0;
 }
 
+/* Take a free meter and set it up. Returns its number, for meter_data of the rules that use
+ * it, or -ENOSPC if all are in use. The caller gives it back with otto_pie_meter_put().
+ */
+int otto_pie_meter_get(struct otto_dsa_priv *priv, const struct otto_pie_meter *meter)
+{
+	const struct otto_pie_meter_cfg *cfg = &priv->pie->meter;
+	int idx, err;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	idx = find_first_zero_bit(priv->pie_meter_use_bm, cfg->n);
+	if (idx >= cfg->n)
+		return -ENOSPC;
+
+	err = cfg->write(priv, idx, meter);
+	if (err)
+		return err;
+
+	set_bit(idx, priv->pie_meter_use_bm);
+
+	return idx;
+}
+
+/* Free a meter that no rule uses any more, nothing to do for a number below 0. It keeps its
+ * setting until it is taken again, but no frame gets there.
+ */
+void otto_pie_meter_put(struct otto_dsa_priv *priv, int idx)
+{
+	if (idx < 0)
+		return;
+
+	guard(mutex)(&priv->pie_mutex);
+	clear_bit(idx, priv->pie_meter_use_bm);
+}
+
 /* The registers of a user template hold the IDs of its 12 fields */
 #define PIE_USER_TEMPLATE_WORDS		DIV_ROUND_UP(N_FIXED_FIELDS, 5)
 
@@ -814,8 +865,8 @@ int otto_pie_init(struct otto_dsa_priv *priv)
 			return err;
 	}
 
-	/* Include IPG in metering */
-	err = regmap_set_bits(priv->map, cfg->meter_glb_ctrl, BIT(0));
+	/* Leave preamble and IPG out of metering, as the police action of tc does */
+	err = regmap_clear_bits(priv->map, cfg->meter_glb_ctrl, BIT(0));
 	if (err)
 		return err;
 
@@ -1828,6 +1879,8 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 		 * so the companion row of a pair can have it set.
 		 */
 		r[14] |= BIT(14);
+		/* A meter only colours frames green or red, the rule has to drop the red ones */
+		r[14] |= pr->meter_sel ? BIT(26) | BIT(21) : 0;
 	}
 	if (pr->phase == PHASE_VACL)
 		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
@@ -1858,6 +1911,35 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 	}
 
 	return 0;
+}
+
+/* Both buckets get the same rate and burst, so the meter acts as a single one. As in the vendor
+ * SDK the entry is written twice, the second time with the bit that resets the buckets.
+ */
+static int otto_pie_930x_meter_write(struct otto_dsa_priv *priv, int idx,
+				     const struct otto_pie_meter *meter)
+{
+	u32 data[RTL930X_METER_WORDS];
+	int err;
+
+	lockdep_assert_held(&priv->pie_mutex);
+
+	data[0] = FIELD_PREP(RTL930X_METER_0_TYPE, RTL930X_METER_0_TYPE_DLB) |
+		  (meter->packets ? RTL930X_METER_0_PACKETS : 0) |
+		  FIELD_PREP(RTL930X_METER_0_LB0_RATE, meter->rate) |
+		  FIELD_PREP(RTL930X_METER_0_LB1_RATE_HI, meter->rate >> 12);
+	data[1] = FIELD_PREP(RTL930X_METER_1_LB1_RATE_LO, meter->rate) |
+		  FIELD_PREP(RTL930X_METER_1_LB0_BURST, meter->burst) |
+		  FIELD_PREP(RTL930X_METER_1_LB1_BURST_HI, meter->burst >> 14);
+	data[2] = FIELD_PREP(RTL930X_METER_2_LB1_BURST_LO, meter->burst);
+
+	err = otto_table_write(RTL9300_TBL_METER, idx, &data);
+	if (err)
+		return err;
+
+	data[2] |= RTL930X_METER_2_RESET;
+
+	return otto_table_write(RTL9300_TBL_METER, idx, &data);
 }
 
 static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
@@ -2008,6 +2090,14 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.clr_to_shift = 12,
 	.port_lookup_ctrl = RTL930X_ACL_PORT_LOOKUP_CTRL(0),
 	.meter_glb_ctrl = RTL930X_METER_GLB_CTRL,
+	.meter = {
+		.n = MAX_PIE_METERS,
+		.max_rate = RTL930X_METER_RATE_MAX,
+		.max_burst = RTL930X_METER_BURST_MAX,
+		.rate_bytes = 2000,
+		.burst_bytes = 128,
+		.write = otto_pie_930x_meter_write,
+	},
 
 	.rule_template = otto_pie_930x_rule_template,
 	.setup = otto_pie_930x_setup,

@@ -17,6 +17,7 @@
 #define PIE_BLOCK_TEMPLATES 3	/* templates a block selects at most */
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
+#define MAX_PIE_METERS 256
 
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
@@ -53,6 +54,24 @@ enum otto_pie_region {
 	OTTO_PIE_HOLD,		/* temporary traps, a block for each IP family */
 	OTTO_PIE_ROUTE,
 	OTTO_PIE_REGIONS
+};
+
+/* Drops what exceeds the rate once the burst is used up, both in units of the switch */
+struct otto_pie_meter {
+	u32 rate;
+	u32 burst;
+	bool packets;	/* counts packets, not bytes */
+};
+
+/* The meters that rules can send their frames through */
+struct otto_pie_meter_cfg {
+	int n;			/* 0 without */
+	u32 max_rate;
+	u32 max_burst;
+	u32 rate_bytes;		/* bytes per second in a unit of the rate */
+	u32 burst_bytes;	/* bytes in a unit of the burst */
+	/* Replaces all of a meter and resets its buckets */
+	int (*write)(struct otto_dsa_priv *priv, int idx, const struct otto_pie_meter *meter);
 };
 
 struct otto_pie_cfg {
@@ -104,6 +123,8 @@ struct otto_pie_cfg {
 		u16 first;	/* row */
 		u16 n;		/* 0 without */
 	} regions[OTTO_PIE_REGIONS];
+
+	struct otto_pie_meter_cfg meter;
 };
 
 /* What happens to the frames of @key, say a VLAN, that come in on @ports */
@@ -153,6 +174,8 @@ bool otto_pie_rule_needs_pair(const struct pie_rule *pr);
 bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, int idx);
 int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
+int otto_pie_meter_get(struct otto_dsa_priv *priv, const struct otto_pie_meter *meter);
+void otto_pie_meter_put(struct otto_dsa_priv *priv, int idx);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
 void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
