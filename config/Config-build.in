@@ -121,13 +121,24 @@ menu "Global build settings"
 		bool
 		default y
 
+	config CLEAN_APK
+		bool
+		prompt "Remove apk database and feed configuration in final images"
+		depends on USE_APK
+		help
+		  This removes /lib/apk/db and /etc/apk from the target directory
+		  before building the root filesystem, while keeping package
+		  conffiles for sysupgrade. Automatically enabled when /usr/bin/apk
+		  is not installed.
+
 	config CLEAN_IPKG
 		bool
 		prompt "Remove ipkg/opkg status data files in final images"
 		depends on !USE_APK
 		help
-		  This removes all ipkg/opkg status data files from the target directory
-		  before building the root filesystem.
+		  This removes all ipkg/opkg status data files and feed configuration
+		  from the target directory before building the root filesystem.
+		  Automatically enabled when /bin/opkg is not installed.
 
 	config IPK_FILES_CHECKSUMS
 		bool
