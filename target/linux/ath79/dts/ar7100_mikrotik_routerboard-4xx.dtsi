@@ -120,6 +120,14 @@
 
 		nand {
 			compatible = "mikrotik,rb4xx-nand";
+			/*
+			 * FIX (RB435G): Set nand-ecc-mode so of_get_rawnand_ecc_algo_legacy()
+			 * in Linux 6.18 nand_base.c (lines 5380-5400) sets user_conf.algo to
+			 * NAND_ECC_ALGO_HAMMING. Without a DT ECC property, ecc.c:434 resets
+			 * user_conf.algo to UNKNOWN (0), and nand_base.c:5533 overwrites
+			 * chip->ecc.algo back to 0 during nand_scan().
+			 */
+			nand-ecc-mode = "soft";
 
 			gpios = <&cpld_gpio 5 GPIO_ACTIVE_HIGH>, // ALE
 				<&cpld_gpio 6 GPIO_ACTIVE_HIGH>, // CLE

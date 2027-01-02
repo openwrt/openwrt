@@ -26,6 +26,7 @@ struct rb4xx_nand {
 	struct device *dev;
 
 	struct nand_chip chip;
+	struct nand_controller controller;
 	struct gpio_desc *ale;
 	struct gpio_desc *cle;
 	struct gpio_desc *nce;
@@ -133,6 +134,21 @@ static int rb4xx_nand_dev_ready(struct nand_chip *chip)
 	return gpiod_get_value_cansleep(nand->rdy);
 }
 
+static int rb4xx_nand_attach_chip(struct nand_chip *chip)
+{
+	struct mtd_info *mtd = nand_to_mtd(chip);
+
+	if (mtd->writesize == 512) {
+		mtd_set_ooblayout(mtd, &rb4xx_nand_ecclayout_ops);
+	}
+
+	return 0;
+}
+
+static const struct nand_controller_ops rb4xx_nand_controller_ops = {
+	.attach_chip = rb4xx_nand_attach_chip,
+};
+
 static int rb4xx_nand_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -183,8 +199,9 @@ static int rb4xx_nand_probe(struct platform_device *pdev)
 	mtd->dev.parent	= dev;
 	mtd_set_of_node(mtd, dev->of_node);
 
-	if (mtd->writesize == 512)
-		mtd_set_ooblayout(mtd, &rb4xx_nand_ecclayout_ops);
+	nand_controller_init(&nand->controller);
+	nand->controller.ops = &rb4xx_nand_controller_ops;
+	nand->chip.controller = &nand->controller;
 
 	nand->chip.ecc.engine_type	= NAND_ECC_ENGINE_TYPE_SOFT;
 	nand->chip.ecc.algo		= NAND_ECC_ALGO_HAMMING;

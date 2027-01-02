@@ -2520,7 +2520,9 @@ ar8xxx_phy_read_status(struct phy_device *phydev)
 		phydev->speed = SPEED_1000;
 		break;
 	default:
-		phydev->speed = 0;
+		phydev->speed = SPEED_UNKNOWN;
+		phydev->link = 0;
+		return 0;
 	}
 	phydev->duplex = link.duplex ? DUPLEX_FULL : DUPLEX_HALF;
 

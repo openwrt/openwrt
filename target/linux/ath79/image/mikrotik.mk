@@ -11,6 +11,27 @@ define Device/mikrotik_routerboard-2011uias-2hnd
 endef
 TARGET_DEVICES += mikrotik_routerboard-2011uias-2hnd
 
+RB435G_CMDLINE := console=ttyS0,115200
+
+define Build/loader-kernel-rb435g
+	$(call Build/loader-common, \
+		LOADER_DATA="$@" \
+		BOARD="$(DEVICE_NAME)" \
+		KERNEL_CMDLINE="$(RB435G_CMDLINE)" )
+endef
+
+define Device/mikrotik_routerboard-435g
+  $(Device/mikrotik_nand)
+  SOC := ar7161
+  DEVICE_MODEL := RouterBOARD 435G
+  KERNEL_NAME := vmlinux
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel-rb435g
+  KERNEL_SIZE := 3840k
+  DEVICE_PACKAGES += kmod-usb-ohci kmod-usb2 kmod-mmc-spi kmod-gpio-pwm kmod-input-pwm-beeper
+  SUPPORTED_DEVICES += rb-435g
+endef
+TARGET_DEVICES += mikrotik_routerboard-435g
+
 define Device/mikrotik_routerboard-493g
   $(Device/mikrotik_nand)
   SOC := ar7161
