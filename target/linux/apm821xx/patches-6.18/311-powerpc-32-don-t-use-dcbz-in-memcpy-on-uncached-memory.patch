@@ -1,0 +1,45 @@
+From dd8326950b61c1d6498aad110cf4e0dac3b7480d Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 26 Dec 2026 15:49:46 -0800
+Subject: [PATCH] powerpc/32: don't use dcbz in memcpy() on uncached memory
+
+Like memset(), memcpy() uses dcbz on the destination and takes an
+alignment exception for each cache line if that is DMA coherent memory
+on a platform with CONFIG_NOT_COHERENT_CACHE. memmove() ends up in the
+same code. Drivers do copy to coherent memory, for example crypto4xx in
+crypto4xx_build_pd().
+
+Only use dcbz if the destination is in lowmem. Keep the cache line loop
+for the rest and just skip the dcbz, so that copies to cached memory in
+the vmalloc area don't slow down much.
+
+On a Meraki MX60 (APM82181, 464 core at 800 MHz), old -> new:
+
+  memcpy(), 4096 bytes             time           exceptions
+  to coherent              180 us -> 20.8 us      128 -> 0
+  to lowmem                3.4 us -> 3.4 us         0
+  to vmalloc               3.4 us -> 2.8 us         0
+
+64 KiB copies to vmalloc took between the same time and 1.6 times as
+long, depending on the run.
+
+Fixes: 0b05e2d671c4 ("powerpc/32: cacheable_memcpy becomes memcpy")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ arch/powerpc/lib/copy_32.S | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/arch/powerpc/lib/copy_32.S
++++ b/arch/powerpc/lib/copy_32.S
+@@ -227,8 +227,11 @@ _GLOBAL_KASAN(memcpy)
+ 	li	r11,4
+ 	mtctr	r0
+ 	beq	63f
++	cmp_lowmem r3, r9
+ 53:
++	branch_if_not_lowmem 54f
+ 	dcbz	r11,r6
++54:
+ 	COPY_16_BYTES
+ #if L1_CACHE_BYTES >= 32
+ 	COPY_16_BYTES
