@@ -91,6 +91,15 @@
 		managed = "in-band-status"; \
 	};
 
+/*
+ * 10G-QXGMII link between SerDes s and the RTL8224 with p as its first PHY. Use
+ * the vendor SDK's alignment-marker period for this PHY on both ends. With the
+ * default, frames to a 10 or 100 Mbps port can stall the link.
+ */
+#define RTL8224_AM_PERIOD(s, p) \
+	&serdes##s { realtek,usxgmii-am-period = <0x5078>; }; \
+	&phy##p { realtek,usxgmii-am-period = <0x5078>; };
+
 /* RTL838x five-bit LED selectors */
 #define RTL838X_LED_LINK_ACT               0
 #define RTL838X_LED_LINK_1G                7
