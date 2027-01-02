@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Fri, 25 Dec 2026 18:00:00 +0300
+Subject: [PATCH] soc: qcom: mdt_loader: free coherent DMA buffers on error paths
+
+mdt_load_split_segment_dma() returns early without calling
+dma_free_coherent() on all three error paths after allocating args:
+
+- when allocating ptr fails (leaks args),
+- when mdt_load_split_segment() fails (leaks ptr and args),
+- when qcom_scm_pas_load_segment() fails (leaks ptr and args).
+
+Jump to shared cleanup labels so both coherent DMA allocations are always
+released.
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+--- a/drivers/soc/qcom/mdt_loader.c
++++ b/drivers/soc/qcom/mdt_loader.c
+@@ -134,7 +134,8 @@ static int mdt_load_split_segment_dma(in
+ 	ptr = dma_alloc_coherent(dev, phdr->p_filesz, &dma_ptr, GFP_DMA);
+ 	if (!ptr) {
+ 		dev_err(dev, "Error in dma alloc ptr: %d\n", phdr->p_filesz);
+-		return -ENOMEM;
++		ret = -ENOMEM;
++		goto err_free_args;
+ 	}
+ 
+ 	args->addr = dma_addrs;
+@@ -145,19 +146,23 @@ static int mdt_load_split_segment_dma(in
+ 	ret = mdt_load_split_segment(ptr, phdrs, segment, fw_name, dev);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Error in mdt_load_split_segment: %d\n", ret);
+-		return ret;
++		goto err_free_ptr;
+ 	}
+ 
+ 	ret = qcom_scm_pas_load_segment(pas_id, segment, dma_args, 1);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Error in qcom_scm_pas_load_segment: %d\n", ret);
+-		return ret;
++		goto err_free_ptr;
+ 	}
+ 
++	ret = 0;
++
++err_free_ptr:
+ 	dma_free_coherent(dev, phdr->p_filesz, ptr, dma_ptr);
++err_free_args:
+ 	dma_free_coherent(dev, sizeof(*args) + sizeof(*addrs), args, dma_args);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ /**
