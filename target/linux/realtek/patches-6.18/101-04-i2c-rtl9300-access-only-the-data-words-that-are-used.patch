@@ -1,0 +1,54 @@
+From d091c7421ccc0ae753765683290889f66c14b251 Mon Sep 17 00:00:00 2001
+From: Michael Zavertkin <misha.zavertkin@mail.ru>
+Date: Fri, 25 Dec 2026 23:40:01 +0700
+Subject: [PATCH 4/4] i2c: rtl9300: access only the data words that are used
+
+Driver wrote 16 bytes to the write data register regardless of actual
+len. It cause issues for RTL9607C with a single 4-byte write register
+- clobbered other (control) registers.
+
+Solution is to not write more 4-byte words than needed.
+
+Fixes: 40890b5fe72b ("i2c: rtl9300: add RTL9607C i2c controller support")
+Signed-off-by: Michael Zavertkin <misha.zavertkin@mail.ru>
+---
+ drivers/i2c/busses/i2c-rtl9300.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -249,11 +249,14 @@ static int rtl9300_i2c_read(struct rtl93
+ {
+ 	u32 vals[4] = {};
+ 	int i, ret;
++	u8 size;
+ 
+ 	if (WARN_ON_ONCE(len > sizeof(vals)))
+ 		return -EINVAL;
+ 
+-	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, ARRAY_SIZE(vals));
++	size = DIV_ROUND_UP(len, 4);
++
++	ret = regmap_bulk_read(i2c->regmap, i2c->rd_reg, vals, size);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -268,6 +271,7 @@ static int rtl9300_i2c_read(struct rtl93
+ static int rtl9300_i2c_write(struct rtl9300_i2c *i2c, u8 *buf, u8 len)
+ {
+ 	u32 vals[4] = {};
++	u8 size;
+ 	int i;
+ 
+ 	if (WARN_ON_ONCE(len > sizeof(vals)))
+@@ -280,7 +284,9 @@ static int rtl9300_i2c_write(struct rtl9
+ 		vals[reg] |= buf[i] << shift;
+ 	}
+ 
+-	return regmap_bulk_write(i2c->regmap, i2c->wd_reg, vals, ARRAY_SIZE(vals));
++	size = DIV_ROUND_UP(len, 4);
++
++	return regmap_bulk_write(i2c->regmap, i2c->wd_reg, vals, size);
+ }
+ 
+ static int rtl9300_i2c_writel(struct rtl9300_i2c *i2c, u32 data)

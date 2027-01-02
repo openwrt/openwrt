@@ -84,20 +84,13 @@
 			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
 		};
 	};
+};
 
-	/*
-	 * On chip controller doesn't work well right now,
-	 * use GPIO instead
-	 */
-	i2c-gpio {
-		compatible = "i2c-gpio";
-		sda-gpios = <&gpio0 8 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		scl-gpios = <&gpio0 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		i2c-gpio,delay-us = <5>;
-		#address-cells = <1>;
-		#size-cells = <0>;
+&i2c_mst2 {
+	status = "okay";
 
-		status = "okay";
+	i2c@0 {
+		reg = <0>;
 		eeprom@57 {
 			compatible = "atmel,24c02";
 			reg = <0x57>;

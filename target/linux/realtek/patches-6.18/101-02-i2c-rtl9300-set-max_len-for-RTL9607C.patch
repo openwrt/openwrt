@@ -1,0 +1,37 @@
+From 3491de61c31eb9de6c1845598d42dd635198cf49 Mon Sep 17 00:00:00 2001
+From: Michael Zavertkin <misha.zavertkin@mail.ru>
+Date: Fri, 25 Dec 2026 23:42:08 +0700
+Subject: [PATCH 2/4] i2c: rtl9300: set max_len for RTL9607C
+
+The maximum data length for RTL9607C is only four bytes.
+
+Fixes: 40890b5fe72b ("i2c: rtl9300: add RTL9607C i2c controller support")
+Signed-off-by: Michael Zavertkin <misha.zavertkin@mail.ru>
+---
+ drivers/i2c/busses/i2c-rtl9300.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+--- a/drivers/i2c/busses/i2c-rtl9300.c
++++ b/drivers/i2c/busses/i2c-rtl9300.c
+@@ -459,6 +459,12 @@ static const struct i2c_adapter_quirks r
+ 	.max_write_len	= 16,
+ };
+ 
++static const struct i2c_adapter_quirks rtl9607_i2c_quirks = {
++	.flags		= I2C_AQ_NO_CLK_STRETCH | I2C_AQ_NO_ZERO_LEN,
++	.max_read_len	= RTL9607_I2C_MAX_DATA_LEN,
++	.max_write_len	= RTL9607_I2C_MAX_DATA_LEN,
++};
++
+ static int rtl9300_i2c_init(struct rtl9300_i2c *i2c)
+ {
+ 	/* only use standard read format */
+@@ -658,7 +664,7 @@ static const struct rtl9300_i2c_drv_data
+ 	.max_data_len = RTL9607_I2C_MAX_DATA_LEN,
+ 	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
+ 	.algo = &rtl9300_i2c_algo,
+-	.quirks = &rtl9300_i2c_quirks,
++	.quirks = &rtl9607_i2c_quirks,
+ };
+ 
+ static const struct of_device_id i2c_rtl9300_dt_ids[] = {
