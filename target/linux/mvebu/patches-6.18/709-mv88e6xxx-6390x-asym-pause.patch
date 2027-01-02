@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nick Brackley <nicholas.brackley@gmail.com>
+Subject: [PATCH] net: dsa: mv88e6xxx: advertise MAC_ASYM_PAUSE on 88E6390X 10G ports
+
+Ports 9 and 10 on the Marvell 88E6390X support 10G interfaces (XAUI and
+RXAUI) and can be paired with external multi-gigabit PHYs operating in
+fixed-interface rate-matching mode (RATE_MATCH_PAUSE).
+
+Include MAC_ASYM_PAUSE in config->mac_capabilities for ports 9 and 10 in
+mv88e6390x_phylink_get_caps() so phylink can negotiate asymmetric
+802.3x PAUSE flow control when rate-matching slower media speeds.
+
+Assisted-by: Qwen 3.8
+Signed-off-by: Nick Brackley <nicholas.brackley@gmail.com>
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -796,7 +796,7 @@ static void mv88e6390x_phylink_get_caps(
+ 		__set_bit(PHY_INTERFACE_MODE_XAUI, supported);
+ 		__set_bit(PHY_INTERFACE_MODE_RXAUI, supported);
+ 
+-		config->mac_capabilities |= MAC_10000FD;
++		config->mac_capabilities |= MAC_10000FD | MAC_ASYM_PAUSE;
+ 	}
+ }
+ 

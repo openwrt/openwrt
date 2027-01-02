@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nick Brackley <nicholas.brackley@gmail.com>
+Subject: [PATCH] net: phy: marvell10g: implement get_rate_matching callback
+
+When the Marvell 88X3310/88X3340 PHY operates in a fixed-interface
+rate-matching MACTYPE (such as RXAUI_RATE_MATCH or 10GBASER_RATE_MATCH),
+the host SerDes remains locked at a 10G rate and relies on 802.3x PAUSE
+frames to throttle traffic when the media side negotiates a lower link
+speed (5G, 2.5G, 1G, or 100M).
+
+Implement .get_rate_matching() so phylink detects RATE_MATCH_PAUSE on
+fixed-interface MACTYPEs and configures MAC pause frame flow control
+accordingly.
+
+Assisted-by: Qwen 3.8
+Signed-off-by: Nick Brackley <nicholas.brackley@gmail.com>
+--- a/drivers/net/phy/marvell10g.c
++++ b/drivers/net/phy/marvell10g.c
+@@ -800,6 +800,18 @@ static void mv3310_fill_possible_interfa
+ 	}
+ }
+ 
++static int mv3310_get_rate_matching(struct phy_device *phydev,
++				    phy_interface_t iface)
++{
++	struct mv3310_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
++
++	if (priv->mactype && priv->mactype->fixed_interface &&
++	    iface == priv->mactype->interface_10g)
++		return RATE_MATCH_PAUSE;
++
++	return RATE_MATCH_NONE;
++}
++
+ static int mv3310_config_init(struct phy_device *phydev)
+ {
+ 	struct mv3310_priv *priv = dev_get_drvdata(&phydev->mdio.dev);
+@@ -1394,6 +1406,7 @@ static struct phy_driver mv3310_drivers[
+ 		.get_features	= mv3310_get_features,
+ 		.config_init	= mv3310_config_init,
+ 		.probe		= mv3310_probe,
++		.get_rate_matching = mv3310_get_rate_matching,
+ 		.suspend	= mv3310_suspend,
+ 		.resume		= mv3310_resume,
+ 		.config_aneg	= mv3310_config_aneg,
+@@ -1415,6 +1428,7 @@ static struct phy_driver mv3310_drivers[
+ 		.get_features	= mv3310_get_features,
+ 		.config_init	= mv3310_config_init,
+ 		.probe		= mv3310_probe,
++		.get_rate_matching = mv3310_get_rate_matching,
+ 		.suspend	= mv3310_suspend,
+ 		.resume		= mv3310_resume,
+ 		.config_aneg	= mv3310_config_aneg,

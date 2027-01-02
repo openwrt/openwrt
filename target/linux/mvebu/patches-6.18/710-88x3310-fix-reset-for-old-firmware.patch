@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nick Brackley <nicholas.brackley@gmail.com>
+Subject: [PATCH] net: phy: marvell10g: fix power-up reset for 88X3310 firmware < 0.3.0.0
+
+Marvell 88X3310 PHYs running firmware versions earlier than 0.3.0.0 do
+not work with the MV_V2_33X0_PORT_CTRL_SWRST bit used by
+mv3310_power_up(). Returning early leaves the PMA/PMD and PCS blocks
+in low-power mode after mv3310_probe() powers the PHY down.
+
+For firmware versions < 0.3.0.0 on the 88X3310, explicitly clear
+MDIO_CTRL1_LPOWER on both PMA/PMD and PCS, issue a standard IEEE 802.3
+PMA/PMD reset (MDIO_CTRL1_RESET), wait a fixed 20 ms (polling for
+reset completion never completes), and ensure LPOWER remains cleared afterward.
+
+Assisted-by: Qwen 3.8
+Signed-off-by: Nick Brackley <nicholas.brackley@gmail.com>
+--- a/drivers/net/phy/marvell10g.c
++++ b/drivers/net/phy/marvell10g.c
+@@ -322,10 +322,42 @@ static int mv3310_power_up(struct phy_de
+ 	 */
+ 	udelay(100);
+ 
+-	if (phydev->drv->phy_id != MARVELL_PHY_ID_88X3310 ||
+-	    priv->firmware_ver < 0x00030000)
++	if (phydev->drv->phy_id != MARVELL_PHY_ID_88X3310)
+ 		return ret;
+ 
++	if (priv->firmware_ver < 0x00030000) {
++		/*
++		 * Firmware < 0.3.0.0 (such as 0.2.8.0) lacks
++		 * MV_V2_33X0_PORT_CTRL_SWRST and does not self-clear
++		 * MDIO_CTRL1_RESET on PMAPMD. Wake PMA/PMD and PCS, issue a
++		 * PMA reset with a fixed delay, then re-clear LPOWER.
++		 */
++		ret = phy_clear_bits_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++					 MDIO_CTRL1_LPOWER);
++		if (ret < 0)
++			return ret;
++
++		ret = phy_clear_bits_mmd(phydev, MDIO_MMD_PCS, MDIO_CTRL1,
++					 MDIO_CTRL1_LPOWER);
++		if (ret < 0)
++			return ret;
++
++		ret = phy_set_bits_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++				       MDIO_CTRL1_RESET);
++		if (ret < 0)
++			return ret;
++
++		msleep(20);
++
++		ret = phy_modify_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1,
++					 MDIO_CTRL1_RESET | MDIO_CTRL1_LPOWER, 0);
++		if (ret < 0)
++			return ret;
++
++		return phy_clear_bits_mmd(phydev, MDIO_MMD_PCS, MDIO_CTRL1,
++					  MDIO_CTRL1_LPOWER);
++	}
++
+ 	return phy_set_bits_mmd(phydev, MDIO_MMD_VEND2, MV_V2_PORT_CTRL,
+ 				MV_V2_33X0_PORT_CTRL_SWRST);
+ }
