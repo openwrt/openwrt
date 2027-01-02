@@ -1,0 +1,64 @@
+From 7120113b308f75d2cb8289bbd218ac7682a95b13 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 2 Jan 2027 13:30:00 +0200
+Subject: [PATCH] ksmbd: close the connection after an incomplete send
+
+If a client doesn't take data for more than 5 seconds
+(KSMBD_TCP_SEND_TIMEOUT), for example because the network cable is
+unplugged, ksmbd gives up sending. A part of the response can already be in
+the socket buffer then, but the connection stays in use. When the client
+reads again, it takes the next response for the rest of the incomplete one.
+A READ then returns wrong data, and the client doesn't get an error.
+
+kernel_sendmsg() only reports the timeout if nothing at all could be sent.
+Otherwise it returns the number of bytes sent, and ksmbd doesn't compare it
+with the size of the response.
+
+Treat an incomplete send as an error, and shut the transport down after any
+failed one before another response can be sent. The client reconnects and
+repeats its requests.
+
+Don't use ksmbd_conn_abort() for that. It does nothing if the connection is
+already being closed, for example because the client has shut down its
+sending side, while other responses can still be waiting to be sent.
+
+Mainline fixed this in v7.4 with commit c0632d2010ff ("ksmbd: track delivery
+of queued TCP writes"), which is too large to backport. Drop this patch when
+updating to a newer kernel or once 6.18.y has a fix.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -372,6 +372,14 @@ int ksmbd_conn_write(struct ksmbd_work *
+ 			get_rfc1002_len(work->iov[0].iov_base) + 4,
+ 			work->need_invalidate_rkey,
+ 			work->remote_key);
++	/*
++	 * A part of the message may already be in the socket. The client would
++	 * take anything sent after it for the rest of that message. Don't use
++	 * ksmbd_conn_abort(), it does nothing if the connection is already
++	 * being closed, but other responses can still be waiting then.
++	 */
++	if (sent < 0 && conn->transport->ops->shutdown)
++		conn->transport->ops->shutdown(conn->transport);
+ 	ksmbd_conn_unlock(conn);
+ 
+ 	if (sent < 0) {
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -437,8 +437,12 @@ static int ksmbd_tcp_writev(struct ksmbd
+ 
+ {
+ 	struct msghdr smb_msg = {.msg_flags = MSG_NOSIGNAL};
++	int ret;
+ 
+-	return kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
++	ret = kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
++
++	/* A timeout in the middle of the message is only seen from its length */
++	return ret >= 0 && ret != size ? -EAGAIN : ret;
+ }
+ 
+ static void ksmbd_tcp_disconnect(struct ksmbd_transport *t)
