@@ -15,6 +15,7 @@
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/vmalloc.h>
 #include <net/ipv6.h>
 #include <net/net_namespace.h>
 #include <net/route.h>
@@ -1389,13 +1390,17 @@ int otto_l3tbl_host_install(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	slot = ctrl->cfg->find_slot(ctrl, r, true);
 	if (slot == -ENOENT)
 		slot = ctrl->cfg->find_slot(ctrl, r, false);
-	if (slot == -ENOSPC)
+	if (slot == -ENOSPC && !r->synthesized && otto_l3synth_make_room(ctrl))
+		slot = ctrl->cfg->find_slot(ctrl, r, false);
+	if (slot == -ENOSPC && !r->synthesized)
 		dev_err(ctrl->dev, "no slot for host route %pI4\n", &r->dst_ip);
 	if (slot < 0)
 		return slot;
 
 	dev_dbg(ctrl->dev, "Got slot for route: %d\n", slot);
 	err = ctrl->cfg->host_route_write(ctrl, slot, r);
+	if (!err)
+		r->host_slot = slot;
 	if (!err && r->tb_id == RT_TABLE_LOCAL)
 		otto_l3tbl_host_shadow(ctrl, r);
 	return err;
@@ -1438,6 +1443,48 @@ void otto_l3tbl_host_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 
 	if (r->tb_id == RT_TABLE_LOCAL && !r->replaced)
 		otto_l3tbl_host_unshadow(ctrl, r);
+}
+
+/* A synthesized host needs an ID for its next hop, for which otto_l3_route_alloc()
+ * would have the others make way. A bucket without a free slot only shows later.
+ */
+bool otto_l3tbl_synth_room(struct otto_l3_ctrl *ctrl)
+{
+	return !bitmap_full(ctrl->host_route_use_bm, MAX_HOST_ROUTES);
+}
+
+int otto_l3tbl_synth_clear(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	int slot, err;
+
+	slot = ctrl->cfg->find_slot(ctrl, r, true);
+	if (slot < 0)
+		return slot == -ENOENT ? 0 : slot;
+
+	r->attr.valid = false;
+	err = ctrl->cfg->host_route_write(ctrl, slot, r);
+	if (err)
+		r->attr.valid = true;
+
+	return err;
+}
+
+/* The switch sets the HIT bit of an entry it routes with, and never clears it.
+ * Writing the entry again does. A host whose entry cannot be read counts as in
+ * use.
+ */
+bool otto_l3tbl_930x_synth_used(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	struct otto_l3_route entry;
+
+	if (r->host_slot < 0 || otto_l3tbl_930x_host_route_read(ctrl, r->host_slot, &entry))
+		return true;
+	if (!entry.attr.valid || !entry.attr.hit)
+		return false;
+
+	otto_l3tbl_930x_host_route_write(ctrl, r->host_slot, r);
+
+	return true;
 }
 
 /* Drops a hold on an egress interface, and frees one no route holds any
@@ -1602,6 +1649,8 @@ int otto_l3tbl_route_intf_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r
 
 	/* vid = 0: Do not care about VID */
 	route->nh.if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, vlan, ROUTE_MTU_ID);
+	if (route->nh.if_id == -ENOSPC && !route->synthesized && otto_l3synth_make_room(ctrl))
+		route->nh.if_id = otto_l3tbl_alloc_egress_intf(ctrl, mac, vlan, ROUTE_MTU_ID);
 	return route->nh.if_id < 0 ? route->nh.if_id : 0;
 }
 
@@ -1873,6 +1922,103 @@ static void otto_l3tbl_930x_dump_print(struct seq_file *m,
 		   nh_id, dst_null, ttl, qos);
 }
 
+/* Synthesized hosts are printed under their prefix, but the host and prefix
+ * tables share an access register, so the lock of one cannot be taken inside
+ * that of the other. Their host rows are kept here from the first pass until
+ * the second one prints them. Index 0 stands for none.
+ */
+struct otto_l3tbl_930x_dump_hosts {
+	struct otto_l3tbl_930x_dump_host {
+		const struct otto_l3_route *route;
+		u32 data[5];
+		u32 addr;
+		u16 next;	/* under the same prefix */
+		bool valid;
+	} *hosts;
+	u16 *by_addr;		/* host at each host table address */
+	u16 *by_row;		/* first host under each prefix row */
+};
+
+static void otto_l3tbl_930x_dump_hosts_free(struct otto_l3tbl_930x_dump_hosts *h)
+{
+	kvfree(h->hosts);
+	kvfree(h->by_addr);
+	kvfree(h->by_row);
+}
+
+static int otto_l3tbl_930x_dump_hosts_get(struct otto_l3_ctrl *ctrl, int host_rows,
+					  struct otto_l3tbl_930x_dump_hosts *h)
+{
+	size_t count = list_count_nodes(&ctrl->synth_routes);
+	struct otto_l3_route *r;
+	unsigned int n = 0;
+	u32 addr;
+	int row;
+
+	memset(h, 0, sizeof(*h));
+	h->hosts = kvcalloc(count + 1, sizeof(*h->hosts), GFP_KERNEL);
+	h->by_addr = kvcalloc(host_rows, sizeof(*h->by_addr), GFP_KERNEL);
+	h->by_row = kvcalloc(MAX_ROUTES, sizeof(*h->by_row), GFP_KERNEL);
+	if (!h->hosts || !h->by_addr || !h->by_row) {
+		otto_l3tbl_930x_dump_hosts_free(h);
+		return -ENOMEM;
+	}
+
+	list_for_each_entry(r, &ctrl->synth_routes, synth_list) {
+		row = r->parent ? r->parent->row : -1;
+		if (!r->attr.valid || row < FIRST_PREFIX_ROW || row >= MAX_ROUTES)
+			continue;
+		addr = (r->host_slot / 6) * 8 + r->host_slot % 6;
+		if (addr >= host_rows)
+			continue;
+
+		n++;
+		h->hosts[n].route = r;
+		h->hosts[n].addr = addr;
+		h->hosts[n].next = h->by_row[row];
+		h->by_row[row] = n;
+		h->by_addr[addr] = n;
+	}
+
+	return 0;
+}
+
+/* Keep a host row for the second pass, if it is that of a synthesized host */
+static bool otto_l3tbl_930x_dump_hosts_keep(struct otto_l3tbl_930x_dump_hosts *h, const u32 *data,
+					    const struct otto_l3tbl_930x_dump_record *rec)
+{
+	struct otto_l3tbl_930x_dump_host *host = &h->hosts[h->by_addr[rec->addr]];
+	const struct otto_l3_route *r = host->route;
+
+	if (!r || !rec->decoded || rec->rt.attr.type != r->attr.type)
+		return false;
+	if (r->attr.type == ROUTE_TYPE_IP4UC ? rec->rt.dst_ip != r->dst_ip :
+					      !ipv6_addr_equal(&rec->rt.dst_ip6, &r->dst_ip6))
+		return false;
+
+	memcpy(host->data, data, sizeof(host->data));
+	host->valid = true;
+
+	return true;
+}
+
+static void otto_l3tbl_930x_dump_hosts_print(struct seq_file *m, u32 row,
+					     const struct otto_l3tbl_930x_dump_hosts *h,
+					     const unsigned long *cpu_nh)
+{
+	struct otto_l3tbl_930x_dump_record rec;
+	const struct otto_l3tbl_930x_dump_host *host;
+	u16 n;
+
+	for (n = h->by_row[row]; n; n = h->hosts[n].next) {
+		host = &h->hosts[n];
+		if (!host->valid || !otto_l3tbl_930x_dump_decode_host(host->data, host->addr, &rec))
+			continue;
+		seq_puts(m, "  ");
+		otto_l3tbl_930x_dump_print(m, &rec, cpu_nh);
+	}
+}
+
 /* Sweep both tables in one call. A per-row seq_file iterator cannot do this
  * safely: seq_read_iter() advances the position past a row and then skips
  * its show() whenever the output buffer fills, which loses that row for good
@@ -1883,14 +2029,19 @@ static int otto_l3tbl_930x_dump_show(struct seq_file *m, void *v)
 {
 	DECLARE_BITMAP(cpu_nh, MAX_ROUTES + MAX_HOST_ROUTES);
 	struct otto_l3_ctrl *ctrl = m->private;
+	struct otto_l3tbl_930x_dump_hosts hosts;
 	struct otto_l3tbl_930x_dump_record rec;
 	unsigned int mc_seen = 0;
 	u32 prefix_data[20];
 	u32 host_data[11];
 	unsigned int n;
 	int handle;
+	int err;
 	int rows;
 	u32 addr;
+
+	/* The hosts and their parents must not change in between */
+	guard(mutex)(&ctrl->resource_lock);
 
 	otto_l3tbl_930x_dump_cpu_nexthops(ctrl, cpu_nh);
 
@@ -1900,9 +2051,15 @@ static int otto_l3tbl_930x_dump_show(struct seq_file *m, void *v)
 	if (rows < 0)
 		return rows;
 
+	err = otto_l3tbl_930x_dump_hosts_get(ctrl, rows, &hosts);
+	if (err)
+		return err;
+
 	handle = otto_table_acquire(RTL9300_TBL_L3_HOST_ROUTE_IPMC);
-	if (handle < 0)
-		return handle;
+	if (handle < 0) {
+		err = handle;
+		goto out;
+	}
 
 	for (addr = 0, n = 0; addr < rows; n++) {
 		if (!(n % 64))
@@ -1922,19 +2079,24 @@ static int otto_l3tbl_930x_dump_show(struct seq_file *m, void *v)
 		if (!rec.decoded)
 			mc_seen++;
 
-		otto_l3tbl_930x_dump_print(m, &rec, cpu_nh);
+		if (!otto_l3tbl_930x_dump_hosts_keep(&hosts, host_data, &rec))
+			otto_l3tbl_930x_dump_print(m, &rec, cpu_nh);
 		addr += rec.width;
 	}
 
 	otto_table_release(handle);
 
 	rows = otto_table_rows(RTL9300_TBL_L3_PREFIX_ROUTE_IPMC);
-	if (rows < 0)
-		return rows;
+	if (rows < 0) {
+		err = rows;
+		goto out;
+	}
 
 	handle = otto_table_acquire(RTL9300_TBL_L3_PREFIX_ROUTE_IPMC);
-	if (handle < 0)
-		return handle;
+	if (handle < 0) {
+		err = handle;
+		goto out;
+	}
 
 	for (addr = 0, n = 0; addr < rows; n++) {
 		if (!(n % 64))
@@ -1950,6 +2112,7 @@ static int otto_l3tbl_930x_dump_show(struct seq_file *m, void *v)
 			mc_seen++;
 
 		otto_l3tbl_930x_dump_print(m, &rec, cpu_nh);
+		otto_l3tbl_930x_dump_hosts_print(m, addr, &hosts, cpu_nh);
 		addr += rec.width;
 	}
 
@@ -1964,7 +2127,9 @@ static int otto_l3tbl_930x_dump_show(struct seq_file *m, void *v)
 			   "routes: %u multicast entries printed as type only, field layout not implemented\n",
 			   mc_seen);
 
-	return 0;
+out:
+	otto_l3tbl_930x_dump_hosts_free(&hosts);
+	return err;
 }
 
 static int otto_l3tbl_930x_route_open(struct inode *inode, struct file *filp)
@@ -2463,6 +2628,10 @@ int otto_l3tbl_mode_set(struct otto_l3_ctrl *ctrl, bool route_offload)
 		err = -EAGAIN;
 		goto unlock;
 	}
+	/* These hosts are no FIB routes to rebuild, and one may use CPU_NH_ID */
+	err = otto_l3synth_purge(ctrl);
+	if (err)
+		goto unlock;
 	if (!route_offload && ctrl->cfg->cpu_nh_setup && !ctrl->cpu_nh_reserved &&
 	    test_bit(CPU_NH_ID - MAX_ROUTES, ctrl->host_route_use_bm)) {
 		err = -EBUSY;
@@ -2515,5 +2684,6 @@ suspended:
 			err);
 unlock:
 	mutex_unlock(&ctrl->resource_lock);
+	otto_l3synth_request(ctrl);
 	return err;
 }
