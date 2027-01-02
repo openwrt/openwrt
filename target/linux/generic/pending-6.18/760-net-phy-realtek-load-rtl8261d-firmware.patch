@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Stefan Burger <stefan@burger-system.de>
+Subject: [PATCH] net: phy: realtek: load RTL8261D firmware
+
+The RTL8261D uses the same firmware container format as the RTL8261C but
+carries a distinct sub magic (0x32363144) and firmware file
+(rtl_nic/rtl8261d.bin). Accept the new sub magic and request the
+matching firmware blob, so the PHY initializes its DSP correctly
+instead of falling back to defaults.
+
+Signed-off-by: Stefan Burger <stefan@burger-system.de>
+---
+Index: linux-6.18.68/drivers/net/phy/realtek/realtek_main.c
+===================================================================
+--- linux-6.18.68.orig/drivers/net/phy/realtek/realtek_main.c
++++ linux-6.18.68/drivers/net/phy/realtek/realtek_main.c
+@@ -275,12 +275,15 @@
+ 
+ #define FW_MAIN_MAGIC			0x52544C38
+ #define FW_SUB_MAGIC_8261C		0x32363143
++#define FW_SUB_MAGIC_8261D		0x32363144
+ #define RTL8261X_POLL_TIMEOUT_MS	100
+ #define RTL8261X_MAX_MMD_DEV		31
+ #define RTL8261X_LED_COUNT		4
+ 
+ #define RTL8261C_CE_FW_NAME	"rtl_nic/rtl8261c.bin"
++#define RTL8261D_FW_NAME	"rtl_nic/rtl8261d.bin"
+ MODULE_FIRMWARE(RTL8261C_CE_FW_NAME);
++MODULE_FIRMWARE(RTL8261D_FW_NAME);
+ 
+ enum rtl8261x_fw_op {
+ 	OP_WRITE = 0x00,	/* Write */
+@@ -442,6 +445,7 @@ static int rtl8261x_probe(struct phy_dev
+ 		break;
+ 
+ 	case RTL8261D_MODEL:
++		priv->fw_name = RTL8261D_FW_NAME;
+ 		phydev_info(phydev, "RTL8261D detected (sub_id 0x%02x)\n", sub_phy_id);
+ 		break;
+ 
+@@ -520,7 +524,8 @@ static int rtl8261x_verify_firmware(stru
+ 	}
+ 
+ 	sub_magic = le32_to_cpu(hdr->sub_magic);
+-	if (sub_magic != FW_SUB_MAGIC_8261C) {
++	if (sub_magic != FW_SUB_MAGIC_8261C &&
++	    sub_magic != FW_SUB_MAGIC_8261D) {
+ 		phydev_err(phydev, "Invalid sub magic: 0x%08x\n", sub_magic);
+ 		return -EINVAL;
+ 	}
