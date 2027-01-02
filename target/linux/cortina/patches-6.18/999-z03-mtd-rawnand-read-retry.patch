@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] mtd: rawnand: consume spare data once per page during read
+ retry
+
+Copy the spare area only after deciding whether to retry a read.
+Otherwise each attempt consumes another slot in the caller buffer.
+Track an attempted threshold change before calling the vendor hook
+so a partial failure also goes through mode-zero recovery.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_base.c | 25 +++++++++++++------------
+ 1 file changed, 13 insertions(+), 12 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -3538,24 +3538,15 @@ read_retry:
+ 				memcpy(buf, bufpoi + col, bytes);
+ 			}
+ 
+-			if (unlikely(oob)) {
+-				int toread = min(oobreadlen, max_oobsize);
+-
+-				if (toread) {
+-					oob = nand_transfer_oob(chip, oob, ops,
+-								toread);
+-					oobreadlen -= toread;
+-				}
+-			}
+-
+ 			nand_wait_readrdy(chip);
+ 
+ 			if (mtd->ecc_stats.failed - ecc_stats.failed) {
+ 				if (retry_mode + 1 < chip->read_retries) {
+-					ret = nand_setup_read_retry(chip, retry_mode + 1);
++					/* A failed setup may already have changed the chip. */
++					retry_mode++;
++					ret = nand_setup_read_retry(chip, retry_mode);
+ 					if (ret < 0)
+ 						break;
+-					retry_mode++;
+ 
+ 					/* Reset ecc_stats; retry */
+ 					mtd->ecc_stats = ecc_stats;
+@@ -3566,6 +3557,16 @@ read_retry:
+ 				}
+ 			}
+ 
++			if (unlikely(oob)) {
++				int toread = min(oobreadlen, max_oobsize);
++
++				if (toread) {
++					oob = nand_transfer_oob(chip, oob, ops,
++								toread);
++					oobreadlen -= toread;
++				}
++			}
++
+ 			buf += bytes;
+ 			max_bitflips = max_t(unsigned int, max_bitflips, ret);
+ 		} else {

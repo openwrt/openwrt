@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Fri, 27 Nov 2026 01:47:30 +0300
+Subject: [PATCH] gpio: cs75xx: delegate mapped banks to pinctrl
+
+Request the mux for lines covered by gpio-ranges. Direction belongs
+to GPIO_CFG even on a bank with only a partial pinctrl mapping.
+Leave the pin mux alone on banks without any ranges.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/gpio/gpio-cs75xx.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpio/gpio-cs75xx.c
++++ b/drivers/gpio/gpio-cs75xx.c
+@@ -5,8 +5,9 @@
+  * Each bank has 32 lines with direction, data and interrupt registers.
+  * Whether a pin is driven by the GPIO bank or by its peripheral function
+  * (NAND, Ethernet, UART, ...) is selected in the global control block,
+- * which this driver does not touch: the pin mux is left as the boot loader
+- * set it up.
++ * which this driver does not access directly. Banks declaring gpio-ranges
++ * delegate pin ownership and mux selection to the pinctrl backend. Banks
++ * without a mapping retain the boot loader setup.
+  */
+ 
+ #include <linux/bitops.h>
+@@ -18,6 +19,7 @@
+ #include <linux/irq.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/slab.h>
+ 
+ #define CS75XX_GPIO_CFG		0x00	/* 1: input, 0: output */
+@@ -241,6 +243,12 @@ static int cs75xx_gpio_probe(struct plat
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "unable to init generic GPIO\n");
+ 
++	/* The mux can cover part of a bank. GPIO_CFG owns all directions. */
++	if (device_property_present(dev, "gpio-ranges")) {
++		g->chip.gc.request = gpiochip_generic_request;
++		g->chip.gc.free = gpiochip_generic_free;
++	}
++
+ 	if (g->chip.gc.ngpio > 32)
+ 		return dev_err_probe(dev, -EINVAL, "too many lines: %u\n",
+ 				     g->chip.gc.ngpio);

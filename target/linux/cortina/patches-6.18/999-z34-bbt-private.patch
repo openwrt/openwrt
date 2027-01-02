@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: keep default BBT descriptors private to each
+ chip
+
+A scan updates page numbers and versions. Do not let scanning a
+second device overwrite the first device's table locations.
+Release dynamically allocated descriptors on scan errors as well
+as on normal cleanup. Leave caller-owned descriptors untouched.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/internals.h |  1 +
+ drivers/mtd/nand/raw/nand_base.c |  5 +--
+ drivers/mtd/nand/raw/nand_bbt.c  | 71 +++++++++++++++++++++++---------
+ 3 files changed, 54 insertions(+), 23 deletions(-)
+
+--- a/drivers/mtd/nand/raw/internals.h
++++ b/drivers/mtd/nand/raw/internals.h
+@@ -83,6 +83,7 @@ extern const struct mtd_pairing_scheme d
+ int nand_get_device(struct nand_chip *chip);
+ void nand_release_device(struct nand_chip *chip);
+ const struct nand_manufacturer_desc *nand_get_manufacturer_desc(u8 id);
++void nand_cleanup_bbt_descrs(struct nand_chip *chip);
+ int nand_bbm_get_next_page(struct nand_chip *chip, int page);
+ int nand_markbad_bbm(struct nand_chip *chip, loff_t ofs);
+ int nand_erase_nand(struct nand_chip *chip, struct erase_info *instr,
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -6620,10 +6620,7 @@ void nand_cleanup(struct nand_chip *chip
+ 	kfree(chip->ecc.code_buf);
+ 	kfree(chip->ecc.calc_buf);
+ 
+-	/* Free bad block descriptor memory */
+-	if (chip->badblock_pattern && chip->badblock_pattern->options
+-			& NAND_BBT_DYNAMICSTRUCT)
+-		kfree(chip->badblock_pattern);
++	nand_cleanup_bbt_descrs(chip);
+ 
+ 	/* Free the data interface */
+ 	kfree(chip->best_interface_config);
+--- a/drivers/mtd/nand/raw/nand_bbt.c
++++ b/drivers/mtd/nand/raw/nand_bbt.c
+@@ -1339,7 +1339,7 @@ static uint8_t scan_ff_pattern[] = { 0xf
+ static uint8_t bbt_pattern[] = {'B', 'b', 't', '0' };
+ static uint8_t mirror_pattern[] = {'1', 't', 'b', 'B' };
+ 
+-static struct nand_bbt_descr bbt_main_descr = {
++static const struct nand_bbt_descr bbt_main_descr = {
+ 	.options = NAND_BBT_LASTBLOCK | NAND_BBT_CREATE | NAND_BBT_WRITE
+ 		| NAND_BBT_2BIT | NAND_BBT_VERSION | NAND_BBT_PERCHIP,
+ 	.offs =	8,
+@@ -1349,7 +1349,7 @@ static struct nand_bbt_descr bbt_main_de
+ 	.pattern = bbt_pattern
+ };
+ 
+-static struct nand_bbt_descr bbt_mirror_descr = {
++static const struct nand_bbt_descr bbt_mirror_descr = {
+ 	.options = NAND_BBT_LASTBLOCK | NAND_BBT_CREATE | NAND_BBT_WRITE
+ 		| NAND_BBT_2BIT | NAND_BBT_VERSION | NAND_BBT_PERCHIP,
+ 	.offs =	8,
+@@ -1359,7 +1359,7 @@ static struct nand_bbt_descr bbt_mirror_
+ 	.pattern = mirror_pattern
+ };
+ 
+-static struct nand_bbt_descr bbt_main_no_oob_descr = {
++static const struct nand_bbt_descr bbt_main_no_oob_descr = {
+ 	.options = NAND_BBT_LASTBLOCK | NAND_BBT_CREATE | NAND_BBT_WRITE
+ 		| NAND_BBT_2BIT | NAND_BBT_VERSION | NAND_BBT_PERCHIP
+ 		| NAND_BBT_NO_OOB,
+@@ -1369,7 +1369,7 @@ static struct nand_bbt_descr bbt_main_no
+ 	.pattern = bbt_pattern
+ };
+ 
+-static struct nand_bbt_descr bbt_mirror_no_oob_descr = {
++static const struct nand_bbt_descr bbt_mirror_no_oob_descr = {
+ 	.options = NAND_BBT_LASTBLOCK | NAND_BBT_CREATE | NAND_BBT_WRITE
+ 		| NAND_BBT_2BIT | NAND_BBT_VERSION | NAND_BBT_PERCHIP
+ 		| NAND_BBT_NO_OOB,
+@@ -1408,6 +1408,33 @@ static int nand_create_badblock_pattern(
+ 	return 0;
+ }
+ 
++static void nand_free_bbt_descr(struct nand_bbt_descr **desc)
++{
++	if (*desc && ((*desc)->options & NAND_BBT_DYNAMICSTRUCT)) {
++		kfree(*desc);
++		*desc = NULL;
++	}
++}
++
++void nand_cleanup_bbt_descrs(struct nand_chip *chip)
++{
++	nand_free_bbt_descr(&chip->badblock_pattern);
++	nand_free_bbt_descr(&chip->bbt_td);
++	nand_free_bbt_descr(&chip->bbt_md);
++}
++
++/* Pages and generations are updated by the scan and later markbad calls. */
++static struct nand_bbt_descr *nand_dup_bbt_descr(const struct nand_bbt_descr *src)
++{
++	struct nand_bbt_descr *desc;
++
++	desc = kmemdup(src, sizeof(*src), GFP_KERNEL);
++	if (desc)
++		desc->options |= NAND_BBT_DYNAMICSTRUCT;
++
++	return desc;
++}
++
+ /**
+  * nand_create_bbt - [NAND Interface] Select a default bad block table for the device
+  * @this: NAND chip object
+@@ -1419,30 +1446,36 @@ int nand_create_bbt(struct nand_chip *th
+ {
+ 	int ret;
+ 
+-	/* Is a flash based bad block table requested? */
+-	if (this->bbt_options & NAND_BBT_USE_FLASH) {
+-		/* Use the default pattern descriptors */
+-		if (!this->bbt_td) {
+-			if (this->bbt_options & NAND_BBT_NO_OOB) {
+-				this->bbt_td = &bbt_main_no_oob_descr;
+-				this->bbt_md = &bbt_mirror_no_oob_descr;
+-			} else {
+-				this->bbt_td = &bbt_main_descr;
+-				this->bbt_md = &bbt_mirror_descr;
+-			}
+-		}
+-	} else {
++	if (!(this->bbt_options & NAND_BBT_USE_FLASH)) {
+ 		this->bbt_td = NULL;
+ 		this->bbt_md = NULL;
++	} else if (!this->bbt_td) {
++		bool no_oob = this->bbt_options & NAND_BBT_NO_OOB;
++
++		this->bbt_td = nand_dup_bbt_descr(no_oob ? &bbt_main_no_oob_descr :
++						  &bbt_main_descr);
++		this->bbt_md = nand_dup_bbt_descr(no_oob ? &bbt_mirror_no_oob_descr :
++						  &bbt_mirror_descr);
++		if (!this->bbt_td || !this->bbt_md) {
++			ret = -ENOMEM;
++			goto err_free_descrs;
++		}
+ 	}
+ 
+ 	if (!this->badblock_pattern) {
+ 		ret = nand_create_badblock_pattern(this);
+ 		if (ret)
+-			return ret;
++			goto err_free_descrs;
+ 	}
+ 
+-	return nand_scan_bbt(this, this->badblock_pattern);
++	ret = nand_scan_bbt(this, this->badblock_pattern);
++	if (!ret)
++		return 0;
++
++err_free_descrs:
++	nand_cleanup_bbt_descrs(this);
++
++	return ret;
+ }
+ EXPORT_SYMBOL(nand_create_bbt);
+ 

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] PCI: Let the host restore the Root Port before enabling IRQs
+
+The CS7542 callback is the sole user of the backported hook.
+It must restore bridge windows before downstream traffic can
+resume. Avoid a second restore and AER status clear on return.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pci/pci.c   | 2 --
+ include/linux/pci.h | 1 +
+ 2 files changed, 1 insertion(+), 2 deletions(-)
+
+--- a/drivers/pci/pci.c
++++ b/drivers/pci/pci.c
+@@ -4849,8 +4849,6 @@ void __weak pcibios_reset_secondary_bus(
+ 		ret = host->reset_root_port(host, dev);
+ 		if (ret)
+ 			pci_err(dev, "Failed to reset Root Port: %d\n", ret);
+-		else
+-			pci_restore_state(dev);
+ 
+ 		return;
+ 	}
+--- a/include/linux/pci.h
++++ b/include/linux/pci.h
+@@ -618,6 +618,7 @@ struct pci_host_bridge {
+ 	void (*release_fn)(struct pci_host_bridge *);
+ 	int (*enable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
+ 	void (*disable_device)(struct pci_host_bridge *bridge, struct pci_dev *dev);
++	/* Restore the Root Port state before returning success. */
+ 	int (*reset_root_port)(struct pci_host_bridge *bridge, struct pci_dev *dev);
+ 	void		*release_data;
+ 	unsigned int	ignore_reset_delay:1;	/* For entire hierarchy */

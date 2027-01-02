@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 09:28:30 +0300
+Subject: [PATCH] mtd: rawnand: keep read operation support per chip
+
+The cache read check includes the chip's read retry and ECC mode.
+Do not let a previous target on this controller supply its result
+or trigger a warning during detection of the next chip.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_base.c  | 10 +++++-----
+ drivers/mtd/nand/raw/nand_jedec.c |  2 +-
+ drivers/mtd/nand/raw/nand_onfi.c  |  2 +-
+ include/linux/mtd/rawnand.h       | 20 ++++++++++----------
+ 4 files changed, 17 insertions(+), 17 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -3362,7 +3362,7 @@ static void rawnand_enable_cont_reads(st
+ 
+ 	chip->cont_read.ongoing = false;
+ 
+-	if (!chip->controller->supported_op.cont_read)
++	if (!chip->supported_op.cont_read)
+ 		return;
+ 
+ 	/*
+@@ -5067,13 +5067,13 @@ static void rawnand_check_data_only_read
+ {
+ 	/* Use an arbitrary size for the check */
+ 	if (!nand_read_data_op(chip, NULL, SZ_512, true, true))
+-		chip->controller->supported_op.data_only_read = 1;
++		chip->supported_op.data_only_read = 1;
+ }
+ 
+ static void rawnand_early_check_supported_ops(struct nand_chip *chip)
+ {
+ 	/* The supported_op fields should not be set by individual drivers */
+-	WARN_ON_ONCE(chip->controller->supported_op.data_only_read);
++	WARN_ON_ONCE(chip->supported_op.data_only_read);
+ 
+ 	if (!nand_has_exec_op(chip))
+ 		return;
+@@ -5093,13 +5093,13 @@ static void rawnand_check_cont_read_supp
+ 
+ 	if (!nand_lp_exec_cont_read_page_op(chip, 0, 0, NULL,
+ 					    mtd->writesize, true))
+-		chip->controller->supported_op.cont_read = 1;
++		chip->supported_op.cont_read = 1;
+ }
+ 
+ static void rawnand_late_check_supported_ops(struct nand_chip *chip)
+ {
+ 	/* The supported_op fields should not be set by individual drivers */
+-	WARN_ON_ONCE(chip->controller->supported_op.cont_read);
++	WARN_ON_ONCE(chip->supported_op.cont_read);
+ 
+ 	/*
+ 	 * Too many devices do not support sequential cached reads with on-die
+--- a/drivers/mtd/nand/raw/nand_jedec.c
++++ b/drivers/mtd/nand/raw/nand_jedec.c
+@@ -46,7 +46,7 @@ int nand_jedec_detect(struct nand_chip *
+ 	if (!p)
+ 		return -ENOMEM;
+ 
+-	if (!nand_has_exec_op(chip) || chip->controller->supported_op.data_only_read)
++	if (!nand_has_exec_op(chip) || chip->supported_op.data_only_read)
+ 		use_datain = true;
+ 
+ 	for (i = 0; i < JEDEC_PARAM_PAGES; i++) {
+--- a/drivers/mtd/nand/raw/nand_onfi.c
++++ b/drivers/mtd/nand/raw/nand_onfi.c
+@@ -189,7 +189,7 @@ int nand_onfi_detect(struct nand_chip *c
+ 	if (!pbuf)
+ 		return -ENOMEM;
+ 
+-	if (!nand_has_exec_op(chip) || chip->controller->supported_op.data_only_read)
++	if (!nand_has_exec_op(chip) || chip->supported_op.data_only_read)
+ 		use_datain = true;
+ 
+ 	for (i = 0; i < ONFI_PARAM_PAGES; i++) {
+--- a/include/linux/mtd/rawnand.h
++++ b/include/linux/mtd/rawnand.h
+@@ -1109,21 +1109,11 @@ struct nand_controller_ops {
+  *
+  * @lock:		lock used to serialize accesses to the NAND controller
+  * @ops:		NAND controller operations.
+- * @supported_op:	NAND controller known-to-be-supported operations,
+- *			only writable by the core after initial checking.
+- * @supported_op.data_only_read: The controller supports reading more data from
+- *			the bus without restarting an entire read operation nor
+- *			changing the column.
+- * @supported_op.cont_read: The controller supports sequential cache reads.
+  * @controller_wp:	the controller is in charge of handling the WP pin.
+  */
+ struct nand_controller {
+ 	struct mutex lock;
+ 	const struct nand_controller_ops *ops;
+-	struct {
+-		unsigned int data_only_read: 1;
+-		unsigned int cont_read: 1;
+-	} supported_op;
+ 	bool controller_wp;
+ };
+ 
+@@ -1275,6 +1265,12 @@ struct nand_secure_region {
+  * @read_retries: The number of read retry modes supported
+  * @secure_regions: Structure containing the secure regions info
+  * @nr_secure_regions: Number of secure regions
++ * @supported_op:	Operations supported for this chip,
++ *			only writable by the core after initial checking.
++ * @supported_op.data_only_read: This chip supports reading more data from
++ *			the bus without restarting an entire read operation nor
++ *			changing the column.
++ * @supported_op.cont_read: This chip supports sequential cache reads.
+  * @cont_read: Sequential page read internals
+  * @cont_read.ongoing: Whether a continuous read is ongoing or not
+  * @cont_read.first_page: Start of the continuous read operation
+@@ -1333,6 +1329,10 @@ struct nand_chip {
+ 	struct nand_secure_region *secure_regions;
+ 	u8 nr_secure_regions;
+ 	struct {
++		unsigned int data_only_read: 1;
++		unsigned int cont_read: 1;
++	} supported_op;
++	struct {
+ 		bool ongoing;
+ 		unsigned int first_page;
+ 		unsigned int pause_page;

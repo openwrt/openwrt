@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] i2c: cs75xx: arm the timeout when starting a message
+
+A task can be preempted after issuing the address or computing the
+remaining wait. A relative wait then grants the command extra time.
+Arm a timer under the transfer lock. On expiry, check the deadline of
+the most recent command and rearm only if the transfer progressed.
+Check the same deadline in the interrupt handler in case the timer
+has not yet run.
+Synchronize the timer before reusing the message state. Reset the
+controller in process context after a timeout.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/i2c/busses/i2c-cs75xx.c | 72 ++++++++++++++++++++-------------
+ 1 file changed, 45 insertions(+), 27 deletions(-)
+
+--- a/drivers/i2c/busses/i2c-cs75xx.c
++++ b/drivers/i2c/busses/i2c-cs75xx.c
+@@ -24,6 +24,7 @@
+ #include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/spinlock.h>
++#include <linux/timer.h>
+ 
+ #define CS75XX_I2C_CFG		0x00
+ #define CS75XX_I2C_CTRL		0x04
+@@ -65,6 +66,9 @@ struct cs75xx_i2c {
+ 
+ 	spinlock_t lock;	/* protects the transfer state */
+ 	struct completion done;
++	struct timer_list timer;
++	unsigned long timeout;
++	unsigned long deadline;
+ 	enum cs75xx_i2c_state state;
+ 	struct i2c_msg *msg;
+ 	unsigned int pos;
+@@ -104,6 +108,13 @@ static void cs75xx_i2c_finish(struct cs7
+ 	complete(&i2c->done);
+ }
+ 
++static void cs75xx_i2c_start_cmd(struct cs75xx_i2c *i2c, u32 cmd)
++{
++	/* Preemption after issuing a command must not extend its timeout. */
++	i2c->deadline = jiffies + i2c->timeout;
++	writel(cmd, i2c->base + CS75XX_I2C_CTRL);
++}
++
+ /*
+  * End the transfer with a stop condition and complete it only once the
+  * stop is done, so that its interrupt cannot be taken for the next one
+@@ -112,7 +123,7 @@ static void cs75xx_i2c_abort(struct cs75
+ {
+ 	i2c->err = err;
+ 	i2c->state = CS75XX_I2C_STOP;
+-	writel(CS75XX_I2C_CTRL_STOP, i2c->base + CS75XX_I2C_CTRL);
++	cs75xx_i2c_start_cmd(i2c, CS75XX_I2C_CTRL_STOP);
+ }
+ 
+ /* Start the transfer of the next data byte of the message */
+@@ -137,17 +148,22 @@ static void cs75xx_i2c_next_byte(struct
+ 	if (last_byte && i2c->last)
+ 		cmd |= CS75XX_I2C_CTRL_STOP;
+ 
+-	writel(cmd, i2c->base + CS75XX_I2C_CTRL);
++	cs75xx_i2c_start_cmd(i2c, cmd);
+ }
+ 
+ static void cs75xx_i2c_process(struct cs75xx_i2c *i2c, u32 ack)
+ {
+ 	struct i2c_msg *msg = i2c->msg;
+ 
+-	/* Late interrupt of a transfer that timed out */
+ 	if (i2c->state == CS75XX_I2C_IDLE)
+ 		return;
+ 
++	/* DONE can take the lock before an expired timer runs. */
++	if (time_after_eq(jiffies, i2c->deadline)) {
++		cs75xx_i2c_finish(i2c, -ETIMEDOUT);
++		return;
++	}
++
+ 	if (ack & CS75XX_I2C_ACK_AL) {
+ 		cs75xx_i2c_finish(i2c, -EAGAIN);
+ 		return;
+@@ -219,45 +235,46 @@ static irqreturn_t cs75xx_i2c_isr(int ir
+ 	return IRQ_HANDLED;
+ }
+ 
++static void cs75xx_i2c_timeout(struct timer_list *timer)
++{
++	struct cs75xx_i2c *i2c = timer_container_of(i2c, timer, timer);
++
++	guard(spinlock_irqsave)(&i2c->lock);
++
++	if (i2c->state == CS75XX_I2C_IDLE)
++		return;
++
++	/* Progress moves the deadline without rearming on every byte. */
++	if (time_before(jiffies, i2c->deadline)) {
++		mod_timer(timer, i2c->deadline);
++		return;
++	}
++
++	cs75xx_i2c_finish(i2c, -ETIMEDOUT);
++}
++
+ static int cs75xx_i2c_xfer_msg(struct cs75xx_i2c *i2c, struct i2c_msg *msg,
+ 			       unsigned long timeout, bool last)
+ {
+-	enum cs75xx_i2c_state state = CS75XX_I2C_ADDR;
+-	unsigned int pos = 0;
+-
+ 	spin_lock_irq(&i2c->lock);
+ 	reinit_completion(&i2c->done);
++	/* The current tick can end immediately after sampling jiffies. */
++	i2c->timeout = min(timeout + 1, (unsigned long)LONG_MAX);
+ 	i2c->msg = msg;
+ 	i2c->pos = 0;
+ 	i2c->last = last;
+ 	i2c->err = 0;
+ 	i2c->state = CS75XX_I2C_ADDR;
+ 	writel(i2c_8bit_addr_from_msg(msg), i2c->base + CS75XX_I2C_TXR);
+-	writel(CS75XX_I2C_CTRL_START | CS75XX_I2C_CTRL_WRITE,
+-	       i2c->base + CS75XX_I2C_CTRL);
++	cs75xx_i2c_start_cmd(i2c, CS75XX_I2C_CTRL_START | CS75XX_I2C_CTRL_WRITE);
++	mod_timer(&i2c->timer, i2c->deadline);
+ 	spin_unlock_irq(&i2c->lock);
+ 
+-	/* A long message may need several timeouts at low bus rates. */
+-	while (!wait_for_completion_timeout(&i2c->done, timeout)) {
+-		spin_lock_irq(&i2c->lock);
+-		if (i2c->state == CS75XX_I2C_IDLE) {
+-			spin_unlock_irq(&i2c->lock);
+-			break;
+-		}
+-
+-		/* The address and a standalone STOP do not advance pos. */
+-		if (i2c->state != state || i2c->pos != pos) {
+-			state = i2c->state;
+-			pos = i2c->pos;
+-			spin_unlock_irq(&i2c->lock);
+-			continue;
+-		}
+-
+-		i2c->state = CS75XX_I2C_IDLE;
+-		spin_unlock_irq(&i2c->lock);
++	wait_for_completion(&i2c->done);
++	timer_delete_sync(&i2c->timer);
++	if (i2c->err == -ETIMEDOUT) {
+ 		dev_err(i2c->dev, "transfer timed out, resetting the controller\n");
+ 		cs75xx_i2c_reset(i2c);
+-		return -ETIMEDOUT;
+ 	}
+ 
+ 	return i2c->err;
+@@ -345,6 +362,7 @@ static int cs75xx_i2c_probe(struct platf
+ 	i2c->dev = dev;
+ 	spin_lock_init(&i2c->lock);
+ 	init_completion(&i2c->done);
++	timer_setup(&i2c->timer, cs75xx_i2c_timeout, 0);
+ 
+ 	i2c->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(i2c->base))

@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] mtd: rawnand: macronix: check OTP status before changing
+ modes
+
+Check readiness after a legacy program operation and before leaving
+OTP after an error. Wait for completion after each failed attempt
+to clear OTP mode. Never repeat the page operation.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_macronix.c | 104 +++++++++++++++++++++++----
+ 1 file changed, 90 insertions(+), 14 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -6,6 +6,7 @@
+  * Author: Boris Brezillon <boris.brezillon@free-electrons.com>
+  */
+ 
++#include <linux/iopoll.h>
+ #include <linux/slab.h>
+ #include "linux/delay.h"
+ #include "internals.h"
+@@ -136,18 +137,14 @@ static void macronix_nand_onfi_init(stru
+ 		}
+ 	}
+ 
+-	if ((mxic->reliability_func & MACRONIX_READ_RETRY_BIT) == 0)
++	if (!p->supports_set_get_features ||
++	    !(mxic->reliability_func & MACRONIX_READ_RETRY_BIT))
+ 		return;
+ 
++	bitmap_set(p->set_feature_list, ONFI_FEATURE_ADDR_READ_RETRY, 1);
++	bitmap_set(p->get_feature_list, ONFI_FEATURE_ADDR_READ_RETRY, 1);
+ 	chip->read_retries = MACRONIX_NUM_READ_RETRY_MODES;
+ 	chip->ops.setup_read_retry = macronix_nand_setup_read_retry;
+-
+-	if (p->supports_set_get_features) {
+-		bitmap_set(p->set_feature_list,
+-			   ONFI_FEATURE_ADDR_READ_RETRY, 1);
+-		bitmap_set(p->get_feature_list,
+-			   ONFI_FEATURE_ADDR_READ_RETRY, 1);
+-	}
+ }
+ 
+ /*
+@@ -351,21 +348,84 @@ static int macronix_30lfxg18ac_get_otp_i
+ 	return 0;
+ }
+ 
++static int macronix_30lfxg18ac_otp_status(struct nand_chip *nand)
++{
++	u8 status;
++	int ret;
++
++	ret = nand_status_op(nand, &status);
++	if (ret)
++		return ret;
++	if (!(status & NAND_STATUS_READY))
++		return -ETIMEDOUT;
++
++	return status & NAND_STATUS_FAIL ? -EIO : 0;
++}
++
++static int macronix_30lfxg18ac_otp_set(struct nand_chip *nand, u8 *params)
++{
++	int ret;
++
++	ret = nand_set_features(nand, ONFI_FEATURE_ADDR_30LFXG18AC_OTP, params);
++	if (ret)
++		return ret;
++
++	return macronix_30lfxg18ac_otp_status(nand);
++}
++
+ static int macronix_30lfxg18ac_otp_enable(struct nand_chip *nand)
+ {
+ 	u8 feature_buf[ONFI_SUBFEATURE_PARAM_LEN] = { 0 };
+ 
+ 	feature_buf[0] = MACRONIX_30LFXG18AC_OTP_EN;
+-	return nand_set_features(nand, ONFI_FEATURE_ADDR_30LFXG18AC_OTP,
+-				 feature_buf);
++	return macronix_30lfxg18ac_otp_set(nand, feature_buf);
++}
++
++static int macronix_30lfxg18ac_otp_wait(struct nand_chip *nand,
++					unsigned int timeout_ms)
++{
++	u8 status;
++	int err, ret;
++
++	ret = read_poll_timeout(nand_status_op, err,
++				err || (status & NAND_STATUS_READY),
++				10, (timeout_ms ?: 1) * USEC_PER_MSEC, true,
++				nand, &status);
++	return ret ?: err;
+ }
+ 
+ static int macronix_30lfxg18ac_otp_disable(struct nand_chip *nand)
+ {
+-	u8 feature_buf[ONFI_SUBFEATURE_PARAM_LEN] = { 0 };
++	const struct nand_interface_config *conf = nand_get_interface_config(nand);
++	unsigned int timeout = NAND_COMMON_TIMING_MS(conf, tFEAT_max);
++	int addr = ONFI_FEATURE_ADDR_30LFXG18AC_OTP;
++	int attempt, ret;
++
++	/* Retry only the mode change, never the OTP page operation. */
++	for (attempt = 0; attempt < 2; attempt++) {
++		u8 params[ONFI_SUBFEATURE_PARAM_LEN] = {};
++
++		ret = macronix_30lfxg18ac_otp_set(nand, params);
++		if (!ret)
++			return 0;
++
++		/* SET may have timed out after sending the parameters. */
++		if (macronix_30lfxg18ac_otp_wait(nand, timeout))
++			return ret;
++
++		/* Legacy GET FEATURES cannot report a ready timeout. */
++		if (!nand_has_exec_op(nand))
++			continue;
+ 
+-	return nand_set_features(nand, ONFI_FEATURE_ADDR_30LFXG18AC_OTP,
+-				 feature_buf);
++		if (nand_get_features(nand, addr, params))
++			return ret;
++		if (!params[0])
++			return 0;
++		if (params[0] != MACRONIX_30LFXG18AC_OTP_EN)
++			return ret;
++	}
++
++	return ret;
+ }
+ 
+ static int __macronix_30lfxg18ac_rw_otp(struct mtd_info *mtd,
+@@ -406,6 +466,9 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 		else
+ 			ret = nand_read_page_op(nand, phys_page, offs_in_page,
+ 						&buf[bytes_handled], bytes_to_handle);
++		/* A legacy waitfunc can return a busy status without FAIL. */
++		if (!ret && write && !nand_has_exec_op(nand))
++			ret = macronix_30lfxg18ac_otp_status(nand);
+ 		if (ret)
+ 			goto out_otp;
+ 
+@@ -419,7 +482,16 @@ out_otp:
+ 	if (ret)
+ 		dev_err(&mtd->dev, "failed to perform OTP IO: %i\n", ret);
+ 
+-	cleanup = macronix_30lfxg18ac_otp_disable(nand);
++	/* Do not issue another SET FEATURES while a command is busy. */
++	cleanup = 0;
++	if (ret) {
++		const struct nand_interface_config *conf = nand_get_interface_config(nand);
++
++		cleanup = macronix_30lfxg18ac_otp_wait(nand,
++						       NAND_COMMON_TIMING_MS(conf, tPROG_max));
++	}
++	if (!cleanup)
++		cleanup = macronix_30lfxg18ac_otp_disable(nand);
+ 	if (cleanup)
+ 		dev_err(&mtd->dev, "failed to leave OTP mode after %s\n",
+ 			write ? "write" : "read");
+@@ -427,6 +499,10 @@ out_otp:
+ 	nand_deselect_target(nand);
+ 	nand_release_device(nand);
+ 
++	/* Only report a short write once normal access is restored. */
++	if (write && bytes_handled && !cleanup)
++		return 0;
++
+ 	return ret ?: cleanup;
+ }
+ 

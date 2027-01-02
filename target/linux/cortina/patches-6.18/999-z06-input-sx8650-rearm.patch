@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] Input: sx8654 - skip a stale SX8650 release after a new
+ sample
+
+A timeout can be running but still waiting for the lock when the
+IRQ thread reports a fresh sample. Check for a rearmed timer under
+the same lock before reporting a release.
+
+Fixes: 43df039c6d92 ("Input: sx8654 - add sx8650 support")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/input/touchscreen/sx8654.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/drivers/input/touchscreen/sx8654.c
++++ b/drivers/input/touchscreen/sx8654.c
+@@ -127,9 +127,12 @@ static void sx865x_penrelease_timer_hand
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&ts->lock, flags);
+-	sx865x_penrelease(ts);
++	/* A newer sample may have rearmed the timer while we waited. */
++	if (!timer_pending(t)) {
++		dev_dbg(&ts->client->dev, "penrelease by timer\n");
++		sx865x_penrelease(ts);
++	}
+ 	spin_unlock_irqrestore(&ts->lock, flags);
+-	dev_dbg(&ts->client->dev, "penrelease by timer\n");
+ }
+ 
+ static int sx8650_restart(struct sx8654 *ts)

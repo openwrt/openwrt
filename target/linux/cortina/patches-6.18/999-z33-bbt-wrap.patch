@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: retain the selected generation when repairing a
+ BBT
+
+After a counter wrap a primary table at generation zero may be
+newer than its mirror at 255. Copy the selected generation to
+both descriptors instead of using an unsigned maximum.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_bbt.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_bbt.c
++++ b/drivers/mtd/nand/raw/nand_bbt.c
+@@ -1059,10 +1059,10 @@ static int check_create(struct nand_chip
+ 		if (mtd_is_bitflip(res) || mtd_is_bitflip(res2))
+ 			writeops = 0x03;
+ 
+-		/* Update version numbers before writing */
+-		if (md) {
+-			td->version[i] = max(td->version[i], md->version[i]);
+-			md->version[i] = td->version[i];
++		/* Follow the copy selected above, including the 255 to 0 wrap. */
++		if (md && rd) {
++			td->version[i] = rd->version[i];
++			md->version[i] = rd->version[i];
+ 		}
+ 
+ 		/* Write the bad block table to the device? */

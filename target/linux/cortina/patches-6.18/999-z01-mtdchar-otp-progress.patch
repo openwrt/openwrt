@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] mtd: report short OTP writes without hiding mode exit errors
+
+An OTP write can program several pages before a later page fails.
+Report the completed bytes only if Macronix restored array mode.
+Return an error if cleanup failed, even for a request extending
+past the end of the OTP area. Stop on a successful short transfer
+instead of programming the failed page again.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/mtdchar.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+--- a/drivers/mtd/mtdchar.c
++++ b/drivers/mtd/mtdchar.c
+@@ -256,6 +256,15 @@ static ssize_t mtdchar_write(struct file
+ 		case MTD_FILE_MODE_OTP_USER:
+ 			ret = mtd_write_user_prot_reg(mtd, *ppos, len,
+ 						      &retlen, kbuf);
++			/*
++			 * Report each successful OTP operation before starting
++			 * another one. A later fault cannot undo programmed pages.
++			 */
++			if (!ret) {
++				*ppos += retlen;
++				total_retlen += retlen;
++				goto out;
++			}
+ 			break;
+ 
+ 		case MTD_FILE_MODE_RAW:
+@@ -297,6 +306,7 @@ static ssize_t mtdchar_write(struct file
+ 		}
+ 	}
+ 
++out:
+ 	kfree(kbuf);
+ 	return total_retlen;
+ } /* mtdchar_write */

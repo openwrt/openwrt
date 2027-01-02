@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: release software ECC after failed NAND scans
+
+Unwind a successfully initialized Hamming or BCH context on a
+later failure, including errors from the bad block table scan.
+Keep engine initialization failures on their own cleanup path.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_base.c | 27 ++++++++++++++++++---------
+ 1 file changed, 18 insertions(+), 9 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -6208,6 +6208,17 @@ static const struct nand_ops rawnand_ops
+ 	.isbad = rawnand_isbad,
+ };
+ 
++static void nand_cleanup_soft_ecc(struct nand_chip *chip)
++{
++	if (chip->ecc.engine_type != NAND_ECC_ENGINE_TYPE_SOFT)
++		return;
++
++	if (chip->ecc.algo == NAND_ECC_ALGO_HAMMING)
++		rawnand_sw_hamming_cleanup(chip);
++	else if (chip->ecc.algo == NAND_ECC_ALGO_BCH)
++		rawnand_sw_bch_cleanup(chip);
++}
++
+ /**
+  * nand_scan_tail - Scan for the NAND device
+  * @chip: NAND chip object
+@@ -6360,7 +6371,7 @@ static int nand_scan_tail(struct nand_ch
+ 		ecc->code_buf = kmalloc(mtd->oobsize, GFP_KERNEL);
+ 		if (!ecc->calc_buf || !ecc->code_buf) {
+ 			ret = -ENOMEM;
+-			goto err_nand_manuf_cleanup;
++			goto err_cleanup_soft_ecc;
+ 		}
+ 	}
+ 
+@@ -6403,7 +6414,7 @@ static int nand_scan_tail(struct nand_ch
+ 	if (ecc->total > mtd->oobsize) {
+ 		WARN(1, "Total number of ECC bytes exceeded oobsize\n");
+ 		ret = -EINVAL;
+-		goto err_nand_manuf_cleanup;
++		goto err_cleanup_soft_ecc;
+ 	}
+ 
+ 	/*
+@@ -6454,7 +6465,7 @@ static int nand_scan_tail(struct nand_ch
+ 
+ 	ret = nanddev_init(&chip->base, &rawnand_ops, mtd->owner);
+ 	if (ret)
+-		goto err_nand_manuf_cleanup;
++		goto err_cleanup_soft_ecc;
+ 
+ 	/* Adjust the MTD_CAP_ flags when NAND_ROM is set. */
+ 	if (chip->options & NAND_ROM)
+@@ -6530,6 +6541,9 @@ err_free_interface_config:
+ err_nanddev_cleanup:
+ 	nanddev_cleanup(&chip->base);
+ 
++err_cleanup_soft_ecc:
++	nand_cleanup_soft_ecc(chip);
++
+ err_nand_manuf_cleanup:
+ 	nand_manufacturer_cleanup(chip);
+ 
+@@ -6602,12 +6616,7 @@ EXPORT_SYMBOL(nand_scan_with_ids);
+  */
+ void nand_cleanup(struct nand_chip *chip)
+ {
+-	if (chip->ecc.engine_type == NAND_ECC_ENGINE_TYPE_SOFT) {
+-		if (chip->ecc.algo == NAND_ECC_ALGO_HAMMING)
+-			rawnand_sw_hamming_cleanup(chip);
+-		else if (chip->ecc.algo == NAND_ECC_ALGO_BCH)
+-			rawnand_sw_bch_cleanup(chip);
+-	}
++	nand_cleanup_soft_ecc(chip);
+ 
+ 	nanddev_cleanup(&chip->base);
+ 

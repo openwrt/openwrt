@@ -1,0 +1,52 @@
+From 105f22197aff936b88a0a4d76df56887ccdfbfbf Mon Sep 17 00:00:00 2001
+From: Guenter Roeck <linux@roeck-us.net>
+Date: Tue, 27 Oct 2026 09:03:53 -0700
+Subject: [PATCH] watchdog: core: Update last_keepalive in watchdog_start()
+
+When starting a watchdog whose hardware is already running,
+watchdog_start() calls __watchdog_ping() before marking the watchdog
+active, and fails to update wd_data->last_keepalive. As a result:
+
+1. wd_data->last_keepalive remains 0, causing watchdog_get_timeleft() to
+   calculate the elapsed time since the epoch and return 0 time left.
+2. watchdog_update_worker() inside __watchdog_ping() evaluates
+   watchdog_need_worker() and watchdog_next_keepalive() while WDOG_ACTIVE
+   is still clear, using wd_data->open_deadline instead of
+   wd_data->last_keepalive. If open_deadline has expired, the background
+   keepalive timer is not armed; conversely, if the active watchdog does
+   not need a worker, the boot keepalive timer is not canceled.
+
+Set WDOG_ACTIVE and wd_data->last_keepalive to started_at before calling
+__watchdog_ping(), and revert WDOG_ACTIVE and update the worker if
+__watchdog_ping() fails.
+
+Fixes: fbbe35dfcf94 ("watchdog: use __watchdog_ping in startup")
+Reviewed-by: Tzung-Bi Shih <tzungbi@kernel.org>
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+Link: https://patch.msgid.link/20261027160353.2519323-3-linux@roeck-us.net
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+
+(cherry picked from commit d8cda274400b52c5bb542158ae9f220f72f059f0)
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/watchdog/watchdog_dev.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -258,10 +258,14 @@ static int watchdog_start(struct watchdo
+ 
+ 	started_at = ktime_get();
+ 	if (watchdog_hw_running(wdd) && wdd->ops->ping) {
++		set_bit(WDOG_ACTIVE, &wdd->status);
++		wd_data->last_keepalive = started_at;
+ 		err = __watchdog_ping(wdd);
+ 		if (err == 0) {
+-			set_bit(WDOG_ACTIVE, &wdd->status);
+ 			watchdog_hrtimer_pretimeout_start(wdd);
++		} else {
++			clear_bit(WDOG_ACTIVE, &wdd->status);
++			watchdog_update_worker(wdd);
+ 		}
+ 	} else {
+ 		err = wdd->ops->start(wdd);

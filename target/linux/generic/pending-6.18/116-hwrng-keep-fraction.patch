@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] hwrng: Carry only the uncredited fraction between reads
+
+The fill thread keeps the previous remainder after crediting a
+whole bit. Retain the low ten bits on every successful iteration
+so a fraction cannot be counted twice.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/char/hw_random/core.c | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+--- a/drivers/char/hw_random/core.c
++++ b/drivers/char/hw_random/core.c
+@@ -554,12 +554,9 @@ static int hwrng_fillfn(void *unused)
+ 		if (rc <= 0)
+ 			continue;
+ 
+-		/* If we cannot credit at least one bit of entropy,
+-		 * keep track of the remainder for the next iteration
+-		 */
++		/* Carry only the fraction not credited by this iteration. */
+ 		entropy = rc * quality * 8 + entropy_credit;
+-		if ((entropy >> 10) == 0)
+-			entropy_credit = entropy;
++		entropy_credit = entropy % 1024;
+ 
+ 		/* Outside lock, sure, but y'know: randomness. */
+ 		add_hwgenerator_randomness((void *)rng_fillbuf, rc,
