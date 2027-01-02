@@ -15,7 +15,7 @@ tar_print_member() {
 	local name="$1"
 	local content="$2"
 	local mtime="${3:-$(date +%s)}"
-	local mode=644
+	local mode="${4:-644}"
 	local uid=0
 	local gid=0
 	local size=${#content}
@@ -63,7 +63,7 @@ tar_print_member() {
 
 	# print content data, padded to multiple of 512 byte
 	printf "%s" "$content"
-	__tar_print_padding $((512 - (size % 512)))
+	__tar_print_padding $(( (512 - size % 512) % 512 ))
 }
 
 tar_print_trailer() {

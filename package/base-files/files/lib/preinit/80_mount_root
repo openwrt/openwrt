@@ -1,19 +1,6 @@
 # Copyright (C) 2006 OpenWrt.org
 # Copyright (C) 2010 Vertical Communications
 
-missing_lines() {
-	local file1 file2 line
-	file1="$1"
-	file2="$2"
-	oIFS="$IFS"
-	IFS=":"
-	while read line; do
-		set -- $line
-		grep -q "^$1:" "$file2" || echo "$line"
-	done < "$file1"
-	IFS="$oIFS"
-}
-
 # Rootfs mount options can be passed by declaring in the kernel
 # cmdline as much options as needed prefixed with "rootfs_mount_options."
 #
@@ -42,11 +29,15 @@ do_mount_root() {
 		cd /
 		[ -f /sysupgrade.tgz ] && tar xzf /sysupgrade.tgz
 		[ -f /tmp/sysupgrade.tar ] && tar xf /tmp/sysupgrade.tar
-		missing_lines /tmp/passwd /etc/passwd >> /etc/passwd
-		missing_lines /tmp/group /etc/group >> /etc/group
-		missing_lines /tmp/shadow /etc/shadow >> /etc/shadow
+		local file new
+		for file in passwd group shadow; do
+			new="/tmp/$file"
+			[ -f "/rom/etc/$file" ] && new="/rom/etc/$file"
+			merge_users_restore "/etc/$file" "/tmp/.base.$file" "$new" "$file"
+		done
 		profile_migrate /tmp/profile
-		rm /tmp/passwd /tmp/group /tmp/shadow /tmp/profile
+		rm -f /tmp/passwd /tmp/group /tmp/shadow /tmp/profile
+		rm -f /tmp/.base.passwd /tmp/.base.group /tmp/.base.shadow
 		# Prevent configuration corruption on a power loss
 		sync
 	}
