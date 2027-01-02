@@ -132,6 +132,14 @@ const iftypes = [
 
 export let ifaces = {};
 
+function set_radio(iface, config) {
+	// MLO links can share an ifname across multiple netifd radios.
+	if ('radio' in iface && iface.radio !== config)
+		iface.multi_radio = true;
+
+	iface.radio = config;
+}
+
 function bss_info_get(daemon, ifname, timed_out) {
 	if (timed_out[daemon])
 		return null;
@@ -173,7 +181,7 @@ export function update() {
 				continue;
 
 			ifaces[v.ifname].ssid = v.config.ssid || v.config.mesh_id;
-			ifaces[v.ifname].radio = data.config;
+			set_radio(ifaces[v.ifname], data.config);
 
 			let bss_info = ifaces[v.ifname].bss_info;
 			let owe_transition_ifname = bss_info?.owe_transition_ifname;
@@ -181,7 +189,7 @@ export function update() {
 			if (v.config.owe_transition && ifaces[owe_transition_ifname]) {
 				ifaces[v.ifname].owe_transition_ifname = owe_transition_ifname;
 				ifaces[owe_transition_ifname].ssid = v.config.ssid;
-				ifaces[owe_transition_ifname].radio = data.config;
+				set_radio(ifaces[owe_transition_ifname], data.config);
 				ifaces[owe_transition_ifname].owe_transition_ifname = v.ifname
 			}
 		}
@@ -211,7 +219,7 @@ function format_channel(freq) {
 function format_band(freq) {
 	if (freq == 5935)
 		return '6';
-	if (freq < 2484)
+	if (freq <= 2484)
 		return '2.4';
 	if (freq < 5950)
 		return '5';
@@ -692,13 +700,21 @@ export function scan(dev) {
 
 	let scan = nl80211.request(nl80211.const.NL80211_CMD_GET_SCAN, nl80211.const.NLM_F_DUMP, { dev });
 
+	let iface = ifaces[dev];
+	let band = !iface?.multi_radio && iface?.radio?.radio != null ? iface.radio.band : null;
 	let cells = [];
 	for (let k, bss in scan) {
 		bss = bss.bss;
+
+		// The wiphy scan cache can also contain BSSes from sibling radios.
+		let bss_band = format_band(bss.frequency);
+		if (band && band != (bss_band == '2.4' ? '2g' : bss_band + 'g'))
+			continue;
+
 		let cell = {
 			bssid: uc(bss.bssid),
 			frequency: format_frequency(bss.frequency),
-			band: format_band(bss.frequency),
+			band: bss_band,
 			channel: format_channel(bss.frequency),
 			dbm: bss.signal_mbm / 100,
 
