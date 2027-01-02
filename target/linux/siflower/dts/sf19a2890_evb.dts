@@ -66,6 +66,25 @@
 
 &wlan_rf {
 	status = "okay";
+	siflower,lb-internal-pa;
+	siflower,hb-internal-pa;
+	nvmem-cells = <&wifi_calibration_factory_800>,
+		      <&cooling_temperature_factory_ae>;
+	nvmem-cell-names = "calibration", "cooling-temperature";
+};
+
+&wlan_lb {
+	status = "okay";
+	memory-region = <&wlan24_dsp>;
+	nvmem-cells = <&wifi_calibration_factory_800>, <&macaddr_factory_0>;
+	nvmem-cell-names = "calibration", "mac-address";
+};
+
+&wlan_hb {
+	status = "okay";
+	memory-region = <&wlan5_dsp>;
+	nvmem-cells = <&wifi_calibration_factory_800>, <&macaddr_factory_0>;
+	nvmem-cell-names = "calibration", "mac-address";
 };
 
 &uart0 {
@@ -121,8 +140,16 @@
 						reg = <0x0 0x6>;
 					};
 
+					cooling_temperature_factory_ae: cooling-temperature@ae {
+						reg = <0xae 0x2>;
+					};
+
 					rgmii_delay_factory_b2: rgmii-delay@b2 {
 						reg = <0xb2 0x4>;
+					};
+
+					wifi_calibration_factory_800: wifi-calibration@800 {
+						reg = <0x800 0xd36>;
 					};
 				};
 			};
