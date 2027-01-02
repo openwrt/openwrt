@@ -1,0 +1,58 @@
+From 2ce5ce3a3bffc5c212ef44d98e959ea8248d41b5 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Tue, 29 Dec 2026 23:05:55 +0200
+Subject: [PATCH] SAE: Reject association without a completed SAE
+ authentication
+
+A new SAE Commit message can start a new SAE authentication exchange when
+the previous one is in Accepted state. The sender of that Commit message
+is not authenticated, so the STA entry, including WLAN_STA_AUTH, is
+maintained as is. However, the PMK from the accepted exchange is either
+replaced or cleared at that point. (Re)Association Request frame
+processing checked only WLAN_STA_AUTH, so the association was accepted
+even if the new exchange was never completed.
+
+In the case where the PMK was cleared, e.g., due to a Commit message
+using another group, FT-SAE ended up deriving the PTK from an XXKey that
+is all zeros. This allowed a device that does not know the password to
+send such Commit messages using the MAC address of a STA that has
+completed SAE authentication and then complete association and 4-way
+handshake as that STA. This applied to a STA that had not yet associated
+and to an associated STA that uses PMF, but does not reply to SA Query.
+
+Fix this by rejecting association with an SAE AKM after SAE
+authentication unless the SAE state is Accepted. If this happens due to
+Commit messages from another device, the STA needs to authenticate again.
+That was the case already before this change since the STA and the AP
+would not have had the same PMK.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit 2ce5ce3a3bffc5c212ef44d98e959ea8248d41b5)
+---
+ src/ap/ieee802_11.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -7400,6 +7400,20 @@ skip_pmkid_update:
+ 		if (assoc_wpa_sm)
+ 			goto skip_sae_owe;
+ #ifdef CONFIG_SAE
++		if (wpa_auth_uses_sae(sta->wpa_sm) &&
++		    sta->auth_alg == WLAN_AUTH_SAE &&
++		    (!sta->sae || sta->sae->state != SAE_ACCEPTED)) {
++			/* WLAN_STA_AUTH remains set from the previously
++			 * accepted SAE authentication if a new Commit message
++			 * is received after that, but the PMK from that
++			 * exchange is not available anymore. */
++			wpa_printf(MSG_DEBUG, "SAE: STA " MACSTR
++				   " tried to associate without completed SAE authentication",
++				   MAC2STR(sta->addr));
++			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto out;
++		}
++
+ 		if (wpa_auth_uses_sae(sta->wpa_sm) && sta->sae &&
+ 		    sta->sae->state == SAE_ACCEPTED) {
+ 			if (!sta->sae->h2e &&

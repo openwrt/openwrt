@@ -1,0 +1,38 @@
+From fda1972f8d4222ae125204c6d73c54c253e1c56c Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Tue, 29 Dec 2026 23:05:55 +0200
+Subject: [PATCH] SAE: Do not use PMK from an incomplete SAE authentication
+
+hostapd_wpa_auth_get_psk() returned sta->sae->pmk without checking
+whether the SAE authentication exchange was completed. The PMK is not
+confirmed before Accepted state and it is not available at all (pmk_len
+== 0) if the SAE data has been cleared.
+
+Return a PMK only from a completed SAE authentication. This is an
+additional layer of protection for the case where the state changes after
+the (Re)Association Request frame has been processed and for the drivers
+that process that frame internally.
+
+Fixes: 47b55a3ef59d ("SAE: Use PMK in 4-way handshake")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit fda1972f8d4222ae125204c6d73c54c253e1c56c)
+---
+ src/ap/wpa_auth_glue.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/src/ap/wpa_auth_glue.c
++++ b/src/ap/wpa_auth_glue.c
+@@ -502,6 +502,12 @@ static const u8 * hostapd_wpa_auth_get_p
+ 	if (sta && sta->auth_alg == WLAN_AUTH_SAE) {
+ 		if (!sta->sae || prev_psk)
+ 			return NULL;
++		if (sta->sae->state != SAE_ACCEPTED || !sta->sae->pmk_len) {
++			wpa_printf(MSG_DEBUG,
++				   "SAE: No PMK from a completed SAE authentication available for "
++				   MACSTR, MAC2STR(sta->addr));
++			return NULL;
++		}
+ 		if (psk_len)
+ 			*psk_len = sta->sae->pmk_len;
+ 		return sta->sae->pmk;

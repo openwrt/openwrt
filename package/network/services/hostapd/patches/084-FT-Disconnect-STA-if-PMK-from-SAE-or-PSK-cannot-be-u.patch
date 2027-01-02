@@ -1,0 +1,37 @@
+From d75309b705c8310b956fd37121248b23364bde78 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Tue, 29 Dec 2026 23:22:03 +0200
+Subject: [PATCH] FT: Disconnect STA if PMK from SAE or PSK cannot be used as
+ XXKey
+
+A too short PMK is not used as the XXKey, but the authenticator continued to
+the 4-way handshake with sm->xxkey_len = 0 in such a case. The PTK cannot be
+derived without the XXKey, so reject the connection explicitly instead.
+This should not really happen since get_psk() does not return a PMK from an
+incomplete SAE authentication anymore, but it is better to not depend on
+that here.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit d75309b705c8310b956fd37121248b23364bde78)
+---
+ src/ap/wpa_auth.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -2937,6 +2937,14 @@ SM_STATE(WPA_PTK, INITPSK)
+ #endif /* CONFIG_IEEE80211R_AP */
+ 	}
+ #endif /* CONFIG_SAE */
++#ifdef CONFIG_IEEE80211R_AP
++	if (psk && wpa_key_mgmt_ft(sm->wpa_key_mgmt) && !sm->xxkey_len) {
++		wpa_printf(MSG_DEBUG,
++			   "FT: No XXKey available - reject connection");
++		sm->Disconnect = true;
++		return;
++	}
++#endif /* CONFIG_IEEE80211R_AP */
+ 	sm->req_replay_counter_used = 0;
+ }
+ 
