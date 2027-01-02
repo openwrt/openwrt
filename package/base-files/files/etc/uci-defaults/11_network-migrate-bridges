@@ -53,6 +53,42 @@ migrate_bridge() {
 	EOF
 }
 
+find_bridge() {
+	local config="$1"
+	local name type
+
+	config_get name "$config" name
+	config_get type "$config" type
+	[ "$name" = "$2" ] && [ "$type" = "bridge" ] && bridge="$config"
+}
+
+# netifd takes these options from the device section only, once there is one.
+migrate_bridge_options() {
+	local config="$1"
+	local device bridge option value
+
+	config_get device "$config" device
+	[ "$device" != "br-$config" ] && return
+
+	config_foreach find_bridge device "$device"
+	[ -z "$bridge" ] && return
+
+	for option in ageing_time bridge_empty forward_delay hash_max \
+		      hello_time igmp_snooping last_member_interval macaddr \
+		      max_age mtu multicast_querier priority query_interval \
+		      query_response_interval robustness stp vlan_filtering; do
+		config_get value "$config" "$option"
+		[ -z "$value" ] && continue
+
+		uci -q get "network.$bridge.$option" >/dev/null ||
+			uci set "network.$bridge.$option=$value"
+		uci delete "network.$config.$option"
+	done
+}
+
 config_load network
 config_foreach migrate_ports device
 config_foreach migrate_bridge interface
+
+config_load network
+config_foreach migrate_bridge_options interface
