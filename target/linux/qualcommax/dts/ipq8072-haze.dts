@@ -206,22 +206,11 @@
 &switch {
 	status = "okay";
 
-	ports {
+	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport1: port@1 {
+		swport1: ethernet-port@1 {
 			reg = <1>;
 			label = "lan4";
 			phy-handle = <&qca8075_0>;
@@ -230,32 +219,36 @@
 			status = "disabled";
 		};
 
-		swport2: port@2 {
+		swport2: ethernet-port@2 {
 			reg = <2>;
+			status = "okay";
 			label = "lan3";
 			phy-handle = <&qca8075_1>;
 			phy-mode = "psgmii";
 			pcs-handle = <&uniphy0 1>;
 		};
 
-		swport3: port@3 {
+		swport3: ethernet-port@3 {
 			reg = <3>;
+			status = "okay";
 			label = "lan2";
 			phy-handle = <&qca8075_2>;
 			phy-mode = "psgmii";
 			pcs-handle = <&uniphy0 2>;
 		};
 
-		swport4: port@4 {
+		swport4: ethernet-port@4 {
 			reg = <4>;
+			status = "okay";
 			label = "lan1";
 			phy-handle = <&qca8075_3>;
 			phy-mode = "psgmii";
 			pcs-handle = <&uniphy0 3>;
 		};
 
-		swport6: port@6 {
+		swport6: ethernet-port@6 {
 			reg = <6>;
+			status = "okay";
 			label = "wan";
 			phy-handle = <&aqr113c>;
 			phy-mode = "usxgmii";
@@ -263,10 +256,6 @@
 			pcs-handle = <&uniphy2 0>;
 		};
 	};
-};
-
-&edma {
-	status = "okay";
 };
 
 &pcie_qmp0 {

@@ -671,28 +671,17 @@
 
 &switch {
 	status = "okay";
-	dsa,member = <0 0>;
 
 	pinctrl-0 = <&uniphy_pins>;
 	pinctrl-names = "default";
 
-	ports {
+	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		port_switch: port@1 {
+		port_switch: ethernet-port@1 {
 			reg = <1>;
+			status = "okay";
 			label = "switch";
 			phy-handle = <&qca8075_8>;
 			phy-mode = "qsgmii";
@@ -701,8 +690,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port@2 {
+		ethernet-port@2 {
 			reg = <2>;
+			status = "okay";
 			label = "lan2";
 			phy-handle = <&qca8075_9>;
 			phy-mode = "qsgmii";
@@ -711,8 +701,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port@3 {
+		ethernet-port@3 {
 			reg = <3>;
+			status = "okay";
 			label = "lan1";
 			phy-handle = <&qca8075_a>;
 			phy-mode = "qsgmii";
@@ -721,8 +712,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port@4 {
+		ethernet-port@4 {
 			reg = <4>;
+			status = "okay";
 			label = "wan";
 			phy-handle = <&qca8075_b>;
 			phy-mode = "qsgmii";
@@ -731,8 +723,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port@5 {
+		ethernet-port@5 {
 			reg = <5>;
+			status = "okay";
 			label = "10g-sfp";
 			sfp = <&sfp>;
 			phy-mode = "10gbase-r";
@@ -742,8 +735,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port_10g_copper: port@6 {
+		port_10g_copper: ethernet-port@6 {
 			reg = <6>;
+			status = "okay";
 			label = "10g-copper";
 			phy-handle = <&aqr113c>;
 			phy-mode = "usxgmii";
@@ -764,10 +758,6 @@
 };
 
 &uniphy2 {
-	status = "okay";
-};
-
-&edma {
 	status = "okay";
 };
 

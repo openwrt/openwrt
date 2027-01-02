@@ -488,23 +488,13 @@
 &switch {
 	status = "okay";
 
-	ports {
+	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		lan4: port@1 {
+		lan4: ethernet-port@1 {
 			reg = <1>;
+			status = "okay";
 			label = "lan4";
 			phy-handle = <&qca8075_16>;
 			phy-mode = "qsgmii";
@@ -513,8 +503,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		lan3: port@2 {
+		lan3: ethernet-port@2 {
 			reg = <2>;
+			status = "okay";
 			label = "lan3";
 			phy-handle = <&qca8075_17>;
 			phy-mode = "qsgmii";
@@ -523,8 +514,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		lan2: port@3 {
+		lan2: ethernet-port@3 {
 			reg = <3>;
+			status = "okay";
 			label = "lan2";
 			phy-handle = <&qca8075_18>;
 			phy-mode = "qsgmii";
@@ -534,8 +526,9 @@
 		};
 
 
-		lan1: port@4 {
+		lan1: ethernet-port@4 {
 			reg = <4>;
+			status = "okay";
 			label = "lan1";
 			phy-handle = <&qca8075_19>;
 			phy-mode = "qsgmii";
@@ -544,8 +537,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port_10g_1: port@5 {
+		port_10g_1: ethernet-port@5 {
 			reg = <5>;
+			status = "okay";
 			label = "10g-1";
 			phy-handle = <&aqr113c_8>;
 			phy-mode = "usxgmii";
@@ -555,8 +549,9 @@
 			nvmem-cell-names = "mac-address";
 		};
 
-		port_10g_2: port@6 {
+		port_10g_2: ethernet-port@6 {
 			reg = <6>;
+			status = "okay";
 			label = "10g-2";
 			phy-handle = <&aqr113c_0>;
 			phy-mode = "usxgmii";
@@ -566,10 +561,6 @@
 			nvmem-cell-names = "mac-address";
 		};
 	};
-};
-
-&edma {
-	status = "okay";
 };
 
 &wifi {
