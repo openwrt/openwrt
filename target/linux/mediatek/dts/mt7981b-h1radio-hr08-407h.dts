@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+
+/dts-v1/;
+
+#include "mt7981b-h1radio-hr08-407h-common.dtsi"
+
+/ {
+	model = "H1 Radio HR08-407H";
+	compatible = "h1radio,hr08-407h", "mediatek,mt7981";
+
+	chosen {
+		bootargs-append = " ubi.mtd=ubi rootfstype=squashfs,erofs";
+	};
+};
+
+&ubi2_part {
+	read-only;
+};

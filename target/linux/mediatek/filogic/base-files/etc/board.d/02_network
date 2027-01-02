@@ -328,6 +328,12 @@ mediatek_setup_macs()
 	bananapi,bpi-r4-lite)
 		wan_mac=$(macaddr_add $(cat /sys/class/net/eth0/address) 1)
 		;;
+	h1radio,hr08-407h)
+		label_mac=$(mtd_get_mac_binary "Factory" 0x24)
+		[ -n "$label_mac" ] || return
+		wan_mac=$label_mac
+		lan_mac=$(macaddr_add "$label_mac" 3)
+		;;
 	h3c,magic-nx30-pro)
 		wan_mac=$(mtd_get_mac_ascii pdt_data_1 ethaddr)
 		lan_mac=$(macaddr_add "$wan_mac" 1)

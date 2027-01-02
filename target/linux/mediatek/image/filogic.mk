@@ -2188,6 +2188,22 @@ define Device/globitel_bt-r320
 endef
 TARGET_DEVICES += globitel_bt-r320
 
+define Device/h1radio_hr08-407h
+  DEVICE_VENDOR := H1 Radio
+  DEVICE_MODEL := HR08-407H
+  DEVICE_ALT0_VENDOR := KT
+  DEVICE_ALT0_MODEL := GiGA WiFi home ax
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-ledtrig-network kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  KERNEL_INITRAMFS_SUFFIX := .itb
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 47104k
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata | check-size $$$$(IMAGE_SIZE)
+  DEVICE_DTS := mt7981b-h1radio-hr08-407h
+endef
+TARGET_DEVICES += h1radio_hr08-407h
+
 define Device/h3c_magic-nx30-pro
   DEVICE_VENDOR := H3C
   DEVICE_MODEL := Magic NX30 Pro
