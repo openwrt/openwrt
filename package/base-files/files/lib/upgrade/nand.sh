@@ -79,7 +79,8 @@ identify_if_gzip() {
 
 nand_restore_config() {
 	local ubidev=$( nand_find_ubi "${CI_DATA_UBIPART:-$CI_UBIPART}" )
-	local ubivol="$( nand_find_volume $ubidev rootfs_data )"
+	local dataname="$(get_overlay_name)"
+	local ubivol="$( nand_find_volume $ubidev "$dataname" )"
 	if [ ! "$ubivol" ]; then
 		local ubidev=$( nand_find_ubi "${CI_ROOT_UBIPART:-$CI_UBIPART}" )
 		ubivol="$( nand_find_volume $ubidev "$CI_ROOTPART" )"
@@ -191,6 +192,7 @@ nand_upgrade_prepare_ubi() {
 	local kern_ubidev
 	local root_ubidev
 	local data_ubidev
+	local dataname="$(get_overlay_name)"
 
 	[ -n "$rootfs_length" -o -n "$kernel_length" ] || return 1
 
@@ -204,7 +206,7 @@ nand_upgrade_prepare_ubi() {
 
 	local kern_ubivol="$( nand_find_volume $kern_ubidev "$CI_KERNPART" )"
 	local root_ubivol="$( nand_find_volume $root_ubidev "$CI_ROOTPART" )"
-	local data_ubivol="$( nand_find_volume $data_ubidev rootfs_data )"
+	local data_ubivol="$( nand_find_volume $data_ubidev "$dataname" )"
 	[ "$root_ubivol" = "$kern_ubivol" ] && root_ubivol=
 
 	# remove ubiblocks
@@ -215,7 +217,7 @@ nand_upgrade_prepare_ubi() {
 	# kill volumes
 	[ "$kern_ubivol" ] && ubirmvol /dev/$kern_ubidev -N "$CI_KERNPART" || :
 	[ "$root_ubivol" ] && ubirmvol /dev/$root_ubidev -N "$CI_ROOTPART" || :
-	[ "$data_ubivol" ] && ubirmvol /dev/$data_ubidev -N rootfs_data || :
+	[ "$data_ubivol" ] && ubirmvol /dev/$data_ubidev -N "$dataname" || :
 
 	# create provisioning vol with the last volume ID, so the kernel and
 	# rootfs volumes keep their IDs; some devices hardcode them in root=
@@ -251,15 +253,15 @@ nand_upgrade_prepare_ubi() {
 		fi
 	fi
 
-	# create rootfs_data vol for non-ubifs rootfs
+	# create the overlay vol for non-ubifs rootfs
 	if [ "$rootfs_type" != "ubifs" ]; then
 		local rootfs_data_size_param="-m"
 		if [ -n "$rootfs_data_max" ]; then
 			rootfs_data_size_param="-s $rootfs_data_max"
 		fi
-		if ! ubimkvol /dev/$data_ubidev -N rootfs_data $rootfs_data_size_param; then
-			if ! ubimkvol /dev/$data_ubidev -N rootfs_data -m; then
-				echo "cannot initialize rootfs_data volume"
+		if ! ubimkvol /dev/$data_ubidev -N "$dataname" $rootfs_data_size_param; then
+			if ! ubimkvol /dev/$data_ubidev -N "$dataname" -m; then
+				echo "cannot initialize $dataname volume"
 				return 1
 			fi
 		fi
