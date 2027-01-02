@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Thu, 31 Dec 2026 23:00:01 +0300
+Subject: [PATCH] dt-bindings: watchdog: gpio: Describe reset-enable GPIOs
+
+Some boards gate the reset output of a GPIO-fed watchdog with GPIOs: it
+resets the system only while those lines are asserted. The TPV706 on
+the TP-Link SG2218 switch needs two active-low lines.
+
+Describe them as reset-enable-gpios. They have to stay deasserted until
+the watchdog is fed, so a gpio-hog cannot drive them.
+
+Reviewed-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+---
+ .../devicetree/bindings/watchdog/linux,wdt-gpio.yaml     | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+--- a/Documentation/devicetree/bindings/watchdog/linux,wdt-gpio.yaml
++++ b/Documentation/devicetree/bindings/watchdog/linux,wdt-gpio.yaml
+@@ -18,6 +18,13 @@ properties:
+     description: gpio connection to WDT reset pin
+     maxItems: 1
+ 
++  reset-enable-gpios:
++    description:
++      GPIOs that gate the reset output of the watchdog. It resets the system
++      only while all of them are asserted.
++    minItems: 1
++    maxItems: 2
++
+   hw_algo:
+     description: The algorithm used by the driver.
+     oneOf:
+@@ -63,6 +70,8 @@ examples:
+     watchdog {
+         compatible = "linux,wdt-gpio";
+         gpios = <&gpio3 9 GPIO_ACTIVE_LOW>;
++        reset-enable-gpios = <&gpio3 10 GPIO_ACTIVE_LOW>,
++                             <&gpio3 11 GPIO_ACTIVE_LOW>;
+         hw_algo = "toggle";
+         hw_margin_ms = <1600>;
+     };
