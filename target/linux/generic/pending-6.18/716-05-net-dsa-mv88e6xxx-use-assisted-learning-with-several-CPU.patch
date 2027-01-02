@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 25 Dec 2026 12:00:01 -0800
+Subject: [PATCH] net: dsa: mv88e6xxx: use assisted learning with several CPU
+ ports
+
+CPU ports learn the source address of FORWARD frames, which are sent for
+bridge ports with forwarding offload. The address of a station behind
+the CPU, such as a wireless client in the bridge, is then only known on
+the CPU port that its last frame came through. Frames to it from user
+ports assigned to another CPU port are dropped, as these ports may not
+send there.
+
+With more than one CPU port, disable learning on the CPU ports and set
+assisted_learning_on_cpu_port, so that DSA installs these addresses as
+host addresses, on every CPU port in use.
+
+The bridge can have such addresses in VLANs that no port of the switch
+is in. These cannot be loaded, as there is no VTU entry, and do not need
+to be, so do not return an error for them.
+
+The addresses are loaded as static entries, which the switch does not
+move by itself. When a station moves from behind the CPU to a user port,
+the other user ports cannot reach it until the bridge sees a frame from
+it on the new port, or its old entry ages out (5 minutes by default).
+Access points usually send a broadcast on behalf of a new client, which
+updates the entry right away.
+
+Nothing changes with a single CPU port.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+--- a/drivers/net/dsa/mv88e6xxx/chip.c
++++ b/drivers/net/dsa/mv88e6xxx/chip.c
+@@ -2915,6 +2915,14 @@ static int mv88e6xxx_port_fdb_add(struct
+ 	mv88e6xxx_reg_lock(chip);
+ 	err = mv88e6xxx_port_db_load_purge(chip, port, addr, vid,
+ 					   MV88E6XXX_G1_ATU_DATA_STATE_UC_STATIC);
++	/* The bridge may have host addresses in VLANs that no port of the
++	 * switch is in. There is nothing to load for those.
++	 */
++	if (err == -EOPNOTSUPP && ds->assisted_learning_on_cpu_port &&
++	    !dsa_is_user_port(ds, port)) {
++		err = 0;
++		goto out;
++	}
+ 	if (err)
+ 		goto out;
+ 
+@@ -2936,6 +2944,9 @@ static int mv88e6xxx_port_fdb_del(struct
+ 
+ 	mv88e6xxx_reg_lock(chip);
+ 	err = mv88e6xxx_port_db_load_purge(chip, port, addr, vid, 0);
++	if (err == -EOPNOTSUPP && ds->assisted_learning_on_cpu_port &&
++	    !dsa_is_user_port(ds, port))
++		err = 0;
+ 	mv88e6xxx_reg_unlock(chip);
+ 
+ 	return err;
+@@ -3561,13 +3572,14 @@ static int mv88e6xxx_setup_port(struct m
+ 	 * on all user ports since they start out in standalone
+ 	 * mode. When joining a bridge, learning will be configured to
+ 	 * match the bridge port settings. Enable learning on all
+-	 * DSA/CPU ports. NOTE: FROM_CPU frames always bypass the
+-	 * learning process.
++	 * DSA/CPU ports, except on CPU ports with assisted learning.
++	 * NOTE: FROM_CPU frames always bypass the learning process.
+ 	 *
+ 	 * Disable HoldAt1, IntOnAgeOut, LockedPort, IgnoreWrongData,
+ 	 * and RefreshLocked. I.e. setup standard automatic learning.
+ 	 */
+-	if (dsa_is_user_port(ds, port))
++	if (dsa_is_user_port(ds, port) ||
++	    (dsa_is_cpu_port(ds, port) && ds->assisted_learning_on_cpu_port))
+ 		reg = 0;
+ 	else
+ 		reg = 1 << port;
+@@ -4013,6 +4025,13 @@ static int mv88e6xxx_setup(struct dsa_sw
+ 		ds->max_num_bridges = MV88E6XXX_MAX_PVT_SWITCHES -
+ 				      ds->dst->last_switch - 1;
+ 
++	/* With several CPU ports, an address learned from the CPU would only
++	 * point at the CPU port that the last frame came through, and be out
++	 * of reach of the user ports assigned to another one. Let DSA install
++	 * the addresses behind the CPU on every CPU port in use instead.
++	 */
++	ds->assisted_learning_on_cpu_port = hweight32(dsa_cpu_ports(ds)) > 1;
++
+ 	mv88e6xxx_reg_lock(chip);
+ 
+ 	if (chip->info->ops->setup_errata) {
