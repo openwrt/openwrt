@@ -4074,6 +4074,39 @@ define Device/tplink_tl-xtr8488
 endef
 TARGET_DEVICES += tplink_tl-xtr8488
 
+# Second-stage U-Boot for the "uboot" UBI volume of the slot, carried in
+# the sysupgrade tar next to kernel and root.
+define Build/vx830v-append-uboot
+	$(eval SUPGRADE_DIR := sysupgrade-$(if $(BOARD_NAME),$(BOARD_NAME),$(DEVICE_NAME)))
+	rm -rf $@.uboot
+	mkdir -p $@.uboot/$(SUPGRADE_DIR)
+	cp $(STAGING_DIR_IMAGE)/mt7986_tplink_vx830v-u-boot-chainload.bin \
+		$@.uboot/$(SUPGRADE_DIR)/uboot
+	tar -C $@.uboot --owner=0 --group=0 --numeric-owner \
+		$(if $(SOURCE_DATE_EPOCH),--mtime=@$(SOURCE_DATE_EPOCH)) \
+		-rf $@ $(SUPGRADE_DIR)/uboot
+	rm -rf $@.uboot
+endef
+
+define Device/tplink_vx830v
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := VX830v
+  DEVICE_DTS := mt7986a-tplink-vx830v
+  DEVICE_DTS_DIR := ../dts
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGE_SIZE := 40960k
+  KERNEL_IN_UBI := 1
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	    fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  IMAGE/sysupgrade.bin := sysupgrade-tar | vx830v-append-uboot | append-metadata
+  DEVICE_PACKAGES := kmod-sfp kmod-usb3 \
+	    kmod-mt7915e kmod-mt7986-firmware mt7986-wo-firmware \
+	    kmod-leds-gpio kmod-ledtrig-network kmod-usb-ledtrig-usbport
+endef
+TARGET_DEVICES += tplink_vx830v
+
 define Device/ubnt_unifi-6-plus
   DEVICE_VENDOR := Ubiquiti
   DEVICE_MODEL := UniFi U6+

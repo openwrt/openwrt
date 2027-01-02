@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nicolò Veronese <nicveronese@gmail.com>
+Date: Thu, 24 Dec 2026 12:00:00 +0100
+Subject: [PATCH] board: mediatek: add TP-Link VX830v
+
+Second-stage U-Boot for the TP-Link VX830v, stored in the "uboot" UBI
+volume of each firmware slot in place of the stock one. The stock first
+stage U-Boot selects the slot and reads the "uboot" volume to
+0x41dfffc0 and the "kernel" volume to 0x46000000 before it starts this
+build, so the kernel FIT is already in memory. The EN8811H firmware is
+appended to this build inside the same uImage, at 2 MiB from its start.
+
+From preboot it runs "mdio probe" on both EN8811H PHYs, whose driver
+loads that firmware, then boots the kernel FIT from memory with no
+delay. Like the stock second stage, it only reads tp_boot_idx from the
+stock environment to pass the slot already booted as ubi.mtd. Nothing on
+flash is written.
+
+The build is kept minimal: the stock first stage can be interrupted and
+already provides the console and TFTP recovery, so there is no boot
+menu, no autoboot delay and no network command here.
+
+Signed-off-by: Nicolò Veronese <nicveronese@gmail.com>
+---
+--- /dev/null
++++ b/arch/arm/dts/mt7986a-tplink-vx830v.dts
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: GPL-2.0
++
++/dts-v1/;
++#include "mt7986.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	#address-cells = <1>;
++	#size-cells = <1>;
++	model = "TP-Link VX830v";
++	compatible = "mediatek,mt7986", "mediatek,mt7986-rfb";
++
++	chosen {
++		stdout-path = &uart0;
++		tick-timer = &timer0;
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x40000000 0x20000000>;
++	};
++};
++
++&uart0 {
++	mediatek,force-highspeed;
++	status = "okay";
++};
++
++&eth {
++	status = "okay";
++	mediatek,gmac-id = <0>;
++	phy-mode = "2500base-x";
++	mediatek,switch = "mt7531";
++	reset-gpios = <&pio 5 GPIO_ACTIVE_HIGH>;
++
++	fixed-link {
++		speed = <2500>;
++		full-duplex;
++	};
++};
++
++&pio {
++	spi_flash_pins: spi0-pins-func-1 {
++		mux {
++			function = "flash";
++			groups = "spi0", "spi0_wp_hold";
++		};
++
++		conf-pu {
++			pins = "SPI2_CS", "SPI2_HOLD", "SPI2_WP";
++			drive-strength = <MTK_DRIVE_8mA>;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_00>;
++		};
++
++		conf-pd {
++			pins = "SPI2_CLK", "SPI2_MOSI", "SPI2_MISO";
++			drive-strength = <MTK_DRIVE_8mA>;
++			bias-pull-down = <MTK_PUPD_SET_R1R0_00>;
++		};
++	};
++};
++
++&spi0 {
++	#address-cells = <1>;
++	#size-cells = <0>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi_flash_pins>;
++	status = "okay";
++	must_tx;
++	enhance_timing;
++	dma_ext;
++	ipm_design;
++	support_quad;
++	tick_dly = <1>;
++	sample_sel = <0>;
++
++	spi_nand@1 {
++		compatible = "spi-nand";
++		reg = <1>;
++		spi-max-frequency = <20000000>;
++	};
++};
++
++&watchdog {
++	status = "okay";
++};
+--- /dev/null
++++ b/configs/mt7986_tplink_vx830v_defconfig
+@@ -0,0 +1,61 @@
++CONFIG_ARM=y
++CONFIG_SYS_HAS_NONCACHED_MEMORY=y
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_ARCH_MEDIATEK=y
++CONFIG_TEXT_BASE=0x41e00000
++CONFIG_SYS_MALLOC_F_LEN=0x4000
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_DEFAULT_DEVICE_TREE="mt7986a-tplink-vx830v"
++CONFIG_TARGET_MT7986=y
++CONFIG_SYS_LOAD_ADDR=0x46000000
++CONFIG_DEBUG_UART_BASE=0x11002000
++CONFIG_DEBUG_UART_CLOCK=40000000
++CONFIG_DEBUG_UART=y
++CONFIG_FIT=y
++CONFIG_BOOTDELAY=-2
++CONFIG_USE_PREBOOT=y
++CONFIG_DEFAULT_FDT_FILE="mediatek/mt7986a-tplink-vx830v.dtb"
++# CONFIG_BOARD_INIT is not set
++# CONFIG_BOARD_LATE_INIT is not set
++CONFIG_HUSH_PARSER=y
++CONFIG_SYS_PROMPT="MT7986> "
++CONFIG_CMD_GPIO=y
++CONFIG_CMD_MTD=y
++# CONFIG_CMD_BOOTP is not set
++# CONFIG_CMD_TFTPBOOT is not set
++# CONFIG_CMD_WGET is not set
++# CONFIG_CMD_NFS is not set
++# CONFIG_CMD_PING is not set
++# CONFIG_CMD_DHCP is not set
++CONFIG_CMD_MDIO=y
++CONFIG_OF_EMBED=y
++CONFIG_ENV_RELOC_GD_ENV_ADDR=y
++CONFIG_ENV_USE_DEFAULT_ENV_TEXT_FILE=y
++CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="defenvs/tplink_vx830v_env"
++CONFIG_NET_RANDOM_ETHADDR=y
++CONFIG_CLK=y
++# CONFIG_MMC is not set
++CONFIG_MTD=y
++CONFIG_DM_MTD=y
++CONFIG_MTD_SPI_NAND=y
++CONFIG_NMBM=y
++CONFIG_NMBM_MTD=y
++CONFIG_ENABLE_NAND_NMBM=y
++CONFIG_NMBM_MAX_RATIO=1
++CONFIG_NMBM_MAX_BLOCKS=256
++CONFIG_MEDIATEK_ETH=y
++CONFIG_PHY_FIXED=y
++CONFIG_PHY_AIROHA=y
++CONFIG_PHY_AIROHA_EN8811=y
++CONFIG_PHY=y
++CONFIG_PINCTRL=y
++CONFIG_PINCONF=y
++CONFIG_PINCTRL_MT7986=y
++CONFIG_POWER_DOMAIN=y
++CONFIG_MTK_POWER_DOMAIN=y
++CONFIG_RAM=y
++CONFIG_DM_SERIAL=y
++CONFIG_MTK_SERIAL=y
++CONFIG_SPI=y
++CONFIG_DM_SPI=y
++CONFIG_MTK_SPIM=y
+--- /dev/null
++++ b/defenvs/tplink_vx830v_env
+@@ -0,0 +1,12 @@
++loadaddr=0x46000000
++mtdids=nmbm0=nmbm0
++mtdparts=nmbm0:2m(boot),1m(u-boot-env),6m(misc_ro),6m(misc_rw),40m(ubi0),40m(ubi1)
++tp_boot_idx=0
++preboot=run en8811h_init
++bootcmd=run set_bootargs && bootm $loadaddr
++en8811h_fw_addr=0x42000000
++en8811h_load_firmware=setenv en8811h_load_firmware_addr $en8811h_fw_addr && setenv en8811h_load_firmware_size 0x24000
++en8811h_init=gpio set 6 ; gpio set 11 ; sleep 0.1 ; mdio probe ethernet@15100000 e 2500base-x ; mdio probe ethernet@15100000 f 2500base-x
++env_scratch=0x45000000
++tp_env_import=mtd read u-boot-env $env_scratch 0 0x20000 && env import -c $env_scratch 0x20000 tp_boot_idx
++set_bootargs=run tp_env_import ; env exists tp_boot_idx || setenv tp_boot_idx 0 ; setenv bootargs "ubi.mtd=ubi$tp_boot_idx console=ttyS0,115200n1 loglevel=8 earlycon=uart8250,mmio32,0x11002000"
