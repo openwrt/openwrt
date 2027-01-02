@@ -135,7 +135,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  
  	/*
  	 * Determine if the frame has been successfully transmitted and
-@@ -545,6 +556,64 @@ void rt2x00lib_txdone(struct queue_entry
+@@ -559,6 +570,64 @@ void rt2x00lib_txdone(struct queue_entry
  }
  EXPORT_SYMBOL_GPL(rt2x00lib_txdone);
  
@@ -336,7 +336,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  static int rt2x00queue_alloc_entries(struct data_queue *queue)
 --- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
 +++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.h
-@@ -362,6 +362,12 @@ struct txentry_desc {
+@@ -365,6 +365,12 @@ struct txentry_desc {
   * @ENTRY_DATA_STATUS_PENDING: The entry has been send to the device and
   *	returned. It is now waiting for the status reporting before the
   *	entry can be reused again.
@@ -349,7 +349,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
   */
  enum queue_entry_flags {
  	ENTRY_BCN_ASSIGNED,
-@@ -370,6 +376,9 @@ enum queue_entry_flags {
+@@ -373,6 +379,9 @@ enum queue_entry_flags {
  	ENTRY_DATA_PENDING,
  	ENTRY_DATA_IO_FAILED,
  	ENTRY_DATA_STATUS_PENDING,
@@ -359,7 +359,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  };
  
  /**
-@@ -458,6 +467,8 @@ enum data_queue_flags {
+@@ -461,6 +470,8 @@ enum data_queue_flags {
   * @wd_count: watchdog counter number of times entry does change
   *      in the queue
   * @wd_idx: index of queue entry saved by watchdog
@@ -368,7 +368,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
   * @txop: maximum burst time.
   * @aifs: The aifs value for outgoing frames (field ignored in RX queue).
   * @cw_min: The cw min value for outgoing frames (field ignored in RX queue).
-@@ -489,6 +500,8 @@ struct data_queue {
+@@ -492,6 +503,8 @@ struct data_queue {
  	unsigned short wd_count;
  	unsigned int wd_idx;
  

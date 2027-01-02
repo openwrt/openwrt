@@ -95,9 +95,9 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  	rt2x00_desc_write(txwi, 1, word);
  
  	/*
-@@ -1121,6 +1151,137 @@ void rt2800_txdone_entry(struct queue_en
+@@ -1146,6 +1176,137 @@ static bool rt2800_entry_fetched(struct
+ 	return fetched;
  }
- EXPORT_SYMBOL_GPL(rt2800_txdone_entry);
  
 +/*
 + * Complete the entries at the head of the queue that are done with DMA
@@ -233,7 +233,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  void rt2800_txdone(struct rt2x00_dev *rt2x00dev, unsigned int quota)
  {
  	struct data_queue *queue;
-@@ -1143,6 +1304,12 @@ void rt2800_txdone(struct rt2x00_dev *rt
+@@ -1168,6 +1329,12 @@ void rt2800_txdone(struct rt2x00_dev *rt
  		qid = rt2x00_get_field32(reg, TX_STA_FIFO_PID_QUEUE);
  		/* Convert Ralink hardware queue index to IEEE80211 queue id. */
  		qid = rt2ac[qid];
@@ -246,7 +246,7 @@ Signed-off-by: Rosen Penev <rosenp@gmail.com>
  		queue = rt2x00queue_get_tx_queue(rt2x00dev, qid);
  
  		if (unlikely(rt2x00queue_empty(queue))) {
-@@ -1212,6 +1379,11 @@ bool rt2800_txstatus_pending(struct rt2x
+@@ -1264,6 +1431,11 @@ bool rt2800_txstatus_pending(struct rt2x
  	struct data_queue *queue;
  	struct queue_entry *entry;
  

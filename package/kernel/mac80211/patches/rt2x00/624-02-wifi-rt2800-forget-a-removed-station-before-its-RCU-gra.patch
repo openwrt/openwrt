@@ -49,7 +49,7 @@ Signed-off-by: Marco Martins <marcomartins86@gmail.com>
  		else
  			skbdesc->sta = NULL;
  		rt2x00lib_txdone_nomatch(entry, &txdesc);
-@@ -1946,7 +1946,7 @@ int rt2800_sta_add(struct ieee80211_hw *
+@@ -1998,7 +1998,7 @@ int rt2800_sta_add(struct ieee80211_hw *
  		return 0;
  
  	__set_bit(wcid - WCID_START, drv_data->sta_ids);
@@ -58,7 +58,7 @@ Signed-off-by: Marco Martins <marcomartins86@gmail.com>
  
  	/*
  	 * Clean up WCID attributes and write STA address to the device.
-@@ -1979,13 +1979,35 @@ int rt2800_sta_remove(struct ieee80211_h
+@@ -2031,13 +2031,35 @@ int rt2800_sta_remove(struct ieee80211_h
  	 * get renewed when the WCID is reused.
  	 */
  	rt2800_config_wcid(rt2x00dev, NULL, wcid);
@@ -95,7 +95,7 @@ Signed-off-by: Marco Martins <marcomartins86@gmail.com>
  void rt2800_pre_reset_hw(struct rt2x00_dev *rt2x00dev)
  {
  	struct rt2800_drv_data *drv_data = rt2x00dev->drv_data;
-@@ -1994,7 +2016,7 @@ void rt2800_pre_reset_hw(struct rt2x00_d
+@@ -2046,7 +2068,7 @@ void rt2800_pre_reset_hw(struct rt2x00_d
  	int i, wcid;
  
  	for (wcid = WCID_START; wcid <= WCID_END; wcid++) {
