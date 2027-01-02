@@ -1,0 +1,30 @@
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -676,6 +676,17 @@
+ 	  of the RTL8231 GPIO and LED expander chip.
+ 	  When built as a module, this module will be named leds-rtl8231.
+ 
++config LEDS_RTL9607C
++	tristate "Realtek RTL9607C hardware LED controller support"
++	depends on LEDS_CLASS
++	depends on MFD_SYSCON
++	help
++	  This option enables support for the parallel LED controller found in
++	  the Realtek RTL9607C switch core. The LED controller is accessed
++	  through the parent syscon register map and exposes each LED as a
++	  standard Linux LED class device.
++	  When built as a module, this module will be named leds-rtl9607c.
++
+ config LEDS_BD2606MVV
+ 	tristate "LED driver for BD2606MVV"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -85,6 +85,7 @@
+ obj-$(CONFIG_LEDS_QNAP_MCU)		+= leds-qnap-mcu.o
+ obj-$(CONFIG_LEDS_REGULATOR)		+= leds-regulator.o
+ obj-$(CONFIG_LEDS_RTL8231)		+= leds-rtl8231.o
++obj-$(CONFIG_LEDS_RTL9607C)		+= leds-rtl9607c.o
+ obj-$(CONFIG_LEDS_SC27XX_BLTC)		+= leds-sc27xx-bltc.o
+ obj-$(CONFIG_LEDS_ST1202)		+= leds-st1202.o
+ obj-$(CONFIG_LEDS_SUN50I_A100)		+= leds-sun50i-a100.o

@@ -61,3 +61,16 @@ define Device/eltex_rg-5520
 endef
 TARGET_DEVICES += eltex_rg-5520
 
+define Device/znxt_znhe602a
+  SOC := rtl9607
+  DEVICE_VENDOR := ZNXT
+  DEVICE_MODEL := ZNHE602A
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 5m
+  IMAGE_SIZE := 20m
+  $(Device/kernel-lzma)
+  KERNEL := $$(KERNEL) | check-size $$(KERNEL_SIZE)
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | sysupgrade-tar rootfs=$$$$@ | append-metadata
+endef
+TARGET_DEVICES += znxt_znhe602a
