@@ -87,6 +87,7 @@
 #define RTMD_PHY_AQR813				0x31c31cb2
 #define RTMD_PHY_RTL8214_OR_8218		0x001cc981
 #define RTMD_PHY_RTL8214QF			0x001ccab0
+#define RTMD_PHY_RTL8218B_E			0x001cc980
 #define RTMD_PHY_RTL8218D			0x001cc983
 #define RTMD_PHY_RTL8218E			0x001cc984
 #define RTMD_PHY_RTL8221B_VB_CG			0x001cc849
@@ -735,6 +736,7 @@ static int rtmd_get_phy_info(struct rtmd_ctrl *ctrl, int pn, struct rtmd_phy_inf
 		phyinfo->mac_type = RTMD_PHY_MAC_1G;
 		break;
 	case RTMD_PHY_RTL8214_OR_8218:
+	case RTMD_PHY_RTL8218B_E:
 	case RTMD_PHY_RTL8218D:
 	case RTMD_PHY_RTL8218E:
 		phyinfo->mac_type = RTMD_PHY_MAC_1G;
