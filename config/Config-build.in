@@ -472,4 +472,11 @@ menu "Global build settings"
 		  execute untrusted bytecode and selects the seccomp-variants
 		  of procd
 
+	config USE_UDEBUG
+		bool "Enable udebug ring-buffer tracing"
+		default !SMALL_FLASH
+		help
+		  This option enables udebug ring-buffer tracing support across
+		  supported system daemons.
+
 endmenu
