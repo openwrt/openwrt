@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:51:34 -0800
+Subject: [PATCH] net: pcs: airoha: fix USXGMII rate adaptation on speed changes
+
+In airoha_pcs_link_up(), USXGMII mode and rate-adaptation registers were
+only programmed on the non-inband path, leaving in-band USXGMII links at
+stale rate-adaptation settings after speed changes. In addition, the
+hardware USXGMII rate-adaptation registers only support 100M through 10G
+(no 10M encoding); filtering 10baseT in pcs_validate() stops local
+advertisement, and clearing state->link when a received USXGMII partner
+word decodes to SPEED_10 prevents phylink from raising carrier while
+airoha_pcs_link_up() aborts before enabling XFI MAC traffic.
+
+Match the Airoha EN7581/AN7583 SDK USXGMII rate setup (USXGMII_10G
+through USXGMII_100M and usxgmii_pcs_an_ctrl7):
+- Enable RX/TX rate-adaptation bypass in RATE_ADAPT_CTRL_0 at 10G full
+  line rate and disable bypass at 5G/2.5G/1G/100M, programming the
+  selected rate in RATE_ADAPT_CTRL_11 for both in-band and forced modes.
+- Set AIROHA_PCS_USXGMII_RATE_UPDATE_MODE and AIROHA_PCS_USXGMII_MODE in
+  AN_CONTROL_7 only for 10GBASER or out-of-band USXGMII, leaving
+  RATE_UPDATE_MODE clear for in-band USXGMII as configured in
+  airoha_pcs_config() so hardware AN stays in control of PCS mode.
+
+Extract airoha_pcs_set_rate_adaptation() (shared with airoha_pcs_config())
+and airoha_pcs_set_usxgmii_speed(), invoke speed setup for both in-band
+and out-of-band USXGMII/10GBASER links in airoha_pcs_link_up(), filter
+10baseT in airoha_pcs_validate(), and report decoded SPEED_10 USXGMII
+partner words as link down in airoha_pcs_get_state_usxgmii().
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -426,6 +426,9 @@ static void airoha_pcs_get_state_usxgmii
+ 	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
+ 
+ 	phylink_decode_usxgmii_word(state, lpa);
++
++	if (state->speed == SPEED_10)
++		state->link = false;
+ }
+ 
+ static void airoha_pcs_get_state_10gbaser(struct airoha_pcs_priv *priv, int index,
+@@ -490,6 +493,100 @@ static void airoha_pcs_get_state(struct
+ 	}
+ }
+ 
++static int airoha_pcs_validate(struct phylink_pcs *pcs,
++			       unsigned long *supported,
++			       const struct phylink_link_state *state)
++{
++	/* Airoha USXGMII mode and rate-adaptation registers only support
++	 * 100M/1G/2.5G/5G/10G (no 10M encoding).
++	 */
++	if (state->interface == PHY_INTERFACE_MODE_USXGMII) {
++		phylink_clear(supported, 10baseT_Half);
++		phylink_clear(supported, 10baseT_Full);
++	}
++
++	return 0;
++}
++
++static void airoha_pcs_set_rate_adaptation(struct airoha_pcs_maps *maps,
++					   bool bypass)
++{
++	u32 rate_adapt = AIROHA_PCS_HSGMII_RATE_ADAPT_RX_EN |
++			 AIROHA_PCS_HSGMII_RATE_ADAPT_TX_EN;
++
++	if (bypass)
++		rate_adapt |= AIROHA_PCS_HSGMII_RATE_ADAPT_RX_BYPASS |
++			      AIROHA_PCS_HSGMII_RATE_ADAPT_TX_BYPASS;
++
++	regmap_update_bits(maps->hsgmii_rate_adp,
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_0,
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_RX_BYPASS |
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_TX_BYPASS |
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_RX_EN |
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_TX_EN,
++			   rate_adapt);
++}
++
++static int airoha_pcs_set_usxgmii_speed(struct airoha_pcs_maps *maps,
++					unsigned int neg_mode,
++					phy_interface_t interface,
++					int speed)
++{
++	bool force_mode = interface == PHY_INTERFACE_MODE_10GBASER ||
++			  neg_mode != PHYLINK_PCS_NEG_INBAND_ENABLED;
++	bool bypass;
++	u32 mode;
++	u32 rate_adapt;
++
++	switch (speed) {
++	case SPEED_10000:
++		rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_10000;
++		mode = AIROHA_PCS_USXGMII_MODE_10000;
++		bypass = true;
++		break;
++	case SPEED_5000:
++		rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_5000;
++		mode = AIROHA_PCS_USXGMII_MODE_5000;
++		bypass = false;
++		break;
++	case SPEED_2500:
++		rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_2500;
++		mode = AIROHA_PCS_USXGMII_MODE_2500;
++		bypass = false;
++		break;
++	case SPEED_1000:
++		rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_1000;
++		mode = AIROHA_PCS_USXGMII_MODE_1000;
++		bypass = false;
++		break;
++	case SPEED_100:
++		rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_100;
++		mode = AIROHA_PCS_USXGMII_MODE_100;
++		bypass = false;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	airoha_pcs_set_rate_adaptation(maps, bypass);
++
++	if (force_mode)
++		regmap_update_bits(maps->usxgmii_pcs,
++				   AIROHA_PCS_USXGMII_PCS_AN_CONTROL_7,
++				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE |
++				   AIROHA_PCS_USXGMII_MODE,
++				   AIROHA_PCS_USXGMII_RATE_UPDATE_MODE | mode);
++
++	regmap_update_bits(maps->hsgmii_rate_adp,
++			   AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_11,
++			   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
++			   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE,
++			   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
++			   rate_adapt);
++
++	return 0;
++}
++
+ static int airoha_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
+ 			     phy_interface_t interface,
+ 			     const unsigned long *advertising,
+@@ -500,7 +597,6 @@ static int airoha_pcs_config(struct phyl
+ 	const struct airoha_pcs_match_data *data;
+ 	struct airoha_pcs_maps *maps;
+ 	int index = port->index;
+-	u32 rate_adapt;
+ 	int ret;
+ 
+ 	maps = &priv->maps[port->index];
+@@ -520,19 +616,9 @@ static int airoha_pcs_config(struct phyl
+ 	/* Configure Interrupt for various modes */
+ 	airoha_pcs_interrupt_init(priv, index, interface);
+ 
+-	rate_adapt = AIROHA_PCS_HSGMII_RATE_ADAPT_RX_EN |
+-		     AIROHA_PCS_HSGMII_RATE_ADAPT_TX_EN;
+-
+-	if (interface == PHY_INTERFACE_MODE_SGMII)
+-		rate_adapt |= AIROHA_PCS_HSGMII_RATE_ADAPT_RX_BYPASS |
+-			      AIROHA_PCS_HSGMII_RATE_ADAPT_TX_BYPASS;
+-
+ 	/* AN Auto Settings (Rate Adaptation) */
+-	regmap_update_bits(maps->hsgmii_rate_adp, AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_0,
+-			   AIROHA_PCS_HSGMII_RATE_ADAPT_RX_BYPASS |
+-			   AIROHA_PCS_HSGMII_RATE_ADAPT_TX_BYPASS |
+-			   AIROHA_PCS_HSGMII_RATE_ADAPT_RX_EN |
+-			   AIROHA_PCS_HSGMII_RATE_ADAPT_TX_EN, rate_adapt);
++	airoha_pcs_set_rate_adaptation(maps,
++				       interface == PHY_INTERFACE_MODE_SGMII);
+ 
+ 	if (interface == PHY_INTERFACE_MODE_USXGMII ||
+ 	    interface == PHY_INTERFACE_MODE_10GBASER) {
+@@ -746,7 +832,12 @@ static void airoha_pcs_link_up(struct ph
+ 	maps = &priv->maps[port->index];
+ 	data = priv->data;
+ 
+-	if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED) {
++	if (interface == PHY_INTERFACE_MODE_USXGMII ||
++	    interface == PHY_INTERFACE_MODE_10GBASER) {
++		if (airoha_pcs_set_usxgmii_speed(maps, neg_mode, interface,
++						 speed))
++			return;
++	} else if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED) {
+ 		if (interface == PHY_INTERFACE_MODE_SGMII) {
+ 			regmap_update_bits(maps->hsgmii_rate_adp,
+ 					   AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_1,
+@@ -763,46 +854,6 @@ static void airoha_pcs_link_up(struct ph
+ 					   FIELD_PREP(AIROHA_PCS_HSGMII_RATE_ADAPT_RX_AFIFO_RD_THR, 0x5));
+ 		}
+ 	} else {
+-		if (interface == PHY_INTERFACE_MODE_USXGMII ||
+-		    interface == PHY_INTERFACE_MODE_10GBASER) {
+-			u32 mode;
+-			u32 rate_adapt;
+-
+-			switch (speed) {
+-			case SPEED_10000:
+-				rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_10000;
+-				mode = AIROHA_PCS_USXGMII_MODE_10000;
+-				break;
+-			case SPEED_5000:
+-				rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_5000;
+-				mode = AIROHA_PCS_USXGMII_MODE_5000;
+-				break;
+-			case SPEED_2500:
+-				rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_2500;
+-				mode = AIROHA_PCS_USXGMII_MODE_2500;
+-				break;
+-			case SPEED_1000:
+-				rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_1000;
+-				mode = AIROHA_PCS_USXGMII_MODE_1000;
+-				break;
+-			case SPEED_100:
+-				rate_adapt = AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_100;
+-				mode = AIROHA_PCS_USXGMII_MODE_100;
+-				break;
+-			}
+-
+-			/* Force USXGMII to selected speed */
+-			regmap_update_bits(maps->usxgmii_pcs, AIROHA_PCS_USXGMII_PCS_AN_CONTROL_7,
+-					   AIROHA_PCS_USXGMII_MODE, mode);
+-
+-			if (interface == PHY_INTERFACE_MODE_10GBASER)
+-				regmap_update_bits(maps->hsgmii_rate_adp, AIROHA_PCS_HSGMII_RATE_ADAPT_CTRL_11,
+-						   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
+-						   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE,
+-						   AIROHA_PCS_HSGMII_RATE_ADPT_FORCE_RATE_ADAPT_MODE_EN |
+-						   rate_adapt);
+-		}
+-
+ 		if (interface == PHY_INTERFACE_MODE_SGMII ||
+ 		    interface == PHY_INTERFACE_MODE_1000BASEX) {
+ 			u32 force_speed;
+@@ -975,6 +1026,7 @@ static unsigned int airoha_pcs_inband_ca
+ }
+ 
+ static const struct phylink_pcs_ops airoha_pcs_ops = {
++	.pcs_validate = airoha_pcs_validate,
+ 	.pcs_inband_caps = airoha_pcs_inband_caps,
+ 	.pcs_pre_config = airoha_pcs_pre_config,
+ 	.pcs_post_config = airoha_pcs_post_config,

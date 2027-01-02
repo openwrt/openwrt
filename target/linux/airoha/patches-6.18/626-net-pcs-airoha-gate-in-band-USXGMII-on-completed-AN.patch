@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Wed, 9 Dec 2026 19:51:34 -0800
+Subject: [PATCH] net: pcs: airoha: gate in-band USXGMII link state on completed AN
+
+In airoha_pcs_get_state_usxgmii(), MDIO_USXGMII_LINK can already read as
+set before AIROHA_PCS_USXGMII_PCS_AN_COMPLETE asserts, causing phylink
+to decode a stale partner word and bring the link up at the wrong speed.
+
+Pass neg_mode into airoha_pcs_get_state_usxgmii() and report link down
+without decoding the partner word until AN completes when in-band
+negotiation is enabled.
+
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -399,6 +399,7 @@ static void airoha_pcs_get_state_hsgmii(
+ }
+ 
+ static void airoha_pcs_get_state_usxgmii(struct airoha_pcs_priv *priv, int index,
++					 unsigned int neg_mode,
+ 					 struct phylink_link_state *state)
+ {
+ 	const struct airoha_pcs_match_data *data = priv->data;
+@@ -425,6 +426,11 @@ static void airoha_pcs_get_state_usxgmii
+ 	state->link = !!(lpa & MDIO_USXGMII_LINK);
+ 	state->an_complete = !!(an_done & AIROHA_PCS_USXGMII_PCS_AN_COMPLETE);
+ 
++	if (neg_mode == PHYLINK_PCS_NEG_INBAND_ENABLED && !state->an_complete) {
++		state->link = false;
++		return;
++	}
++
+ 	phylink_decode_usxgmii_word(state, lpa);
+ 
+ 	if (state->speed == SPEED_10)
+@@ -483,7 +489,7 @@ static void airoha_pcs_get_state(struct
+ 		airoha_pcs_get_state_hsgmii(priv, port->index, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_USXGMII:
+-		airoha_pcs_get_state_usxgmii(priv, port->index, state);
++		airoha_pcs_get_state_usxgmii(priv, port->index, neg_mode, state);
+ 		break;
+ 	case PHY_INTERFACE_MODE_10GBASER:
+ 		airoha_pcs_get_state_10gbaser(priv, port->index, state);
