@@ -1,0 +1,235 @@
+From a459f85a1e0e5c0ba8a75287dd27e130687cf73a Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0200
+Subject: [PATCH] net: ibm: emac: add wake on LAN
+
+The EMAC can look for magic packets by itself. It discards everything else
+in this mode and raises an interrupt of its own, which the device trees
+already describe as the second one. Support it with "ethtool -s eth0 wol g".
+It is off by default and needs a link when going to sleep.
+
+The vendor kernels for the APM82181 set another bit together with WKE, which
+isn't in the manual of the 460EX. Do the same.
+
+Tested on a My Book Live Duo: a magic packet ends standby.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -41,6 +41,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/slab.h>
+ #include <net/page_pool/helpers.h>
+ 
+@@ -181,6 +182,7 @@ static const char emac_stats_keys[EMAC_E
+ };
+ 
+ static irqreturn_t emac_irq(int irq, void *dev_instance);
++static irqreturn_t emac_wol_irq(int irq, void *dev_instance);
+ static void emac_clean_tx_ring(struct emac_instance *dev);
+ static void __emac_set_multicast_list(struct emac_instance *dev);
+ static int emac_mii_reset_phy(struct emac_instance *dev, int addr);
+@@ -2222,6 +2224,35 @@ static void emac_ethtool_get_drvinfo(str
+ 		 dev->cell_index, dev->ofdev->dev.of_node);
+ }
+ 
++static void emac_ethtool_get_wol(struct net_device *ndev,
++				 struct ethtool_wolinfo *wol)
++{
++	struct emac_instance *dev = netdev_priv(ndev);
++
++	if (dev->wol_irq <= 0)
++		return;
++
++	wol->supported = WAKE_MAGIC;
++	if (dev->wol_enabled)
++		wol->wolopts = WAKE_MAGIC;
++}
++
++static int emac_ethtool_set_wol(struct net_device *ndev,
++				struct ethtool_wolinfo *wol)
++{
++	struct emac_instance *dev = netdev_priv(ndev);
++
++	if (dev->wol_irq <= 0)
++		return -EOPNOTSUPP;
++	if (wol->wolopts & ~WAKE_MAGIC)
++		return -EINVAL;
++
++	dev->wol_enabled = !!wol->wolopts;
++	device_set_wakeup_enable(&dev->ofdev->dev, dev->wol_enabled);
++
++	return 0;
++}
++
+ static const struct ethtool_ops emac_ethtool_ops = {
+ 	.get_drvinfo = emac_ethtool_get_drvinfo,
+ 
+@@ -2230,6 +2261,9 @@ static const struct ethtool_ops emac_eth
+ 
+ 	.nway_reset = emac_ethtool_nway_reset,
+ 
++	.get_wol = emac_ethtool_get_wol,
++	.set_wol = emac_ethtool_set_wol,
++
+ 	.get_ringparam = emac_ethtool_get_ringparam,
+ 	.get_pauseparam = emac_ethtool_get_pauseparam,
+ 	.set_pauseparam = emac_ethtool_set_pauseparam,
+@@ -2910,6 +2944,20 @@ static int emac_probe(struct platform_de
+ 
+ 	ndev->irq = dev->emac_irq;
+ 
++	/* Wake on LAN is optional. The interrupt is only enabled in suspend. */
++	dev->wol_irq = platform_get_irq_optional(ofdev, 1);
++	if (dev->wol_irq > 0) {
++		err = devm_request_irq(&ofdev->dev, dev->wol_irq, emac_wol_irq,
++				       IRQF_NO_AUTOEN, "EMAC WoL", dev);
++		if (err) {
++			dev_warn(&ofdev->dev, "no wake on LAN, IRQ %d: %d\n",
++				 dev->wol_irq, err);
++			dev->wol_irq = 0;
++		} else {
++			device_set_wakeup_capable(&ofdev->dev, true);
++		}
++	}
++
+ 	/* Wait for dependent devices */
+ 	err = emac_wait_deps(dev);
+ 	if (err)
+@@ -3062,17 +3110,90 @@ static void emac_remove(struct platform_
+ 	emac_put_deps(dev);
+ }
+ 
++/* In standby, the interrupt core only notes the wakeup and masks this interrupt.
++ * The handler runs if the magic packet arrives earlier, or after the wakeup.
++ */
++static irqreturn_t emac_wol_irq(int irq, void *dev_instance)
++{
++	struct emac_instance *dev = dev_instance;
++
++	/* It stays asserted until emac_wol_stop() */
++	disable_irq_nosync(irq);
++	dev->wol_fired = true;
++	pm_wakeup_hard_event(&dev->ofdev->dev);
++
++	return IRQ_HANDLED;
++}
++
++static u32 emac_wol_bits(struct emac_instance *dev)
++{
++	/* This feature is set for all APM821xx */
++	if (emac_has_feature(dev, EMAC_FTR_APM821XX_NO_HALF_DUPLEX))
++		return EMAC_MR0_WKE | EMAC_APM821XX_MR0_WKE2;
++
++	return EMAC_MR0_WKE;
++}
++
++/* The MAL channels have to be disabled. In this mode, the EMAC checks the
++ * packets for the magic pattern and discards them.
++ */
++static void emac_wol_start(struct emac_instance *dev)
++{
++	struct emac_regs __iomem *p = dev->emacp;
++
++	if (!dev->link) {
++		netdev_warn(dev->ndev, "no link, can't wake on LAN\n");
++		return;
++	}
++
++	/* The manual requires a reset before. This also sets the MAC address
++	 * and leaves RX disabled, as needed for changing WKE.
++	 */
++	if (emac_configure(dev)) {
++		netdev_err(dev->ndev, "reset failed, can't wake on LAN\n");
++		return;
++	}
++	out_be32(&p->iser, 0);
++	out_be32(&p->mr0, in_be32(&p->mr0) | emac_wol_bits(dev));
++	out_be32(&p->mr0, in_be32(&p->mr0) | EMAC_MR0_RXE);
++
++	dev->wol_fired = false;
++	dev->wol_armed = true;
++	enable_irq(dev->wol_irq);
++	enable_irq_wake(dev->wol_irq);
++}
++
++static void emac_wol_stop(struct emac_instance *dev)
++{
++	struct emac_regs __iomem *p = dev->emacp;
++
++	if (!dev->wol_armed)
++		return;
++
++	disable_irq_wake(dev->wol_irq);
++	disable_irq(dev->wol_irq);
++	/* Undo the disable in emac_wol_irq(), one is enough */
++	if (dev->wol_fired)
++		enable_irq(dev->wol_irq);
++	dev->wol_armed = false;
++
++	emac_rx_disable(dev);
++	out_be32(&p->mr0, in_be32(&p->mr0) & ~emac_wol_bits(dev));
++	emac_reset(dev);
++}
++
+ static int emac_suspend(struct device *d)
+ {
+ 	struct emac_instance *dev = dev_get_drvdata(d);
+ 	struct net_device *ndev = dev->ndev;
++	bool wol = dev->wol_enabled && device_may_wakeup(d);
+ 
+ 	rtnl_lock();
+ 	if (!netif_running(ndev))
+ 		goto out;
+ 
+ 	netif_device_detach(ndev);
+-	phylink_suspend(dev->phylink, false);
++	phylink_suspend(dev->phylink, wol);
+ 
+ 	mutex_lock(&dev->link_lock);
+ 	emac_netif_stop(dev);
+@@ -3083,6 +3204,9 @@ static int emac_suspend(struct device *d
+ 	emac_tx_disable(dev);
+ 	mal_disable_rx_channel(dev->mal, dev->mal_rx_chan);
+ 	mal_disable_tx_channel(dev->mal, dev->mal_tx_chan);
++
++	if (wol)
++		emac_wol_start(dev);
+ 	mutex_unlock(&dev->link_lock);
+  out:
+ 	rtnl_unlock();
+@@ -3101,6 +3225,7 @@ static int emac_resume(struct device *d)
+ 		goto out;
+ 
+ 	mutex_lock(&dev->link_lock);
++	emac_wol_stop(dev);
+ 
+ 	/* Start with empty rings, like emac_open(), but keep the RX buffers */
+ 	netif_tx_lock_bh(ndev);
+--- a/drivers/net/ethernet/ibm/emac/core.h
++++ b/drivers/net/ethernet/ibm/emac/core.h
+@@ -218,6 +218,9 @@ struct emac_instance {
+ 
+ 	/* IRQs */
+ 	int				wol_irq;
++	bool				wol_enabled;	/* by ethtool */
++	bool				wol_armed;	/* during suspend */
++	bool				wol_fired;
+ 	int				emac_irq;
+ 
+ 	/* OPB bus frequency in Mhz */
+--- a/drivers/net/ethernet/ibm/emac/emac.h
++++ b/drivers/net/ethernet/ibm/emac/emac.h
+@@ -106,6 +106,8 @@ struct emac_regs {
+ #define EMAC_MR0_TXE			0x10000000
+ #define EMAC_MR0_RXE			0x08000000
+ #define EMAC_MR0_WKE			0x04000000
++/* Undocumented, the vendor kernels set it together with WKE on APM821xx */
++#define EMAC_APM821XX_MR0_WKE2		0x01000000
+ 
+ /* EMACx_MR1 */
+ #define EMAC_MR1_FDE			0x80000000

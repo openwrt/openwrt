@@ -1,0 +1,78 @@
+From 0c50c5a4c1aa290b38963e0986b4efa250ee2fd6 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 20:00:00 +0200
+Subject: [PATCH] net: ibm: emac: arm wake on LAN when powering off
+
+If wake on LAN is on, leave the EMAC waiting for a magic packet at power-off.
+User space has usually taken the interface down by then, so open it again.
+Use the slowest common speed, which saves power in the PHY on both ends.
+
+Tested on a My Book Live Duo: the link goes down to 10 Mbps, and a magic packet
+starts the board again.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -3268,6 +3268,53 @@ static int emac_resume(struct device *d)
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(emac_pm_ops, emac_suspend, emac_resume);
+ 
++/* Wait for a link, and for one that isn't faster than max_speed */
++static bool emac_wait_link(struct emac_instance *dev, int max_speed)
++{
++	unsigned long timeout = jiffies + 8 * HZ;
++	bool ok;
++
++	do {
++		mutex_lock(&dev->link_lock);
++		ok = dev->link && dev->link_speed <= max_speed;
++		mutex_unlock(&dev->link_lock);
++		if (ok)
++			return true;
++		msleep(100);
++	} while (time_before(jiffies, timeout));
++
++	return false;
++}
++
++/* Leave wake on LAN armed when powering off */
++static void emac_shutdown(struct platform_device *ofdev)
++{
++	struct emac_instance *dev = platform_get_drvdata(ofdev);
++	struct net_device *ndev = dev->ndev;
++
++	if (system_state != SYSTEM_POWER_OFF || !dev->wol_enabled)
++		return;
++
++	rtnl_lock();
++	/* User space has probably taken the interface down */
++	if (!netif_running(ndev) && dev_open(ndev, NULL)) {
++		netdev_err(ndev, "can't open, no wake on LAN\n");
++		rtnl_unlock();
++		return;
++	}
++
++	/* A slow link saves power and is enough for a magic packet */
++	if (emac_wait_link(dev, SPEED_1000) && ndev->phydev &&
++	    !phylink_speed_down(dev->phylink, false))
++		emac_wait_link(dev, SPEED_100);
++	rtnl_unlock();
++
++	emac_suspend(&ofdev->dev);
++	if (dev->wol_armed)
++		netdev_info(ndev, "waiting for a magic packet at %d Mbps\n",
++			    dev->link_speed);
++}
++
+ /* XXX Features in here should be replaced by properties... */
+ static const struct of_device_id emac_match[] =
+ {
+@@ -3295,6 +3342,7 @@ static struct platform_driver emac_drive
+ 	},
+ 	.probe = emac_probe,
+ 	.remove = emac_remove,
++	.shutdown = emac_shutdown,
+ };
+ 
+ static void __init emac_make_bootlist(void)

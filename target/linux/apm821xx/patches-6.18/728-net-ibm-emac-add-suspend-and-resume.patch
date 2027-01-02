@@ -1,0 +1,128 @@
+From 634d5d6f6d38fa81445b2ad396e2b3612a7082e2 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0200
+Subject: [PATCH] net: ibm: emac: add suspend and resume
+
+Stop the MAL channels and the EMAC in suspend, and start again with empty
+rings, as emac_open() does. Without this, the EMAC goes on receiving in
+standby until the ring is full.
+
+Tested on a My Book Live Duo: the link comes back at 1 Gbps after standby, and
+iperf3 runs normally.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -40,6 +40,7 @@
+ #include <linux/of_mdio.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/slab.h>
+ #include <net/page_pool/helpers.h>
+ 
+@@ -2547,6 +2548,7 @@ static int emac_init_phy(struct emac_ins
+ 
+ 	config->dev = &dev->ndev->dev;
+ 	config->type = PHYLINK_NETDEV;
++	config->mac_managed_pm = true;
+ 	config->mac_capabilities = MAC_10 | MAC_100;
+ 	if (emac_phy_supports_gige(dev->phy_mode))
+ 		config->mac_capabilities |= MAC_1000;
+@@ -3060,6 +3062,87 @@ static void emac_remove(struct platform_
+ 	emac_put_deps(dev);
+ }
+ 
++static int emac_suspend(struct device *d)
++{
++	struct emac_instance *dev = dev_get_drvdata(d);
++	struct net_device *ndev = dev->ndev;
++
++	rtnl_lock();
++	if (!netif_running(ndev))
++		goto out;
++
++	netif_device_detach(ndev);
++	phylink_suspend(dev->phylink, false);
++
++	mutex_lock(&dev->link_lock);
++	emac_netif_stop(dev);
++	/* Keeps the reset work and phylink away from the hardware */
++	dev->opened = 0;
++
++	emac_rx_disable(dev);
++	emac_tx_disable(dev);
++	mal_disable_rx_channel(dev->mal, dev->mal_rx_chan);
++	mal_disable_tx_channel(dev->mal, dev->mal_tx_chan);
++	mutex_unlock(&dev->link_lock);
++ out:
++	rtnl_unlock();
++
++	return 0;
++}
++
++static int emac_resume(struct device *d)
++{
++	struct emac_instance *dev = dev_get_drvdata(d);
++	struct net_device *ndev = dev->ndev;
++	int i;
++
++	rtnl_lock();
++	if (!netif_running(ndev))
++		goto out;
++
++	mutex_lock(&dev->link_lock);
++
++	/* Start with empty rings, like emac_open(), but keep the RX buffers */
++	netif_tx_lock_bh(ndev);
++	emac_clean_tx_ring(dev);
++	dev->tx_cnt = dev->tx_slot = dev->ack_slot = 0;
++	netif_tx_unlock_bh(ndev);
++
++	if (dev->rx_sg_skb) {
++		dev_kfree_skb(dev->rx_sg_skb);
++		dev->rx_sg_skb = NULL;
++	}
++	for (i = 0; i < NUM_RX_BUFF; ++i) {
++		dev->rx_desc[i].data_len = 0;
++		dev->rx_desc[i].ctrl = MAL_RX_CTRL_EMPTY |
++		    (i == (NUM_RX_BUFF - 1) ? MAL_RX_CTRL_WRAP : 0);
++	}
++	dev->rx_slot = 0;
++	clear_bit(MAL_COMMAC_RX_STOPPED, &dev->commac.flags);
++
++	/* phylink reports the link again */
++	dev->link = 0;
++	dev->opened = 1;
++	emac_rx_clk_tx(dev);
++	emac_configure(dev);
++	mal_enable_tx_channel(dev->mal, dev->mal_tx_chan);
++	mal_set_rcbs(dev->mal, dev->mal_rx_chan, emac_rx_size(ndev->mtu));
++	mal_enable_rx_channel(dev->mal, dev->mal_rx_chan);
++	emac_tx_enable(dev);
++	emac_rx_enable(dev);
++	emac_netif_start(dev);
++	mutex_unlock(&dev->link_lock);
++
++	netif_device_attach(ndev);
++	phylink_resume(dev->phylink);
++ out:
++	rtnl_unlock();
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(emac_pm_ops, emac_suspend, emac_resume);
++
+ /* XXX Features in here should be replaced by properties... */
+ static const struct of_device_id emac_match[] =
+ {
+@@ -3083,6 +3166,7 @@ static struct platform_driver emac_drive
+ 	.driver = {
+ 		.name = "emac",
+ 		.of_match_table = emac_match,
++		.pm = pm_sleep_ptr(&emac_pm_ops),
+ 	},
+ 	.probe = emac_probe,
+ 	.remove = emac_remove,

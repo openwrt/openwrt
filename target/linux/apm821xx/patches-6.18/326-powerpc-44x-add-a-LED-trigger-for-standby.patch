@@ -1,0 +1,96 @@
+From 230962cd638473ccac05fb229ccae3c9d1fb4e63 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0200
+Subject: [PATCH] powerpc/44x: add a LED trigger for standby
+
+Add the LED trigger "standby". It lets LEDs blink in standby, one second on
+and one second off. The CPU wakes up regularly anyway to look at the button
+and to ping the watchdog. After a power-off, the LEDs with this trigger are
+on, if the board still powers them.
+
+Tested on a My Book Live Duo.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/arch/powerpc/platforms/44x/cpm.c
++++ b/arch/powerpc/platforms/44x/cpm.c
+@@ -21,7 +21,9 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/gpio/driver.h>
+ #include <linux/kernel.h>
++#include <linux/leds.h>
+ #include <linux/of.h>
++#include <linux/reboot.h>
+ #include <linux/sysfs.h>
+ #include <linux/cpu.h>
+ #include <linux/suspend.h>
+@@ -201,11 +203,23 @@ static int cpm_suspend_valid(suspend_sta
+ 	}
+ }
+ 
++/* LEDs with this trigger blink in standby, and are on after a power-off. For
++ * blinking, they need "retain-state-suspended" in the device tree.
++ */
++DEFINE_LED_TRIGGER(cpm_standby_trigger);
++
++static int cpm_power_off_leds(struct sys_off_data *data)
++{
++	led_trigger_event(cpm_standby_trigger, LED_FULL);
++
++	return NOTIFY_DONE;
++}
++
+ /*
+  * The watchdog can't be stopped once TCR[WRC] is set, and it goes on counting
+  * as long as the CPU timers are clocked. Nobody else can ping it during
+- * suspend, so wake up for a moment CPM_STANDBY_HZ times per second to do it, and
+- * to look at the button.
++ * suspend, so wake up for a moment CPM_STANDBY_HZ times per second to do it, to
++ * look at the button, and to let the LEDs blink once per second.
+  */
+ #define CPM_STANDBY_HZ	20
+ 
+@@ -281,7 +295,7 @@ static void cpm_suspend_standby(unsigned
+ {
+ 	unsigned long tcr_save = mfspr(SPRN_TCR);
+ 	bool wdt = tcr_save & TCR_WRC_MASK;
+-	unsigned int button = 0;
++	unsigned int button = 0, tick = 0;
+ 
+ 	if (wdt)
+ 		/* longest watchdog period, no watchdog interrupt */
+@@ -290,12 +304,19 @@ static void cpm_suspend_standby(unsigned
+ 	do {
+ 		if (wdt)
+ 			mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
++		if (tick % CPM_STANDBY_HZ == 0)
++			led_trigger_event(cpm_standby_trigger,
++					  tick ? LED_OFF : LED_FULL);
++		if (++tick == 2 * CPM_STANDBY_HZ)
++			tick = 0;
+ 		set_dec(tb_ticks_per_sec / CPM_STANDBY_HZ);
+ 
+ 		/* go to sleep state */
+ 		cpm_idle_sleep(mask);
+ 	} while (!pm_wakeup_pending() && !cpm_button_wakeup(&button));
+ 
++	led_trigger_event(cpm_standby_trigger, LED_OFF);
++
+ 	/* give user space a full period to take over again */
+ 	if (wdt)
+ 		mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
+@@ -413,8 +434,13 @@ static int __init cpm_init(void)
+ 	if (!cpm.powersave_off && cpm.idle_doze)
+ 		cpm_idle_config_sysfs();
+ 
+-	if (cpm.standby || cpm.suspend)
++	if (cpm.standby || cpm.suspend) {
++		led_trigger_register_simple("standby", &cpm_standby_trigger);
++		register_sys_off_handler(SYS_OFF_MODE_POWER_OFF_PREPARE,
++					 SYS_OFF_PRIO_DEFAULT,
++					 cpm_power_off_leds, NULL);
+ 		suspend_set_ops(&cpm_suspend_ops);
++	}
+ node_put:
+ 	of_node_put(np);
+ out:

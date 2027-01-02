@@ -1,0 +1,96 @@
+From 8f6b253b992581a76cc158fe76f9a09c41a2e2f1 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0200
+Subject: [PATCH] powerpc/44x: make standby last until a wakeup interrupt
+
+Standby doesn't work as it is:
+
+- Any interrupt ends it, e.g. the first received packet, and interrupts
+  can't be marked as wakeup sources, because the UIC driver doesn't
+  implement irq_set_wake(). Mask all but the wakeup interrupts, and go back
+  to sleep if the CPU woke up for another reason.
+
+- The standby bits of the 460EX and APM821xx leave the CPU timers running,
+  and with them the watchdog. It can't be stopped once it was started, and
+  nobody pings it in standby. At 800 MHz, the watchdog exception comes 11 to
+  21 seconds after the last ping and would end standby, the reset follows
+  one period later. Wake up every two seconds to ping the watchdog.
+
+Tested on a My Book Live Duo, with the watchdog running. Before, standby ended
+by itself after 15 seconds with watchdog exceptions. Now it lasted more than
+three minutes, until a magic packet arrived. A key on the serial console ends
+it too.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/arch/powerpc/platforms/44x/cpm.c
++++ b/arch/powerpc/platforms/44x/cpm.c
+@@ -25,6 +25,7 @@
+ #include <asm/dcr.h>
+ #include <asm/dcr-native.h>
+ #include <asm/machdep.h>
++#include <asm/time.h>
+ 
+ #define CPM_ER	0
+ #define CPM_FR	1
+@@ -197,18 +198,40 @@ static int cpm_suspend_valid(suspend_sta
+ 	}
+ }
+ 
++/*
++ * The watchdog can't be stopped once TCR[WRC] is set, and it goes on counting
++ * as long as the CPU timers are clocked. Nobody else can ping it during
++ * suspend, so wake up for a moment every CPM_WDT_PING_SECS to do it.
++ */
++#define CPM_WDT_PING_SECS	2
++
+ static void cpm_suspend_standby(unsigned int mask)
+ {
+-	unsigned long tcr_save;
++	unsigned long tcr_save = mfspr(SPRN_TCR);
++	bool wdt = tcr_save & TCR_WRC_MASK;
++
++	if (wdt)
++		/* longest watchdog period, no watchdog interrupt */
++		mtspr(SPRN_TCR, (tcr_save & ~TCR_WIE) | TCR_WP_MASK | TCR_DIE);
++	else
++		/* disable decrement interrupt */
++		mtspr(SPRN_TCR, tcr_save & ~TCR_DIE);
+ 
+-	/* disable decrement interrupt */
+-	tcr_save = mfspr(SPRN_TCR);
+-	mtspr(SPRN_TCR, tcr_save & ~TCR_DIE);
++	do {
++		if (wdt) {
++			mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
++			set_dec(CPM_WDT_PING_SECS * tb_ticks_per_sec);
++		}
+ 
+-	/* go to sleep state */
+-	cpm_idle_sleep(mask);
++		/* go to sleep state */
++		cpm_idle_sleep(mask);
++	} while (!pm_wakeup_pending());
++
++	/* give user space a full period to take over again */
++	if (wdt)
++		mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
+ 
+-	/* restore decrement interrupt */
++	/* restore decrement interrupt and watchdog settings */
+ 	mtspr(SPRN_TCR, tcr_save);
+ }
+ 
+--- a/arch/powerpc/platforms/44x/uic.c
++++ b/arch/powerpc/platforms/44x/uic.c
+@@ -170,6 +170,10 @@ static struct irq_chip uic_irq_chip = {
+ 	.irq_mask_ack	= uic_mask_ack_irq,
+ 	.irq_ack	= uic_ack_irq,
+ 	.irq_set_type	= uic_set_irq_type,
++	/* Every enabled interrupt ends the wait state, there is no separate
++	 * wakeup setting. So mask all but the wakeup interrupts.
++	 */
++	.flags		= IRQCHIP_SKIP_SET_WAKE | IRQCHIP_MASK_ON_SUSPEND,
+ };
+ 
+ static int uic_host_map(struct irq_domain *h, unsigned int virq,

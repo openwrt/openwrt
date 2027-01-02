@@ -1,0 +1,28 @@
+From b736c900314d573cf6fc5aae9cb9e096738495bf Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 12:00:00 +0200
+Subject: [PATCH] powerpc/time: keep the time in standby on 4xx
+
+Boards without an RTC, like the WD My Book Live, lose the time they spend in
+standby. The time base goes on counting there, so use it. If a board stops
+the CPU timers in standby, the time base stops too and nothing changes.
+
+Tested on a My Book Live Duo: the clock is right after standby.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/arch/powerpc/kernel/time.c
++++ b/arch/powerpc/kernel/time.c
+@@ -843,6 +843,12 @@ static void __init clocksource_init(void
+ {
+ 	struct clocksource *clock = &clocksource_timebase;
+ 
++	/* The time base runs at the same rate in standby, or it stops together
++	 * with the CPU timers. Use it to keep the time over suspend.
++	 */
++	if (IS_ENABLED(CONFIG_PPC4xx_CPM))
++		clock->flags |= CLOCK_SOURCE_SUSPEND_NONSTOP;
++
+ 	if (clocksource_register_hz(clock, tb_ticks_per_sec)) {
+ 		printk(KERN_ERR "clocksource: %s is already registered\n",
+ 		       clock->name);

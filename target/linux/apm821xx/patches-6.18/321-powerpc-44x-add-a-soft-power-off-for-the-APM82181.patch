@@ -1,0 +1,452 @@
+From 499ad3b46970b80a3288ad1278db1fff505f05f4 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 20:00:00 +0200
+Subject: [PATCH] powerpc/44x: add a soft power-off for the APM82181
+
+Boards like the WD My Book Live can't switch off their power supply. So
+"poweroff" only stops the kernel in an endless loop, with the drives powered
+and the CPU busy, until the watchdog resets the board.
+
+Add a driver that cuts the power of the drives, puts the DDR SDRAM into
+self-refresh, stops most of the chip, bypasses the PLL and waits for a magic
+packet or a button. Then it starts the board again with a system reset.
+Nothing has to survive, so nothing is saved and restored. The code runs from
+the on-chip memory, since it can't use the SDRAM, and pings the watchdog,
+which can't be stopped. Magic packets need wake on LAN in the EMAC driver,
+which has to arm it before.
+
+The button of the My Book Live shares a chip select with the boot flash, so
+select it only while waiting and go back to the flash before the reset. The
+driver finds the button through "wakeup-gpios", and the GPIO that selects it
+through "select-gpios" of the button's GPIO controller. Ignore the button until
+it was released once. Wake on LAN works at the same time.
+
+The order of the steps follows the suspend code of WD's 2.6.32 kernel.
+apm82181_soft_off.bypass_pll=0 keeps the normal clocks.
+
+Tested on a My Book Live Duo: the button starts it again, and so does a magic
+packet with a suitable EMAC driver. The DC input needs about 2 W while off,
+instead of 13.5 to 14 W with two spinning drives.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/arch/powerpc/platforms/44x/Kconfig
++++ b/arch/powerpc/platforms/44x/Kconfig
+@@ -309,6 +309,9 @@ config APM821xx
+ 	select IBM_EMAC_EMAC4 if IBM_EMAC
+ 	select IBM_EMAC_TAH if IBM_EMAC
+ 
++config APM82181_SOFT_OFF
++	def_bool APM821xx && REGULATOR
++
+ config 476FPE_ERR46
+ 	depends on 476FPE
+ 	bool "Enable linker work around for PPC476FPE errata #46"
+--- a/arch/powerpc/platforms/44x/Makefile
++++ b/arch/powerpc/platforms/44x/Makefile
+@@ -15,4 +15,5 @@ obj-$(CONFIG_FSP2)	+= fsp2.o
+ obj-$(CONFIG_PCI)		+= pci.o
+ obj-$(CONFIG_PPC4xx_HSTA_MSI)	+= hsta_msi.o
+ obj-$(CONFIG_PPC4xx_CPM)	+= cpm.o
++obj-$(CONFIG_APM82181_SOFT_OFF)	+= apm82181-soft-off.o apm82181-soft-off-asm.o
+ obj-$(CONFIG_PPC4xx_GPIO)	+= gpio.o
+--- /dev/null
++++ b/arch/powerpc/platforms/44x/apm82181-soft-off-asm.S
+@@ -0,0 +1,133 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Last code to run on an APM82181 after a power-off. It is copied to the
++ * on-chip memory and runs there, because it switches the DDR SDRAM off.
++ *
++ * It must not touch memory, take interrupts or call anything. A TLB miss would
++ * be fatal too, its handler is in the SDRAM.
++ */
++#include <linux/linkage.h>
++#include <asm/ppc_asm.h>
++#include <asm/reg.h>
++#include <asm/reg_booke.h>
++#include "apm82181-soft-off.h"
++
++#define GET_IDCR(reg, base, offset)	\
++	li	reg, offset;		\
++	mtdcr	base, reg;		\
++	mfdcr	reg, (base) + 1
++
++#define SET_IDCR(base, offset, reg, tmp)	\
++	li	tmp, offset;		\
++	mtdcr	base, tmp;		\
++	mtdcr	(base) + 1, reg
++
++/* Samples of the button, one every BUTTON_POLL loops, until it counts */
++#define BUTTON_POLL	0x1000
++#define BUTTON_SAMPLES	8
++
++/*
++ * r3: also bypass the PLL if not 0
++ * r4: address of the latch that selects the button or the boot flash, or 0
++ * r5: address of the button, active low
++ * r6: its bit
++ * r7: latch value that selects the button
++ * r8: latch value that selects the flash, for booting
++ */
++_GLOBAL(apm82181_soft_off_code)
++	/* Accessing both also puts them into the TLB */
++	cmpwi	r4, 0
++	beq	1f
++	lbz	r10, 0(r5)
++	stb	r7, 0(r4)
++1:
++	sync
++	isync
++
++	/* DDR SDRAM to self-refresh. Nothing uses it from here on. */
++	GET_IDCR(r10, DCRN_SDRAM0, SDRAM0_MCOPT2)
++	oris	r10, r10, SDRAM0_MCOPT2_SREN@h
++	SET_IDCR(DCRN_SDRAM0, SDRAM0_MCOPT2, r10, r11)
++
++	/* The contents don't matter, so don't wait forever */
++	lis	r10, 1
++	mtctr	r10
++1:	GET_IDCR(r10, DCRN_SDRAM0, SDRAM0_MCSTAT)
++	andis.	r10, r10, SDRAM0_MCSTAT_SRMS@h
++	bne	2f
++	bdnz	1b
++2:
++	cmpwi	r3, 0
++	beq	3f
++
++	/* Run from the input clock, with PLB, DDR and OPB at the same rate.
++	 * The system reset below sets the normal clocks again.
++	 */
++	GET_IDCR(r10, DCRN_CPR0, CPR0_PLLC)
++	rlwinm	r10, r10, 0, ~CPR0_PLLC_ENG
++	SET_IDCR(DCRN_CPR0, CPR0_PLLC, r10, r11)
++	lis	r10, CPR0_PLB2D_DIV1@h
++	SET_IDCR(DCRN_CPR0, CPR0_PLB2D, r10, r11)
++	lis	r10, CPR0_DDR2D_DIV1@h
++	SET_IDCR(DCRN_CPR0, CPR0_DDR2D, r10, r11)
++	lis	r10, CPR0_OPBD_DIV1@h
++	SET_IDCR(DCRN_CPR0, CPR0_OPBD, r10, r11)
++	lis	r10, CPR0_CLKUPD_CUD@h
++	SET_IDCR(DCRN_CPR0, CPR0_CLKUPD, r10, r11)
++	isync
++3:
++	/* r3: state to wait for. The button has to be released first, so that
++	 * a stuck one doesn't start the board again. r9: samples in a row.
++	 */
++	mr	r3, r6
++	li	r9, 0
++
++	/* Ping the watchdog, it can't be stopped, until the EMAC reports a
++	 * magic packet or the button is pressed
++	 */
++.Lwait:
++	li	r10, BUTTON_POLL
++	mtctr	r10
++4:	lis	r10, (TSR_ENW | TSR_WIS)@h
++	mtspr	SPRN_TSR, r10
++	mfdcr	r10, DCRN_UIC2_SR
++	andi.	r10, r10, UIC2_EMAC0_WOL
++	bne	.Lrestart
++	bdnz	4b
++
++	cmpwi	r4, 0
++	beq	.Lwait
++	lbz	r10, 0(r5)
++	and	r10, r10, r6
++	cmpw	r10, r3
++	beq	5f
++	li	r9, 0
++	b	.Lwait
++5:	addi	r9, r9, 1
++	cmpwi	r9, BUTTON_SAMPLES
++	blt	.Lwait
++	cmpwi	r3, 0
++	beq	.Lrestart
++	li	r3, 0
++	li	r9, 0
++	b	.Lwait
++
++.Lrestart:
++	cmpwi	r4, 0
++	beq	7f
++	/* The board boots from the flash. Give the latch time to change. */
++	stb	r8, 0(r4)
++	sync
++	lbz	r10, 0(r5)
++	sync
++	li	r10, 0x1000
++	mtctr	r10
++6:	bdnz	6b
++7:
++	mfspr	r10, SPRN_DBCR0
++	oris	r10, r10, DBCR0_RST_SYSTEM@h
++	mtspr	SPRN_DBCR0, r10
++	isync
++8:	b	8b
++	.globl	apm82181_soft_off_code_end
++apm82181_soft_off_code_end:
+--- /dev/null
++++ b/arch/powerpc/platforms/44x/apm82181-soft-off.c
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Soft power-off for boards with an APM82181 that can't switch off their
++ * power supply, like the WD My Book Live.
++ *
++ * Cuts the power of the drives, puts the DDR SDRAM into self-refresh, stops
++ * most of the chip and waits for a magic packet or the button, which start the
++ * board again with a system reset. The EMAC driver sets up wake on LAN before.
++ */
++
++#include <dt-bindings/gpio/gpio.h>
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/reboot.h>
++#include <linux/regulator/consumer.h>
++#include <linux/set_memory.h>
++#include <linux/string.h>
++
++#include <asm/cacheflush.h>
++#include <asm/dcr.h>
++
++#include "apm82181-soft-off.h"
++
++static bool bypass_pll = true;
++module_param(bypass_pll, bool, 0644);
++MODULE_PARM_DESC(bypass_pll, "Run from the input clock while off (default=Y)");
++
++/* The heads are parked already, let the platters slow down */
++#define DRIVE_STOP_MS	2000
++
++struct soft_off {
++	void __iomem *ocm;
++	void __iomem *latch;
++	void __iomem *button;
++	u8 button_bit;
++	u8 select_bit;
++	struct regulator_bulk_data supplies[3];
++};
++
++static int soft_off_prepare(struct sys_off_data *data)
++{
++	struct soft_off *so = data->cb_data;
++	int ret;
++
++	msleep(DRIVE_STOP_MS);
++	ret = regulator_bulk_force_disable(ARRAY_SIZE(so->supplies),
++					   so->supplies);
++	if (ret)
++		dev_warn(data->dev, "can't cut the drive power: %d\n", ret);
++
++	return NOTIFY_DONE;
++}
++
++static int soft_off(struct sys_off_data *data)
++{
++	struct soft_off *so = data->cb_data;
++	typeof(&apm82181_soft_off_code) code = (void __force *)so->ocm;
++	u8 latch = 0;
++
++	local_irq_disable();
++	/* No critical interrupts or machine checks either, the handlers are in
++	 * the SDRAM
++	 */
++	mtmsr(mfmsr() & ~(MSR_EE | MSR_CE | MSR_ME | MSR_DE));
++	isync();
++
++	/* Everything else on the latch stays as it is, e.g. the LEDs */
++	if (so->latch)
++		latch = ioread8(so->latch);
++
++	/* A pending wakeup sets it again */
++	mtdcr(DCRN_UIC2_SR, UIC2_EMAC0_WOL);
++	mtdcr(DCRN_CPM0_ER, mfdcr(DCRN_CPM0_ER) | CPM0_SOFT_OFF);
++	mb();
++
++	code(bypass_pll, so->latch, so->button, so->button_bit,
++	     latch | so->select_bit, latch & ~so->select_bit);
++
++	return NOTIFY_DONE;
++}
++
++/* Get the address and the bit of a GPIO on an 8-bit memory-mapped controller.
++ * The code in the on-chip memory can't use the GPIO drivers.
++ */
++static void __iomem *soft_off_map_gpio(struct device_node *np, const char *name,
++				       u32 flags, u8 *bit,
++				       struct device_node **controller)
++{
++	void __iomem *base = NULL;
++	struct of_phandle_args args;
++
++	if (of_parse_phandle_with_args(np, name, "#gpio-cells", 0, &args))
++		return NULL;
++
++	if (args.args_count == 2 && args.args[0] < 8 && args.args[1] == flags) {
++		*bit = BIT(args.args[0]);
++		base = of_iomap(args.np, 0);
++	}
++
++	if (base && controller)
++		*controller = args.np;
++	else
++		of_node_put(args.np);
++
++	return base;
++}
++
++/* The button is optional. Its GPIO controller shares a chip select with the boot
++ * flash, and "select-gpios" there selects one of them.
++ */
++static void soft_off_get_button(struct device *dev, struct soft_off *so)
++{
++	struct device_node *np;
++
++	so->button = soft_off_map_gpio(dev->of_node, "wakeup-gpios",
++				       GPIO_ACTIVE_LOW, &so->button_bit, &np);
++	if (so->button) {
++		so->latch = soft_off_map_gpio(np, "select-gpios",
++					      GPIO_ACTIVE_HIGH,
++					      &so->select_bit, NULL);
++		of_node_put(np);
++	}
++	if (!so->latch)
++		dev_info(dev, "no button, only wake on LAN\n");
++}
++
++static int soft_off_probe(struct platform_device *pdev)
++{
++	size_t size = apm82181_soft_off_code_end - (char *)apm82181_soft_off_code;
++	struct device *dev = &pdev->dev;
++	struct device_node *np;
++	struct soft_off *so;
++	struct resource res;
++	int ret;
++
++	so = devm_kzalloc(dev, sizeof(*so), GFP_KERNEL);
++	if (!so)
++		return -ENOMEM;
++
++	so->supplies[0].supply = "drive0";
++	so->supplies[1].supply = "drive1";
++	so->supplies[2].supply = "usb";
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(so->supplies),
++				      so->supplies);
++	if (ret)
++		return ret;
++
++	np = of_parse_phandle(dev->of_node, "sram", 0);
++	if (!np)
++		return dev_err_probe(dev, -EINVAL, "no sram property\n");
++	ret = of_address_to_resource(np, 0, &res);
++	of_node_put(np);
++	if (ret)
++		return ret;
++	if (resource_size(&res) < size)
++		return -ENOSPC;
++
++	/* Use the end, other users start at the beginning. Not cached and
++	 * guarded, so nothing is fetched ahead.
++	 */
++	res.start = ALIGN_DOWN(res.end + 1 - size, L1_CACHE_BYTES);
++	so->ocm = ioremap(res.start, size);
++	if (!so->ocm)
++		return -ENOMEM;
++
++	/* ioremap_prot() drops the execute permission */
++	ret = set_memory_x((unsigned long)so->ocm & PAGE_MASK,
++			   PFN_UP(offset_in_page(so->ocm) + size));
++	if (ret)
++		goto unmap;
++
++	memcpy_toio(so->ocm, apm82181_soft_off_code, size);
++	flush_icache_range((unsigned long)so->ocm,
++			   (unsigned long)so->ocm + size);
++	if (memcmp((void __force *)so->ocm, apm82181_soft_off_code, size)) {
++		dev_err(dev, "on-chip memory doesn't work\n");
++		ret = -EIO;
++		goto unmap;
++	}
++
++	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
++					    SYS_OFF_PRIO_DEFAULT,
++					    soft_off_prepare, so);
++	if (ret)
++		goto unmap;
++	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
++					    SYS_OFF_PRIO_DEFAULT, soft_off, so);
++	if (ret)
++		goto unmap;
++
++	soft_off_get_button(dev, so);
++
++	return 0;
++
++unmap:
++	iounmap(so->ocm);
++	return ret;
++}
++
++static const struct of_device_id soft_off_match[] = {
++	{ .compatible = "apm,apm82181-soft-off" },
++	{ }
++};
++
++static struct platform_driver soft_off_driver = {
++	.driver = {
++		.name = "apm82181-soft-off",
++		.of_match_table = soft_off_match,
++		.suppress_bind_attrs = true,
++	},
++	.probe = soft_off_probe,
++};
++builtin_platform_driver(soft_off_driver);
+--- /dev/null
++++ b/arch/powerpc/platforms/44x/apm82181-soft-off.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef __APM82181_SOFT_OFF_H
++#define __APM82181_SOFT_OFF_H
++
++/* Indirect DCRs: address, data at + 1 */
++#define DCRN_CPR0		0x00c
++#define CPR0_CLKUPD		0x0020
++#define CPR0_CLKUPD_CUD		0x80000000
++#define CPR0_PLLC		0x0040
++#define CPR0_PLLC_ENG		0x40000000
++#define CPR0_PLB2D		0x00a0
++#define CPR0_PLB2D_DIV1		0x02000000
++#define CPR0_OPBD		0x00c0
++#define CPR0_OPBD_DIV1		0x01000000
++#define CPR0_DDR2D		0x0100
++#define CPR0_DDR2D_DIV1		0x02000000
++
++#define DCRN_SDRAM0		0x010
++#define SDRAM0_MCSTAT		0x001f
++#define SDRAM0_MCSTAT_SRMS	0x40000000
++#define SDRAM0_MCOPT2		0x0021
++#define SDRAM0_MCOPT2_SREN	0x80000000
++
++#define DCRN_UIC2_SR		0x0e0
++#define UIC2_EMAC0_WOL		0x0800		/* interrupt 20 */
++
++#define DCRN_CPM0_ER		0x160
++/* All but CPU, OCM, CPU timers, MAL, EMAC0 and TAH0, and the PLB to OPB bridge
++ * and the external bus, which are needed for the button
++ */
++#define CPM0_SOFT_OFF		0xfc5fff1d
++
++#ifndef __ASSEMBLER__
++void apm82181_soft_off_code(unsigned long bypass_pll, void __iomem *latch,
++			    void __iomem *button, u32 button_bit,
++			    u32 latch_button, u32 latch_flash);
++extern char apm82181_soft_off_code_end[];
++#endif
++
++#endif

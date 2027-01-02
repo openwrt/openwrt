@@ -1,0 +1,160 @@
+From 484a8d3bb47f04e38d33bc958caec36d01f3bab1 Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Sat, 2 Jan 2027 01:00:00 +0200
+Subject: [PATCH] powerpc/44x: let a button end standby
+
+Boards like the WD My Book Live have a button without an interrupt, so it
+can't end standby. The CPU wakes up every two seconds anyway to ping the
+watchdog. Do that 20 times per second, and look at the button, which the CPM
+node names in "wakeup-gpios".
+
+Wait until the button is released, or its input driver would see the same
+press again after the wakeup. Ignore a button that is pressed from the
+beginning, so that a stuck one doesn't prevent standby.
+
+Tested on a My Book Live Duo. Looking at the button doesn't need measurable
+power: 5.25 W in standby, 5.26 W without it.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/arch/powerpc/platforms/44x/cpm.c
++++ b/arch/powerpc/platforms/44x/cpm.c
+@@ -17,6 +17,9 @@
+  * project.
+  */
+ 
++#include <dt-bindings/gpio/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/gpio/driver.h>
+ #include <linux/kernel.h>
+ #include <linux/of.h>
+ #include <linux/sysfs.h>
+@@ -201,37 +204,103 @@ static int cpm_suspend_valid(suspend_sta
+ /*
+  * The watchdog can't be stopped once TCR[WRC] is set, and it goes on counting
+  * as long as the CPU timers are clocked. Nobody else can ping it during
+- * suspend, so wake up for a moment every CPM_WDT_PING_SECS to do it.
++ * suspend, so wake up for a moment CPM_STANDBY_HZ times per second to do it, and
++ * to look at the button.
+  */
+-#define CPM_WDT_PING_SECS	2
++#define CPM_STANDBY_HZ	20
++
++/* A button without an interrupt can end standby too: "wakeup-gpios" */
++static struct gpio_desc *cpm_button;
++static bool cpm_button_low;
++
++/* The button belongs to an input driver, which may not be loaded yet and needs
++ * it for itself. So only look at it, without requesting it.
++ */
++static void cpm_get_button(void)
++{
++	struct of_phandle_args args;
++	struct gpio_device *gdev;
++	struct gpio_desc *desc;
++	struct device_node *np;
++	int ret;
++
++	if (cpm_button)
++		return;
++
++	np = of_find_compatible_node(NULL, NULL, "ibm,cpm");
++	ret = of_parse_phandle_with_args(np, "wakeup-gpios", "#gpio-cells", 0,
++					 &args);
++	of_node_put(np);
++	if (ret)
++		return;
++
++	gdev = gpio_device_find_by_fwnode(of_fwnode_handle(args.np));
++	of_node_put(args.np);
++	if (!gdev)
++		return;
++
++	desc = gpio_device_get_desc(gdev, args.args[0]);
++	if (args.args_count != 2 || IS_ERR(desc) || gpiod_cansleep(desc)) {
++		pr_warn("cpm: can't use the wakeup button\n");
++		gpio_device_put(gdev);
++		return;
++	}
++
++	/* keeps the reference to gdev */
++	cpm_button_low = args.args[1] & GPIO_ACTIVE_LOW;
++	cpm_button = desc;
++}
++
++/* Called regularly in standby. Returns true when the button was pressed and
++ * released again. Waiting for the release keeps the input driver from seeing
++ * the same press after the wakeup. A button that is pressed from the beginning
++ * doesn't count.
++ */
++static bool cpm_button_wakeup(unsigned int *state)
++{
++	bool pressed;
++
++	if (!cpm_button)
++		return false;
++
++	pressed = gpiod_get_raw_value(cpm_button) != cpm_button_low;
++	switch (*state) {
++	case 0:		/* wait until it isn't pressed */
++		*state = !pressed;
++		return false;
++	case 1:		/* wait for two samples in a row */
++	case 2:
++		*state = pressed ? *state + 1 : 1;
++		return false;
++	default:	/* wait for the release */
++		return !pressed;
++	}
++}
+ 
+ static void cpm_suspend_standby(unsigned int mask)
+ {
+ 	unsigned long tcr_save = mfspr(SPRN_TCR);
+ 	bool wdt = tcr_save & TCR_WRC_MASK;
++	unsigned int button = 0;
+ 
+ 	if (wdt)
+ 		/* longest watchdog period, no watchdog interrupt */
+ 		mtspr(SPRN_TCR, (tcr_save & ~TCR_WIE) | TCR_WP_MASK | TCR_DIE);
+-	else
+-		/* disable decrement interrupt */
+-		mtspr(SPRN_TCR, tcr_save & ~TCR_DIE);
+ 
+ 	do {
+-		if (wdt) {
++		if (wdt)
+ 			mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
+-			set_dec(CPM_WDT_PING_SECS * tb_ticks_per_sec);
+-		}
++		set_dec(tb_ticks_per_sec / CPM_STANDBY_HZ);
+ 
+ 		/* go to sleep state */
+ 		cpm_idle_sleep(mask);
+-	} while (!pm_wakeup_pending());
++	} while (!pm_wakeup_pending() && !cpm_button_wakeup(&button));
+ 
+ 	/* give user space a full period to take over again */
+ 	if (wdt)
+ 		mtspr(SPRN_TSR, TSR_ENW | TSR_WIS);
+ 
+-	/* restore decrement interrupt and watchdog settings */
++	/* restore the watchdog settings */
+ 	mtspr(SPRN_TCR, tcr_save);
+ }
+ 
+@@ -249,7 +318,14 @@ static int cpm_suspend_enter(suspend_sta
+ 	return 0;
+ }
+ 
++static int cpm_suspend_begin(suspend_state_t state)
++{
++	cpm_get_button();
++	return 0;
++}
++
+ static const struct platform_suspend_ops cpm_suspend_ops = {
++	.begin		= cpm_suspend_begin,
+ 	.valid		= cpm_suspend_valid,
+ 	.enter		= cpm_suspend_enter,
+ };
