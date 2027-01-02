@@ -1,0 +1,39 @@
+From: Pete Dietl <petedietl@gmail.com>
+Subject: [PATCH] arm: dts: mediatek: limit BPI-R3 eMMC to 26 MHz on a 4-bit bus
+
+On the BananaPi BPI-R3, mmc0 declares cap-mmc-highspeed and a 200 MHz
+max-frequency, so U-Boot runs the eMMC in High Speed mode at 52 MHz.
+mtk-sd applies no sample tuning below HS200, and on some boards reads at
+52 MHz fail intermittently at every bus width ("mmc fail to send stop
+cmd", then environment and GPT read errors). Because
+mmc_select_mode_and_width() accepts a mode after a single EXT_CSD read,
+most boots settle on 52 MHz and then fail to read the environment and
+the kernel; boots whose check happens to fail fall back to 26 MHz and
+are reliable. The 8-bit bus also fails that check on affected boards,
+even at 26 MHz.
+
+Cap mmc0 at 26 MHz on a 4-bit bus. On an affected board this took eMMC
+boots from failing about two times in three to 20 of 20 soft resets and
+10 of 10 power cycles. U-Boot moves only the environment and the kernel
+image over the eMMC, so the slower bus costs well under a second per
+boot. Linux is unaffected: it uses its own device tree and runs the eMMC
+in HS200/HS400.
+
+Signed-off-by: Pete Dietl <petedietl@gmail.com>
+---
+ arch/arm/dts/mt7986a-bpi-r3-emmc.dts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/arch/arm/dts/mt7986a-bpi-r3-emmc.dts
++++ b/arch/arm/dts/mt7986a-bpi-r3-emmc.dts
+@@ -21,8 +21,8 @@
+ &mmc0 {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&mmc0_pins_default>;
+-	bus-width = <8>;
+-	max-frequency = <200000000>;
++	bus-width = <4>;
++	max-frequency = <26000000>;
+ 	cap-mmc-highspeed;
+ 	cap-mmc-hw-reset;
+ 	vmmc-supply = <&reg_3p3v>;
