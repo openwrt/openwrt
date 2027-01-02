@@ -327,6 +327,7 @@ struct fe_rx_dma {
 
 #define TX_DMA_INS_VLAN_MT7621	BIT(16)
 #define TX_DMA_INS_VLAN		BIT(7)
+#define TX_DMA_VIDX_MASK	GENMASK(3, 0)
 #define TX_DMA_INS_PPPOE	BIT(12)
 #define TX_DMA_QN(_x)		((_x) << 16)
 #define TX_DMA_PN(_x)		((_x) << 24)
@@ -490,7 +491,6 @@ struct fe_priv {
 	int				link[8];
 
 	struct fe_hw_stats		*hw_stats;
-	unsigned long			vlan_map;
 	struct work_struct		pending_work;
 	DECLARE_BITMAP(pending_flags, FE_FLAG_MAX);
 
