@@ -1,0 +1,132 @@
+From 65c2d57b6316d7449fc90ba29df4f0c498288711 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:38:59 +0100
+Subject: [PATCH] wifi: ath11k: hand frames that leave a mesh to the switch
+
+The hardware does not decapsulate the frames of a mesh interface to
+Ethernet ones, so ath11k gives all of them to mac80211.
+
+Let mac80211 tell which of them leave the mesh here, and put the Ethernet
+header in front of the payload, in place of the mesh control and LLC
+headers. That holds for the subframes of an A-MSDU too, which the hardware
+has split and given an 802.11 header each. The switch driver copies the
+header when it sends a frame, so there is no cache line to write back.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 64 ++++++++++++++++++++++---
+ 1 file changed, 57 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2600,17 +2600,50 @@ static void ath11k_dp_rx_fwd_flush(struc
+ }
+ 
+ /*
++ * The Ethernet header of a frame that leaves the mesh here goes over the end of the
++ * mesh control and of the LLC header, which are kept in case the frame is not for the
++ * switch. Returns the offset of that header, or 0 if mac80211 has to see the frame.
++ */
++static unsigned int ath11k_dp_rx_fwd_mesh(struct ieee80211_sta *sta, void *data,
++					  unsigned int len, struct ethhdr *old)
++{
++	struct ieee80211_hdr *hdr = data;
++	unsigned int hdrlen = ieee80211_hdrlen(hdr->frame_control), skip;
++	struct ethhdr eth;
++
++	if (len < hdrlen || !ieee80211_has_a4(hdr->frame_control) ||
++	    !ieee80211_is_data_qos(hdr->frame_control) ||
++	    !(*(__le16 *)ieee80211_get_qos_ctl(hdr) &
++	      cpu_to_le16(IEEE80211_QOS_CTL_MESH_CONTROL_PRESENT)))
++		return 0;
++
++	ether_addr_copy(eth.h_dest, hdr->addr3);
++	ether_addr_copy(eth.h_source, hdr->addr4);
++	skip = ieee80211_rx_offload_mesh(sta, &eth, data + hdrlen, len - hdrlen);
++	if (!skip)
++		return 0;
++
++	skip += hdrlen - ETH_HLEN;
++	memcpy(old, data + skip, ETH_HLEN);
++	memcpy(data + skip, &eth, ETH_HLEN);
++
++	return skip;
++}
++
++/*
+  * Keep an MSDU for the switch if that knows its way. The buffer goes on without its
+  * skb, whose data the CPU has not written to.
+  */
+ static bool ath11k_dp_rx_fwd_msdu(struct napi_struct *napi,
+ 				  struct ath11k_dp_rx_fwd *f,
+-				  struct ieee80211_sta *sta, u8 tid,
++				  struct ieee80211_sta *sta, u8 tid, bool native,
+ 				  struct sk_buff *msdu,
+ 				  const struct ieee80211_rx_status *status)
+ {
+ 	struct net_device *dev;
+ 	struct xdp_frame *xdpf;
++	unsigned int skip = 0;
++	struct ethhdr old;
+ 	int way;
+ 
+ 	if (!msdu->head_frag || skb_is_nonlinear(msdu) || skb_cloned(msdu))
+@@ -2626,9 +2659,20 @@ static bool ath11k_dp_rx_fwd_msdu(struct
+ 	if (!f->lane)
+ 		return false;
+ 
++	if (native) {
++		skip = ath11k_dp_rx_fwd_mesh(sta, msdu->data, msdu->len, &old);
++		if (!skip)
++			return false;
++		__skb_pull(msdu, skip);
++	}
+ 	way = qcom_ppe_rx_takes(f->lane, msdu->data, msdu->len);
+-	if (!way)
++	if (!way) {
++		if (native) {
++			memcpy(msdu->data, &old, ETH_HLEN);
++			__skb_push(msdu, skip);
++		}
+ 		return false;
++	}
+ 	if (way != f->way) {
+ 		ath11k_dp_rx_fwd_flush(napi, f);
+ 		f->way = way;
+@@ -2673,6 +2717,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	bool eth_native = rxcb->eth_native;
+ 	bool whole = rxcb->intact && !rxcb->is_continuation && !rxcb->is_frag;
+ 	u8 tid = rxcb->tid;
++	bool native;
+ 
+ 	if (status->encoding == RX_ENC_HE &&
+ 	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
+@@ -2684,6 +2729,7 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 
+ 	if (!(status->flag & RX_FLAG_ONLY_MONITOR))
+ 		decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rxcb->rx_desc);
++	native = decap == DP_RX_DECAP_TYPE_NATIVE_WIFI;
+ 
+ 	spin_lock_bh(&ar->ab->base_lock);
+ 	peer = ath11k_dp_rx_h_find_peer(ar->ab, msdu);
+@@ -2732,14 +2778,15 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	 * eapol packets are sent in slow path.
+ 	 */
+ 	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && !is_eapol &&
+-	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED)) {
++	    !eth_native && !(is_mcbc && rx_status->flag & RX_FLAG_DECRYPTED))
+ 		rx_status->flag |= RX_FLAG_8023;
+-		if (fwd && pubsta && whole && !is_mcbc &&
+-		    ath11k_dp_rx_fwd_msdu(napi, fwd, pubsta, tid, msdu, status))
+-			return;
+-	}
+ 
+ 	if (fwd) {
++		if (pubsta && whole && !is_mcbc &&
++		    (native || rx_status->flag & RX_FLAG_8023) &&
++		    ath11k_dp_rx_fwd_msdu(napi, fwd, pubsta, tid, native, msdu,
++					  status))
++			return;
+ 		/* The frames held for the switch may be of the same flow. */
+ 		ath11k_dp_rx_fwd_flush(napi, fwd);
+ 		fwd->stack = true;

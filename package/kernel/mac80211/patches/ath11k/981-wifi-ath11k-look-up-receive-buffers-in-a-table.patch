@@ -1,0 +1,411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: look up receive buffers in a table
+
+The descriptor of a receive buffer carries an id, and an IDR gives the
+buffer for it. The ids are handed out cyclically over up to three times
+the size of the ring, so that each refill walks and changes the tree:
+idr_get_free() takes 16 % of the CPU time of a TCP upload at 934 Mbit/s
+on IPQ8074, more than any other function.
+
+There are never more ids than a small multiple of the ring. Keep the
+buffers in an array with the id as its index, and the free ids on a
+stack. Id 0 stays unused, as before.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp.c    |   6 +-
+ drivers/net/wireless/ath/ath11k/dp.h    |   8 +-
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 146 ++++++++++++++++++++++++--------
+ 3 files changed, 119 insertions(+), 41 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -897,15 +897,11 @@ void ath11k_dp_pdev_pre_alloc(struct ath
+ 		ar = ab->pdevs[i].ar;
+ 		dp = &ar->dp;
+ 		dp->mac_id = i;
+-		idr_init(&dp->rx_refill_buf_ring.bufs_idr);
+ 		spin_lock_init(&dp->rx_refill_buf_ring.idr_lock);
+ 		atomic_set(&dp->num_tx_pending, 0);
+ 		init_waitqueue_head(&dp->tx_empty_waitq);
+-		for (j = 0; j < ab->hw_params.num_rxdma_per_pdev; j++) {
+-			idr_init(&dp->rx_mon_status_refill_ring[j].bufs_idr);
++		for (j = 0; j < ab->hw_params.num_rxdma_per_pdev; j++)
+ 			spin_lock_init(&dp->rx_mon_status_refill_ring[j].idr_lock);
+-		}
+-		idr_init(&dp->rxdma_mon_buf_ring.bufs_idr);
+ 		spin_lock_init(&dp->rxdma_mon_buf_ring.idr_lock);
+ 	}
+ }
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -72,8 +72,12 @@ struct dp_srng {
+ 
+ struct dp_rxdma_ring {
+ 	struct dp_srng refill_buf_ring;
+-	struct idr bufs_idr;
+-	/* Protects bufs_idr */
++	/* The buffers by the id in their descriptor, and a stack of the free ids */
++	void **bufs;
++	u32 *free_ids;
++	u32 num_ids;
++	u32 num_free;
++	/* Protects the four above */
+ 	spinlock_t idr_lock;
+ 	int bufs_max;
+ };
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -349,6 +349,64 @@ static int ath11k_dp_purge_mon_ring(stru
+ 	return -ETIMEDOUT;
+ }
+ 
++/*
++ * No descriptor names id 0. Those that replenish take it for an error. The caller of
++ * the other ones holds idr_lock.
++ */
++static int ath11k_dp_rx_ids_init(struct dp_rxdma_ring *rx_ring)
++{
++	u32 num = rx_ring->bufs_max * 3 + 1;
++	u32 id;
++
++	rx_ring->bufs = kvcalloc(num, sizeof(*rx_ring->bufs), GFP_KERNEL);
++	rx_ring->free_ids = kvmalloc_array(num, sizeof(*rx_ring->free_ids),
++					   GFP_KERNEL);
++	if (!rx_ring->bufs || !rx_ring->free_ids) {
++		kvfree(rx_ring->bufs);
++		kvfree(rx_ring->free_ids);
++		rx_ring->bufs = NULL;
++		rx_ring->free_ids = NULL;
++		return -ENOMEM;
++	}
++
++	rx_ring->num_ids = num;
++	rx_ring->num_free = 0;
++	for (id = num - 1; id; id--)
++		rx_ring->free_ids[rx_ring->num_free++] = id;
++
++	return 0;
++}
++
++static int ath11k_dp_rx_id_get(struct dp_rxdma_ring *rx_ring, void *buf)
++{
++	u32 id;
++
++	if (unlikely(!rx_ring->num_free))
++		return -ENOSPC;
++
++	id = rx_ring->free_ids[--rx_ring->num_free];
++	rx_ring->bufs[id] = buf;
++
++	return id;
++}
++
++static void *ath11k_dp_rx_id_find(struct dp_rxdma_ring *rx_ring, u32 id)
++{
++	return likely(id < rx_ring->num_ids) ? rx_ring->bufs[id] : NULL;
++}
++
++static void *ath11k_dp_rx_id_put(struct dp_rxdma_ring *rx_ring, u32 id)
++{
++	void *buf = ath11k_dp_rx_id_find(rx_ring, id);
++
++	if (likely(buf)) {
++		rx_ring->bufs[id] = NULL;
++		rx_ring->free_ids[rx_ring->num_free++] = id;
++	}
++
++	return buf;
++}
++
+ /* Returns number of Rx buffers replenished */
+ int ath11k_dp_rxbufs_replenish(struct ath11k_base *ab, int mac_id,
+ 			       struct dp_rxdma_ring *rx_ring,
+@@ -399,8 +457,7 @@ int ath11k_dp_rxbufs_replenish(struct at
+ 			goto fail_free_skb;
+ 
+ 		spin_lock_bh(&rx_ring->idr_lock);
+-		buf_id = idr_alloc(&rx_ring->bufs_idr, skb, 1,
+-				   (rx_ring->bufs_max * 3) + 1, GFP_ATOMIC);
++		buf_id = ath11k_dp_rx_id_get(rx_ring, skb);
+ 		spin_unlock_bh(&rx_ring->idr_lock);
+ 		if (buf_id <= 0)
+ 			goto fail_dma_unmap;
+@@ -427,7 +484,7 @@ int ath11k_dp_rxbufs_replenish(struct at
+ 
+ fail_idr_remove:
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	idr_remove(&rx_ring->bufs_idr, buf_id);
++	ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ fail_dma_unmap:
+ 	dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
+@@ -446,11 +503,15 @@ static int ath11k_dp_rxdma_buf_ring_free
+ 					 struct dp_rxdma_ring *rx_ring)
+ {
+ 	struct sk_buff *skb;
+-	int buf_id;
++	u32 *free_ids;
++	void **bufs;
++	u32 id;
+ 
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	idr_for_each_entry(&rx_ring->bufs_idr, skb, buf_id) {
+-		idr_remove(&rx_ring->bufs_idr, buf_id);
++	for (id = 0; id < rx_ring->num_ids; id++) {
++		skb = rx_ring->bufs[id];
++		if (!skb)
++			continue;
+ 		/* TODO: Understand where internal driver does this dma_unmap
+ 		 * of rxdma_buffer.
+ 		 */
+@@ -459,8 +520,15 @@ static int ath11k_dp_rxdma_buf_ring_free
+ 		dev_kfree_skb_any(skb);
+ 	}
+ 
+-	idr_destroy(&rx_ring->bufs_idr);
++	bufs = rx_ring->bufs;
++	free_ids = rx_ring->free_ids;
++	rx_ring->bufs = NULL;
++	rx_ring->free_ids = NULL;
++	rx_ring->num_ids = 0;
++	rx_ring->num_free = 0;
+ 	spin_unlock_bh(&rx_ring->idr_lock);
++	kvfree(bufs);
++	kvfree(free_ids);
+ 
+ 	return 0;
+ }
+@@ -490,12 +558,16 @@ static int ath11k_dp_rxdma_ring_buf_setu
+ 					  u32 ringtype)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+-	int num_entries;
++	int num_entries, ret;
+ 
+ 	num_entries = rx_ring->refill_buf_ring.size /
+ 		ath11k_hal_srng_get_entrysize(ar->ab, ringtype);
+ 
+ 	rx_ring->bufs_max = num_entries;
++	ret = ath11k_dp_rx_ids_init(rx_ring);
++	if (ret)
++		return ret;
++
+ 	ath11k_dp_rxbufs_replenish(ar->ab, dp->mac_id, rx_ring, num_entries,
+ 				   ar->ab->hw_params.hal_params->rx_buf_rbm);
+ 	return 0;
+@@ -506,18 +578,26 @@ static int ath11k_dp_rxdma_pdev_buf_setu
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
+-	int i;
++	int i, ret;
+ 
+-	ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_BUF);
++	ret = ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_BUF);
++	if (ret)
++		return ret;
+ 
+ 	if (ar->ab->hw_params.rxdma1_enable) {
+ 		rx_ring = &dp->rxdma_mon_buf_ring;
+-		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_MONITOR_BUF);
++		ret = ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring,
++						     HAL_RXDMA_MONITOR_BUF);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	for (i = 0; i < ab->hw_params.num_rxdma_per_pdev; i++) {
+ 		rx_ring = &dp->rx_mon_status_refill_ring[i];
+-		ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring, HAL_RXDMA_MONITOR_STATUS);
++		ret = ath11k_dp_rxdma_ring_buf_setup(ar, rx_ring,
++						     HAL_RXDMA_MONITOR_STATUS);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	return 0;
+@@ -3033,7 +3113,7 @@ try_again:
+ 		ar = ab->pdevs[mac_id].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 		spin_lock_bh(&rx_ring->idr_lock);
+-		msdu = idr_find(&rx_ring->bufs_idr, buf_id);
++		msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 		if (unlikely(!msdu)) {
+ 			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
+ 				    buf_id);
+@@ -3041,7 +3121,7 @@ try_again:
+ 			continue;
+ 		}
+ 
+-		idr_remove(&rx_ring->bufs_idr, buf_id);
++		ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 		spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 		rxcb = ATH11K_SKB_RXCB(msdu);
+@@ -3226,8 +3306,7 @@ static struct sk_buff *ath11k_dp_rx_allo
+ 		goto fail_free_skb;
+ 
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	*buf_id = idr_alloc(&rx_ring->bufs_idr, skb, 0,
+-			    rx_ring->bufs_max, GFP_ATOMIC);
++	*buf_id = ath11k_dp_rx_id_get(rx_ring, skb);
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ 	if (*buf_id < 0)
+ 		goto fail_dma_unmap;
+@@ -3298,7 +3377,7 @@ int ath11k_dp_rx_mon_status_bufs_repleni
+ 
+ fail_desc_get:
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	idr_remove(&rx_ring->bufs_idr, buf_id);
++	ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ 	dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
+ 			 DMA_FROM_DEVICE);
+@@ -3368,7 +3447,7 @@ ath11k_dp_rx_mon_buf_done(struct ath11k_
+ 	buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, cookie);
+ 
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	skb = idr_find(&rx_ring->bufs_idr, buf_id);
++	skb = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 	if (!skb)
+@@ -3432,7 +3511,7 @@ static int ath11k_dp_rx_reap_mon_status_
+ 			buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID, cookie);
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			skb = idr_find(&rx_ring->bufs_idr, buf_id);
++			skb = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 			if (!skb) {
+@@ -3476,7 +3555,7 @@ static int ath11k_dp_rx_reap_mon_status_
+ 					continue;
+ 
+ 				spin_lock_bh(&rx_ring->idr_lock);
+-				idr_remove(&rx_ring->bufs_idr, buf_id);
++				ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 				spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 				dma_unmap_single(ab->dev, rxcb->paddr,
+@@ -3489,7 +3568,7 @@ static int ath11k_dp_rx_reap_mon_status_
+ 			}
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			idr_remove(&rx_ring->bufs_idr, buf_id);
++			ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 			if (ab->hw_params.full_monitor_mode) {
+ 				ath11k_dp_rx_mon_update_status_buf_state(pmon, tlv);
+@@ -3794,8 +3873,7 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+ 		return -ENOMEM;
+ 
+ 	spin_lock_bh(&rx_refill_ring->idr_lock);
+-	buf_id = idr_alloc(&rx_refill_ring->bufs_idr, defrag_skb, 0,
+-			   rx_refill_ring->bufs_max * 3, GFP_ATOMIC);
++	buf_id = ath11k_dp_rx_id_get(rx_refill_ring, defrag_skb);
+ 	spin_unlock_bh(&rx_refill_ring->idr_lock);
+ 	if (buf_id < 0) {
+ 		ret = -ENOMEM;
+@@ -3851,7 +3929,7 @@ static int ath11k_dp_rx_h_defrag_reo_rei
+ 
+ err_free_idr:
+ 	spin_lock_bh(&rx_refill_ring->idr_lock);
+-	idr_remove(&rx_refill_ring->bufs_idr, buf_id);
++	ath11k_dp_rx_id_put(rx_refill_ring, buf_id);
+ 	spin_unlock_bh(&rx_refill_ring->idr_lock);
+ err_unmap_dma:
+ 	dma_unmap_single(ab->dev, paddr, defrag_skb->len + skb_tailroom(defrag_skb),
+@@ -4083,7 +4161,7 @@ ath11k_dp_process_rx_err_buf(struct ath1
+ 	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
+ 
+ 	spin_lock_bh(&rx_ring->idr_lock);
+-	msdu = idr_find(&rx_ring->bufs_idr, buf_id);
++	msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 	if (!msdu) {
+ 		ath11k_warn(ar->ab, "rx err buf with invalid buf_id %d\n",
+ 			    buf_id);
+@@ -4091,7 +4169,7 @@ ath11k_dp_process_rx_err_buf(struct ath1
+ 		return -EINVAL;
+ 	}
+ 
+-	idr_remove(&rx_ring->bufs_idr, buf_id);
++	ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 	rxcb = ATH11K_SKB_RXCB(msdu);
+@@ -4528,7 +4606,7 @@ int ath11k_dp_rx_process_wbm_err(struct
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 
+ 		spin_lock_bh(&rx_ring->idr_lock);
+-		msdu = idr_find(&rx_ring->bufs_idr, buf_id);
++		msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 		if (!msdu) {
+ 			ath11k_warn(ab, "frame rx with invalid buf_id %d pdev %d\n",
+ 				    buf_id, mac_id);
+@@ -4536,7 +4614,7 @@ int ath11k_dp_rx_process_wbm_err(struct
+ 			continue;
+ 		}
+ 
+-		idr_remove(&rx_ring->bufs_idr, buf_id);
++		ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 		spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 		rxcb = ATH11K_SKB_RXCB(msdu);
+@@ -4654,7 +4732,7 @@ int ath11k_dp_process_rxdma_err(struct a
+ 					   msdu_cookies[i]);
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			skb = idr_find(&rx_ring->bufs_idr, buf_id);
++			skb = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 			if (!skb) {
+ 				ath11k_warn(ab, "rxdma error with invalid buf_id %d\n",
+ 					    buf_id);
+@@ -4662,7 +4740,7 @@ int ath11k_dp_process_rxdma_err(struct a
+ 				continue;
+ 			}
+ 
+-			idr_remove(&rx_ring->bufs_idr, buf_id);
++			ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 			rxcb = ATH11K_SKB_RXCB(skb);
+@@ -5130,7 +5208,7 @@ u32 ath11k_dp_rx_mon_mpdu_pop(struct ath
+ 					   msdu_list.sw_cookie[i]);
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			msdu = idr_find(&rx_ring->bufs_idr, buf_id);
++			msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 			if (!msdu) {
+ 				ath11k_dbg(ar->ab, ATH11K_DBG_DATA,
+@@ -5202,7 +5280,7 @@ next_msdu:
+ 			pmon->mon_last_buf_cookie = msdu_list.sw_cookie[i];
+ 			rx_bufs_used++;
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			idr_remove(&rx_ring->bufs_idr, buf_id);
++			ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 		}
+ 
+@@ -5781,7 +5859,7 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
+ 					   msdu_list.sw_cookie[i]);
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			msdu = idr_find(&rx_ring->bufs_idr, buf_id);
++			msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+ 			if (!msdu) {
+ 				ath11k_dbg(ar->ab, ATH11K_DBG_DATA,
+ 					   "full mon msdu_pop: invalid buf_id %d\n",
+@@ -5789,7 +5867,7 @@ ath11k_dp_rx_full_mon_mpdu_pop(struct at
+ 				spin_unlock_bh(&rx_ring->idr_lock);
+ 				goto next_msdu;
+ 			}
+-			idr_remove(&rx_ring->bufs_idr, buf_id);
++			ath11k_dp_rx_id_put(rx_ring, buf_id);
+ 			spin_unlock_bh(&rx_ring->idr_lock);
+ 
+ 			rxcb = ATH11K_SKB_RXCB(msdu);

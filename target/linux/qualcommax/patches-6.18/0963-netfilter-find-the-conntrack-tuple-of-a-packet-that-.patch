@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 11:50:00 +0100
+Subject: [PATCH] netfilter: find the conntrack tuple of a packet that NAT has
+ changed
+
+nf_ct_get_tuple_skb() looks up a packet without a conntrack entry by its
+own tuple. That finds a packet on its way in. One that the flowtable has
+forwarded has no entry attached either and has been through NAT: its
+addresses are those of the reply tuple the other way round, which are in no
+table. CAKE in nat mode on the WAN device then takes the upload of all LAN
+hosts for that of one, and dual-srchost shares the rate per flow.
+
+Look such a packet up by the tuple of its reply, and return the tuple that
+it had before NAT, as an attached entry does.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/netfilter/core.c              |  4 +++-
+ net/netfilter/nf_conntrack_core.c | 20 +++++++++++++++++---
+ 2 files changed, 20 insertions(+), 4 deletions(-)
+
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -758,7 +758,9 @@ EXPORT_SYMBOL_GPL(nf_ct_set_closing);
+  *
+  * If the packet has a conntrack entry, @dst_tuple is the entry's tuple in
+  * the packet's direction. Otherwise the entry is looked up by the packet's
+- * tuple and @dst_tuple is the entry's tuple in the other direction.
++ * tuple, or by that of its reply if NAT has changed the packet already.
++ * @dst_tuple is then what the packet is on the other side of NAT, with source
++ * and destination exchanged.
+  *
+  * Return: true if the packet has a conntrack entry or one was found.
+  */
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -2270,9 +2270,10 @@ static bool nf_conntrack_get_tuple_skb(s
+ {
+ 	const struct nf_conntrack_tuple *src_tuple;
+ 	const struct nf_conntrack_tuple_hash *hash;
+-	struct nf_conntrack_tuple srctuple;
++	struct nf_conntrack_tuple srctuple, reply;
+ 	enum ip_conntrack_info ctinfo;
+ 	struct nf_conn *ct;
++	bool ret;
+ 
+ 	ct = nf_ct_get(skb, &ctinfo);
+ 	if (ct) {
+@@ -2288,15 +2289,28 @@ static bool nf_conntrack_get_tuple_skb(s
+ 	hash = nf_conntrack_find_get(dev_net(skb->dev),
+ 				     &nf_ct_zone_dflt,
+ 				     &srctuple);
++	if (hash) {
++		ct = nf_ct_tuplehash_to_ctrack(hash);
++		src_tuple = nf_ct_tuple(ct, !hash->tuple.dst.dir);
++		memcpy(dst_tuple, src_tuple, sizeof(*dst_tuple));
++		nf_ct_put(ct);
++		return true;
++	}
++
++	/* NAT has changed the packet already, so only its reply is known. */
++	if (!nf_ct_invert_tuple(&reply, &srctuple))
++		return false;
++	hash = nf_conntrack_find_get(dev_net(skb->dev), &nf_ct_zone_dflt,
++				     &reply);
+ 	if (!hash)
+ 		return false;
+ 
+ 	ct = nf_ct_tuplehash_to_ctrack(hash);
+ 	src_tuple = nf_ct_tuple(ct, !hash->tuple.dst.dir);
+-	memcpy(dst_tuple, src_tuple, sizeof(*dst_tuple));
++	ret = nf_ct_invert_tuple(dst_tuple, src_tuple);
+ 	nf_ct_put(ct);
+ 
+-	return true;
++	return ret;
+ }
+ 
+ /* Bring out ya dead! */

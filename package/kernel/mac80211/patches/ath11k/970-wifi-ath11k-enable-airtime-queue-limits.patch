@@ -1,0 +1,44 @@
+From 5fd6a673788d1eeba9e17f290a8cfba74b1b951c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:16:27 +0100
+Subject: [PATCH] wifi: ath11k: enable airtime queue limits
+
+Without NL80211_EXT_FEATURE_AQL, mac80211 applies no airtime queue limit,
+and a saturated download moves every queued frame into the hardware TX
+rings. Set the bit. mac80211 estimates each frame's airtime from the
+rate ath11k reports through ieee80211_tx_status_ext(), and charges its
+4 us floor while that rate is unset. Only the PPDU stats set it, so
+single pdev chips, which take the rate from the tx completion instead,
+would stay at the floor; set it there as well.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_tx.c | 6 ++++++
+ drivers/net/wireless/ath/ath11k/mac.c   | 1 +
+ 2 files changed, 7 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -672,6 +672,12 @@ void ath11k_dp_tx_update_txcompl(struct
+ 			ath11k_mac_he_ru_tones_to_nl80211_he_ru_alloc(ru_tones);
+ 	}
+ 
++	/* Single pdev chips have no other source for the rate reported to
++	 * mac80211, which estimates airtime from it.
++	 */
++	if (ab->hw_params.single_pdev_only)
++		arsta->last_txrate = arsta->txrate;
++
+ 	if (ath11k_debugfs_is_extd_tx_stats_enabled(ar))
+ 		ath11k_debugfs_sta_add_tx_stats(arsta, peer_stats, rate_idx);
+ 
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10816,6 +10816,7 @@ static int __ath11k_mac_register(struct
+ 	ar->hw->sta_data_size = sizeof(struct ath11k_sta);
+ 
+ 	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
++	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_AQL);
+ 	wiphy_ext_feature_set(ar->hw->wiphy, NL80211_EXT_FEATURE_STA_TX_PWR);
+ 	if (test_bit(WMI_TLV_SERVICE_BSS_COLOR_OFFLOAD,
+ 		     ar->ab->wmi_ab.svc_map)) {

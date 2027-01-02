@@ -1,0 +1,745 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: give frames to the switch without an skb
+
+A frame that the switch of the SoC forwards needs no skb, and the CPU
+reads only its descriptor and its headers.
+
+Collect what is known of the frames of a poll from the REO ring first,
+and look at them after the ring has been released. Sync only the
+descriptor and the first 128 bytes for the CPU, and load them three
+frames ahead. If the descriptor has no error, the peer may send and the
+switch takes the frame, make an XDP frame of its buffer. Any other frame
+gets its skb and the rest of its bytes, and goes the way it went before.
+What the peer allows is looked up once per station and TID, and the
+status of the PPDU is parsed for the first frame of a batch.
+
+A device that can only reach part of the memory has bounce buffers behind
+the sync, which copy the whole buffer. It gets all of it at once.
+
+Together with the two patches before, a TCP upload over IPQ8074 at 160 MHz
+takes 6.0 % of the CPU at 938 Mbit/s instead of 16.0 % at 934 Mbit/s.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp.h    |   2 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 466 +++++++++++++++++++-----------
+ 2 files changed, 302 insertions(+), 166 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -307,6 +307,8 @@ struct ath11k_dp {
+ 	struct dp_srng reo_dst_ring[DP_REO_DST_RING_MAX];
+ 	/* Each for the NAPI instance that serves the ring */
+ 	struct ath11k_dp_rx_item rx_items[DP_REO_DST_RING_MAX][DP_RX_ITEMS];
++	/* How much of a received buffer the CPU gets before it is known where that goes */
++	u32 rx_head;
+ 	struct dp_tx_ring tx_ring[DP_TCL_NUM_RING_MAX];
+ 	struct hal_wbm_idle_scatter_list scatter_list[DP_IDLE_SCATTER_BUFS_MAX];
+ 	struct list_head reo_cmd_list;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -415,9 +415,6 @@ static void *ath11k_dp_rx_id_put(struct
+  */
+ #define DP_RX_POOL_BUF	1UL
+ 
+-/* What of a frame is read to tell where it goes: its descriptor and its headers. */
+-#define DP_RX_HEAD(ab)	((ab)->hw_params.hal_desc_sz + 128)
+-
+ static void *ath11k_dp_rx_pool_buf(void *buf)
+ {
+ 	unsigned long va = (unsigned long)buf;
+@@ -477,7 +474,9 @@ static struct sk_buff *ath11k_dp_rx_buf_
+ 		return skb;
+ 	}
+ 
+-	ath11k_dp_rx_pool_sync(ab, va, synced, DP_RX_BUFFER_SIZE - synced);
++	if (synced < DP_RX_BUFFER_SIZE)
++		ath11k_dp_rx_pool_sync(ab, va, synced,
++				       DP_RX_BUFFER_SIZE - synced);
+ 
+ 	skb = napi_build_skb(va, DP_RX_POOL_BUF_SIZE);
+ 	if (unlikely(!skb)) {
+@@ -710,6 +709,13 @@ static int ath11k_dp_rxdma_ring_buf_setu
+ 		return ret;
+ 
+ 	if (ringtype == HAL_RXDMA_BUF) {
++		/*
++		 * The descriptor and the headers tell where a frame goes. What
++		 * follows is for the CPU only if it may have to be copied.
++		 */
++		ar->ab->dp.rx_head = dma_addressing_limited(ar->ab->dev) ?
++				     DP_RX_BUFFER_SIZE :
++				     ar->ab->hw_params.hal_desc_sz + 128;
+ 		params.pool_size = num_entries / ((PAGE_SIZE << DP_RX_POOL_ORDER) /
+ 						  DP_RX_POOL_BUF_SIZE);
+ 		pool = page_pool_create(&params);
+@@ -2821,8 +2827,8 @@ static void ath11k_dp_rx_h_ppdu(struct a
+ /*
+  * Frames of one station for the switch of the SoC, which forwards them in place of
+  * the stack. The lane is what the switch has for the interface of the station, or
+- * NULL, and the way is its answer to how these frames leave. The stack has got frames
+- * since it was flushed last if that is set.
++ * NULL. The stack has got frames since it was flushed last if that is set. What is
++ * known of the peer is for frames that the hardware gave an Ethernet header.
+  */
+ struct ath11k_dp_rx_fwd {
+ 	struct ieee80211_sta *sta;
+@@ -2832,6 +2838,10 @@ struct ath11k_dp_rx_fwd {
+ 	struct xdp_frame *frames[32];
+ 	unsigned int n;
+ 	unsigned int bytes;
++	int peer_id;
++	u8 addr[ETH_ALEN] __aligned(2);
++	bool any_sender;
++	bool open;
+ 	u8 tid;
+ 	bool stack;
+ };
+@@ -2892,72 +2902,164 @@ static unsigned int ath11k_dp_rx_fwd_mes
+ 	return skip;
+ }
+ 
++/* The next frames are of this station, or of none that the switch serves. */
++static void ath11k_dp_rx_fwd_start(struct napi_struct *napi,
++				   struct ath11k_dp_rx_fwd *f,
++				   struct ieee80211_sta *sta, u8 tid)
++{
++	struct net_device *dev = sta ? ieee80211_rx_offload_netdev(sta) : NULL;
++
++	ath11k_dp_rx_fwd_flush(napi, f);
++	f->sta = sta;
++	f->tid = tid;
++	f->lane = dev ? qcom_ppe_rx_find(dev) : NULL;
++	f->peer_id = -1;
++}
++
++/* The next frame leaves the switch this way. */
++static void ath11k_dp_rx_fwd_way(struct napi_struct *napi,
++				 struct ath11k_dp_rx_fwd *f, int way)
++{
++	if (way != f->way || f->n == ARRAY_SIZE(f->frames))
++		ath11k_dp_rx_fwd_flush(napi, f);
++	f->way = way;
++}
++
++/* Keep a frame for the switch. Its descriptor is gone then. */
++static void ath11k_dp_rx_fwd_add(struct ath11k_dp_rx_fwd *f, void *va,
++				 unsigned int off, unsigned int len)
++{
++	struct xdp_frame *xdpf = va;
++
++	*xdpf = (struct xdp_frame) {
++		.data = va + off,
++		.len = len,
++		.headroom = off - sizeof(*xdpf),
++		.mem_type = MEM_TYPE_PAGE_POOL,
++		.frame_sz = DP_RX_POOL_BUF_SIZE,
++	};
++	f->frames[f->n++] = xdpf;
++	f->bytes += len;
++}
++
+ /*
+- * Keep an MSDU for the switch if that knows its way. The buffer goes on without its
+- * skb, whose data the CPU has not written to.
++ * Keep an MSDU that came over the mesh for the switch if that knows its way. The
++ * buffer goes on without its skb, whose data the CPU has not written to.
+  */
+ static bool ath11k_dp_rx_fwd_msdu(struct napi_struct *napi,
+ 				  struct ath11k_dp_rx_fwd *f,
+-				  struct ieee80211_sta *sta, u8 tid, bool native,
++				  struct ieee80211_sta *sta, u8 tid,
+ 				  struct sk_buff *msdu,
+ 				  const struct ieee80211_rx_status *status)
+ {
+-	struct net_device *dev;
+-	struct xdp_frame *xdpf;
+-	unsigned int skip = 0;
++	unsigned int skip;
+ 	struct ethhdr old;
+ 	int way;
+ 
+-	if (!msdu->head_frag || skb_is_nonlinear(msdu) || skb_cloned(msdu))
++	if (!msdu->pp_recycle || !msdu->head_frag || skb_is_nonlinear(msdu) ||
++	    skb_cloned(msdu))
+ 		return false;
+ 
+-	if (sta != f->sta || tid != f->tid || f->n == ARRAY_SIZE(f->frames)) {
+-		ath11k_dp_rx_fwd_flush(napi, f);
+-		f->sta = sta;
+-		f->tid = tid;
+-		dev = ieee80211_rx_offload_netdev(sta);
+-		f->lane = dev ? qcom_ppe_rx_find(dev) : NULL;
+-	}
++	if (sta != f->sta || tid != f->tid || f->peer_id >= 0)
++		ath11k_dp_rx_fwd_start(napi, f, sta, tid);
+ 	if (!f->lane)
+ 		return false;
+ 
+-	if (native) {
+-		skip = ath11k_dp_rx_fwd_mesh(sta, msdu->data, msdu->len, &old);
+-		if (!skip)
+-			return false;
+-		__skb_pull(msdu, skip);
+-	}
+-	way = qcom_ppe_rx_takes(f->lane, msdu->data, msdu->len);
++	skip = ath11k_dp_rx_fwd_mesh(sta, msdu->data, msdu->len, &old);
++	if (!skip)
++		return false;
++	way = qcom_ppe_rx_takes(f->lane, msdu->data + skip, msdu->len - skip);
+ 	if (!way) {
+-		if (native) {
+-			memcpy(msdu->data, &old, ETH_HLEN);
+-			__skb_push(msdu, skip);
+-		}
++		memcpy(msdu->data + skip, &old, ETH_HLEN);
+ 		return false;
+ 	}
+-	if (way != f->way) {
+-		ath11k_dp_rx_fwd_flush(napi, f);
+-		f->way = way;
+-	}
++	ath11k_dp_rx_fwd_way(napi, f, way);
+ 
+-	/* The descriptor in front of the frame has been read. */
+-	xdpf = (struct xdp_frame *)msdu->head;
+-	*xdpf = (struct xdp_frame) {
+-		.data = msdu->data,
+-		.len = msdu->len,
+-		.headroom = skb_headroom(msdu) - sizeof(*xdpf),
+-		.mem_type = MEM_TYPE_PAGE_SHARED,
+-		.frame_sz = SKB_TRUESIZE(skb_end_offset(msdu)) -
+-			    SKB_DATA_ALIGN(sizeof(struct sk_buff)),
+-	};
+-	f->frames[f->n++] = xdpf;
+-	f->bytes += msdu->len;
+-	f->status = *status;
++	if (!f->n)
++		f->status = *status;
++	ath11k_dp_rx_fwd_add(f, msdu->head, skb_headroom(msdu) + skip,
++			     msdu->len - skip);
+ 	kfree_skb_partial(msdu, true);
+ 
+ 	return true;
+ }
+ 
++/* What the frames of a peer have in common, for ath11k_dp_rx_fwd_item() */
++static void ath11k_dp_rx_fwd_peer(struct ath11k_base *ab,
++				  struct napi_struct *napi,
++				  struct ath11k_dp_rx_fwd *f, u16 peer_id, u8 tid)
++{
++	struct ieee80211_sta *sta = NULL;
++	struct ath11k_peer *peer;
++
++	spin_lock_bh(&ab->base_lock);
++	peer = ath11k_peer_find_by_id(ab, peer_id);
++	if (peer && peer->sta && peer->decap_offload) {
++		sta = peer->sta;
++		ether_addr_copy(f->addr, peer->addr);
++		f->open = peer->sec_type == HAL_ENCRYPT_TYPE_OPEN;
++		f->any_sender = ath11k_dp_rx_h_wds_8023(peer);
++	}
++	spin_unlock_bh(&ab->base_lock);
++
++	ath11k_dp_rx_fwd_start(napi, f, sta, tid);
++	f->peer_id = peer_id;
++}
++
++/*
++ * Keep a frame for the switch without ever giving it an skb, if the switch knows its
++ * way and ath11k_dp_rx_h_mpdu() would find nothing wrong with it. The CPU has the
++ * descriptor and the headers of the frame, not what follows.
++ */
++static bool ath11k_dp_rx_fwd_item(struct ath11k *ar, struct napi_struct *napi,
++				  struct ath11k_dp_rx_fwd *f,
++				  const struct ath11k_dp_rx_item *item)
++{
++	void *va = ath11k_dp_rx_pool_buf(item->buf);
++	struct ath11k_base *ab = ar->ab;
++	struct hal_rx_desc *desc = va;
++	struct rx_attention *attn;
++	unsigned int off, len;
++	struct ethhdr *eth;
++	int way;
++
++	if (!va || item->msdu_info & RX_MSDU_DESC_INFO0_MSDU_CONTINUATION)
++		return false;
++
++	if (item->peer_id != f->peer_id || item->tid != f->tid)
++		ath11k_dp_rx_fwd_peer(ab, napi, f, item->peer_id, item->tid);
++	if (!f->lane)
++		return false;
++
++	attn = ath11k_dp_rx_get_attention(ab, desc);
++	if (!ath11k_dp_rx_h_attn_msdu_done(attn) ||
++	    ath11k_dp_rx_h_attn_mpdu_err(attn) ||
++	    attn->info1 & cpu_to_le32(RX_ATTENTION_INFO1_MCAST_BCAST) ||
++	    !(f->open || ath11k_dp_rx_h_attn_is_decrypted(attn)) ||
++	    ath11k_dp_rx_h_msdu_start_decap_type(ab, desc) !=
++	    DP_RX_DECAP_TYPE_ETHERNET2_DIX)
++		return false;
++
++	off = ab->hw_params.hal_desc_sz + ath11k_dp_rx_h_msdu_end_l3pad(ab, desc);
++	len = ath11k_dp_rx_h_msdu_start_msdu_len(ab, desc);
++	if (len < ETH_HLEN || off + len > DP_RX_BUFFER_SIZE)
++		return false;
++
++	eth = va + off;
++	if (!f->any_sender && !ether_addr_equal(eth->h_source, f->addr))
++		return false;
++	way = qcom_ppe_rx_takes(f->lane, eth, len);
++	if (!way)
++		return false;
++	ath11k_dp_rx_fwd_way(napi, f, way);
++
++	if (!f->n)
++		ath11k_dp_rx_h_ppdu(ar, desc, &f->status);
++	ath11k_dp_rx_fwd_add(f, va, off, len);
++
++	return true;
++}
++
+ static void ath11k_dp_rx_deliver_msdu(struct ath11k *ar, struct napi_struct *napi,
+ 				      struct sk_buff *msdu,
+ 				      struct ieee80211_rx_status *status,
+@@ -2979,7 +3081,6 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 	bool eth_native = rxcb->eth_native;
+ 	bool whole = rxcb->intact && !rxcb->is_continuation && !rxcb->is_frag;
+ 	u8 tid = rxcb->tid;
+-	bool native;
+ 
+ 	if (status->encoding == RX_ENC_HE &&
+ 	    !(status->flag & RX_FLAG_RADIOTAP_HE) &&
+@@ -2991,7 +3092,6 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 
+ 	if (!(status->flag & RX_FLAG_ONLY_MONITOR))
+ 		decap = ath11k_dp_rx_h_msdu_start_decap_type(ar->ab, rxcb->rx_desc);
+-	native = decap == DP_RX_DECAP_TYPE_NATIVE_WIFI;
+ 
+ 	spin_lock_bh(&ar->ab->base_lock);
+ 	peer = ath11k_dp_rx_h_find_peer(ar->ab, msdu);
+@@ -3045,9 +3145,8 @@ static void ath11k_dp_rx_deliver_msdu(st
+ 
+ 	if (fwd) {
+ 		if (pubsta && whole && !is_mcbc &&
+-		    (native || rx_status->flag & RX_FLAG_8023) &&
+-		    ath11k_dp_rx_fwd_msdu(napi, fwd, pubsta, tid, native, msdu,
+-					  status))
++		    decap == DP_RX_DECAP_TYPE_NATIVE_WIFI &&
++		    ath11k_dp_rx_fwd_msdu(napi, fwd, pubsta, tid, msdu, status))
+ 			return;
+ 		/* The frames held for the switch may be of the same flow. */
+ 		ath11k_dp_rx_fwd_flush(napi, fwd);
+@@ -3171,48 +3270,124 @@ free_out:
+ 	return ret;
+ }
+ 
+-static void ath11k_dp_rx_process_received_packets(struct ath11k_base *ab,
+-						  struct napi_struct *napi,
+-						  struct sk_buff_head *msdu_list,
+-						  int mac_id)
++/* The CPU gets the descriptor and the headers, and starts to load them. */
++static void ath11k_dp_rx_item_sync(struct ath11k_base *ab,
++				   const struct ath11k_dp_rx_item *item)
+ {
+-	struct sk_buff *msdu;
+-	struct ath11k *ar;
+-	struct ieee80211_rx_status rx_status = {};
+-	struct ath11k_dp_rx_fwd fwd;
+-	int ret;
++	void *va = ath11k_dp_rx_pool_buf(item->buf);
+ 
+-	if (skb_queue_empty(msdu_list))
++	if (!va)
+ 		return;
+ 
+-	if (unlikely(!rcu_access_pointer(ab->pdevs_active[mac_id]))) {
+-		__skb_queue_purge(msdu_list);
+-		return;
+-	}
++	ath11k_dp_rx_pool_sync(ab, va, 0, ab->dp.rx_head);
++	prefetch(va);
++	prefetch(va + L1_CACHE_BYTES);
++	prefetch(va + 2 * L1_CACHE_BYTES);
++	prefetch(va + ab->hw_params.hal_desc_sz);
++}
+ 
+-	ar = ab->pdevs[mac_id].ar;
+-	if (unlikely(test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags))) {
+-		__skb_queue_purge(msdu_list);
+-		return;
+-	}
++static struct sk_buff *ath11k_dp_rx_item_skb(struct ath11k *ar,
++					     const struct ath11k_dp_rx_item *item)
++{
++	struct ath11k_skb_rxcb *rxcb;
++	struct sk_buff *msdu;
++
++	msdu = ath11k_dp_rx_buf_skb(ar->ab, &ar->dp.rx_refill_buf_ring, item->buf,
++				    ar->ab->dp.rx_head);
++	if (unlikely(!msdu))
++		return NULL;
+ 
++	rxcb = ATH11K_SKB_RXCB(msdu);
++	rxcb->is_first_msdu = !!(item->msdu_info &
++				 RX_MSDU_DESC_INFO0_FIRST_MSDU_IN_MPDU);
++	rxcb->is_last_msdu = !!(item->msdu_info &
++				RX_MSDU_DESC_INFO0_LAST_MSDU_IN_MPDU);
++	rxcb->is_continuation = !!(item->msdu_info &
++				   RX_MSDU_DESC_INFO0_MSDU_CONTINUATION);
++	rxcb->peer_id = item->peer_id;
++	rxcb->seq_no = item->seq_no;
++	rxcb->tid = item->tid;
++	rxcb->mac_id = item->mac_id;
++
++	return msdu;
++}
++
++/* How many frames ahead the CPU loads what it reads of them */
++#define DP_RX_AHEAD	3
++
++static void ath11k_dp_rx_process_received_packets(struct ath11k_base *ab,
++						  struct napi_struct *napi,
++						  const struct ath11k_dp_rx_item *items,
++						  int num)
++{
++	struct ieee80211_rx_status rx_status = {};
++	struct ath11k_dp_rx_fwd fwd;
++	struct sk_buff_head msdu_list;
++	bool active = false, whole;
++	int i, ret, synced = 0;
++	struct ath11k *ar = NULL;
++	struct sk_buff *msdu;
++
++	__skb_queue_head_init(&msdu_list);
+ 	fwd.sta = NULL;
++	fwd.lane = NULL;
+ 	fwd.way = 0;
++	memset(&fwd.status, 0, sizeof(fwd.status));
+ 	fwd.n = 0;
+ 	fwd.bytes = 0;
++	fwd.peer_id = -1;
++	fwd.tid = 0;
+ 	fwd.stack = false;
+ 	rcu_read_lock();
+ 
+-	while ((msdu = __skb_dequeue(msdu_list))) {
+-		ret = ath11k_dp_rx_process_msdu(ar, msdu, msdu_list, &rx_status);
+-		if (unlikely(ret)) {
+-			ath11k_dbg(ab, ATH11K_DBG_DATA,
+-				   "Unable to process msdu %d", ret);
+-			dev_kfree_skb_any(msdu);
++	for (i = 0; i < num; i++) {
++		if (!ar || ar != ab->pdevs[items[i].mac_id].ar) {
++			ath11k_dp_rx_fwd_start(napi, &fwd, NULL, 0);
++			ar = ab->pdevs[items[i].mac_id].ar;
++			active = rcu_access_pointer(ab->pdevs_active[items[i].mac_id]) &&
++				 !test_bit(ATH11K_CAC_RUNNING, &ar->dev_flags);
++		}
++		for (; synced < num && synced <= i + DP_RX_AHEAD; synced++)
++			ath11k_dp_rx_item_sync(ab, &items[synced]);
++
++		if (likely(active) &&
++		    ath11k_dp_rx_fwd_item(ar, napi, &fwd, &items[i]))
++			continue;
++
++		/* The buffers of a long MSDU follow one another. */
++		whole = true;
++		for (;; i++) {
++			if (i >= synced)
++				ath11k_dp_rx_item_sync(ab, &items[synced++]);
++			msdu = ath11k_dp_rx_item_skb(ar, &items[i]);
++			if (likely(msdu))
++				__skb_queue_tail(&msdu_list, msdu);
++			else
++				whole = false;
++			if (!(items[i].msdu_info &
++			      RX_MSDU_DESC_INFO0_MSDU_CONTINUATION) ||
++			    i + 1 == num ||
++			    items[i + 1].mac_id != items[i].mac_id)
++				break;
++		}
++		if (unlikely(!active || !whole)) {
++			__skb_queue_purge(&msdu_list);
+ 			continue;
+ 		}
+ 
+-		ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status, &fwd);
++		while ((msdu = __skb_dequeue(&msdu_list))) {
++			ret = ath11k_dp_rx_process_msdu(ar, msdu, &msdu_list,
++							&rx_status);
++			if (unlikely(ret)) {
++				ath11k_dbg(ab, ATH11K_DBG_DATA,
++					   "Unable to process msdu %d", ret);
++				dev_kfree_skb_any(msdu);
++				continue;
++			}
++
++			ath11k_dp_rx_deliver_msdu(ar, napi, msdu, &rx_status,
++						  &fwd);
++		}
+ 	}
+ 
+ 	ath11k_dp_rx_fwd_flush(napi, &fwd);
+@@ -3223,23 +3398,19 @@ int ath11k_dp_process_rx(struct ath11k_b
+ 			 struct napi_struct *napi, int budget)
+ {
+ 	struct ath11k_dp *dp = &ab->dp;
++	struct ath11k_dp_rx_item *items = dp->rx_items[ring_id], *item;
+ 	struct dp_rxdma_ring *rx_ring;
+ 	int num_buffs_reaped[MAX_RADIOS] = {};
+-	struct sk_buff_head msdu_list[MAX_RADIOS];
+-	struct ath11k_skb_rxcb *rxcb;
+ 	int total_msdu_reaped = 0;
+ 	struct hal_srng *srng;
+-	struct sk_buff *msdu;
+-	bool done = false;
++	bool partial = false;
+ 	int buf_id, mac_id;
+ 	struct ath11k *ar;
+ 	struct hal_reo_dest_ring *desc;
+ 	enum hal_reo_dest_ring_push_reason push_reason;
+ 	u32 cookie;
+-	int i;
+-
+-	for (i = 0; i < MAX_RADIOS; i++)
+-		__skb_queue_head_init(&msdu_list[i]);
++	int i, num = 0;
++	void *buf;
+ 
+ 	srng = &ab->hal.srng_list[dp->reo_dst_ring[ring_id].ring_id];
+ 
+@@ -3248,9 +3419,9 @@ int ath11k_dp_process_rx(struct ath11k_b
+ try_again:
+ 	ath11k_hal_srng_access_begin(ab, srng);
+ 
+-	while (likely(desc =
+-	      (struct hal_reo_dest_ring *)ath11k_hal_srng_dst_get_next_entry(ab,
+-									     srng))) {
++	while (likely(num < DP_RX_ITEMS &&
++		      (desc = (struct hal_reo_dest_ring *)
++			      ath11k_hal_srng_dst_get_next_entry(ab, srng)))) {
+ 		cookie = FIELD_GET(BUFFER_ADDR_INFO1_SW_COOKIE,
+ 				   desc->buf_addr_info.info1);
+ 		buf_id = FIELD_GET(DP_RXDMA_BUF_COOKIE_BUF_ID,
+@@ -3262,56 +3433,43 @@ try_again:
+ 
+ 		ar = ab->pdevs[mac_id].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+-		spin_lock_bh(&rx_ring->idr_lock);
+-		msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+-		if (unlikely(!msdu)) {
++		spin_lock(&rx_ring->idr_lock);
++		buf = ath11k_dp_rx_id_put(rx_ring, buf_id);
++		spin_unlock(&rx_ring->idr_lock);
++		if (unlikely(!buf)) {
+ 			ath11k_warn(ab, "frame rx with invalid buf_id %d\n",
+ 				    buf_id);
+-			spin_unlock_bh(&rx_ring->idr_lock);
+ 			continue;
+ 		}
+ 
+-		ath11k_dp_rx_id_put(rx_ring, buf_id);
+-		spin_unlock_bh(&rx_ring->idr_lock);
+-
+-		rxcb = ATH11K_SKB_RXCB(msdu);
+-		dma_unmap_single(ab->dev, rxcb->paddr,
+-				 msdu->len + skb_tailroom(msdu),
+-				 DMA_FROM_DEVICE);
+-
+ 		num_buffs_reaped[mac_id]++;
+ 
+ 		push_reason = FIELD_GET(HAL_REO_DEST_RING_INFO0_PUSH_REASON,
+ 					desc->info0);
+ 		if (unlikely(push_reason !=
+ 			     HAL_REO_DEST_RING_PUSH_REASON_ROUTING_INSTRUCTION)) {
+-			dev_kfree_skb_any(msdu);
++			ath11k_dp_rx_buf_free(ab, rx_ring, buf);
+ 			ab->soc_stats.hal_reo_error[ring_id]++;
+ 			continue;
+ 		}
+ 
+-		rxcb->is_first_msdu = !!(desc->rx_msdu_info.info0 &
+-					 RX_MSDU_DESC_INFO0_FIRST_MSDU_IN_MPDU);
+-		rxcb->is_last_msdu = !!(desc->rx_msdu_info.info0 &
+-					RX_MSDU_DESC_INFO0_LAST_MSDU_IN_MPDU);
+-		rxcb->is_continuation = !!(desc->rx_msdu_info.info0 &
+-					   RX_MSDU_DESC_INFO0_MSDU_CONTINUATION);
+-		rxcb->peer_id = FIELD_GET(RX_MPDU_DESC_META_DATA_PEER_ID,
++		item = &items[num++];
++		item->buf = buf;
++		item->msdu_info = desc->rx_msdu_info.info0;
++		item->peer_id = FIELD_GET(RX_MPDU_DESC_META_DATA_PEER_ID,
+ 					  desc->rx_mpdu_info.meta_data);
+-		rxcb->seq_no = FIELD_GET(RX_MPDU_DESC_INFO0_SEQ_NUM,
++		item->seq_no = FIELD_GET(RX_MPDU_DESC_INFO0_SEQ_NUM,
+ 					 desc->rx_mpdu_info.info0);
+-		rxcb->tid = FIELD_GET(HAL_REO_DEST_RING_INFO0_RX_QUEUE_NUM,
++		item->tid = FIELD_GET(HAL_REO_DEST_RING_INFO0_RX_QUEUE_NUM,
+ 				      desc->info0);
++		item->mac_id = mac_id;
+ 
+-		rxcb->mac_id = mac_id;
+-		__skb_queue_tail(&msdu_list[mac_id], msdu);
++		partial = item->msdu_info & RX_MSDU_DESC_INFO0_MSDU_CONTINUATION;
++		total_msdu_reaped += !partial;
+ 
+-		if (rxcb->is_continuation) {
+-			done = false;
+-		} else {
+-			total_msdu_reaped++;
+-			done = true;
+-		}
++		/* Stop only between two MSDUs, and come back for the rest. */
++		if (!partial && num > DP_RX_ITEMS - DP_RX_MSDU_BUFS)
++			total_msdu_reaped = budget;
+ 
+ 		if (total_msdu_reaped >= budget)
+ 			break;
+@@ -3323,7 +3481,8 @@ try_again:
+ 	 * head pointer so that we can reap complete MPDU in the current
+ 	 * rx processing.
+ 	 */
+-	if (unlikely(!done && ath11k_hal_srng_dst_num_free(ab, srng, true))) {
++	if (unlikely((partial || !num) && num < DP_RX_ITEMS &&
++		     ath11k_hal_srng_dst_num_free(ab, srng, true))) {
+ 		ath11k_hal_srng_access_end(ab, srng);
+ 		goto try_again;
+ 	}
+@@ -3332,22 +3491,19 @@ try_again:
+ 
+ 	spin_unlock_bh(&srng->lock);
+ 
+-	if (unlikely(!total_msdu_reaped))
+-		goto exit;
++	ath11k_dp_rx_process_received_packets(ab, napi, items, num);
+ 
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		if (!num_buffs_reaped[i])
+ 			continue;
+ 
+-		ath11k_dp_rx_process_received_packets(ab, napi, &msdu_list[i], i);
+-
+ 		ar = ab->pdevs[i].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 
+ 		ath11k_dp_rxbufs_replenish(ab, i, rx_ring, num_buffs_reaped[i],
+ 					   ab->hw_params.hal_params->rx_buf_rbm);
+ 	}
+-exit:
++
+ 	return total_msdu_reaped;
+ }
+ 
+@@ -4303,29 +4459,24 @@ ath11k_dp_process_rx_err_buf(struct ath1
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
+ 	struct dp_rxdma_ring *rx_ring = &dp->rx_refill_buf_ring;
+-	struct sk_buff *msdu;
+-	struct ath11k_skb_rxcb *rxcb;
+ 	struct hal_rx_desc *rx_desc;
++	struct sk_buff *msdu;
+ 	u8 *hdr_status;
+ 	u16 msdu_len;
+ 	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
+ 
+-	spin_lock_bh(&rx_ring->idr_lock);
+-	msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+-	if (!msdu) {
++	if (!ath11k_dp_rx_buf_take(ar->ab, rx_ring, buf_id, &msdu)) {
+ 		ath11k_warn(ar->ab, "rx err buf with invalid buf_id %d\n",
+ 			    buf_id);
+-		spin_unlock_bh(&rx_ring->idr_lock);
+ 		return -EINVAL;
+ 	}
+ 
+-	ath11k_dp_rx_id_put(rx_ring, buf_id);
+-	spin_unlock_bh(&rx_ring->idr_lock);
+-
+-	rxcb = ATH11K_SKB_RXCB(msdu);
+-	dma_unmap_single(ar->ab->dev, rxcb->paddr,
+-			 msdu->len + skb_tailroom(msdu),
+-			 DMA_FROM_DEVICE);
++	if (!msdu) {
++		if (!drop)
++			ath11k_dp_rx_link_desc_return(ar->ab, ring_desc,
++						      HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
++		return 0;
++	}
+ 
+ 	if (drop) {
+ 		dev_kfree_skb_any(msdu);
+@@ -4755,27 +4906,20 @@ int ath11k_dp_rx_process_wbm_err(struct
+ 		ar = ab->pdevs[mac_id].ar;
+ 		rx_ring = &ar->dp.rx_refill_buf_ring;
+ 
+-		spin_lock_bh(&rx_ring->idr_lock);
+-		msdu = ath11k_dp_rx_id_find(rx_ring, buf_id);
+-		if (!msdu) {
++		if (!ath11k_dp_rx_buf_take(ab, rx_ring, buf_id, &msdu)) {
+ 			ath11k_warn(ab, "frame rx with invalid buf_id %d pdev %d\n",
+ 				    buf_id, mac_id);
+-			spin_unlock_bh(&rx_ring->idr_lock);
+ 			continue;
+ 		}
+ 
+-		ath11k_dp_rx_id_put(rx_ring, buf_id);
+-		spin_unlock_bh(&rx_ring->idr_lock);
+-
+-		rxcb = ATH11K_SKB_RXCB(msdu);
+-		dma_unmap_single(ab->dev, rxcb->paddr,
+-				 msdu->len + skb_tailroom(msdu),
+-				 DMA_FROM_DEVICE);
+-
+ 		num_buffs_reaped[mac_id]++;
+ 		total_num_buffs_reaped++;
+ 		budget--;
+ 
++		if (!msdu)
++			continue;
++
++		rxcb = ATH11K_SKB_RXCB(msdu);
+ 		if (err_info.push_reason !=
+ 		    HAL_REO_DEST_RING_PUSH_REASON_ERR_DETECTED) {
+ 			dev_kfree_skb_any(msdu);
+@@ -4838,10 +4982,8 @@ int ath11k_dp_process_rxdma_err(struct a
+ 	u32 msdu_cookies[HAL_NUM_RX_MSDUS_PER_LINK_DESC];
+ 	enum hal_rx_buf_return_buf_manager rbm;
+ 	enum hal_reo_entr_rxdma_ecode rxdma_err_code;
+-	struct ath11k_skb_rxcb *rxcb;
+-	struct sk_buff *skb;
+ 	struct hal_reo_entrance_ring *entr_ring;
+-	void *desc;
++	void *desc, *buf;
+ 	int num_buf_freed = 0;
+ 	int quota = budget;
+ 	dma_addr_t paddr;
+@@ -4882,22 +5024,14 @@ int ath11k_dp_process_rxdma_err(struct a
+ 					   msdu_cookies[i]);
+ 
+ 			spin_lock_bh(&rx_ring->idr_lock);
+-			skb = ath11k_dp_rx_id_find(rx_ring, buf_id);
+-			if (!skb) {
++			buf = ath11k_dp_rx_id_put(rx_ring, buf_id);
++			spin_unlock_bh(&rx_ring->idr_lock);
++			if (!buf) {
+ 				ath11k_warn(ab, "rxdma error with invalid buf_id %d\n",
+ 					    buf_id);
+-				spin_unlock_bh(&rx_ring->idr_lock);
+ 				continue;
+ 			}
+-
+-			ath11k_dp_rx_id_put(rx_ring, buf_id);
+-			spin_unlock_bh(&rx_ring->idr_lock);
+-
+-			rxcb = ATH11K_SKB_RXCB(skb);
+-			dma_unmap_single(ab->dev, rxcb->paddr,
+-					 skb->len + skb_tailroom(skb),
+-					 DMA_FROM_DEVICE);
+-			dev_kfree_skb_any(skb);
++			ath11k_dp_rx_buf_free(ab, rx_ring, buf);
+ 
+ 			num_buf_freed++;
+ 		}

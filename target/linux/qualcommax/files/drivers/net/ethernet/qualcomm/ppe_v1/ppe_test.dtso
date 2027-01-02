@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2026 Julius Bairaktaris <julius@bairaktaris.de> */
+
+/*
+ * What a board has around the switch, for the KUnit tests. The nodes are below
+ * one that is no bus, so that no device is made of them before a test asks.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	ppe-test {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		interrupt-parent = <&irqs>;
+
+		clks: clocks {
+			#clock-cells = <1>;
+		};
+
+		rst: resets {
+			#reset-cells = <1>;
+		};
+
+		irqs: interrupts {
+			interrupt-controller;
+			#interrupt-cells = <1>;
+		};
+
+		pcs0: pcs0 {
+			compatible = "qcom,ipq8074-uniphy";
+			clocks = <&clks 56>, <&clks 57>, <&clks 9>, <&clks 12>,
+				 <&clks 17>, <&clks 20>, <&clks 25>, <&clks 28>,
+				 <&clks 33>, <&clks 36>, <&clks 41>, <&clks 44>;
+			clock-names = "sys", "ahb", "ch0_rx", "ch0_tx",
+				      "ch1_rx", "ch1_tx", "ch2_rx", "ch2_tx",
+				      "ch3_rx", "ch3_tx", "ch4_rx", "ch4_tx";
+			resets = <&rst 8>, <&rst 9>;
+			reset-names = "soft", "xpcs";
+			#clock-cells = <1>;
+			#pcs-cells = <1>;
+		};
+
+		pcs1: pcs1 {
+			compatible = "qcom,ipq8074-uniphy";
+			clocks = <&clks 58>, <&clks 59>, <&clks 41>, <&clks 44>;
+			clock-names = "sys", "ahb", "ch0_rx", "ch0_tx";
+			resets = <&rst 10>, <&rst 11>;
+			reset-names = "soft", "xpcs";
+			#clock-cells = <1>;
+			#pcs-cells = <1>;
+		};
+
+		pcs2: pcs2 {
+			compatible = "qcom,ipq8074-uniphy";
+			clocks = <&clks 60>, <&clks 61>, <&clks 49>, <&clks 52>;
+			clock-names = "sys", "ahb", "ch0_rx", "ch0_tx";
+			resets = <&rst 12>, <&rst 13>;
+			reset-names = "soft", "xpcs";
+			#clock-cells = <1>;
+			#pcs-cells = <1>;
+		};
+
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			phy: ethernet-phy@0 {
+				compatible = "ethernet-phy-ieee802.3-c22";
+				reg = <0>;
+			};
+		};
+
+		ipq8074: ethernet-switch@1000000000 {
+			compatible = "qcom,ipq8074-ppe";
+			reg = <0x10 0x0 0x0 0xbb0000>;
+			clocks = <&clks 0>, <&clks 1>, <&clks 2>, <&clks 3>;
+			clock-names = "ppe", "apb", "ipe", "btq";
+			resets = <&rst 0>;
+
+			ethernet-dma {
+				clocks = <&clks 4>, <&clks 5>;
+				clock-names = "sys", "apb";
+				resets = <&rst 1>;
+				interrupts = <0>, <1>, <2>, <3>, <4>, <5>, <6>, <7>,
+					     <44>, <45>, <46>, <47>, <63>;
+				interrupt-names = "txcmpl_0", "txcmpl_1", "txcmpl_2", "txcmpl_3",
+						  "txcmpl_4", "txcmpl_5", "txcmpl_6", "txcmpl_7",
+						  "rxdesc_12", "rxdesc_13", "rxdesc_14", "rxdesc_15",
+						  "misc";
+			};
+
+			ethernet-ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				ethernet-port@1 {
+					reg = <1>;
+					clocks = <&clks 8>, <&clks 9>, <&clks 12>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 2>;
+					label = "ppe-test1";
+					local-mac-address = [02 00 00 00 00 01];
+					phy-mode = "psgmii";
+					phy-handle = <&phy>;
+					pcs-handle = <&pcs0 0>;
+				};
+
+				ethernet-port@2 {
+					reg = <2>;
+					clocks = <&clks 16>, <&clks 17>, <&clks 20>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 3>;
+					label = "ppe-test2";
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 1>;
+					managed = "in-band-status";
+				};
+
+				ethernet-port@3 {
+					reg = <3>;
+					clocks = <&clks 24>, <&clks 25>, <&clks 28>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 4>;
+					label = "ppe-test3";
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 2>;
+					managed = "in-band-status";
+				};
+
+				ethernet-port@4 {
+					reg = <4>;
+					clocks = <&clks 32>, <&clks 33>, <&clks 36>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 5>;
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 3>;
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+						pause;
+					};
+				};
+
+				ethernet-port@5 {
+					reg = <5>;
+					clocks = <&clks 40>, <&clks 41>, <&clks 44>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 6>;
+					label = "ppe-test5";
+					phy-mode = "usxgmii";
+					pcs-handle = <&pcs1 0>;
+					managed = "in-band-status";
+				};
+
+				ethernet-port@6 {
+					reg = <6>;
+					clocks = <&clks 48>, <&clks 49>, <&clks 52>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 7>;
+					label = "ppe-test6";
+					phy-mode = "2500base-x";
+					pcs-handle = <&pcs2 0>;
+					managed = "in-band-status";
+				};
+			};
+		};
+
+		ipq6018: ethernet-switch@1100000000 {
+			compatible = "qcom,ipq6018-ppe";
+			reg = <0x11 0x0 0x0 0xbb0000>;
+			clocks = <&clks 0>, <&clks 1>, <&clks 2>, <&clks 3>;
+			clock-names = "ppe", "apb", "ipe", "btq";
+			resets = <&rst 0>;
+
+			ethernet-dma {
+				clocks = <&clks 4>, <&clks 5>;
+				clock-names = "sys", "apb";
+				resets = <&rst 1>;
+				interrupts = <0>, <1>, <2>, <3>, <4>, <5>, <6>, <7>,
+					     <8>, <9>, <10>, <11>, <12>, <13>, <14>, <15>,
+					     <16>, <17>, <18>, <19>, <20>, <21>, <22>, <23>,
+					     <44>, <45>, <46>, <47>, <63>;
+				interrupt-names = "txcmpl_0", "txcmpl_1", "txcmpl_2", "txcmpl_3",
+						  "txcmpl_4", "txcmpl_5", "txcmpl_6", "txcmpl_7",
+						  "txcmpl_8", "txcmpl_9", "txcmpl_10", "txcmpl_11",
+						  "txcmpl_12", "txcmpl_13", "txcmpl_14", "txcmpl_15",
+						  "txcmpl_16", "txcmpl_17", "txcmpl_18", "txcmpl_19",
+						  "txcmpl_20", "txcmpl_21", "txcmpl_22", "txcmpl_23",
+						  "rxdesc_12", "rxdesc_13", "rxdesc_14", "rxdesc_15",
+						  "misc";
+			};
+
+			ethernet-ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				ethernet-port@1 {
+					reg = <1>;
+					clocks = <&clks 8>, <&clks 9>, <&clks 12>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 2>;
+					label = "ppe-test1";
+					local-mac-address = [02 00 00 00 00 01];
+					phy-mode = "psgmii";
+					phy-handle = <&phy>;
+					pcs-handle = <&pcs0 0>;
+				};
+
+				ethernet-port@2 {
+					reg = <2>;
+					clocks = <&clks 16>, <&clks 17>, <&clks 20>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 3>;
+					label = "ppe-test2";
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 1>;
+					managed = "in-band-status";
+				};
+
+				ethernet-port@3 {
+					reg = <3>;
+					clocks = <&clks 24>, <&clks 25>, <&clks 28>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 4>;
+					label = "ppe-test3";
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 2>;
+					managed = "in-band-status";
+				};
+
+				ethernet-port@4 {
+					reg = <4>;
+					clocks = <&clks 32>, <&clks 33>, <&clks 36>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 5>;
+					phy-mode = "psgmii";
+					pcs-handle = <&pcs0 3>;
+
+					fixed-link {
+						speed = <1000>;
+						full-duplex;
+						pause;
+					};
+				};
+
+				ethernet-port@5 {
+					reg = <5>;
+					clocks = <&clks 40>, <&clks 41>, <&clks 44>;
+					clock-names = "mac", "rx", "tx";
+					resets = <&rst 6>;
+					label = "ppe-test5";
+					phy-mode = "usxgmii";
+					pcs-handle = <&pcs1 0>;
+					managed = "in-band-status";
+				};
+			};
+		};
+	};
+};

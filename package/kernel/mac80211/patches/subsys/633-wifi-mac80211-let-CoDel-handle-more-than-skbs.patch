@@ -1,0 +1,310 @@
+From 946ee629d861400f99810c33214de971e3ca90ae Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:01:57 +0100
+Subject: [PATCH] wifi: mac80211: let CoDel handle more than skbs
+
+CoDel needs little of a packet: its length, when it was queued, and a way
+to dequeue, mark and drop it. codel_dequeue() takes most of that as
+callbacks already, but they are typed for an skb, and it marks the packet
+with INET_ECN_set_ce() itself.
+
+Put the callbacks into struct codel_ops, which gets the marking and the
+DS field too, and pass the packet as an opaque pointer. mac80211 can then
+keep packets without an skb in its queues.
+
+No functional change.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/codel.h      | 25 +++++++++++---
+ include/net/codel_impl.h | 75 ++++++++++++++++++----------------------
+ net/mac80211/tx.c        | 49 ++++++++++++--------------
+ 3 files changed, 77 insertions(+), 72 deletions(-)
+
+--- a/include/net/codel.h
++++ b/include/net/codel.h
+@@ -158,10 +158,25 @@ struct codel_stats {
+ 
+ #define CODEL_DISABLED_THRESHOLD INT_MAX
+ 
+-typedef u32 (*codel_skb_len_t)(const struct sk_buff *skb);
+-typedef codel_time_t (*codel_skb_time_t)(const struct sk_buff *skb);
+-typedef void (*codel_skb_drop_t)(struct sk_buff *skb, void *ctx);
+-typedef struct sk_buff * (*codel_skb_dequeue_t)(struct codel_vars *vars,
+-						void *ctx);
++/**
++ * struct codel_ops - what CoDel does with a packet
++ * @len:	length in bytes
++ * @time:	when it was queued
++ * @dequeue:	take the first packet out of the queue, NULL if there is none
++ * @drop:	drop a packet that was dequeued
++ * @set_ce:	mark it as having met congestion, false if it cannot be marked
++ * @dsfield:	its DS field, negative if it has none; only for a user that
++ *		sets &codel_params.ce_threshold_mask
++ *
++ * The packet is whatever @dequeue returns, CoDel does not look into it.
++ */
++struct codel_ops {
++	u32 (*len)(const void *pkt);
++	codel_time_t (*time)(const void *pkt);
++	void *(*dequeue)(struct codel_vars *vars, void *ctx);
++	void (*drop)(void *pkt, void *ctx);
++	bool (*set_ce)(void *pkt);
++	int (*dsfield)(const void *pkt);
++};
+ 
+ #endif
+--- a/include/net/codel_impl.h
++++ b/include/net/codel_impl.h
+@@ -101,29 +101,28 @@ static codel_time_t codel_control_law(co
+ 	return t + reciprocal_scale(interval, rec_inv_sqrt << REC_INV_SQRT_SHIFT);
+ }
+ 
+-static bool codel_should_drop(const struct sk_buff *skb,
++static bool codel_should_drop(const struct codel_ops *ops,
++			      const void *pkt,
+ 			      void *ctx,
+ 			      struct codel_vars *vars,
+ 			      struct codel_params *params,
+ 			      struct codel_stats *stats,
+-			      codel_skb_len_t skb_len_func,
+-			      codel_skb_time_t skb_time_func,
+ 			      u32 *backlog,
+ 			      codel_time_t now)
+ {
+ 	bool ok_to_drop;
+-	u32 skb_len;
++	u32 len;
+ 
+-	if (!skb) {
++	if (!pkt) {
+ 		vars->first_above_time = 0;
+ 		return false;
+ 	}
+ 
+-	skb_len = skb_len_func(skb);
+-	WRITE_ONCE(vars->ldelay, now - skb_time_func(skb));
++	len = ops->len(pkt);
++	WRITE_ONCE(vars->ldelay, now - ops->time(pkt));
+ 
+-	if (unlikely(skb_len > stats->maxpacket))
+-		WRITE_ONCE(stats->maxpacket, skb_len);
++	if (unlikely(len > stats->maxpacket))
++		WRITE_ONCE(stats->maxpacket, len);
+ 
+ 	if (codel_time_before(vars->ldelay, params->target) ||
+ 	    *backlog <= params->mtu) {
+@@ -143,28 +142,25 @@ static bool codel_should_drop(const stru
+ 	return ok_to_drop;
+ }
+ 
+-static struct sk_buff *codel_dequeue(void *ctx,
+-				     u32 *backlog,
+-				     struct codel_params *params,
+-				     struct codel_vars *vars,
+-				     struct codel_stats *stats,
+-				     codel_skb_len_t skb_len_func,
+-				     codel_skb_time_t skb_time_func,
+-				     codel_skb_drop_t drop_func,
+-				     codel_skb_dequeue_t dequeue_func)
++static void *codel_dequeue(const struct codel_ops *ops,
++			   void *ctx,
++			   u32 *backlog,
++			   struct codel_params *params,
++			   struct codel_vars *vars,
++			   struct codel_stats *stats)
+ {
+-	struct sk_buff *skb = dequeue_func(vars, ctx);
++	void *pkt = ops->dequeue(vars, ctx);
+ 	codel_time_t now;
+ 	bool drop;
+ 
+-	if (!skb) {
++	if (!pkt) {
+ 		vars->first_above_time = 0;
+ 		WRITE_ONCE(vars->dropping, false);
+-		return skb;
++		return pkt;
+ 	}
+ 	now = codel_get_time();
+-	drop = codel_should_drop(skb, ctx, vars, params, stats,
+-				 skb_len_func, skb_time_func, backlog, now);
++	drop = codel_should_drop(ops, pkt, ctx, vars, params, stats,
++				 backlog, now);
+ 	if (vars->dropping) {
+ 		if (!drop) {
+ 			/* sojourn time below target - leave dropping state */
+@@ -185,7 +181,7 @@ static struct sk_buff *codel_dequeue(voi
+ 				 */
+ 				WRITE_ONCE(vars->count, vars->count + 1);
+ 				codel_Newton_step(vars);
+-				if (params->ecn && INET_ECN_set_ce(skb)) {
++				if (params->ecn && ops->set_ce(pkt)) {
+ 					WRITE_ONCE(stats->ecn_mark,
+ 						   stats->ecn_mark + 1);
+ 					WRITE_ONCE(vars->drop_next,
+@@ -194,14 +190,12 @@ static struct sk_buff *codel_dequeue(voi
+ 								  vars->rec_inv_sqrt));
+ 					goto end;
+ 				}
+-				stats->drop_len += skb_len_func(skb);
+-				drop_func(skb, ctx);
++				stats->drop_len += ops->len(pkt);
++				ops->drop(pkt, ctx);
+ 				stats->drop_count++;
+-				skb = dequeue_func(vars, ctx);
+-				if (!codel_should_drop(skb, ctx,
++				pkt = ops->dequeue(vars, ctx);
++				if (!codel_should_drop(ops, pkt, ctx,
+ 						       vars, params, stats,
+-						       skb_len_func,
+-						       skb_time_func,
+ 						       backlog, now)) {
+ 					/* leave dropping state */
+ 					WRITE_ONCE(vars->dropping, false);
+@@ -217,17 +211,16 @@ static struct sk_buff *codel_dequeue(voi
+ 	} else if (drop) {
+ 		u32 delta;
+ 
+-		if (params->ecn && INET_ECN_set_ce(skb)) {
++		if (params->ecn && ops->set_ce(pkt)) {
+ 			WRITE_ONCE(stats->ecn_mark, stats->ecn_mark + 1);
+ 		} else {
+-			stats->drop_len += skb_len_func(skb);
+-			drop_func(skb, ctx);
++			stats->drop_len += ops->len(pkt);
++			ops->drop(pkt, ctx);
+ 			stats->drop_count++;
+ 
+-			skb = dequeue_func(vars, ctx);
+-			drop = codel_should_drop(skb, ctx, vars, params,
+-						 stats, skb_len_func,
+-						 skb_time_func, backlog, now);
++			pkt = ops->dequeue(vars, ctx);
++			drop = codel_should_drop(ops, pkt, ctx, vars, params,
++						 stats, backlog, now);
+ 		}
+ 		WRITE_ONCE(vars->dropping, true);
+ 		/* if min went above target close to when we last went below it
+@@ -254,20 +247,20 @@ static struct sk_buff *codel_dequeue(voi
+ 					     vars->rec_inv_sqrt));
+ 	}
+ end:
+-	if (skb && codel_time_after(vars->ldelay, params->ce_threshold)) {
++	if (pkt && codel_time_after(vars->ldelay, params->ce_threshold)) {
+ 		bool set_ce = true;
+ 
+ 		if (params->ce_threshold_mask) {
+-			int dsfield = skb_get_dsfield(skb);
++			int dsfield = ops->dsfield(pkt);
+ 
+ 			set_ce = (dsfield >= 0 &&
+ 				  (((u8)dsfield & params->ce_threshold_mask) ==
+ 				   params->ce_threshold_selector));
+ 		}
+-		if (set_ce && INET_ECN_set_ce(skb))
++		if (set_ce && ops->set_ce(pkt))
+ 			WRITE_ONCE(stats->ce_mark, stats->ce_mark + 1);
+ 	}
+-	return skb;
++	return pkt;
+ }
+ 
+ #endif
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -1391,21 +1391,23 @@ static void ieee80211_set_skb_enqueue_ti
+ 		IEEE80211_SKB_CB(skb)->control.enqueue_time = now;
+ }
+ 
+-static u32 codel_skb_len_func(const struct sk_buff *skb)
++static u32 codel_len_func(const void *pkt)
+ {
++	const struct sk_buff *skb = pkt;
++
+ 	return skb->len;
+ }
+ 
+-static codel_time_t codel_skb_time_func(const struct sk_buff *skb)
++static codel_time_t codel_time_func(const void *pkt)
+ {
+ 	const struct ieee80211_tx_info *info;
++	const struct sk_buff *skb = pkt;
+ 
+ 	info = (const struct ieee80211_tx_info *)skb->cb;
+ 	return info->control.enqueue_time;
+ }
+ 
+-static struct sk_buff *codel_dequeue_func(struct codel_vars *cvars,
+-					  void *ctx)
++static void *codel_dequeue_func(struct codel_vars *cvars, void *ctx)
+ {
+ 	struct ieee80211_local *local;
+ 	struct txq_info *txqi;
+@@ -1424,20 +1426,26 @@ static struct sk_buff *codel_dequeue_fun
+ 	return fq_flow_dequeue(fq, flow);
+ }
+ 
+-static void codel_drop_func(struct sk_buff *skb,
+-			    void *ctx)
++static void codel_drop_func(void *pkt, void *ctx)
+ {
+-	struct ieee80211_local *local;
+-	struct ieee80211_hw *hw;
+-	struct txq_info *txqi;
++	struct txq_info *txqi = ctx;
+ 
+-	txqi = ctx;
+-	local = vif_to_sdata(txqi->txq.vif)->local;
+-	hw = &local->hw;
++	ieee80211_free_txskb(&vif_to_sdata(txqi->txq.vif)->local->hw, pkt);
++}
+ 
+-	ieee80211_free_txskb(hw, skb);
++static bool codel_set_ce_func(void *pkt)
++{
++	return INET_ECN_set_ce(pkt);
+ }
+ 
++static const struct codel_ops ieee80211_codel_ops = {
++	.len = codel_len_func,
++	.time = codel_time_func,
++	.dequeue = codel_dequeue_func,
++	.drop = codel_drop_func,
++	.set_ce = codel_set_ce_func,
++};
++
+ static struct sk_buff *fq_tin_dequeue_func(struct fq *fq,
+ 					   struct fq_tin *tin,
+ 					   struct fq_flow *flow)
+@@ -1445,28 +1453,17 @@ static struct sk_buff *fq_tin_dequeue_fu
+ 	struct ieee80211_local *local;
+ 	struct txq_info *txqi;
+ 	struct codel_vars *cvars;
+-	struct codel_params *cparams;
+-	struct codel_stats *cstats;
+ 
+ 	local = container_of(fq, struct ieee80211_local, fq);
+ 	txqi = container_of(tin, struct txq_info, tin);
+-	cparams = &local->cparams;
+-	cstats = &txqi->cstats;
+ 
+ 	if (flow == &tin->default_flow)
+ 		cvars = &txqi->def_cvars;
+ 	else
+ 		cvars = &local->cvars[flow - fq->flows];
+ 
+-	return codel_dequeue(txqi,
+-			     &flow->backlog,
+-			     cparams,
+-			     cvars,
+-			     cstats,
+-			     codel_skb_len_func,
+-			     codel_skb_time_func,
+-			     codel_drop_func,
+-			     codel_dequeue_func);
++	return codel_dequeue(&ieee80211_codel_ops, txqi, &flow->backlog,
++			     &local->cparams, cvars, &txqi->cstats);
+ }
+ 
+ static void fq_skb_free_func(struct fq *fq,

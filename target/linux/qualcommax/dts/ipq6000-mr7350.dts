@@ -348,82 +348,59 @@
 	};
 };
 
-&uniphy0 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		port@1 {
-			reg = <1>;
-			label = "lan1";
-			phy-handle = <&qca8075_0>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 0>;
-			nvmem-cells = <&hw_mac_addr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@2 {
-			reg = <2>;
-			label = "lan2";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&hw_mac_addr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@3 {
-			reg = <3>;
-			label = "lan3";
-			phy-handle = <&qca8075_2>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&hw_mac_addr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@4 {
-			reg = <4>;
-			label = "lan4";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-			nvmem-cells = <&hw_mac_addr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@5 {
-			reg = <5>;
-			label = "wan";
-			phy-handle = <&qca8075_4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-			nvmem-cells = <&hw_mac_addr 0>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
 };
 
-&edma {
+&swport1 {
 	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&qca8075_0>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&hw_mac_addr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport2 {
+	status = "okay";
+
+	label = "lan2";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&hw_mac_addr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport3 {
+	status = "okay";
+
+	label = "lan3";
+	phy-handle = <&qca8075_2>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&hw_mac_addr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport4 {
+	status = "okay";
+
+	label = "lan4";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&hw_mac_addr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "wan";
+	phy-handle = <&qca8075_4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
+	nvmem-cells = <&hw_mac_addr 0>;
+	nvmem-cell-names = "mac-address";
 };
 
 &wifi {

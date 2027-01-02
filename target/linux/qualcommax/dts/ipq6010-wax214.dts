@@ -96,10 +96,6 @@
 	};
 };
 
-&edma {
-	status = "okay";
-};
-
 &mdio {
 	status = "okay";
 	pinctrl-0 = <&mdio_pins>;
@@ -123,36 +119,17 @@
 	};
 };
 
-&uniphy0 {
+&switch {
 	status = "okay";
 };
 
-&switch {
+&swport3 {
 	status = "okay";
 
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport3: port@3 {
-			reg = <3>;
-			label = "lan";
-			phy-handle = <&qca8072_4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-		};
-	};
+	label = "lan";
+	phy-handle = <&qca8072_4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
 };
 
 &qpic_bam {
@@ -174,7 +151,6 @@
 		};
 	};
 };
-
 
 &wifi {
 	status = "okay";

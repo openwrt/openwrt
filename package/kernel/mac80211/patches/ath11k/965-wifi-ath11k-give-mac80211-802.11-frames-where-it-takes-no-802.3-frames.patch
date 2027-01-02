@@ -1,0 +1,343 @@
+From 9f2a9563f89ab129ac9e15032df9176b51d0e175 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:13:27 +0100
+Subject: [PATCH] wifi: ath11k: give mac80211 802.11 frames where it takes no
+ 802.3 frames
+
+With Ethernet decap ath11k hands all data frames except EAPOL and multicast
+to mac80211 as 802.3 frames. mac80211 drops or misreads some of them:
+
+- Its 802.3 path is for stations that can use the fast RX path. The frames
+  of a TKIP station are dropped, and a wrong MIC is not reported.
+- It does not check the source address, which the sender of a frame or of
+  an A-MSDU subframe chooses.
+- It takes DIX frames only, not those with a length in place of the type.
+
+mac80211 tells the driver with sta_set_decap_offload() which stations may
+use the offload. Implement it, and give the frames of the other stations
+and the other kinds above their 802.11 header back. The RX descriptor holds
+that header only for the first MSDU of an A-MSDU: drop the MSDUs behind it
+that would need it.
+
+On an AX3600 a TKIP station got no answer to a ping, and none of 250 frames
+with a length field from a WPA2 station reached the interface. With this
+patch all of them do.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: 2167fa606c0f ("ath11k: Add support for RX decapsulation offload")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/core.h  |   1 +
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 111 ++++++++++++++++++------
+ drivers/net/wireless/ath/ath11k/mac.c   |  23 ++++-
+ drivers/net/wireless/ath/ath11k/peer.c  |   2 +
+ drivers/net/wireless/ath/ath11k/peer.h  |   1 +
+ 5 files changed, 109 insertions(+), 29 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -578,6 +578,7 @@ struct ath11k_sta {
+ #endif
+ 
+ 	bool use_4addr_set;
++	bool decap_offload;
+ 	u16 tcl_metadata;
+ 
+ 	/* Protected with ar->data_lock */
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2135,21 +2135,32 @@ static void ath11k_dp_rx_h_undecap_eth(s
+ 	size_t hdr_len;
+ 	u8 da[ETH_ALEN];
+ 	u8 sa[ETH_ALEN];
+-	void *rfc1042;
++	void *rfc1042 = NULL;
++	bool llc;
+ 
+-	rfc1042 = ath11k_dp_rx_h_find_rfc1042(ar, msdu, enctype);
+-	if (WARN_ON_ONCE(!rfc1042))
+-		return;
++	/* A frame with a length where the type goes, which the hardware
++	 * delivers with its LLC header after the Ethernet header, is not
++	 * a frame whose LLC/SNAP header it took off: the payload is
++	 * complete as it is and only the 802.11 header is missing.
++	 */
++	eth = (struct ethhdr *)msdu->data;
++	llc = ntohs(eth->h_proto) < ETH_P_802_3_MIN;
++
++	if (!llc) {
++		rfc1042 = ath11k_dp_rx_h_find_rfc1042(ar, msdu, enctype);
++		if (WARN_ON_ONCE(!rfc1042))
++			return;
++	}
+ 
+ 	/* pull decapped header and copy SA & DA */
+-	eth = (struct ethhdr *)msdu->data;
+ 	ether_addr_copy(da, eth->h_dest);
+ 	ether_addr_copy(sa, eth->h_source);
+ 	skb_pull(msdu, sizeof(struct ethhdr));
+ 
+ 	/* push rfc1042/llc/snap */
+-	memcpy(skb_push(msdu, sizeof(struct ath11k_dp_rfc1042_hdr)), rfc1042,
+-	       sizeof(struct ath11k_dp_rfc1042_hdr));
++	if (!llc)
++		memcpy(skb_push(msdu, sizeof(struct ath11k_dp_rfc1042_hdr)),
++		       rfc1042, sizeof(struct ath11k_dp_rfc1042_hdr));
+ 
+ 	/* push original 802.11 header */
+ 	hdr = (struct ieee80211_hdr *)first_hdr;
+@@ -2176,11 +2187,11 @@ static void ath11k_dp_rx_h_undecap_eth(s
+ 		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
+ }
+ 
+-static void ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
+-				   struct hal_rx_desc *rx_desc,
+-				   enum hal_encrypt_type enctype,
+-				   struct ieee80211_rx_status *status,
+-				   bool decrypted)
++static int ath11k_dp_rx_h_undecap(struct ath11k *ar, struct sk_buff *msdu,
++				  struct hal_rx_desc *rx_desc,
++				  enum hal_encrypt_type enctype,
++				  struct ieee80211_rx_status *status,
++				  bool decrypted)
+ {
+ 	u8 *first_hdr;
+ 	u8 decap;
+@@ -2199,10 +2210,15 @@ static void ath11k_dp_rx_h_undecap(struc
+ 					   decrypted);
+ 		break;
+ 	case DP_RX_DECAP_TYPE_ETHERNET2_DIX:
++	case DP_RX_DECAP_TYPE_8023:
+ 		ehdr = (struct ethhdr *)msdu->data;
+ 
+ 		/* mac80211 allows fast path only for authorized STA */
+ 		if (ehdr->h_proto == cpu_to_be16(ETH_P_PAE)) {
++			/* Only the first descriptor holds the 802.11 header */
++			if (!ATH11K_SKB_RXCB(msdu)->is_first_msdu)
++				return -EINVAL;
++
+ 			ATH11K_SKB_RXCB(msdu)->is_eapol = true;
+ 			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
+ 						   enctype, status);
+@@ -2217,10 +2233,9 @@ static void ath11k_dp_rx_h_undecap(struc
+ 			ath11k_dp_rx_h_undecap_eth(ar, msdu, first_hdr,
+ 						   enctype, status);
+ 		break;
+-	case DP_RX_DECAP_TYPE_8023:
+-		/* TODO: Handle undecap for these formats */
+-		break;
+ 	}
++
++	return 0;
+ }
+ 
+ static struct ath11k_peer *
+@@ -2306,6 +2321,7 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	u8 peer_addr[ETH_ALEN] __aligned(2);
+ 	u32 err_bitmap;
+ 	u8 decap;
++	int ret;
+ 
+ 	/* PN for multicast packets will be checked in mac80211 */
+ 	rxcb = ATH11K_SKB_RXCB(msdu);
+@@ -2318,6 +2334,8 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 		rxcb->seq_no = ath11k_dp_rx_h_mpdu_start_seq_no(ar->ab, rx_desc);
+ 	}
+ 
++	rxcb->eth_native = false;
++
+ 	spin_lock_bh(&ar->ab->base_lock);
+ 	peer = ath11k_dp_rx_h_find_peer(ar->ab, msdu);
+ 	if (peer) {
+@@ -2325,11 +2343,15 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 			enctype = peer->sec_type_grp;
+ 		else
+ 			enctype = peer->sec_type;
+-		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
+-		    ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer)) {
++		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
++		    decap == DP_RX_DECAP_TYPE_8023) {
+ 			ether_addr_copy(peer_addr, peer->addr);
+-			check_sa = true;
++			check_sa = decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
++				   ath11k_dp_rx_h_peer_is_3addr_sta(ar->ab, peer);
+ 		}
++		if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX && peer->sta &&
++		    rxcb->is_first_msdu && !peer->decap_offload)
++			rxcb->eth_native = true;
+ 	} else {
+ 		enctype = ath11k_dp_rx_h_mpdu_start_enctype(ar->ab, rx_desc);
+ 	}
+@@ -2343,6 +2365,27 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 		rxcb->eth_native = true;
+ 	}
+ 
++	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
++	    decap == DP_RX_DECAP_TYPE_8023) {
++		struct ethhdr *eth = (struct ethhdr *)msdu->data;
++
++		/*
++		 * The source address is one that the sender put into the frame,
++		 * or into the subframe header of an A-MSDU. mac80211 checks it
++		 * in an 802.11 frame only.
++		 *
++		 * Its 802.3 path does not take a frame with a length in place
++		 * of the type either.
++		 */
++		if (!peer || !ether_addr_equal(eth->h_source, peer_addr) ||
++		    decap == DP_RX_DECAP_TYPE_8023 ||
++		    ntohs(eth->h_proto) < ETH_P_802_3_MIN) {
++			if (!rxcb->is_first_msdu)
++				return -EINVAL;
++			rxcb->eth_native = true;
++		}
++	}
++
+ 	rx_attention = ath11k_dp_rx_get_attention(ar->ab, rx_desc);
+ 	err_bitmap = ath11k_dp_rx_h_attn_mpdu_err(rx_attention);
+ 	if (enctype != HAL_ENCRYPT_TYPE_OPEN && !err_bitmap)
+@@ -2375,8 +2418,10 @@ static int ath11k_dp_rx_h_mpdu(struct at
+ 	}
+ 
+ 	ath11k_dp_rx_h_csum_offload(ar, msdu);
+-	ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
+-			       enctype, rx_status, is_decrypted);
++	ret = ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
++				     enctype, rx_status, is_decrypted);
++	if (ret)
++		return ret;
+ 
+ 	if (!is_decrypted || fill_crypto_hdr)
+ 		return 0;
+@@ -2598,7 +2643,8 @@ static bool ath11k_dp_rx_check_hdr_len_v
+ 	u32 hdr_len;
+ 
+ 	decap_type = ath11k_dp_rx_h_msdu_start_decap_type(ab, rx_desc);
+-	if (decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX)
++	if (decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
++	    decap_type == DP_RX_DECAP_TYPE_8023)
+ 		return msdu->len >= ETH_HLEN;
+ 
+ 	if (decap_type != DP_RX_DECAP_TYPE_NATIVE_WIFI)
+@@ -3387,9 +3433,11 @@ mic_fail:
+ 	}
+ 
+ 	ath11k_dp_rx_h_ppdu(ar, rx_desc, rxs);
+-	ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
+-			       HAL_ENCRYPT_TYPE_TKIP_MIC, rxs, true);
+-	ieee80211_rx(ar->hw, msdu);
++	if (ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
++				   HAL_ENCRYPT_TYPE_TKIP_MIC, rxs, true))
++		dev_kfree_skb_any(msdu);
++	else
++		ieee80211_rx(ar->hw, msdu);
+ 	return -EINVAL;
+ }
+ 
+@@ -4136,7 +4184,7 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ {
+ 	u16 msdu_len;
+ 	struct hal_rx_desc *desc = (struct hal_rx_desc *)msdu->data;
+-	u8 l3pad_bytes;
++	u8 l3pad_bytes, decap;
+ 	struct ath11k_skb_rxcb *rxcb = ATH11K_SKB_RXCB(msdu);
+ 	u32 hal_rx_desc_sz = ar->ab->hw_params.hal_desc_sz;
+ 	struct ath11k_base *ab = ar->ab;
+@@ -4166,10 +4214,17 @@ static bool ath11k_dp_rx_h_tkip_mic_err(
+ 	status->flag |= (RX_FLAG_MMIC_STRIPPED | RX_FLAG_MMIC_ERROR |
+ 			 RX_FLAG_DECRYPTED);
+ 
+-	ath11k_dp_rx_h_undecap(ar, msdu, desc,
+-			       HAL_ENCRYPT_TYPE_TKIP_MIC, status, false);
++	/* mac80211 reports the error only for an 802.11 frame */
++	decap = ath11k_dp_rx_h_msdu_start_decap_type(ab, desc);
++	if (decap == DP_RX_DECAP_TYPE_ETHERNET2_DIX ||
++	    decap == DP_RX_DECAP_TYPE_8023) {
++		if (!rxcb->is_first_msdu)
++			return true;
++		rxcb->eth_native = true;
++	}
+ 
+-	return false;
++	return ath11k_dp_rx_h_undecap(ar, msdu, desc, HAL_ENCRYPT_TYPE_TKIP_MIC,
++				      status, false);
+ }
+ 
+ static bool ath11k_dp_rx_h_rxdma_err(struct ath11k *ar,  struct sk_buff *msdu,
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -5323,6 +5323,24 @@ static void ath11k_mac_op_sta_set_4addr(
+ 	}
+ }
+ 
++static void ath11k_mac_op_sta_set_decap_offload(struct ieee80211_hw *hw,
++						struct ieee80211_vif *vif,
++						struct ieee80211_sta *sta,
++						bool enabled)
++{
++	struct ath11k *ar = hw->priv;
++	struct ath11k_vif *arvif = ath11k_vif_to_arvif(vif);
++	struct ath11k_peer *peer;
++
++	ath11k_sta_to_arsta(sta)->decap_offload = enabled;
++
++	spin_lock_bh(&ar->ab->base_lock);
++	peer = ath11k_peer_find(ar->ab, arvif->vdev_id, sta->addr);
++	if (peer)
++		peer->decap_offload = enabled;
++	spin_unlock_bh(&ar->ab->base_lock);
++}
++
+ static void ath11k_mac_op_sta_rc_update(struct ieee80211_hw *hw,
+ 					struct ieee80211_vif *vif,
+ 					struct ieee80211_link_sta *link_sta,
+@@ -9980,7 +9998,7 @@ static int ath11k_mac_op_sta_state(struc
+ 	enum ieee80211_ap_reg_power power_type;
+ 	struct cur_regulatory_info *reg_info;
+ 	struct ath11k_peer *peer;
+-	bool use_4addr;
++	bool use_4addr, decap_offload;
+ 	int ret = 0;
+ 
+ 	/* cancel must be done outside the mutex to avoid deadlock */
+@@ -9996,8 +10014,10 @@ static int ath11k_mac_op_sta_state(struc
+ 	    new_state == IEEE80211_STA_NONE) {
+ 		/* Not repeated when mac80211 adds the station after a recovery */
+ 		use_4addr = arsta->use_4addr_set;
++		decap_offload = arsta->decap_offload;
+ 		memset(arsta, 0, sizeof(*arsta));
+ 		arsta->use_4addr_set = use_4addr;
++		arsta->decap_offload = decap_offload;
+ 		arsta->arvif = arvif;
+ 		arsta->peer_ps_state = WMI_PEER_PS_STATE_DISABLED;
+ 		INIT_WORK(&arsta->update_wk, ath11k_sta_rc_update_wk);
+@@ -10129,6 +10149,7 @@ static const struct ieee80211_ops ath11k
+ 	.set_rekey_data	                = ath11k_mac_op_set_rekey_data,
+ 	.sta_state                      = ath11k_mac_op_sta_state,
+ 	.sta_set_4addr                  = ath11k_mac_op_sta_set_4addr,
++	.sta_set_decap_offload		= ath11k_mac_op_sta_set_decap_offload,
+ 	.sta_set_txpwr			= ath11k_mac_op_sta_set_txpwr,
+ 	.link_sta_rc_update		= ath11k_mac_op_sta_rc_update,
+ 	.conf_tx                        = ath11k_mac_op_conf_tx,
+--- a/drivers/net/wireless/ath/ath11k/peer.c
++++ b/drivers/net/wireless/ath/ath11k/peer.c
+@@ -453,6 +453,8 @@ int ath11k_peer_create(struct ath11k *ar
+ 
+ 		/* set HTT extension valid bit to 0 by default */
+ 		arsta->tcl_metadata &= ~HTT_TCL_META_DATA_VALID_HTT;
++
++		peer->decap_offload = arsta->decap_offload;
+ 	}
+ 
+ 	ar->num_peers++;
+--- a/drivers/net/wireless/ath/ath11k/peer.h
++++ b/drivers/net/wireless/ath/ath11k/peer.h
+@@ -35,6 +35,7 @@ struct ath11k_peer {
+ 	u16 sec_type_grp;
+ 	bool is_authorized;
+ 	bool dp_setup_done;
++	bool decap_offload;
+ };
+ 
+ void ath11k_peer_unmap_event(struct ath11k_base *ab, u16 peer_id);

@@ -25,49 +25,29 @@ struct ipq5018_gmac {
 	struct clk *tx_clk;
 };
 
+/* For the MAC behind the internal PHY. The other one's PCS sets the clocks. */
 static void ipq5018_gmac_fix_speed(void *priv, int speed, unsigned int mode)
 {
 	struct ipq5018_gmac *gmac = priv;
-	unsigned long rate;
+	long rate = rgmii_clock(speed);
 
-	switch(speed) {
-		case SPEED_10:
-			rate = 2500000;
-			break;
-		case SPEED_100:
-			rate = 25000000;
-			break;
-		case SPEED_1000:
-			rate = 125000000;
-			break;
-		case SPEED_2500:
-			rate = 312500000;
-			break;
-		default:
-			dev_err(gmac->dev, "Unsupported speed: %d\n", speed);
-			rate = 125000000;
-			break;
-	}
-
-	clk_set_rate(gmac->rx_clk, rate);
-	clk_set_rate(gmac->tx_clk, rate);
+	if (rate < 0 || clk_set_rate(gmac->rx_clk, rate) ||
+	    clk_set_rate(gmac->tx_clk, rate))
+		dev_err(gmac->dev, "no clock for %d Mbit/s\n", speed);
 }
 
 static int ipq5018_gmac_pcs_init(struct stmmac_priv *priv)
 {
 	struct phylink_pcs *pcs;
-	int ret;
 
 	pcs = fwnode_pcs_get(dev_fwnode(priv->device), 0);
-	if (!pcs)
+	if (pcs == ERR_PTR(-ENOENT))
 		return 0;
-	else if (IS_ERR(pcs)) {
-		ret = PTR_ERR(pcs);
-		if (ret == -ENOENT)
-			return 0;
-		dev_err(priv->device, "failed to parse PCS from fwnode\n");
-		return ret;
-	}
+	if (IS_ERR(pcs))
+		return dev_err_probe(priv->device,
+				     pcs == ERR_PTR(-ENODEV) ? -EPROBE_DEFER :
+							       PTR_ERR(pcs),
+				     "no PCS\n");
 
 	priv->hw->phylink_pcs = pcs;
 
@@ -161,7 +141,8 @@ static int ipq5018_gmac_probe(struct platform_device *pdev)
 	plat_dat->rx_fifo_size = MAX_FRAME_SIZE;
 	plat_dat->tx_fifo_size = MAX_FRAME_SIZE;
 	plat_dat->get_interfaces = ipq5018_gmac_get_interfaces;
-	plat_dat->fix_mac_speed = ipq5018_gmac_fix_speed;
+	if (!device_property_present(dev, "pcs-handle"))
+		plat_dat->fix_mac_speed = ipq5018_gmac_fix_speed;
 	plat_dat->pcs_init = ipq5018_gmac_pcs_init;
 	plat_dat->select_pcs = ipq5018_gmac_select_pcs;
 

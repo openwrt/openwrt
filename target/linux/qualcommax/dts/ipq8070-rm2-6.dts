@@ -247,60 +247,37 @@
 	};
 };
 
-&uniphy0 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		/*
-		 * Directly connect to the Hi5630
-		 * PLC (Power Line Communication)
-		 */
-		swport2: port@2 {
-			reg = <2>;
-			label = "plc";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-		};
-
-		swport4: port@4 {
-			reg = <4>;
-			label = "lan";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-		};
-
-		swport5: port@5 {
-			reg = <5>;
-			label = "wan";
-			phy-handle = <&qca8075_4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-		};
-	};
 };
 
-&edma {
+/*
+ * Directly connect to the Hi5630
+ * PLC (Power Line Communication)
+ */
+&swport2 {
 	status = "okay";
+
+	label = "plc";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+};
+
+&swport4 {
+	status = "okay";
+
+	label = "lan";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "wan";
+	phy-handle = <&qca8075_4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
 };
 
 &wifi {

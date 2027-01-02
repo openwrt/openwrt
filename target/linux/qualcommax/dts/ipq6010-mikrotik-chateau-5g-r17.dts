@@ -22,7 +22,7 @@
 
 	aliases {
 		serial0 = &blsp1_uart3;
-		label-mac-device = &dp1;
+		label-mac-device = &swport4;
 		led-boot = &led_system_green;
 		led-running = &led_system_green;
 		led-failsafe = &led_system_red;
@@ -373,99 +373,70 @@
 	};
 };
 
-&uniphy0 {
-	status = "okay";
-};
-
-&uniphy1 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		/*
-		 * The socket labels run opposite to the PSGMII lane order:
-		 * switch port 1 is the socket labelled LAN4 and switch port 4
-		 * is LAN1. Verified socket by socket on the device.
-		 *
-		 * MAC addresses come from RouterBOOT's hard_config, one per port
-		 * as the factory allocates them: hard_config reports mac_count 7
-		 * for this board, base + 0..4 for lan1..lan5 and base + 5..6 for
-		 * the two radios. Without these cells the ports inherit the EDMA
-		 * conduit's address, which qca_edma.c falls back to setting with
-		 * eth_hw_addr_random() when no port describes one, so every port
-		 * would get a fresh random address on each boot.
-		 */
-		port@1 {
-			reg = <1>;
-			label = "lan4";
-			phy-handle = <&qca8075_0>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 0>;
-			nvmem-cells = <&macaddr_hard 3>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@2 {
-			reg = <2>;
-			label = "lan3";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&macaddr_hard 2>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@3 {
-			reg = <3>;
-			label = "lan2";
-			phy-handle = <&qca8075_2>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&macaddr_hard 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		dp1: port@4 {
-			reg = <4>;
-			label = "lan1";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-			nvmem-cells = <&macaddr_hard 0>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@5 {
-			reg = <5>;
-			label = "lan5";
-			phy-handle = <&qca8081_0>;
-			phy-mode = "2500base-x";
-			pcs-handle = <&uniphy1 0>;
-			nvmem-cells = <&macaddr_hard 4>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
 };
 
-&edma {
+/*
+ * The socket labels run opposite to the PSGMII lane order:
+ * switch port 1 is the socket labelled LAN4 and switch port 4
+ * is LAN1. Verified socket by socket on the device.
+ *
+ * MAC addresses come from RouterBOOT's hard_config, one per port
+ * as the factory allocates them: hard_config reports mac_count 7
+ * for this board, base + 0..4 for lan1..lan5 and base + 5..6 for
+ * the two radios. Without these cells every port would get a fresh
+ * random address on each boot.
+ */
+&swport1 {
 	status = "okay";
+
+	label = "lan4";
+	phy-handle = <&qca8075_0>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_hard 3>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport2 {
+	status = "okay";
+
+	label = "lan3";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_hard 2>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport3 {
+	status = "okay";
+
+	label = "lan2";
+	phy-handle = <&qca8075_2>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_hard 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport4 {
+	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_hard 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "lan5";
+	phy-handle = <&qca8081_0>;
+	phy-mode = "2500base-x";
+	pcs-handle = <&uniphy1 0>;
+	nvmem-cells = <&macaddr_hard 4>;
+	nvmem-cell-names = "mac-address";
 };
 
 /* The RG650E modem sits on usb2; usb3 drives the external port. */

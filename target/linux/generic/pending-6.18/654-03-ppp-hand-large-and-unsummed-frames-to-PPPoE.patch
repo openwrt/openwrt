@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 29 Dec 2026 23:30:00 +0100
+Subject: [PATCH net-next] ppp: hand large and unsummed frames to PPPoE
+
+A ppp device announces neither segmentation nor checksum offload, so the
+stack cuts and sums each frame before PPPoE adds its header. PPPoE has a
+GSO handler and takes such frames when it bridges.
+
+Announce both and drop them per frame for a channel that does not set
+xmit_offload, and when the frame is split over several channels,
+compressed, or queued for pppd. The stack cuts the frame below PPPoE for a
+device without NETIF_F_GSO_PPPOE.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/ppp/ppp_generic.c | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ppp/ppp_generic.c
++++ b/drivers/net/ppp/ppp_generic.c
+@@ -1621,10 +1621,34 @@ static int ppp_fill_forward_path(struct
+ 	return chan->ops->fill_forward_path(ctx, path, chan);
+ }
+ 
++/*
++ * A frame can stay whole when it goes to one channel that takes it so, and
++ * nothing on the way reads or keeps its content.
++ */
++static netdev_features_t ppp_features_check(struct sk_buff *skb,
++					    struct net_device *dev,
++					    netdev_features_t features)
++{
++	struct ppp *ppp = netdev_priv(dev);
++	struct ppp_channel *chan;
++	struct channel *pch;
++
++	pch = list_first_or_null_rcu(&ppp->channels, struct channel, clist);
++	/* NULL while the channel goes away, see ppp_unregister_channel(). */
++	chan = pch ? READ_ONCE(pch->chan) : NULL;
++	if (!chan || !chan->xmit_offload || READ_ONCE(ppp->xc_state) ||
++	    (READ_ONCE(ppp->flags) &
++	     (SC_MULTILINK | SC_LOOP_TRAFFIC | SC_COMP_TCP)))
++		features &= ~(NETIF_F_CSUM_MASK | NETIF_F_GSO_MASK);
++
++	return features;
++}
++
+ static const struct net_device_ops ppp_netdev_ops = {
+ 	.ndo_init	 = ppp_dev_init,
+ 	.ndo_uninit      = ppp_dev_uninit,
+ 	.ndo_start_xmit  = ppp_start_xmit,
++	.ndo_features_check = ppp_features_check,
+ 	.ndo_siocdevprivate = ppp_net_siocdevprivate,
+ 	.ndo_get_stats64 = ppp_get_stats64,
+ 	.ndo_fill_forward_path = ppp_fill_forward_path,
+@@ -1649,7 +1673,8 @@ static void ppp_setup(struct net_device
+ 	dev->flags = IFF_POINTOPOINT | IFF_NOARP | IFF_MULTICAST;
+ 	dev->priv_destructor = ppp_dev_priv_destructor;
+ 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+-	dev->features = NETIF_F_SG | NETIF_F_FRAGLIST;
++	dev->features = NETIF_F_SG | NETIF_F_FRAGLIST | NETIF_F_HW_CSUM |
++			NETIF_F_GSO_SOFTWARE;
+ 	dev->hw_features = dev->features;
+ 	netif_keep_dst(dev);
+ }

@@ -240,72 +240,49 @@
 	};
 };
 
-&uniphy0 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport2: port@2 {
-			reg = <2>;
-			label = "wan";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&macaddr_dp2>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		swport3: port@3 {
-			reg = <3>;
-			label = "lan1";
-			phy-handle = <&qca8075_2>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&macaddr_dp3>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		swport4: port@4 {
-			reg = <4>;
-			label = "lan2";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-			nvmem-cells = <&macaddr_dp4>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		swport5: port@5 {
-			reg = <5>;
-			label = "lan3";
-			phy-handle = <&qca8075_4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-			nvmem-cells = <&macaddr_dp5>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
 };
 
-&edma {
+&swport2 {
 	status = "okay";
+
+	label = "wan";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_dp2>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport3 {
+	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&qca8075_2>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_dp3>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport4 {
+	status = "okay";
+
+	label = "lan2";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+	nvmem-cells = <&macaddr_dp4>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "lan3";
+	phy-handle = <&qca8075_4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
+	nvmem-cells = <&macaddr_dp5>;
+	nvmem-cell-names = "mac-address";
 };
 
 &wifi {

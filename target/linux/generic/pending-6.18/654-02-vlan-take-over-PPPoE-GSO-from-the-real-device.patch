@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 21:00:00 +0100
+Subject: [PATCH net-next] vlan: take over PPPoE GSO from the real device
+
+A VLAN device has a feature of its real device only if it lists it in
+hw_features. Without NETIF_F_GSO_PPPOE the stack segments the frames of a
+PPPoE session on a VLAN in software, whatever the device below can do.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/8021q/vlan_dev.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/net/8021q/vlan_dev.c
++++ b/net/8021q/vlan_dev.c
+@@ -562,7 +562,7 @@ static int vlan_dev_init(struct net_devi
+ 
+ 	dev->hw_features = NETIF_F_HW_CSUM | NETIF_F_SG |
+ 			   NETIF_F_FRAGLIST | NETIF_F_GSO_SOFTWARE |
+-			   NETIF_F_GSO_ENCAP_ALL |
++			   NETIF_F_GSO_ENCAP_ALL | NETIF_F_GSO_PPPOE |
+ 			   NETIF_F_HIGHDMA | NETIF_F_SCTP_CRC |
+ 			   NETIF_F_FCOE_CRC | NETIF_F_FSO;
+ 

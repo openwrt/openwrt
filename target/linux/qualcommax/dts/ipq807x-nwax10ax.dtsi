@@ -51,10 +51,6 @@
 	status = "okay";
 };
 
-&edma {
-	status = "okay";
-};
-
 &tlmm {
 	mdio_pins: mdio-pins {
 		mdc {
@@ -86,35 +82,15 @@
 	};
 };
 
-&uniphy0 {
+&switch {
 	status = "okay";
 };
 
-&switch {
+&swport1 {
 	status = "okay";
 
-	swports: ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport1: port@1 {
-			reg = <1>;
-			phy-handle = <&ar8033>;
-			phy-mode = "sgmii";
-			pcs-handle = <&uniphy0 0>;
-		};
-	};
+	phy-handle = <&ar8033>;
+	phy-mode = "sgmii";
 };
 
 &mdio {

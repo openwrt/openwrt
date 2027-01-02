@@ -152,10 +152,6 @@
 	};
 };
 
-&edma {
-	status = "okay";
-};
-
 &sdhc {
 	pinctrl-0 = <&sd_pins>;
 	pinctrl-names = "default";
@@ -167,48 +163,28 @@
 	no-1-8-v;
 };
 
-&uniphy0 {
+&switch {
 	status = "okay";
 };
 
-&switch {
+&swport1 {
 	status = "okay";
 
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
+	label = "wan";
+	phy-handle = <&qca8075_0>;
+	phy-mode = "psgmii";
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_wan>;
+};
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
+&swport2 {
+	status = "okay";
 
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport1: port@1 {
-			reg = <1>;
-			label = "wan";
-			phy-handle = <&qca8075_0>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 0>;
-			nvmem-cell-names = "mac-address";
-			nvmem-cells = <&macaddr_wan>;
-		};
-
-		swport2: port@2 {
-			reg = <2>;
-			label = "lan";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cell-names = "mac-address";
-			nvmem-cells = <&macaddr_lan>;
-		};
-	};
+	label = "lan";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+	nvmem-cell-names = "mac-address";
+	nvmem-cells = <&macaddr_lan>;
 };
 
 &mdio {

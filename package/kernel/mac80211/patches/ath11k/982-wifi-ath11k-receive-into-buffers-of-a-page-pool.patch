@@ -1,0 +1,437 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: receive into buffers of a page pool
+
+Each buffer of the refill ring is an skb that is allocated, mapped and
+later unmapped and freed for every frame.
+
+Take the buffers from a page pool, which keeps them mapped, and build the
+skb around a buffer when its frame has arrived. Three buffers share two
+pages. The CPU gives the 2048 bytes that the device writes back to it
+when it refills the ring, because a line that is written back later would
+overwrite the frame. The skbs are marked for recycling, so that the
+buffers return to the pool from wherever the stack frees them.
+
+The monitor rings keep their skbs.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/Kconfig |   1 +
+ drivers/net/wireless/ath/ath11k/dp.h    |  24 +++
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 264 +++++++++++++++++++++++-------
+ 3 files changed, 232 insertions(+), 57 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/Kconfig
++++ b/drivers/net/wireless/ath/ath11k/Kconfig
+@@ -4,6 +4,7 @@ config ATH11K
+ 	tristate "Qualcomm 802.11ax chipset support"
+ 	depends on m
+ 	depends on MAC80211 && HAS_DMA
++	depends on PAGE_POOL
+ 	select QCOM_QMI_HELPERS
+ 	help
+ 	  This module adds support for Qualcomm Technologies 802.11ax family of
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -79,9 +79,27 @@ struct dp_rxdma_ring {
+ 	u32 num_free;
+ 	/* Protects the four above */
+ 	spinlock_t idr_lock;
++	/* Where the buffers come from, NULL for those with an skb of their own */
++	struct page_pool *pool;
+ 	int bufs_max;
+ };
+ 
++/* What the reap of a REO ring keeps of a buffer until its frame is processed */
++struct ath11k_dp_rx_item {
++	void *buf;
++	u32 msdu_info;
++	u16 peer_id;
++	u16 seq_no;
++	u8 mac_id;
++	u8 tid;
++};
++
++/* The length of an MSDU has 14 bits, which is ten buffers at most. */
++#define DP_RX_MSDU_BUFS	16
++
++/* More than a NAPI poll takes, as a long MSDU has several buffers */
++#define DP_RX_ITEMS	(128 + DP_RX_MSDU_BUFS)
++
+ #define ATH11K_TX_COMPL_NEXT(x)	(((x) + 1) % DP_TX_COMP_RING_SIZE)
+ 
+ struct dp_tx_ring {
+@@ -241,6 +259,10 @@ struct ath11k_pdev_dp {
+ #define DP_RX_BUFFER_SIZE	2048
+ #define	DP_RX_BUFFER_SIZE_LITE  1024
+ #define DP_RX_BUFFER_ALIGN_SIZE	128
++/* A pool page holds three buffers, each with the room that an skb needs behind it */
++#define DP_RX_POOL_ORDER	1
++#define DP_RX_POOL_BUF_SIZE	ALIGN(SKB_HEAD_ALIGN(DP_RX_BUFFER_SIZE), \
++				      DP_RX_BUFFER_ALIGN_SIZE)
+ 
+ #define DP_RXDMA_BUF_COOKIE_BUF_ID	GENMASK(17, 0)
+ #define DP_RXDMA_BUF_COOKIE_PDEV_ID	GENMASK(20, 18)
+@@ -283,6 +305,8 @@ struct ath11k_dp {
+ 	struct dp_srng reo_cmd_ring;
+ 	struct dp_srng reo_status_ring;
+ 	struct dp_srng reo_dst_ring[DP_REO_DST_RING_MAX];
++	/* Each for the NAPI instance that serves the ring */
++	struct ath11k_dp_rx_item rx_items[DP_REO_DST_RING_MAX][DP_RX_ITEMS];
+ 	struct dp_tx_ring tx_ring[DP_TCL_NUM_RING_MAX];
+ 	struct hal_wbm_idle_scatter_list scatter_list[DP_IDLE_SCATTER_BUFS_MAX];
+ 	struct list_head reo_cmd_list;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -4,12 +4,14 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/fips.h>
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
+ #include <linux/skbuff.h>
+ #include <linux/soc/qcom/ppe.h>
+ #include <net/gro.h>
++#include <net/page_pool/helpers.h>
+ #include <net/xdp.h>
+ #include "core.h"
+ #include "debug.h"
+@@ -407,20 +409,168 @@ static void *ath11k_dp_rx_id_put(struct
+ 	return buf;
+ }
+ 
++/*
++ * A buffer of the pool gets an skb only if the stack is to have its frame. The table
++ * holds its address with this bit set, or an skb without.
++ */
++#define DP_RX_POOL_BUF	1UL
++
++/* What of a frame is read to tell where it goes: its descriptor and its headers. */
++#define DP_RX_HEAD(ab)	((ab)->hw_params.hal_desc_sz + 128)
++
++static void *ath11k_dp_rx_pool_buf(void *buf)
++{
++	unsigned long va = (unsigned long)buf;
++
++	return va & DP_RX_POOL_BUF ? (void *)(va & ~DP_RX_POOL_BUF) : NULL;
++}
++
++static void ath11k_dp_rx_pool_put(struct dp_rxdma_ring *rx_ring, void *va)
++{
++	page_pool_put_full_page(rx_ring->pool, virt_to_head_page(va), false);
++}
++
++/*
++ * Give the CPU a part of a buffer of the pool. The address is the pool's own: what a
++ * descriptor of the device says may be wrong, and the sync drops the cache lines there.
++ */
++static void ath11k_dp_rx_pool_sync(struct ath11k_base *ab, void *va,
++				   unsigned int from, unsigned int len)
++{
++	struct page *page = virt_to_head_page(va);
++	dma_addr_t paddr = page_pool_get_dma_addr(page) + (va - page_address(page));
++
++	dma_sync_single_for_cpu(ab->dev, paddr + from, len, DMA_BIDIRECTIONAL);
++}
++
++/* Free what the table of a ring held and the device no longer uses. */
++static void ath11k_dp_rx_buf_free(struct ath11k_base *ab,
++				  struct dp_rxdma_ring *rx_ring, void *buf)
++{
++	void *va = ath11k_dp_rx_pool_buf(buf);
++	struct sk_buff *skb = buf;
++
++	if (va) {
++		ath11k_dp_rx_pool_put(rx_ring, va);
++		return;
++	}
++
++	dma_unmap_single(ab->dev, ATH11K_SKB_RXCB(skb)->paddr,
++			 skb->len + skb_tailroom(skb), DMA_FROM_DEVICE);
++	dev_kfree_skb_any(skb);
++}
++
++/*
++ * The skb of a buffer the device has filled, of which the CPU has the first @synced
++ * bytes already. The buffer is gone if there is no memory for the skb.
++ */
++static struct sk_buff *ath11k_dp_rx_buf_skb(struct ath11k_base *ab,
++					    struct dp_rxdma_ring *rx_ring,
++					    void *buf, unsigned int synced)
++{
++	void *va = ath11k_dp_rx_pool_buf(buf);
++	struct sk_buff *skb = buf;
++
++	if (!va) {
++		dma_unmap_single(ab->dev, ATH11K_SKB_RXCB(skb)->paddr,
++				 skb->len + skb_tailroom(skb), DMA_FROM_DEVICE);
++		return skb;
++	}
++
++	ath11k_dp_rx_pool_sync(ab, va, synced, DP_RX_BUFFER_SIZE - synced);
++
++	skb = napi_build_skb(va, DP_RX_POOL_BUF_SIZE);
++	if (unlikely(!skb)) {
++		ath11k_dp_rx_pool_put(rx_ring, va);
++		return NULL;
++	}
++	skb_mark_for_recycle(skb);
++
++	return skb;
++}
++
++/*
++ * Take the buffer with an id out of the table of its ring. Returns false if there is
++ * none. The skb is NULL if there was no memory for it.
++ */
++static bool ath11k_dp_rx_buf_take(struct ath11k_base *ab,
++				  struct dp_rxdma_ring *rx_ring, u32 id,
++				  struct sk_buff **skb)
++{
++	void *buf;
++
++	spin_lock_bh(&rx_ring->idr_lock);
++	buf = ath11k_dp_rx_id_put(rx_ring, id);
++	spin_unlock_bh(&rx_ring->idr_lock);
++	if (!buf)
++		return false;
++
++	*skb = ath11k_dp_rx_buf_skb(ab, rx_ring, buf, 0);
++
++	return true;
++}
++
++/* A buffer for the device, as the table holds it, or NULL */
++static void *ath11k_dp_rx_buf_alloc(struct ath11k_base *ab,
++				    struct dp_rxdma_ring *rx_ring,
++				    dma_addr_t *paddr)
++{
++	unsigned int offset;
++	struct sk_buff *skb;
++	struct page *page;
++
++	if (rx_ring->pool) {
++		page = page_pool_dev_alloc_frag(rx_ring->pool, &offset,
++						DP_RX_POOL_BUF_SIZE);
++		if (!page)
++			return NULL;
++
++		*paddr = page_pool_get_dma_addr(page) + offset;
++		/* A line written back later would go over what the device wrote. */
++		dma_sync_single_for_device(ab->dev, *paddr, DP_RX_BUFFER_SIZE,
++					   DMA_BIDIRECTIONAL);
++
++		return (void *)((unsigned long)(page_address(page) + offset) |
++				DP_RX_POOL_BUF);
++	}
++
++	skb = dev_alloc_skb(DP_RX_BUFFER_SIZE + DP_RX_BUFFER_ALIGN_SIZE);
++	if (!skb)
++		return NULL;
++
++	if (!IS_ALIGNED((unsigned long)skb->data, DP_RX_BUFFER_ALIGN_SIZE))
++		skb_pull(skb, PTR_ALIGN(skb->data, DP_RX_BUFFER_ALIGN_SIZE) -
++			      skb->data);
++
++	*paddr = dma_map_single(ab->dev, skb->data, skb->len + skb_tailroom(skb),
++				DMA_FROM_DEVICE);
++	if (dma_mapping_error(ab->dev, *paddr)) {
++		dev_kfree_skb_any(skb);
++		return NULL;
++	}
++	ATH11K_SKB_RXCB(skb)->paddr = *paddr;
++
++	return skb;
++}
++
++/* How many buffers a refill gets at a time, to take the lock of the table once */
++#define DP_RX_REFILL_BATCH	16
++
+ /* Returns number of Rx buffers replenished */
+ int ath11k_dp_rxbufs_replenish(struct ath11k_base *ab, int mac_id,
+ 			       struct dp_rxdma_ring *rx_ring,
+ 			       int req_entries,
+ 			       enum hal_rx_buf_return_buf_manager mgr)
+ {
++	dma_addr_t paddr[DP_RX_REFILL_BATCH];
++	void *bufs[DP_RX_REFILL_BATCH];
++	int ids[DP_RX_REFILL_BATCH];
+ 	struct hal_srng *srng;
+ 	u32 *desc;
+-	struct sk_buff *skb;
+ 	int num_free;
+ 	int num_remain;
+-	int buf_id;
++	int want, got, i;
+ 	u32 cookie;
+-	dma_addr_t paddr;
+ 
+ 	req_entries = min(req_entries, rx_ring->bufs_max);
+ 
+@@ -438,42 +588,44 @@ int ath11k_dp_rxbufs_replenish(struct at
+ 	num_remain = req_entries;
+ 
+ 	while (num_remain > 0) {
+-		skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
+-				    DP_RX_BUFFER_ALIGN_SIZE);
+-		if (!skb)
+-			break;
+-
+-		if (!IS_ALIGNED((unsigned long)skb->data,
+-				DP_RX_BUFFER_ALIGN_SIZE)) {
+-			skb_pull(skb,
+-				 PTR_ALIGN(skb->data, DP_RX_BUFFER_ALIGN_SIZE) -
+-				 skb->data);
++		want = min(num_remain, DP_RX_REFILL_BATCH);
++		for (got = 0; got < want; got++) {
++			bufs[got] = ath11k_dp_rx_buf_alloc(ab, rx_ring,
++							   &paddr[got]);
++			if (!bufs[got])
++				break;
+ 		}
+ 
+-		paddr = dma_map_single(ab->dev, skb->data,
+-				       skb->len + skb_tailroom(skb),
+-				       DMA_FROM_DEVICE);
+-		if (dma_mapping_error(ab->dev, paddr))
+-			goto fail_free_skb;
+-
+-		spin_lock_bh(&rx_ring->idr_lock);
+-		buf_id = ath11k_dp_rx_id_get(rx_ring, skb);
+-		spin_unlock_bh(&rx_ring->idr_lock);
+-		if (buf_id <= 0)
+-			goto fail_dma_unmap;
+-
+-		desc = ath11k_hal_srng_src_get_next_entry(ab, srng);
+-		if (!desc)
+-			goto fail_idr_remove;
+-
+-		ATH11K_SKB_RXCB(skb)->paddr = paddr;
+-
+-		cookie = FIELD_PREP(DP_RXDMA_BUF_COOKIE_PDEV_ID, mac_id) |
+-			 FIELD_PREP(DP_RXDMA_BUF_COOKIE_BUF_ID, buf_id);
+-
+-		num_remain--;
++		spin_lock(&rx_ring->idr_lock);
++		for (i = 0; i < got; i++) {
++			ids[i] = ath11k_dp_rx_id_get(rx_ring, bufs[i]);
++			if (ids[i] <= 0)
++				break;
++		}
++		spin_unlock(&rx_ring->idr_lock);
++		for (; got > i; got--)
++			ath11k_dp_rx_buf_free(ab, rx_ring, bufs[got - 1]);
++
++		for (i = 0; i < got; i++) {
++			desc = ath11k_hal_srng_src_get_next_entry(ab, srng);
++			if (!desc)
++				break;
++
++			cookie = FIELD_PREP(DP_RXDMA_BUF_COOKIE_PDEV_ID, mac_id) |
++				 FIELD_PREP(DP_RXDMA_BUF_COOKIE_BUF_ID, ids[i]);
++			ath11k_hal_rx_buf_addr_info_set(desc, paddr[i], cookie,
++							mgr);
++			num_remain--;
++		}
++		for (; got > i; got--) {
++			spin_lock(&rx_ring->idr_lock);
++			ath11k_dp_rx_id_put(rx_ring, ids[got - 1]);
++			spin_unlock(&rx_ring->idr_lock);
++			ath11k_dp_rx_buf_free(ab, rx_ring, bufs[got - 1]);
++		}
+ 
+-		ath11k_hal_rx_buf_addr_info_set(desc, paddr, cookie, mgr);
++		if (got < want)
++			break;
+ 	}
+ 
+ 	ath11k_hal_srng_access_end(ab, srng);
+@@ -481,43 +633,22 @@ int ath11k_dp_rxbufs_replenish(struct at
+ 	spin_unlock_bh(&srng->lock);
+ 
+ 	return req_entries - num_remain;
+-
+-fail_idr_remove:
+-	spin_lock_bh(&rx_ring->idr_lock);
+-	ath11k_dp_rx_id_put(rx_ring, buf_id);
+-	spin_unlock_bh(&rx_ring->idr_lock);
+-fail_dma_unmap:
+-	dma_unmap_single(ab->dev, paddr, skb->len + skb_tailroom(skb),
+-			 DMA_FROM_DEVICE);
+-fail_free_skb:
+-	dev_kfree_skb_any(skb);
+-
+-	ath11k_hal_srng_access_end(ab, srng);
+-
+-	spin_unlock_bh(&srng->lock);
+-
+-	return req_entries - num_remain;
+ }
+ 
+ static int ath11k_dp_rxdma_buf_ring_free(struct ath11k *ar,
+ 					 struct dp_rxdma_ring *rx_ring)
+ {
+-	struct sk_buff *skb;
+ 	u32 *free_ids;
+ 	void **bufs;
+ 	u32 id;
+ 
+ 	spin_lock_bh(&rx_ring->idr_lock);
+ 	for (id = 0; id < rx_ring->num_ids; id++) {
+-		skb = rx_ring->bufs[id];
+-		if (!skb)
+-			continue;
+ 		/* TODO: Understand where internal driver does this dma_unmap
+ 		 * of rxdma_buffer.
+ 		 */
+-		dma_unmap_single(ar->ab->dev, ATH11K_SKB_RXCB(skb)->paddr,
+-				 skb->len + skb_tailroom(skb), DMA_FROM_DEVICE);
+-		dev_kfree_skb_any(skb);
++		if (rx_ring->bufs[id])
++			ath11k_dp_rx_buf_free(ar->ab, rx_ring, rx_ring->bufs[id]);
+ 	}
+ 
+ 	bufs = rx_ring->bufs;
+@@ -529,6 +660,8 @@ static int ath11k_dp_rxdma_buf_ring_free
+ 	spin_unlock_bh(&rx_ring->idr_lock);
+ 	kvfree(bufs);
+ 	kvfree(free_ids);
++	page_pool_destroy(rx_ring->pool);
++	rx_ring->pool = NULL;
+ 
+ 	return 0;
+ }
+@@ -558,6 +691,14 @@ static int ath11k_dp_rxdma_ring_buf_setu
+ 					  u32 ringtype)
+ {
+ 	struct ath11k_pdev_dp *dp = &ar->dp;
++	struct page_pool_params params = {
++		.order = DP_RX_POOL_ORDER,
++		.flags = PP_FLAG_DMA_MAP,
++		.nid = NUMA_NO_NODE,
++		.dev = ar->ab->dev,
++		.dma_dir = DMA_BIDIRECTIONAL,
++	};
++	struct page_pool *pool;
+ 	int num_entries, ret;
+ 
+ 	num_entries = rx_ring->refill_buf_ring.size /
+@@ -568,6 +709,15 @@ static int ath11k_dp_rxdma_ring_buf_setu
+ 	if (ret)
+ 		return ret;
+ 
++	if (ringtype == HAL_RXDMA_BUF) {
++		params.pool_size = num_entries / ((PAGE_SIZE << DP_RX_POOL_ORDER) /
++						  DP_RX_POOL_BUF_SIZE);
++		pool = page_pool_create(&params);
++		if (IS_ERR(pool))
++			return PTR_ERR(pool);
++		rx_ring->pool = pool;
++	}
++
+ 	ath11k_dp_rxbufs_replenish(ar->ab, dp->mac_id, rx_ring, num_entries,
+ 				   ar->ab->hw_params.hal_params->rx_buf_rbm);
+ 	return 0;

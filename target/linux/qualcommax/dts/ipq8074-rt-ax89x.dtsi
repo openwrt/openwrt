@@ -579,7 +579,7 @@
 			ethernet-port@0 {
 				reg = <0>;
 				label = "cpu";
-				ethernet = <&port_switch>;
+				ethernet = <&swport1>;
 				dsa-tag-protocol = "qca-etype";
 				phy-mode = "rgmii-rxid";
 				phy-handle = <&qca8035>;
@@ -671,104 +671,71 @@
 
 &switch {
 	status = "okay";
-	dsa,member = <0 0>;
-
 	pinctrl-0 = <&uniphy_pins>;
 	pinctrl-names = "default";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		port_switch: port@1 {
-			reg = <1>;
-			label = "switch";
-			phy-handle = <&qca8075_8>;
-			phy-mode = "qsgmii";
-			pcs-handle = <&uniphy0 0>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@2 {
-			reg = <2>;
-			label = "lan2";
-			phy-handle = <&qca8075_9>;
-			phy-mode = "qsgmii";
-			pcs-handle = <&uniphy0 1>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@3 {
-			reg = <3>;
-			label = "lan1";
-			phy-handle = <&qca8075_a>;
-			phy-mode = "qsgmii";
-			pcs-handle = <&uniphy0 2>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@4 {
-			reg = <4>;
-			label = "wan";
-			phy-handle = <&qca8075_b>;
-			phy-mode = "qsgmii";
-			pcs-handle = <&uniphy0 3>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port@5 {
-			reg = <5>;
-			label = "10g-sfp";
-			sfp = <&sfp>;
-			phy-mode = "10gbase-r";
-			managed = "in-band-status";
-			pcs-handle = <&uniphy1 0>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-
-		port_10g_copper: port@6 {
-			reg = <6>;
-			label = "10g-copper";
-			phy-handle = <&aqr113c>;
-			phy-mode = "usxgmii";
-			managed = "in-band-status";
-			pcs-handle = <&uniphy2 0>;
-			nvmem-cells = <&macaddr 1>;
-			nvmem-cell-names = "mac-address";
-		};
-	};
 };
 
-&uniphy0 {
+&swport1 {
 	status = "okay";
+
+	label = "switch";
+	phy-handle = <&qca8075_8>;
+	phy-mode = "qsgmii";
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
 
-&uniphy1 {
+&swport2 {
 	status = "okay";
+
+	label = "lan2";
+	phy-handle = <&qca8075_9>;
+	phy-mode = "qsgmii";
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
 
-&uniphy2 {
+&swport3 {
 	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&qca8075_a>;
+	phy-mode = "qsgmii";
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
 
-&edma {
+&swport4 {
 	status = "okay";
+
+	label = "wan";
+	phy-handle = <&qca8075_b>;
+	phy-mode = "qsgmii";
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "10g-sfp";
+	sfp = <&sfp>;
+	phy-mode = "10gbase-r";
+	managed = "in-band-status";
+	pcs-handle = <&uniphy1 0>;
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&swport6 {
+	status = "okay";
+
+	label = "10g-copper";
+	phy-handle = <&aqr113c>;
+	phy-mode = "usxgmii";
+	managed = "in-band-status";
+	nvmem-cells = <&macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
 
 &wifi {

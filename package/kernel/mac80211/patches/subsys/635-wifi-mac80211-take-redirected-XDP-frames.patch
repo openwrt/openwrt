@@ -1,0 +1,137 @@
+From 472e596e2c8e820de1e2fb04e6d597ec47725f01 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:02:00 +0100
+Subject: [PATCH] wifi: mac80211: take redirected XDP frames
+
+An XDP program can redirect a frame to an Ethernet device or a bridge
+port, but not to a Wi-Fi interface, as mac80211 has no ndo_xdp_xmit.
+
+Add it for all interfaces that carry data. It builds an skb from each
+frame and passes it to the transmit function of the interface, so such a
+frame gets everything that one from the stack gets. The interfaces
+announce NETDEV_XDP_ACT_NDO_XMIT; a monitor interface does not, as it
+sends frames with a radiotap header.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/Makefile      |  2 +-
+ net/mac80211/ieee80211_i.h |  2 ++
+ net/mac80211/iface.c       |  4 +++
+ net/mac80211/xdp.c         | 55 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 62 insertions(+), 1 deletion(-)
+ create mode 100644 net/mac80211/xdp.c
+
+--- a/net/mac80211/Makefile
++++ b/net/mac80211/Makefile
+@@ -26,7 +26,7 @@ mac80211-y := \
+ 	ethtool.o \
+ 	rx.o \
+ 	spectmgmt.o \
+-	tx.o \
++	tx.o xdp.o \
+ 	key.o \
+ 	util.o parse.o \
+ 	wme.o \
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2969,6 +2969,8 @@ void ieee80211_txq_teardown_flows(struct
+ void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
+ 			struct sta_info *sta,
+ 			struct txq_info *txq, int tid);
++int ieee80211_xdp_xmit(struct net_device *dev, int n,
++		       struct xdp_frame **frames, u32 flags);
+ void ieee80211_txq_purge(struct ieee80211_local *local,
+ 			 struct txq_info *txqi);
+ void ieee80211_purge_sta_txqs(struct sta_info *sta);
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -973,6 +973,7 @@ static const struct net_device_ops ieee8
+ 	.ndo_set_rx_mode	= ieee80211_set_multicast_list,
+ 	.ndo_set_mac_address 	= ieee80211_change_mac,
+ 	.ndo_setup_tc		= ieee80211_netdev_setup_tc,
++	.ndo_xdp_xmit		= ieee80211_xdp_xmit,
+ };
+ 
+ static u16 ieee80211_monitor_select_queue(struct net_device *dev,
+@@ -1087,6 +1088,7 @@ static const struct net_device_ops ieee8
+ 	.ndo_set_mac_address	= ieee80211_change_mac,
+ 	.ndo_fill_forward_path	= ieee80211_netdev_fill_forward_path,
+ 	.ndo_setup_tc		= ieee80211_netdev_setup_tc,
++	.ndo_xdp_xmit		= ieee80211_xdp_xmit,
+ };
+ 
+ static bool ieee80211_iftype_supports_hdr_offload(enum nl80211_iftype iftype)
+@@ -2014,6 +2016,7 @@ static void ieee80211_setup_sdata(struct
+ 	if (sdata->dev) {
+ 		sdata->dev->netdev_ops = &ieee80211_dataif_ops;
+ 		sdata->dev->type = ARPHRD_ETHER;
++		xdp_set_features_flag(sdata->dev, NETDEV_XDP_ACT_NDO_XMIT);
+ 	}
+ 
+ 	skb_queue_head_init(&sdata->skb_queue);
+@@ -2062,6 +2065,7 @@ static void ieee80211_setup_sdata(struct
+ 	case NL80211_IFTYPE_MONITOR:
+ 		sdata->dev->type = ARPHRD_IEEE80211_RADIOTAP;
+ 		sdata->dev->netdev_ops = &ieee80211_monitorif_ops;
++		xdp_clear_features_flag(sdata->dev);
+ 		sdata->u.mntr.flags = MONITOR_FLAG_CONTROL |
+ 				      MONITOR_FLAG_OTHER_BSS;
+ 		break;
+--- /dev/null
++++ b/net/mac80211/xdp.c
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * XDP frames that are redirected to an interface
++ */
++#include <net/mac80211.h>
++#include <net/xdp.h>
++#include "ieee80211_i.h"
++
++static void ieee80211_xdp_xmit_skb(struct net_device *dev,
++				   struct xdp_frame *xdpf)
++{
++	struct sk_buff *skb;
++
++	if (unlikely(xdpf->len < ETH_HLEN))
++		goto free;
++
++	skb = xdp_build_skb_from_frame(xdpf, dev);
++	if (unlikely(!skb))
++		goto free;
++
++	/* as the stack hands one to the interface */
++	skb->pkt_type = PACKET_OUTGOING;
++	skb_reset_network_header(skb);
++	__skb_push(skb, ETH_HLEN);
++	dev->netdev_ops->ndo_start_xmit(skb, dev);
++	return;
++
++free:
++	xdp_return_frame(xdpf);
++}
++
++/**
++ * ieee80211_xdp_xmit - transmit redirected frames as skbs
++ * @dev: the interface
++ * @n: number of frames
++ * @frames: the frames
++ * @flags: XDP_XMIT flags
++ *
++ * Return: the number of frames taken, or a negative error
++ */
++int ieee80211_xdp_xmit(struct net_device *dev, int n,
++		       struct xdp_frame **frames, u32 flags)
++{
++	int i;
++
++	if (unlikely(flags & ~XDP_XMIT_FLAGS_MASK))
++		return -EINVAL;
++	if (unlikely(!ieee80211_sdata_running(IEEE80211_DEV_TO_SUB_IF(dev))))
++		return -ENETDOWN;
++
++	for (i = 0; i < n; i++)
++		ieee80211_xdp_xmit_skb(dev, frames[i]);
++
++	return n;
++}

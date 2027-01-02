@@ -145,52 +145,24 @@
 	};
 };
 
-&edma {
-	status = "okay";
-};
-
-&uniphy0 {
-	status = "okay";
-};
-
-&uniphy2 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
+};
 
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
+&swport4 {
+	status = "okay";
 
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
+	label = "lan2";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+};
 
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
+&swport6 {
+	status = "okay";
 
-		swport4: port@4 {
-			reg = <4>;
-			label = "lan2";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-		};
-
-		swport6: port@6 {
-			reg = <6>;
-			label = "lan1";
-			phy-handle = <&qca8081>;
-			phy-mode = "2500base-x";
-			pcs-handle = <&uniphy2 0>;
-		};
-	};
+	label = "lan1";
+	phy-handle = <&qca8081>;
+	phy-mode = "2500base-x";
 };
 
 &tlmm {

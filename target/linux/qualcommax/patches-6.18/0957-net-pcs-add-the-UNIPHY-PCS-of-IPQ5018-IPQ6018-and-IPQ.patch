@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 21:00:00 +0100
+Subject: [PATCH] net: pcs: add the UNIPHY PCS of IPQ5018, IPQ6018 and IPQ8074
+
+Kconfig and Makefile entries of drivers/net/pcs/pcs-qcom-uniphy.c.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/pcs/Kconfig  | 11 +++++++++++
+ drivers/net/pcs/Makefile |  1 +
+ 2 files changed, 12 insertions(+)
+
+--- a/drivers/net/pcs/Kconfig
++++ b/drivers/net/pcs/Kconfig
+@@ -45,6 +45,17 @@ config PCS_MTK_USXGMII
+ 	  1000Base-X, 2500Base-X and Cisco SGMII are supported on the same
+ 	  differential pairs via an embedded LynxI PCS.
+ 
++config PCS_QCOM_UNIPHY
++	bool "Qualcomm UNIPHY PCS of IPQ5018, IPQ6018 and IPQ8074"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on COMMON_CLK && OF
++	select PHYLINK
++	select FWNODE_PCS
++	select REGMAP_MMIO
++	help
++	  The SerDes lanes between the Ethernet MACs of these SoCs and their
++	  PHYs or switches, from SGMII to 10GBASE-R.
++
+ config PCS_RZN1_MIIC
+ 	tristate "Renesas RZ/N1, RZ/N2H, RZ/T2H MII converter"
+ 	depends on OF
+--- a/drivers/net/pcs/Makefile
++++ b/drivers/net/pcs/Makefile
+@@ -9,4 +9,5 @@ obj-$(CONFIG_PCS_XPCS)		+= pcs_xpcs.o
+ obj-$(CONFIG_PCS_LYNX)		+= pcs-lynx.o
+ obj-$(CONFIG_PCS_MTK_LYNXI)	+= pcs-mtk-lynxi.o
+ obj-$(CONFIG_PCS_MTK_USXGMII)	+= pcs-mtk-usxgmii.o
++obj-$(CONFIG_PCS_QCOM_UNIPHY)	+= pcs-qcom-uniphy.o
+ obj-$(CONFIG_PCS_RZN1_MIIC)	+= pcs-rzn1-miic.o

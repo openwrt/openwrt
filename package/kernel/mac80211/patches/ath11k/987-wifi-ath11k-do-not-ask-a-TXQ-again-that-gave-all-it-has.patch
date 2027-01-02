@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Thu, 31 Dec 2026 00:15:28 +0100
+Subject: [PATCH] wifi: ath11k: do not ask a TXQ again that gave all it has
+
+ath11k_mac_tx_push_txq() asks a TXQ for frames until it gives none. When
+frames arrive in small groups, every second call is one that returns
+nothing: 15400 calls a second for 7700 with frames in a TCP download at
+899 Mbit/s.
+
+A TXQ that gives fewer frames than it was asked for has no more, or may
+not send more now. Stop there. If an skb was dropped behind the frames,
+the TXQ is still on the list of mac80211, and the completion of these
+frames serves it again.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10334,7 +10334,7 @@ static bool ath11k_mac_tx_push_txq(struc
+ 	struct ieee80211_hw *hw = ar->hw;
+ 	struct sk_buff *skb;
+ 	bool stopped;
+-	int n;
++	int n, max;
+ 
+ 	/*
+ 	 * ath11k stops the queues when the firmware crashes, and starts them when
+@@ -10344,18 +10344,19 @@ static bool ath11k_mac_tx_push_txq(struc
+ 	stopped = ieee80211_queue_stopped(hw, txq->vif->hw_queue[txq->ac]);
+ 
+ 	do {
+-		n = stopped ? 1 : ath11k_dp_tx_room(ar->ab, ring_id);
+-		if (n <= 0)
++		max = stopped ? 1 : ath11k_dp_tx_room(ar->ab, ring_id);
++		if (max <= 0)
+ 			return false;
+ 
+-		n = ieee80211_tx_dequeue_batch(hw, txq, frames,
+-					       min(n, IEEE80211_XDP_BATCH), &skb);
++		max = min(max, IEEE80211_XDP_BATCH);
++		n = ieee80211_tx_dequeue_batch(hw, txq, frames, max, &skb);
+ 		if (n)
+ 			ath11k_dp_tx_xdp(ar, txq, ring_id, frames, n);
+ 		if (skb)
+ 			ath11k_mac_tx(hw, &control, skb, ring_id);
+ 		stopped = false;
+-	} while (n || skb);
++		/* Fewer than asked for, and no skb: that was all it may send now. */
++	} while (n == max || skb);
+ 
+ 	return true;
+ }

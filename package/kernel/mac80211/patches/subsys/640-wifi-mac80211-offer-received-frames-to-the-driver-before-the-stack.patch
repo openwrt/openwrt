@@ -1,0 +1,146 @@
+From 0656a6cda33824fd844dd05b4a78405da134fc5a Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:56:54 +0100
+Subject: [PATCH] wifi: mac80211: offer received frames to the driver before
+ the stack
+
+A switch in the SoC can forward received frames in place of the network
+stack. ieee80211_rx_offloaded() is for a driver whose hardware puts the
+frames in order and checks their PN, so that mac80211 never gets them.
+Where mac80211 does that, a frame can only go to the switch once mac80211
+is done with it.
+
+Add a driver op that is offered the unicast data frames of an authorised
+station at that point, already counted. The reorder timer can release
+frames on another CPU while the driver still holds earlier ones that it
+took. These are offered too, without a list, so the driver can pass on
+what it holds before the stack gets the later frame.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h    | 15 +++++++++++++++
+ net/mac80211/driver-ops.h | 17 +++++++++++++++++
+ net/mac80211/rx.c         | 26 ++++++++++++++++++++++++++
+ net/mac80211/trace.h      |  7 +++++++
+ 4 files changed, 65 insertions(+)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -4936,6 +4936,18 @@ struct ieee80211_flow_stats {
+  *	notification frame. It is also called before an eMLSR/eMLMR link of
+  *	the station is removed, with that link left out of the link bitmap,
+  *	or with the mode off where no link is left.
++ * @rx_ethernet: Offers the driver a frame that is about to go to the stack as
++ *	received by the netdev, with the Ethernet header at skb->data. It is a
++ *	unicast data frame of an authorised station that passed all checks, and
++ *	has been counted. Frames of the control port are not offered. If the driver
++ *	can do without the stack, for example because a switch in the SoC forwards
++ *	the frame, it returns %true and owns the skb from then on.
++ *	The list is the one of ieee80211_rx_list(), and the frames in it came
++ *	before this one. It is %NULL if the reorder timer released the frame, which
++ *	can happen on another CPU while the driver receives.
++ *	The frames of a TID are offered in order. A driver that collects the frames
++ *	it takes must pass them on before it returns %false, as the stack can get
++ *	the refused frame right after that. The callback must be atomic.
+  */
+ struct ieee80211_ops {
+ 	void (*tx)(struct ieee80211_hw *hw,
+@@ -5431,6 +5443,9 @@ struct ieee80211_ops {
+ 			       struct ieee80211_vif *vif,
+ 			       struct ieee80211_sta *sta,
+ 			       struct ieee80211_eml_params *eml_params);
++	bool (*rx_ethernet)(struct ieee80211_hw *hw, struct net_device *dev,
++			    struct ieee80211_sta *sta, struct sk_buff *skb,
++			    struct list_head *list);
+ };
+ 
+ /**
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -2092,4 +2092,21 @@ drv_nan_peer_sched_changed(struct ieee80
+ 	return ret;
+ }
+ 
++static inline bool drv_rx_ethernet(struct ieee80211_local *local,
++				   struct ieee80211_sub_if_data *sdata,
++				   struct ieee80211_sta *sta,
++				   struct sk_buff *skb, struct list_head *list)
++{
++	bool ret;
++
++	if (!local->ops->rx_ethernet)
++		return false;
++
++	trace_drv_rx_ethernet(local, sdata, sta);
++	ret = local->ops->rx_ethernet(&local->hw, sdata->dev, sta, skb, list);
++	trace_drv_return_bool(local, ret);
++
++	return ret;
++}
++
+ #endif /* __MAC80211_DRIVER_OPS */
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -2922,6 +2922,26 @@ static void ieee80211_deliver_skb_to_loc
+ }
+ 
+ /*
++ * requires that skb is a frame with ethernet header
++ */
++static bool ieee80211_rx_driver_takes(struct ieee80211_rx_data *rx,
++				      struct sk_buff *skb)
++{
++	const struct ethhdr *ehdr = (struct ethhdr *)skb->data;
++	struct ieee80211_sub_if_data *sdata = rx->sdata;
++
++	if (!sdata->local->ops->rx_ethernet || !rx->sta ||
++	    !test_sta_flag(rx->sta, WLAN_STA_AUTHORIZED) ||
++	    is_multicast_ether_addr(ehdr->h_dest) || skb_is_gso(skb) ||
++	    ehdr->h_proto == sdata->control_port_protocol ||
++	    ehdr->h_proto == cpu_to_be16(ETH_P_PREAUTH) ||
++	    ieee80211_is_tagged_control_port(rx, skb, ehdr, ETH_HLEN))
++		return false;
++
++	return drv_rx_ethernet(sdata->local, sdata, &rx->sta->sta, skb, rx->list);
++}
++
++/*
+  * requires that rx->skb is a frame with ethernet header
+  */
+ static void
+@@ -2983,6 +3003,9 @@ ieee80211_deliver_skb(struct ieee80211_r
+ 		}
+ 	}
+ 
++	if (skb && ieee80211_rx_driver_takes(rx, skb))
++		skb = NULL;
++
+ #ifndef CONFIG_HAVE_EFFICIENT_UNALIGNED_ACCESS
+ 	if (skb) {
+ 		/* 'align' will only take the values 0 or 2 here since all
+@@ -5257,6 +5280,9 @@ static void ieee80211_rx_8023(struct iee
+ 			return;
+ 	}
+ 
++	if (ieee80211_rx_driver_takes(rx, skb))
++		return;
++
+ 	/* deliver to local stack */
+ 	skb->protocol = eth_type_trans(skb, fast_rx->dev);
+ 	ieee80211_deliver_skb_to_local_stack(skb, rx);
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -2749,6 +2749,13 @@ DEFINE_EVENT(sta_event, drv_net_fill_for
+ 	TP_ARGS(local, sdata, sta)
+ );
+ 
++DEFINE_EVENT(sta_event, drv_rx_ethernet,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_sta *sta),
++	TP_ARGS(local, sdata, sta)
++);
++
+ TRACE_EVENT(drv_net_setup_tc,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,

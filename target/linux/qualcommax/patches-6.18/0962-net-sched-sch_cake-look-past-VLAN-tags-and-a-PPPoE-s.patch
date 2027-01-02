@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 17:41:56 +0100
+Subject: [PATCH] net/sched: sch_cake: look past VLAN tags and a PPPoE session
+ header
+
+CAKE on the Ethernet device under a PPPoE session sees session frames. The
+flow dissector parses through their header, CAKE itself does not: the NAT
+lookup and cake_handle_diffserv() stop at the protocol, and so does
+INET_ECN_set_ce(). All hosts behind the router then share one queue set,
+each packet is best effort, and one that should be marked is dropped. A
+VLAN tag in the frame passes the protocol checks, but the header is then
+read from the tag.
+
+Find the IP header past VLAN tags and a PPPoE session header, as the flow
+dissector does, and use it in all three places.
+
+Moving CAKE above the PPPoE device is no alternative where a switch does
+the shaping on its port, or where the software flowtable forwards from the
+device below the session: such frames never pass the PPPoE device.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/sched/sch_cake.c | 82 ++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 75 insertions(+), 7 deletions(-)
+
+--- a/net/sched/sch_cake.c
++++ b/net/sched/sch_cake.c
+@@ -65,6 +65,8 @@
+ #include <linux/reciprocal_div.h>
+ #include <net/netlink.h>
+ #include <linux/if_vlan.h>
++#include <linux/if_pppox.h>
++#include <linux/ppp_defs.h>
+ #include <net/gso.h>
+ #include <net/pkt_sched.h>
+ #include <net/sch_priv.h>
+@@ -497,6 +499,69 @@ static bool cobalt_queue_empty(struct co
+ 	return down;
+ }
+ 
++/* The protocol of a packet behind VLAN tags in the frame and a PPPoE session
++ * header, and the offset of its header, as the flow dissector finds them.
++ */
++static __be16 cake_ip_offset(const struct sk_buff *skb, unsigned int *offset)
++{
++	unsigned int nhoff = skb_network_offset(skb);
++	__be16 proto = skb->protocol;
++	int depth = 0;
++
++	/* AF_PACKET and the bridge set it behind the tags. */
++	if (eth_type_vlan(proto) && nhoff > skb_mac_offset(skb) + ETH_HLEN)
++		proto = skb_protocol(skb, true);
++
++	while (eth_type_vlan(proto)) {
++		struct vlan_hdr *vh, _vh;
++
++		vh = skb_header_pointer(skb, nhoff, sizeof(_vh), &_vh);
++		if (!vh || ++depth > VLAN_MAX_DEPTH)
++			return 0;
++		proto = vh->h_vlan_encapsulated_proto;
++		nhoff += VLAN_HLEN;
++	}
++
++	if (proto == htons(ETH_P_PPP_SES)) {
++		struct {
++			struct pppoe_hdr hdr;
++			__be16 proto;
++		} *ph, _ph;
++
++		ph = skb_header_pointer(skb, nhoff, sizeof(_ph), &_ph);
++		if (!ph || ph->hdr.ver != 1 || ph->hdr.type != 1 || ph->hdr.code)
++			return 0;
++		if (ph->proto == htons(PPP_IP))
++			proto = htons(ETH_P_IP);
++		else if (ph->proto == htons(PPP_IPV6))
++			proto = htons(ETH_P_IPV6);
++		nhoff += PPPOE_SES_HLEN;
++	}
++
++	*offset = nhoff;
++	return proto;
++}
++
++/* INET_ECN_set_ce() for a header that cake_ip_offset() finds */
++static bool cake_set_ce(struct sk_buff *skb)
++{
++	unsigned int offset;
++
++	switch (cake_ip_offset(skb, &offset)) {
++	case htons(ETH_P_IP):
++		if (skb_headlen(skb) < offset + sizeof(struct iphdr))
++			return false;
++		return IP_ECN_set_ce((struct iphdr *)(skb->data + offset));
++	case htons(ETH_P_IPV6):
++		if (skb_headlen(skb) < offset + sizeof(struct ipv6hdr))
++			return false;
++		return IP6_ECN_set_ce(skb,
++				      (struct ipv6hdr *)(skb->data + offset));
++	default:
++		return false;
++	}
++}
++
+ /* Call this with a freshly dequeued packet for possible congestion marking.
+  * Returns true as an instruction to drop the packet, false for delivery.
+  */
+@@ -550,7 +615,7 @@ static enum skb_drop_reason cobalt_shoul
+ 
+ 	if (next_due && vars->dropping) {
+ 		/* Use ECN mark if possible, otherwise drop */
+-		if (!(vars->ecn_marked = INET_ECN_set_ce(skb)))
++		if (!(vars->ecn_marked = cake_set_ce(skb)))
+ 			reason = SKB_DROP_REASON_QDISC_CONGESTED;
+ 
+ 		vars->count++;
+@@ -593,12 +658,13 @@ static bool cake_update_flowkeys(struct
+ #if IS_ENABLED(CONFIG_NF_CONNTRACK)
+ 	struct nf_conntrack_tuple tuple = {};
+ 	bool rev = !skb->_nfct, upd = false;
++	unsigned int nhoff;
+ 	__be32 ip;
+ 
+-	if (skb_protocol(skb, true) != htons(ETH_P_IP))
++	if (cake_ip_offset(skb, &nhoff) != htons(ETH_P_IP))
+ 		return false;
+ 
+-	if (!nf_ct_get_tuple_skb(&tuple, skb, skb_network_offset(skb)))
++	if (!nf_ct_get_tuple_skb(&tuple, skb, nhoff))
+ 		return false;
+ 
+ 	ip = rev ? tuple.dst.u3.ip : tuple.src.u3.ip;
+@@ -1619,11 +1685,11 @@ static unsigned int cake_drop(struct Qdi
+ 
+ static u8 cake_handle_diffserv(struct sk_buff *skb, bool wash)
+ {
+-	const int offset = skb_network_offset(skb);
++	unsigned int offset;
+ 	u16 *buf, buf_;
+ 	u8 dscp;
+ 
+-	switch (skb_protocol(skb, true)) {
++	switch (cake_ip_offset(skb, &offset)) {
+ 	case htons(ETH_P_IP):
+ 		buf = skb_header_pointer(skb, offset, sizeof(buf_), &buf_);
+ 		if (unlikely(!buf))
+@@ -1639,7 +1705,8 @@ static u8 cake_handle_diffserv(struct sk
+ 			    skb_try_make_writable(skb, wlen))
+ 				return 0;
+ 
+-			ipv4_change_dsfield(ip_hdr(skb), INET_ECN_MASK, 0);
++			ipv4_change_dsfield((struct iphdr *)(skb->data + offset),
++					    INET_ECN_MASK, 0);
+ 		}
+ 
+ 		return dscp;
+@@ -1659,7 +1726,8 @@ static u8 cake_handle_diffserv(struct sk
+ 			    skb_try_make_writable(skb, wlen))
+ 				return 0;
+ 
+-			ipv6_change_dsfield(ipv6_hdr(skb), INET_ECN_MASK, 0);
++			ipv6_change_dsfield((struct ipv6hdr *)(skb->data + offset),
++					    INET_ECN_MASK, 0);
+ 		}
+ 
+ 		return dscp;

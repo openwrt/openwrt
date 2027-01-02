@@ -1,0 +1,177 @@
+From e97ceef9a2ac289d3e5add70aa028972a96f5feb Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:36:37 +0100
+Subject: [PATCH] wifi: mac80211: let hardware forward frames that leave a mesh
+
+Of the frames that a mesh interface receives, those that travel on inside
+the mesh are for mac80211, while those for the own address leave the mesh
+here, and hardware could forward them like the ones of an access point. A
+driver cannot tell them apart without knowing the mesh, and mac80211 has to
+learn from them behind which mesh station a proxied address is.
+
+Add ieee80211_rx_offload_mesh() for both. It gives the driver the Ethernet
+header of a frame that leaves the mesh.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h | 21 +++++++++
+ net/mac80211/rx.c      | 97 ++++++++++++++++++++++++++++++++----------
+ 2 files changed, 96 insertions(+), 22 deletions(-)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5734,6 +5734,27 @@ void ieee80211_rx_napi(struct ieee80211_
+ struct net_device *ieee80211_rx_offload_netdev(struct ieee80211_sta *sta);
+ 
+ /**
++ * ieee80211_rx_offload_mesh - can a mesh frame go to hardware that forwards it?
++ * @sta: the peer that sent the frame, of a mesh interface or any other
++ * @eth: the mesh destination and source, addresses 3 and 4 of the frame. Gets the
++ *	Ethernet header.
++ * @data: the frame behind its 802.11 header, from the mesh control on
++ * @len: length of that
++ *
++ * On a mesh interface, what ieee80211_rx_offload_netdev() allows is only for frames
++ * that leave the mesh here. This picks them, and learns from them behind which
++ * station a host outside of the mesh is.
++ *
++ * Must be called under RCU.
++ *
++ * Return: length of the mesh control and LLC headers at @data, in whose place @eth
++ * has to be put, or 0 if the frame is for ieee80211_rx_napi().
++ */
++unsigned int ieee80211_rx_offload_mesh(struct ieee80211_sta *sta,
++				       struct ethhdr *eth, const void *data,
++				       unsigned int len);
++
++/**
+  * ieee80211_rx_offloaded - count received frames that mac80211 does not get
+  * @sta: the station that sent them
+  * @status: receive status of the last one
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -3094,6 +3094,35 @@ ieee80211_rx_mesh_fast_forward(struct ie
+ }
+ #endif
+ 
++#ifdef CPTCFG_MAC80211_MESH
++/* The station behind which an address outside of the mesh is, as a frame shows */
++static void ieee80211_rx_mesh_proxied(struct ieee80211_sub_if_data *sdata,
++				      const u8 *addr, const u8 *mpp)
++{
++	struct mesh_path *mppath;
++	bool update = false;
++
++	rcu_read_lock();
++	mppath = mpp_path_lookup(sdata, addr);
++	if (!mppath) {
++		mpp_path_add(sdata, addr, mpp);
++	} else {
++		spin_lock_bh(&mppath->state_lock);
++		if (!ether_addr_equal(mppath->mpp, mpp)) {
++			memcpy(mppath->mpp, mpp, ETH_ALEN);
++			update = true;
++		}
++		mppath->exp_time = jiffies;
++		spin_unlock_bh(&mppath->state_lock);
++	}
++
++	/* flush fast xmit cache if the address path changed */
++	if (update)
++		mesh_fast_tx_flush_addr(sdata, addr);
++	rcu_read_unlock();
++}
++#endif
++
+ static ieee80211_rx_result
+ ieee80211_rx_mesh_data(struct ieee80211_sub_if_data *sdata, struct sta_info *sta,
+ 		       struct sk_buff *skb)
+@@ -3144,9 +3173,7 @@ ieee80211_rx_mesh_data(struct ieee80211_
+ 		tailroom = IEEE80211_ENCRYPT_TAILROOM;
+ 
+ 	if (mesh_hdr->flags & MESH_FLAGS_AE) {
+-		struct mesh_path *mppath;
+-		char *proxied_addr;
+-		bool update = false;
++		const u8 *proxied_addr;
+ 
+ 		if (multicast)
+ 			proxied_addr = mesh_hdr->eaddr1;
+@@ -3156,25 +3183,7 @@ ieee80211_rx_mesh_data(struct ieee80211_
+ 		else
+ 			return RX_DROP_U_MESH_BAD_AE;
+ 
+-		rcu_read_lock();
+-		mppath = mpp_path_lookup(sdata, proxied_addr);
+-		if (!mppath) {
+-			mpp_path_add(sdata, proxied_addr, eth->h_source);
+-		} else {
+-			spin_lock_bh(&mppath->state_lock);
+-			if (!ether_addr_equal(mppath->mpp, eth->h_source)) {
+-				memcpy(mppath->mpp, eth->h_source, ETH_ALEN);
+-				update = true;
+-			}
+-			mppath->exp_time = jiffies;
+-			spin_unlock_bh(&mppath->state_lock);
+-		}
+-
+-		/* flush fast xmit cache if the address path changed */
+-		if (update)
+-			mesh_fast_tx_flush_addr(sdata, proxied_addr);
+-
+-		rcu_read_unlock();
++		ieee80211_rx_mesh_proxied(sdata, proxied_addr, eth->h_source);
+ 	}
+ 
+ 	/* Frame has reached destination.  Don't forward */
+@@ -5517,6 +5526,50 @@ struct net_device *ieee80211_rx_offload_
+ }
+ EXPORT_SYMBOL(ieee80211_rx_offload_netdev);
+ 
++unsigned int ieee80211_rx_offload_mesh(struct ieee80211_sta *pubsta,
++				       struct ethhdr *eth, const void *data,
++				       unsigned int len)
++{
++#ifdef CPTCFG_MAC80211_MESH
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_sub_if_data *sdata = sta->sdata;
++	const struct ieee80211s_hdr *mesh_hdr = data;
++	unsigned int hdrlen;
++
++	if (!ieee80211_vif_is_mesh(&sdata->vif) ||
++	    !ether_addr_equal(sdata->vif.addr, eth->h_dest) ||
++	    len < offsetof(struct ieee80211s_hdr, eaddr1) || !mesh_hdr->ttl)
++		return 0;
++
++	switch (mesh_hdr->flags & MESH_FLAGS_AE) {
++	case 0:
++		hdrlen = offsetof(struct ieee80211s_hdr, eaddr1);
++		break;
++	case MESH_FLAGS_AE_A5_A6:
++		hdrlen = sizeof(*mesh_hdr);
++		break;
++	default:
++		return 0;
++	}
++
++	if (len < hdrlen + sizeof(rfc1042_header) + sizeof(eth->h_proto) ||
++	    !ieee80211_get_8023_tunnel_proto(data + hdrlen, &eth->h_proto))
++		return 0;
++
++	if (hdrlen == sizeof(*mesh_hdr)) {
++		ieee80211_rx_mesh_proxied(sdata, mesh_hdr->eaddr2,
++					  eth->h_source);
++		ether_addr_copy(eth->h_dest, mesh_hdr->eaddr1);
++		ether_addr_copy(eth->h_source, mesh_hdr->eaddr2);
++	}
++
++	return hdrlen + sizeof(rfc1042_header) + sizeof(eth->h_proto);
++#else
++	return 0;
++#endif
++}
++EXPORT_SYMBOL(ieee80211_rx_offload_mesh);
++
+ void ieee80211_rx_offloaded(struct ieee80211_sta *pubsta,
+ 			    struct ieee80211_rx_status *status, u8 tid,
+ 			    unsigned int packets, unsigned int bytes)

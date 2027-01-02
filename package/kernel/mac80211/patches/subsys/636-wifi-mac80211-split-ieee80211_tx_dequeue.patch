@@ -1,0 +1,263 @@
+From 1cdbc7ed2ce9fbe708d9c8720c2707625f3595ac Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:02:17 +0100
+Subject: [PATCH] wifi: mac80211: split ieee80211_tx_dequeue()
+
+ieee80211_tx_dequeue() checks the queue, takes a packet out of it and does
+what is left to do for an skb, with jumps from the third part to the
+first. Make each of them a function, so that dequeueing several packets
+under one lock can use them.
+
+No functional change.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/tx.c | 168 +++++++++++++++++++++++++++-------------------
+ 1 file changed, 100 insertions(+), 68 deletions(-)
+
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -4112,60 +4112,22 @@ static bool ieee80211_tx_link_stopped(st
+ 	return !ieee80211_ap_link_running(sdata, link_id);
+ }
+ 
+-struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
+-				     struct ieee80211_txq *txq)
++/*
++ * What an skb needs between the queue and the driver. Returns NULL if it was
++ * dropped, and the next one is to be taken then.
++ */
++static struct sk_buff *ieee80211_tx_dequeued(struct ieee80211_local *local,
++					     struct txq_info *txqi,
++					     struct sk_buff *skb)
+ {
+-	struct ieee80211_local *local = hw_to_local(hw);
+-	struct txq_info *txqi = container_of(txq, struct txq_info, txq);
+-	struct ieee80211_hdr *hdr;
+-	struct sk_buff *skb = NULL;
++	struct ieee80211_hw *hw = &local->hw;
++	struct ieee80211_txq *txq = &txqi->txq;
++	struct ieee80211_vif *vif = txq->vif;
+ 	struct fq *fq = &local->fq;
+-	struct fq_tin *tin = &txqi->tin;
+ 	struct ieee80211_tx_info *info;
+ 	struct ieee80211_tx_data tx;
++	struct ieee80211_hdr *hdr;
+ 	ieee80211_tx_result r;
+-	struct ieee80211_vif *vif = txq->vif;
+-	int q = vif->hw_queue[txq->ac];
+-	unsigned long flags;
+-	bool q_stopped;
+-
+-	WARN_ON_ONCE(softirq_count() == 0);
+-
+-	if (!ieee80211_txq_airtime_check(hw, txq))
+-		return NULL;
+-
+-begin:
+-	spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
+-	q_stopped = local->queue_stop_reasons[q];
+-	spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
+-
+-	if (unlikely(q_stopped)) {
+-		/* mark for waking later */
+-		set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
+-		return NULL;
+-	}
+-
+-	spin_lock_bh(&fq->lock);
+-
+-	/* Make sure fragments stay together. */
+-	skb = __skb_dequeue(&txqi->frags);
+-	if (unlikely(skb)) {
+-		if (!(IEEE80211_SKB_CB(skb)->control.flags &
+-				IEEE80211_TX_INTCFL_NEED_TXPROCESSING))
+-			goto out;
+-		IEEE80211_SKB_CB(skb)->control.flags &=
+-			~IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
+-	} else {
+-		if (unlikely(test_bit(IEEE80211_TXQ_STOP, &txqi->flags)))
+-			goto out;
+-
+-		skb = fq_tin_dequeue(fq, tin, fq_tin_dequeue_func);
+-	}
+-
+-	if (!skb)
+-		goto out;
+-
+-	spin_unlock_bh(&fq->lock);
+ 
+ 	hdr = (struct ieee80211_hdr *)skb->data;
+ 	info = IEEE80211_SKB_CB(skb);
+@@ -4177,23 +4139,23 @@ begin:
+ 	tx.sdata = vif_to_sdata(info->control.vif);
+ 
+ 	if (!txq->sta && ieee80211_tx_link_stopped(tx.sdata, info)) {
+-		ieee80211_free_txskb(&local->hw, skb);
+-		goto begin;
++		ieee80211_free_txskb(hw, skb);
++		return NULL;
+ 	}
+ 
+ 	if (txq->sta)
+ 		tx.sta = container_of(txq->sta, struct sta_info, sta);
+ 
+ 	if (unlikely(ieee80211_tx_link_blocked(tx.sdata, tx.sta, info))) {
+-		ieee80211_free_txskb(&local->hw, skb);
+-		goto begin;
++		ieee80211_free_txskb(hw, skb);
++		return NULL;
+ 	}
+ 
+ 	if (tx.sta) {
+ 		if (unlikely(ieee80211_drop_unauth_port(&tx))) {
+ 			I802_DEBUG_INC(local->tx_handlers_drop_unauth_port);
+-			ieee80211_free_txskb(&local->hw, skb);
+-			goto begin;
++			ieee80211_free_txskb(hw, skb);
++			return NULL;
+ 		}
+ 	}
+ 
+@@ -4204,8 +4166,8 @@ begin:
+ 	info->control.hw_key = NULL;
+ 	r = ieee80211_tx_h_select_key(&tx);
+ 	if (r != TX_CONTINUE) {
+-		ieee80211_free_txskb(&local->hw, skb);
+-		goto begin;
++		ieee80211_free_txskb(hw, skb);
++		return NULL;
+ 	}
+ 
+ 	if (test_bit(IEEE80211_TXQ_AMPDU, &txqi->flags))
+@@ -4216,8 +4178,8 @@ begin:
+ 		if (!ieee80211_hw_check(&local->hw, HAS_RATE_CONTROL)) {
+ 			r = ieee80211_tx_h_rate_ctrl(&tx);
+ 			if (r != TX_CONTINUE) {
+-				ieee80211_free_txskb(&local->hw, skb);
+-				goto begin;
++				ieee80211_free_txskb(hw, skb);
++				return NULL;
+ 			}
+ 		}
+ 		goto encap_out;
+@@ -4235,12 +4197,12 @@ begin:
+ 		r = ieee80211_xmit_fast_finish(sta->sdata, sta, pn_offs,
+ 					       tx.key, &tx);
+ 		if (r != TX_CONTINUE) {
+-			ieee80211_free_txskb(&local->hw, skb);
+-			goto begin;
++			ieee80211_free_txskb(hw, skb);
++			return NULL;
+ 		}
+ 	} else {
+ 		if (invoke_tx_handlers_late(&tx))
+-			goto begin;
++			return NULL;
+ 
+ 		skb = __skb_dequeue(&tx.skbs);
+ 		info = IEEE80211_SKB_CB(skb);
+@@ -4255,8 +4217,8 @@ begin:
+ 	if (skb_has_frag_list(skb) &&
+ 	    !ieee80211_hw_check(&local->hw, TX_FRAG_LIST)) {
+ 		if (skb_linearize(skb)) {
+-			ieee80211_free_txskb(&local->hw, skb);
+-			goto begin;
++			ieee80211_free_txskb(hw, skb);
++			return NULL;
+ 		}
+ 	}
+ 
+@@ -4274,8 +4236,8 @@ begin:
+ 			info->hw_queue =
+ 				vif->hw_queue[skb_get_queue_mapping(skb)];
+ 		} else if (ieee80211_hw_check(&local->hw, QUEUE_CONTROL)) {
+-			ieee80211_free_txskb(&local->hw, skb);
+-			goto begin;
++			ieee80211_free_txskb(hw, skb);
++			return NULL;
+ 		} else {
+ 			info->control.vif = NULL;
+ 			return skb;
+@@ -4310,9 +4272,79 @@ encap_out:
+ 	}
+ 
+ 	return skb;
++}
++
++static bool ieee80211_txq_stopped(struct ieee80211_local *local,
++				  struct txq_info *txqi)
++{
++	int q = txqi->txq.vif->hw_queue[txqi->txq.ac];
++	unsigned long flags;
++	bool stopped;
++
++	spin_lock_irqsave(&local->queue_stop_reason_lock, flags);
++	stopped = local->queue_stop_reasons[q];
++	spin_unlock_irqrestore(&local->queue_stop_reason_lock, flags);
++
++	/* mark for waking later */
++	if (unlikely(stopped))
++		set_bit(IEEE80211_TXQ_DIRTY, &txqi->flags);
++
++	return stopped;
++}
++
++/*
++ * The next packet for the driver, called with the lock of the queues. ready is
++ * set for a fragment that ieee80211_tx_dequeued() has seen already.
++ */
++static void *ieee80211_txq_next(struct fq *fq, struct txq_info *txqi,
++				bool *ready)
++{
++	struct sk_buff *skb;
++
++	/* Make sure fragments stay together. */
++	*ready = false;
++	skb = __skb_dequeue(&txqi->frags);
++	if (unlikely(skb)) {
++		struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
++
++		*ready = !(info->control.flags &
++			   IEEE80211_TX_INTCFL_NEED_TXPROCESSING);
++		info->control.flags &= ~IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
++		return skb;
++	}
++
++	if (unlikely(test_bit(IEEE80211_TXQ_STOP, &txqi->flags)))
++		return NULL;
++
++	return fq_tin_dequeue(fq, &txqi->tin, fq_tin_dequeue_func);
++}
++
++struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw,
++				     struct ieee80211_txq *txq)
++{
++	struct ieee80211_local *local = hw_to_local(hw);
++	struct txq_info *txqi = container_of(txq, struct txq_info, txq);
++	struct sk_buff *skb;
++	bool ready;
++	void *pkt;
++
++	WARN_ON_ONCE(softirq_count() == 0);
++
++	if (!ieee80211_txq_airtime_check(hw, txq))
++		return NULL;
++
++	do {
++		if (ieee80211_txq_stopped(local, txqi))
++			return NULL;
++
++		spin_lock_bh(&local->fq.lock);
++		pkt = ieee80211_txq_next(&local->fq, txqi, &ready);
++		spin_unlock_bh(&local->fq.lock);
++		if (!pkt)
++			return NULL;
+ 
+-out:
+-	spin_unlock_bh(&fq->lock);
++		skb = ready ? pkt : ieee80211_tx_dequeued(local, txqi, pkt);
++	} while (!skb);
+ 
+ 	return skb;
+ }

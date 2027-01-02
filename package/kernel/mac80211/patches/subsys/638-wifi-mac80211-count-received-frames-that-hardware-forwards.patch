@@ -1,0 +1,156 @@
+From d69b0916958fd88b8e788dcc7ab194d66dfd2b65 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:02:19 +0100
+Subject: [PATCH] wifi: mac80211: count received frames that hardware forwards
+
+A device can receive Ethernet frames next to hardware that forwards them,
+which spares the CPU building an skb for each. mac80211 does not see such
+frames: it cannot check their station, and they are missing in the
+statistics of the station and of the interface, and in the time since the
+station was last active.
+
+Add ieee80211_rx_offload_netdev(), which tells a driver on which netdev the
+frames of a station arrive, or that mac80211 needs to see them, and
+ieee80211_rx_offloaded(), which counts frames that went to the hardware.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h | 32 ++++++++++++++++++++++++++
+ net/mac80211/rx.c      | 57 ++++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 84 insertions(+), 5 deletions(-)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5717,6 +5717,38 @@ void ieee80211_rx_napi(struct ieee80211_
+ 		       struct sk_buff *skb, struct napi_struct *napi);
+ 
+ /**
++ * ieee80211_rx_offload_netdev - can the stack do without what a station sends?
++ * @sta: the station
++ *
++ * For drivers of devices that receive Ethernet frames next to hardware that can
++ * forward them. The driver may give that hardware the unicast data frames of the
++ * station that were decrypted, or that arrived in clear if the station has no key,
++ * except those of the control port, and has to call ieee80211_rx_offloaded() for
++ * them. All others are for ieee80211_rx_napi().
++ *
++ * Must be called under RCU.
++ *
++ * Return: the netdev that the frames are received on, or %NULL if mac80211 needs to
++ * see them, as those of a station that is not authorized.
++ */
++struct net_device *ieee80211_rx_offload_netdev(struct ieee80211_sta *sta);
++
++/**
++ * ieee80211_rx_offloaded - count received frames that mac80211 does not get
++ * @sta: the station that sent them
++ * @status: receive status of the last one
++ * @tid: their TID
++ * @packets: number of frames
++ * @bytes: their length with the Ethernet headers
++ *
++ * They count for the station and for the netdev, as if they had been received. Must
++ * be called under RCU, where ieee80211_rx_napi() would be.
++ */
++void ieee80211_rx_offloaded(struct ieee80211_sta *sta,
++			    struct ieee80211_rx_status *status, u8 tid,
++			    unsigned int packets, unsigned int bytes);
++
++/**
+  * ieee80211_rx - receive frame
+  *
+  * Use this function to hand received frames to mac80211. The receive
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5130,7 +5130,7 @@ static struct ieee80211_sta_rx_stats *
+ ieee80211_fast_rx_stats_update(struct ieee80211_fast_rx *fast_rx,
+ 			       struct link_sta_info *link_sta,
+ 			       struct ieee80211_rx_status *status,
+-			       int orig_len)
++			       int orig_len, unsigned int packets)
+ {
+ 	struct ieee80211_sta_rx_stats *stats;
+ 
+@@ -5167,8 +5167,8 @@ ieee80211_fast_rx_stats_update(struct ie
+ 	stats->last_rx = jiffies;
+ 	stats->last_rate = sta_stats_encode_rate(status);
+ 
+-	stats->fragments++;
+-	stats->packets++;
++	stats->fragments += packets;
++	stats->packets += packets;
+ 
+ 	u64_stats_update_begin(&stats->syncp);
+ 	u64_stats_add(&stats->bytes, orig_len);
+@@ -5201,7 +5201,7 @@ static void ieee80211_rx_8023(struct iee
+ 	}
+ 
+ 	stats = ieee80211_fast_rx_stats_update(fast_rx, link_sta, status,
+-					       orig_len);
++					       orig_len, 1);
+ 
+ 	skb->dev = fast_rx->dev;
+ 
+@@ -5358,7 +5358,7 @@ static bool ieee80211_invoke_fast_rx(str
+ 
+ 	if (status->rx_flags & IEEE80211_RX_AMSDU) {
+ 		ieee80211_fast_rx_stats_update(fast_rx, rx->link_sta, status,
+-					       orig_len);
++					       orig_len, 1);
+ 
+ 		if (__ieee80211_rx_h_amsdu(rx, snap_offs - hdrlen) !=
+ 		    RX_QUEUED)
+@@ -5499,6 +5499,53 @@ static bool ieee80211_prepare_and_rx_han
+ 	return true;
+ }
+ 
++struct net_device *ieee80211_rx_offload_netdev(struct ieee80211_sta *pubsta)
++{
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_fast_rx *fast_rx = rcu_dereference(sta->fast_rx);
++	struct ieee80211_local *local = sta->local;
++
++	/* MSCS learns from what the station sends. */
++	if (!fast_rx || !list_empty(&sta->mscs))
++		return NULL;
++
++	/* As in ieee80211_rx_list(). A station is back before its key. */
++	if (unlikely(local->quiescing || local->suspended || local->in_reconfig))
++		return NULL;
++
++	return fast_rx->dev;
++}
++EXPORT_SYMBOL(ieee80211_rx_offload_netdev);
++
++void ieee80211_rx_offloaded(struct ieee80211_sta *pubsta,
++			    struct ieee80211_rx_status *status, u8 tid,
++			    unsigned int packets, unsigned int bytes)
++{
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_fast_rx *fast_rx = rcu_dereference(sta->fast_rx);
++	struct link_sta_info *link_sta = &sta->deflink;
++	struct ieee80211_sta_rx_stats *stats;
++	struct pcpu_sw_netstats *tstats;
++
++	if (status->link_valid)
++		link_sta = rcu_dereference(sta->link[status->link_id]);
++	if (!fast_rx || !link_sta)
++		return;
++
++	stats = ieee80211_fast_rx_stats_update(fast_rx, link_sta, status, bytes,
++					       packets);
++	u64_stats_update_begin(&stats->syncp);
++	u64_stats_add(&stats->msdu[tid < IEEE80211_NUM_UPS ? tid : 0], packets);
++	u64_stats_update_end(&stats->syncp);
++
++	tstats = this_cpu_ptr(fast_rx->dev->tstats);
++	u64_stats_update_begin(&tstats->syncp);
++	u64_stats_add(&tstats->rx_packets, packets);
++	u64_stats_add(&tstats->rx_bytes, bytes);
++	u64_stats_update_end(&tstats->syncp);
++}
++EXPORT_SYMBOL(ieee80211_rx_offloaded);
++
+ static void __ieee80211_rx_handle_8023(struct ieee80211_hw *hw,
+ 				       struct ieee80211_sta *pubsta,
+ 				       struct sk_buff *skb,

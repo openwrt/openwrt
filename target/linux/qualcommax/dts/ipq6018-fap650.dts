@@ -134,72 +134,49 @@
 	};
 };
 
-&uniphy0 {
-	status = "okay";
-};
-
 &switch {
 	status = "okay";
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@0 {
-			reg = <0>;
-			ethernet = <&edma>;
-			phy-mode = "internal";
-
-			fixed-link {
-				speed = <1000>;
-				full-duplex;
-			};
-		};
-
-		swport1: port@1 {
-			reg = <1>;
-			label = "lan1";
-			phy-handle = <&qca8075_0>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 0>;
-		};
-
-		swport2: port@2 {
-			reg = <2>;
-			label = "lan2";
-			phy-handle = <&qca8075_1>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 1>;
-		};
-
-		swport3: port@3 {
-			reg = <3>;
-			label = "lan3";
-			phy-handle = <&qca8075_2>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 2>;
-		};
-
-		swport4: port@4 {
-			reg = <4>;
-			label = "lan4";
-			phy-handle = <&qca8075_3>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 3>;
-		};
-
-		swport5: port@5 {
-			reg = <5>;
-			label = "wan";
-			phy-handle = <&qca8075_4>;
-			phy-mode = "psgmii";
-			pcs-handle = <&uniphy0 4>;
-		};
-	};
 };
 
-&edma {
+&swport1 {
 	status = "okay";
+
+	label = "lan1";
+	phy-handle = <&qca8075_0>;
+	phy-mode = "psgmii";
+};
+
+&swport2 {
+	status = "okay";
+
+	label = "lan2";
+	phy-handle = <&qca8075_1>;
+	phy-mode = "psgmii";
+};
+
+&swport3 {
+	status = "okay";
+
+	label = "lan3";
+	phy-handle = <&qca8075_2>;
+	phy-mode = "psgmii";
+};
+
+&swport4 {
+	status = "okay";
+
+	label = "lan4";
+	phy-handle = <&qca8075_3>;
+	phy-mode = "psgmii";
+};
+
+&swport5 {
+	status = "okay";
+
+	label = "wan";
+	phy-handle = <&qca8075_4>;
+	phy-mode = "psgmii";
+	pcs-handle = <&uniphy0 4>;
 };
 
 &qpic_bam {

@@ -1,0 +1,907 @@
+From 07a6902de296c8f103ffb950acaa05b25d7bd27c Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 30 Dec 2026 19:02:18 +0100
+Subject: [PATCH] wifi: mac80211: queue XDP frames without an skb
+
+A redirected frame becomes an skb before it is queued, although hardware
+that encapsulates and encrypts needs nothing but the data of the frame.
+
+Let a driver set IEEE80211_HW_SUPPORTS_TX_XDP to get such frames as they
+are. ndo_xdp_xmit() then queues a unicast frame of an authorized station
+on the TXQ of its TID, where fq and CoDel treat it as an skb of the same
+flow. The driver takes up to 16 of them with ieee80211_tx_dequeue_batch(),
+which charges their airtime at once, and returns them with
+ieee80211_tx_status_xdp() or ieee80211_free_xdp().
+
+A frame that needs more than that still becomes an skb: one that is group
+addressed, whose key is not in the hardware, that is not IP or VLAN, whose
+TID needs admission control, SCS or MSCS, or that has to start or wait for
+an aggregation session.
+
+The flow hash of an skb can come from the NIC, while that of an XDP frame
+is computed here. Compute it for the skbs as well once a TXQ had XDP
+frames, or the packets of a flow would be in two queues and be reordered.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/fq_impl.h      |  26 +++
+ include/net/mac80211.h     |  99 ++++++++++
+ net/mac80211/debugfs.c     |   1 +
+ net/mac80211/ieee80211_i.h |  15 ++
+ net/mac80211/iface.c       |   2 +-
+ net/mac80211/main.c        |   5 +
+ net/mac80211/tx.c          | 181 +++++++++++++++++-
+ net/mac80211/xdp.c         | 382 +++++++++++++++++++++++++++++++++++++
+ 8 files changed, 703 insertions(+), 8 deletions(-)
+
+--- a/include/net/fq_impl.h
++++ b/include/net/fq_impl.h
+@@ -311,6 +311,32 @@ static void fq_tin_enqueue(struct fq *fq
+ 	fq_shrink(fq, free_func);
+ }
+ 
++/* The caller has checked that &struct fq_xdp fits into the headroom of @xdpf */
++static void fq_tin_enqueue_xdp(struct fq *fq,
++			       struct fq_tin *tin, u32 idx,
++			       struct xdp_frame *xdpf,
++			       fq_pkt_free_t free_func)
++{
++	struct fq_flow *flow;
++
++	lockdep_assert_held(&fq->lock);
++
++	flow = fq_tin_flow(fq, tin, idx);
++	fq_adjust_addition(fq, flow, fq_xdp_to_pkt(xdpf));
++
++	fq_xdp(xdpf)->turn = flow->skbs_out + skb_queue_len(&flow->queue);
++	if (flow->xdp_last) {
++		fq_xdp(xdpf)->next = fq_xdp(flow->xdp_last)->next;
++		fq_xdp(flow->xdp_last)->next = xdpf;
++	} else {
++		fq_xdp(xdpf)->next = xdpf;
++	}
++	flow->xdp_last = xdpf;
++	flow->xdp_len++;
++
++	fq_shrink(fq, free_func);
++}
++
+ /* Look at the skbs: an XDP frame holds no reference that a filter could mean */
+ static void fq_flow_filter(struct fq *fq,
+ 			   struct fq_flow *flow,
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -22,6 +22,7 @@
+ #include <net/cfg80211.h>
+ #include <net/codel.h>
+ #include <net/ieee80211_radiotap.h>
++#include <net/xdp.h>
+ #include <linux/unaligned.h>
+ 
+ /**
+@@ -3134,6 +3135,12 @@ struct ieee80211_txq {
+  *	without this hold, so it also refuses a channel switch or a colour
+  *	change whose beacons announce a new removal.
+  *
++ * @IEEE80211_HW_SUPPORTS_TX_XDP: The driver dequeues with
++ *	ieee80211_tx_dequeue_batch() and sends the XDP frames that this returns.
++ *	Needs %IEEE80211_HW_SUPPORTS_TX_ENCAP_OFFLOAD and
++ *	%IEEE80211_HW_HAS_RATE_CONTROL. Without it a frame that is redirected to
++ *	an interface is turned into an skb.
++ *
+  * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
+  */
+ enum ieee80211_hw_flags {
+@@ -3197,6 +3204,7 @@ enum ieee80211_hw_flags {
+ 	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
+ 	IEEE80211_HW_DEFERRED_AIRTIME_REPORT,
+ 	IEEE80211_HW_AP_REMOVAL_BEACON_HOLD,
++	IEEE80211_HW_SUPPORTS_TX_XDP,
+ 
+ 	/* keep last, obviously */
+ 	NUM_IEEE80211_HW_FLAGS
+@@ -8277,6 +8285,97 @@ struct sk_buff *ieee80211_tx_dequeue(str
+ 				     struct ieee80211_txq *txq);
+ 
+ /**
++ * struct ieee80211_xdp_info - state of an XDP frame in mac80211
++ *
++ * It lies in the headroom of the frame, where ieee80211_xdp_info() finds it.
++ *
++ * @driver_data: for the driver, from ieee80211_tx_dequeue_batch() on
++ * @tx_time_est: airtime that is pending for the frame, in us
++ * @tid: TID to send the frame with
++ */
++struct ieee80211_xdp_info {
++	union {
++		/* private: */
++		struct {
++			struct xdp_frame *next;
++			u32 turn;
++			u32 enqueue_time;
++		} queued;
++		/* public: */
++		void *driver_data[16 / sizeof(void *)];
++	};
++	u16 tx_time_est;
++	u8 tid;
++};
++
++/**
++ * ieee80211_xdp_info - get the state of an XDP frame
++ * @xdpf: the frame
++ *
++ * Return: the state, which is valid for a frame that mac80211 has queued
++ */
++static inline struct ieee80211_xdp_info *
++ieee80211_xdp_info(const struct xdp_frame *xdpf)
++{
++	return (struct ieee80211_xdp_info *)(xdpf + 1);
++}
++
++/* The most XDP frames that ieee80211_tx_dequeue_batch() returns at once */
++#define IEEE80211_XDP_BATCH	16
++
++/**
++ * ieee80211_tx_dequeue_batch - dequeue several packets from a software tx queue
++ *
++ * For a driver with %IEEE80211_HW_SUPPORTS_TX_XDP, in place of
++ * ieee80211_tx_dequeue(), whose rules for the context hold here too.
++ *
++ * The XDP frames are unicast Ethernet frames of the station of @txq, to be sent
++ * with its pairwise key as an skb with %IEEE80211_TX_CTL_HW_80211_ENCAP is. The
++ * driver gives each one back with ieee80211_tx_status_xdp() or
++ * ieee80211_free_xdp().
++ *
++ * @hw: pointer as obtained from ieee80211_alloc_hw()
++ * @txq: pointer obtained from station or virtual interface, or from
++ *	ieee80211_next_txq()
++ * @frames: gets the XDP frames
++ * @n: how many fit, no more than %IEEE80211_XDP_BATCH
++ * @skb: gets an skb, which is to be sent after the frames, or %NULL
++ *
++ * Return: the number of XDP frames. The queue has nothing to send now if this
++ * is 0 and @skb is %NULL.
++ */
++int ieee80211_tx_dequeue_batch(struct ieee80211_hw *hw,
++			       struct ieee80211_txq *txq,
++			       struct xdp_frame **frames, int n,
++			       struct sk_buff **skb);
++
++/**
++ * ieee80211_tx_status_xdp - transmit status of XDP frames
++ *
++ * Must be called in an rcu_read_lock() critical section with softirqs disabled,
++ * and not at the same time as another status function for the same station.
++ *
++ * @hw: the hardware the frames were transmitted by
++ * @status: the station and what has happened to the frames, without an skb
++ * @frames: the frames, which are freed
++ * @n: their number
++ */
++void ieee80211_tx_status_xdp(struct ieee80211_hw *hw,
++			     struct ieee80211_tx_status *status,
++			     struct xdp_frame **frames, int n);
++
++/**
++ * ieee80211_free_xdp - free XDP frames that were not transmitted
++ *
++ * @hw: the hardware
++ * @pubsta: the station they were for, %NULL if it is gone
++ * @frames: the frames
++ * @n: their number
++ */
++void ieee80211_free_xdp(struct ieee80211_hw *hw, struct ieee80211_sta *pubsta,
++			struct xdp_frame **frames, int n);
++
++/**
+  * ieee80211_tx_dequeue_ni - dequeue a packet from a software tx queue
+  * (in process context)
+  *
+--- a/net/mac80211/debugfs.c
++++ b/net/mac80211/debugfs.c
+@@ -485,6 +485,7 @@ static const char *hw_flag_names[] = {
+ 	FLAG(SUPPORTS_NDP_BLOCKACK),
+ 	FLAG(DEFERRED_AIRTIME_REPORT),
+ 	FLAG(AP_REMOVAL_BEACON_HOLD),
++	FLAG(SUPPORTS_TX_XDP),
+ #undef FLAG
+ };
+ 
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1020,6 +1020,13 @@ enum txq_info_flags {
+ 	IEEE80211_TXQ_AMPDU,
+ 	IEEE80211_TXQ_NO_AMSDU,
+ 	IEEE80211_TXQ_DIRTY,
++	IEEE80211_TXQ_XDP,
++};
++
++/* An XDP frame on its way into a TXQ */
++struct ieee80211_xdp_queued {
++	struct xdp_frame *xdpf;
++	u32 hash;
+ };
+ 
+ /**
+@@ -2969,8 +2976,16 @@ void ieee80211_txq_teardown_flows(struct
+ void ieee80211_txq_init(struct ieee80211_sub_if_data *sdata,
+ 			struct sta_info *sta,
+ 			struct txq_info *txq, int tid);
++void ieee80211_txq_enqueue_xdp(struct ieee80211_local *local,
++			       struct txq_info *txqi,
++			       const struct ieee80211_xdp_queued *q, int n);
++bool ieee80211_xdp_sta_ready(struct ieee80211_sub_if_data *sdata,
++			     struct sta_info *sta);
++bool ieee80211_xdp_set_ce(struct xdp_frame *xdpf);
+ int ieee80211_xdp_xmit(struct net_device *dev, int n,
+ 		       struct xdp_frame **frames, u32 flags);
++int ieee80211_xdp_xmit_8023(struct net_device *dev, int n,
++			    struct xdp_frame **frames, u32 flags);
+ void ieee80211_txq_purge(struct ieee80211_local *local,
+ 			 struct txq_info *txqi);
+ void ieee80211_purge_sta_txqs(struct sta_info *sta);
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1088,7 +1088,7 @@ static const struct net_device_ops ieee8
+ 	.ndo_set_mac_address	= ieee80211_change_mac,
+ 	.ndo_fill_forward_path	= ieee80211_netdev_fill_forward_path,
+ 	.ndo_setup_tc		= ieee80211_netdev_setup_tc,
+-	.ndo_xdp_xmit		= ieee80211_xdp_xmit,
++	.ndo_xdp_xmit		= ieee80211_xdp_xmit_8023,
+ };
+ 
+ static bool ieee80211_iftype_supports_hdr_offload(enum nl80211_iftype iftype)
+--- a/net/mac80211/main.c
++++ b/net/mac80211/main.c
+@@ -1170,6 +1170,11 @@ int ieee80211_register_hw(struct ieee802
+ 		     hw->wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO)))
+ 		return -EINVAL;
+ 
++	if (WARN_ON(ieee80211_hw_check(hw, SUPPORTS_TX_XDP) &&
++		    (!ieee80211_hw_check(hw, SUPPORTS_TX_ENCAP_OFFLOAD) ||
++		     !ieee80211_hw_check(hw, HAS_RATE_CONTROL))))
++		return -EINVAL;
++
+ 	if (hw->wiphy->flags & WIPHY_FLAG_SUPPORTS_MLO) {
+ 		/*
+ 		 * For drivers capable of doing MLO, assume modern driver
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -1399,9 +1399,11 @@ static u32 codel_len_func(const void *pk
+ static codel_time_t codel_time_func(const void *pkt)
+ {
+ 	const struct ieee80211_tx_info *info;
+-	const struct sk_buff *skb = pkt;
+ 
+-	info = (const struct ieee80211_tx_info *)skb->cb;
++	if (fq_is_xdp(pkt))
++		return ieee80211_xdp_info(fq_pkt_to_xdp(pkt))->queued.enqueue_time;
++
++	info = (const struct ieee80211_tx_info *)((const struct sk_buff *)pkt)->cb;
+ 	return info->control.enqueue_time;
+ }
+ 
+@@ -1424,15 +1426,27 @@ static void *codel_dequeue_func(struct c
+ 	return fq_flow_dequeue(fq, flow);
+ }
+ 
++/* a packet out of the queues has no airtime pending yet */
++static void ieee80211_free_txpkt(struct ieee80211_local *local, void *pkt)
++{
++	if (fq_is_xdp(pkt))
++		xdp_return_frame(fq_pkt_to_xdp(pkt));
++	else
++		ieee80211_free_txskb(&local->hw, pkt);
++}
++
+ static void codel_drop_func(void *pkt, void *ctx)
+ {
+ 	struct txq_info *txqi = ctx;
+ 
+-	ieee80211_free_txskb(&vif_to_sdata(txqi->txq.vif)->local->hw, pkt);
++	ieee80211_free_txpkt(vif_to_sdata(txqi->txq.vif)->local, pkt);
+ }
+ 
+ static bool codel_set_ce_func(void *pkt)
+ {
++	if (fq_is_xdp(pkt))
++		return ieee80211_xdp_set_ce(fq_pkt_to_xdp(pkt));
++
+ 	return INET_ECN_set_ce(pkt);
+ }
+ 
+@@ -1468,10 +1482,7 @@ static void fq_pkt_free_func(struct fq *
+ 			     struct fq_flow *flow,
+ 			     void *pkt)
+ {
+-	struct ieee80211_local *local;
+-
+-	local = container_of(fq, struct ieee80211_local, fq);
+-	ieee80211_free_txskb(&local->hw, pkt);
++	ieee80211_free_txpkt(container_of(fq, struct ieee80211_local, fq), pkt);
+ }
+ 
+ static void ieee80211_txq_enqueue(struct ieee80211_local *local,
+@@ -1496,6 +1507,13 @@ static void ieee80211_txq_enqueue(struct
+ 			IEEE80211_TX_INTCFL_NEED_TXPROCESSING;
+ 		__skb_queue_tail(&txqi->frags, skb);
+ 	} else {
++		/* the hash of a NIC would put the skbs of a flow into another
++		 * queue than its XDP frames, whose hash is made here
++		 */
++		if (test_bit(IEEE80211_TXQ_XDP, &txqi->flags) &&
++		    !skb->sk && !skb->sw_hash)
++			__skb_get_hash_net(NULL, skb);
++
+ 		flow_idx = fq_flow_idx(fq, skb);
+ 		fq_tin_enqueue(fq, tin, flow_idx, skb,
+ 			       fq_pkt_free_func);
+@@ -1503,6 +1521,34 @@ static void ieee80211_txq_enqueue(struct
+ 	spin_unlock_bh(&fq->lock);
+ }
+ 
++/* What the queues keep with a frame comes before what is mac80211's */
++static_assert(sizeof(struct ieee80211_xdp_info) <= sizeof(struct fq_xdp));
++static_assert(offsetof(struct ieee80211_xdp_info, queued.enqueue_time) ==
++	      offsetof(struct fq_xdp, cb));
++
++/* Queue XDP frames that ieee80211_xdp_prepare() has let through, for one TXQ */
++void ieee80211_txq_enqueue_xdp(struct ieee80211_local *local,
++			       struct txq_info *txqi,
++			       const struct ieee80211_xdp_queued *q, int n)
++{
++	codel_time_t now = codel_get_time();
++	struct fq *fq = &local->fq;
++	int i;
++
++	if (!test_bit(IEEE80211_TXQ_XDP, &txqi->flags))
++		set_bit(IEEE80211_TXQ_XDP, &txqi->flags);
++
++	spin_lock_bh(&fq->lock);
++	for (i = 0; i < n; i++) {
++		ieee80211_xdp_info(q[i].xdpf)->queued.enqueue_time = now;
++		fq_tin_enqueue_xdp(fq, &txqi->tin, fq_hash_idx(fq, q[i].hash),
++				   q[i].xdpf, fq_pkt_free_func);
++	}
++	spin_unlock_bh(&fq->lock);
++
++	schedule_and_wake_txq(local, txqi);
++}
++
+ static bool ieee80211_skb_is_vlan(struct sk_buff *skb,
+ 				  struct ieee80211_vif *vlan)
+ {
+@@ -4343,6 +4389,13 @@ struct sk_buff *ieee80211_tx_dequeue(str
+ 		if (!pkt)
+ 			return NULL;
+ 
++		/* only a driver that takes them has XDP frames in its queues */
++		if (WARN_ON_ONCE(fq_is_xdp(pkt))) {
++			ieee80211_free_txpkt(local, pkt);
++			skb = NULL;
++			continue;
++		}
++
+ 		skb = ready ? pkt : ieee80211_tx_dequeued(local, txqi, pkt);
+ 	} while (!skb);
+ 
+@@ -4350,6 +4403,120 @@ struct sk_buff *ieee80211_tx_dequeue(str
+ }
+ EXPORT_SYMBOL(ieee80211_tx_dequeue);
+ 
++/* How much airtime may still go to the driver, for ieee80211_txq_airtime_check() */
++static int ieee80211_txq_airtime_room(struct ieee80211_local *local,
++				      struct ieee80211_txq *txq)
++{
++	struct airtime_info *air;
++	int pending, room, total;
++
++	if (!txq->sta || txq->tid == IEEE80211_NUM_TIDS ||
++	    !wiphy_ext_feature_isset(local->hw.wiphy, NL80211_EXT_FEATURE_AQL) ||
++	    static_branch_unlikely(&aql_disable))
++		return ieee80211_txq_airtime_check(&local->hw, txq) ? INT_MAX : 0;
++
++	air = &container_of(txq->sta, struct sta_info, sta)->airtime[txq->ac];
++	pending = atomic_read(&air->aql_tx_pending);
++	room = (int)READ_ONCE(air->aql_limit_low) - pending;
++
++	total = local->aql_threshold -
++		atomic_read(&local->aql_total_pending_airtime);
++	if (total > 0)
++		room = max(room, min(total, (int)READ_ONCE(air->aql_limit_high) -
++					    pending));
++
++	return room;
++}
++
++/* a batch of the longest estimates has to fit into the airtime of one update */
++#define IEEE80211_XDP_AIRTIME_MAX	(U16_MAX / IEEE80211_XDP_BATCH)
++/* the length that the airtime of a batch is computed for */
++#define IEEE80211_XDP_AIRTIME_LEN	4096
++
++static u32 ieee80211_txq_xdp_airtime(struct ieee80211_hw *hw,
++				     struct ieee80211_txq *txq)
++{
++	return ieee80211_calc_expected_tx_airtime(hw, txq->vif, txq->sta,
++						  IEEE80211_XDP_AIRTIME_LEN,
++						  txq->ac != IEEE80211_AC_VO);
++}
++
++int ieee80211_tx_dequeue_batch(struct ieee80211_hw *hw,
++			       struct ieee80211_txq *txq,
++			       struct xdp_frame **frames, int n,
++			       struct sk_buff **skb)
++{
++	struct ieee80211_local *local = hw_to_local(hw);
++	struct txq_info *txqi = container_of(txq, struct txq_info, txq);
++	u32 per_len = 0, airtime, sum = 0;
++	struct sta_info *sta;
++	bool ready, aql;
++	void *pkt;
++	int num, room;
++	bool dropped;
++
++	WARN_ON_ONCE(softirq_count() == 0);
++
++	aql = wiphy_ext_feature_isset(hw->wiphy, NL80211_EXT_FEATURE_AQL);
++	n = min(n, IEEE80211_XDP_BATCH);
++again:
++	*skb = NULL;
++	dropped = false;
++	num = 0;
++
++	room = ieee80211_txq_airtime_room(local, txq);
++	if (room <= 0 || ieee80211_txq_stopped(local, txqi))
++		return 0;
++
++	spin_lock_bh(&local->fq.lock);
++	do {
++		pkt = ieee80211_txq_next(&local->fq, txqi, &ready);
++		if (!fq_is_xdp(pkt))
++			break;
++
++		frames[num] = fq_pkt_to_xdp(pkt);
++		pkt = NULL;
++		if (aql) {
++			if (!per_len)
++				per_len = ieee80211_txq_xdp_airtime(hw, txq);
++			airtime = frames[num]->len * per_len /
++				  IEEE80211_XDP_AIRTIME_LEN;
++			airtime = clamp(airtime, 4, IEEE80211_XDP_AIRTIME_MAX);
++			ieee80211_xdp_info(frames[num])->tx_time_est = airtime;
++			sum += airtime;
++			room -= airtime;
++		}
++		num++;
++	} while (num < n && room > 0);
++	spin_unlock_bh(&local->fq.lock);
++
++	if (num) {
++		sta = container_of(txq->sta, struct sta_info, sta);
++		if (sum)
++			ieee80211_sta_update_pending_airtime(local, sta, txq->ac,
++							     sum, false, false);
++		sum = 0;
++
++		/* the station or its key can have changed in the meantime */
++		if (unlikely(!ieee80211_xdp_sta_ready(sta->sdata, sta))) {
++			ieee80211_free_xdp(hw, txq->sta, frames, num);
++			dropped = true;
++			num = 0;
++		}
++	}
++
++	if (pkt) {
++		*skb = ready ? pkt : ieee80211_tx_dequeued(local, txqi, pkt);
++		dropped |= !*skb;
++	}
++
++	if (dropped && !num && !*skb)
++		goto again;
++
++	return num;
++}
++EXPORT_SYMBOL(ieee80211_tx_dequeue_batch);
++
+ static inline s32 ieee80211_sta_deficit(struct sta_info *sta, u8 ac)
+ {
+ 	struct airtime_info *air_info = &sta->airtime[ac];
+--- a/net/mac80211/xdp.c
++++ b/net/mac80211/xdp.c
+@@ -2,9 +2,287 @@
+ /*
+  * XDP frames that are redirected to an interface
+  */
++#include <linux/bpf.h>
++#include <net/flow_dissector.h>
++#include <net/inet_ecn.h>
++#include <net/ip.h>
++#include <net/ipv6.h>
+ #include <net/mac80211.h>
+ #include <net/xdp.h>
++#include "driver-ops.h"
+ #include "ieee80211_i.h"
++#include "led.h"
++
++/**
++ * ieee80211_xdp_sta_ready - check that frames for a station can stay without skb
++ * @sdata: interface of the station
++ * @sta: the station
++ *
++ * Return: whether the hardware does all that a unicast data frame needs
++ */
++bool ieee80211_xdp_sta_ready(struct ieee80211_sub_if_data *sdata,
++			     struct sta_info *sta)
++{
++	struct ieee80211_key *key;
++
++	if (!sta->uploaded || !test_sta_flag(sta, WLAN_STA_AUTHORIZED))
++		return false;
++
++	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
++	if (!key)
++		key = rcu_dereference(sdata->default_unicast_key);
++	if (!key)
++		return !test_sta_flag(sta, WLAN_STA_USES_ENCRYPTION);
++
++	return (key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE) &&
++	       !(key->flags & KEY_FLAG_TAINTED) &&
++	       key->conf.cipher != WLAN_CIPHER_SUITE_TKIP;
++}
++
++/**
++ * ieee80211_xdp_set_ce - mark a frame as having met congestion
++ * @xdpf: the frame
++ *
++ * Return: false if its flow does not take such a mark
++ */
++bool ieee80211_xdp_set_ce(struct xdp_frame *xdpf)
++{
++	struct ethhdr *eth = xdpf->data;
++	void *nh = eth + 1, *end = xdpf->data + xdpf->len;
++	__be16 proto = eth->h_proto;
++
++	if (eth_type_vlan(proto)) {
++		struct vlan_hdr *vlan = nh;
++
++		if (nh + sizeof(*vlan) > end)
++			return false;
++		proto = vlan->h_vlan_encapsulated_proto;
++		nh += sizeof(*vlan);
++	}
++
++	switch (proto) {
++	case htons(ETH_P_IP):
++		return nh + sizeof(struct iphdr) <= end && IP_ECN_set_ce(nh);
++	case htons(ETH_P_IPV6):
++		if (nh + sizeof(struct ipv6hdr) > end ||
++		    INET_ECN_is_not_ect(ipv6_get_dsfield(nh)))
++			return false;
++		*(__be32 *)nh |= htonl(INET_ECN_CE << 20);
++		return true;
++	default:
++		return false;
++	}
++}
++
++static struct sta_info *ieee80211_xdp_sta(struct ieee80211_sub_if_data *sdata,
++					  const u8 *da)
++{
++	struct sta_info *sta;
++
++	if (is_multicast_ether_addr(da))
++		return NULL;
++
++	switch (sdata->vif.type) {
++	case NL80211_IFTYPE_AP_VLAN:
++		sta = rcu_dereference(sdata->u.vlan.sta);
++		if (sta || sdata->wdev.use_4addr)
++			break;
++		fallthrough;
++	case NL80211_IFTYPE_AP:
++		sta = sta_info_get(sdata, da);
++		break;
++	case NL80211_IFTYPE_STATION:
++		sta = sta_info_get(sdata, da);
++		if (!sta || !test_sta_flag(sta, WLAN_STA_TDLS_PEER))
++			sta = sta_info_get(sdata, sdata->vif.cfg.ap_addr);
++		else if (!test_sta_flag(sta, WLAN_STA_TDLS_PEER_AUTH))
++			return NULL;
++		break;
++	default:
++		return NULL;
++	}
++
++	if (!sta || !ieee80211_xdp_sta_ready(sdata, sta))
++		return NULL;
++
++	/* ieee80211_select_queue() looks at more than the DSCP for these */
++	if (sdata->wmm_acm || rcu_access_pointer(sta->scs) ||
++	    !list_empty(&sta->mscs))
++		return NULL;
++
++	return sta;
++}
++
++/* As ieee80211_select_queue(), negative for a frame that needs its result */
++static int ieee80211_xdp_tid(struct ieee80211_sub_if_data *sdata,
++			     struct sta_info *sta, const struct xdp_frame *xdpf)
++{
++	const struct ethhdr *eth = xdpf->data;
++	struct mac80211_qos_map *qos_map;
++	struct tid_ampdu_tx *tid_tx;
++	const void *nh = eth + 1;
++	int tid = 0, dscp = -1;
++
++	switch (eth->h_proto) {
++	case htons(ETH_P_IP):
++		if (xdpf->len < ETH_HLEN + sizeof(struct iphdr))
++			return -EINVAL;
++		dscp = ipv4_get_dsfield(nh) >> 2;
++		break;
++	case htons(ETH_P_IPV6):
++		if (xdpf->len < ETH_HLEN + sizeof(struct ipv6hdr))
++			return -EINVAL;
++		dscp = ipv6_get_dsfield(nh) >> 2;
++		break;
++	case htons(ETH_P_8021Q):
++	case htons(ETH_P_8021AD):
++		break;
++	default:
++		return -EOPNOTSUPP;
++	}
++
++	if (sta->sta.wme && dscp >= 0) {
++		qos_map = rcu_dereference(sdata->qos_map);
++		tid = cfg80211_dscp_to_up(dscp, qos_map ? &qos_map->qos_map :
++							  NULL);
++		tid = array_index_nospec(tid, IEEE80211_NUM_UPS);
++	}
++	if (tid == sta->reserved_tid)
++		return -EOPNOTSUPP;
++
++	tid_tx = rcu_dereference(sta->ampdu_mlme.tid_tx[tid]);
++	if (tid_tx) {
++		if (!test_bit(HT_AGG_STATE_OPERATIONAL, &tid_tx->state))
++			return -EOPNOTSUPP;
++		if (tid_tx->timeout)
++			tid_tx->last_tx = jiffies;
++	}
++
++	return tid;
++}
++
++/* All that the hash of an unfragmented TCP or UDP packet depends on */
++struct ieee80211_xdp_flow {
++	__be32 addrs[8];
++	__be32 ports;
++	__be32 label;
++	u32 proto;
++};
++
++struct ieee80211_xdp_tx {
++	struct ieee80211_sub_if_data *sdata;
++	/* station of the last frame, and the address this was for */
++	struct sta_info *sta;
++	u8 da[ETH_ALEN] __aligned(2);
++	/* flow of the last frame, and its hash */
++	struct ieee80211_xdp_flow flow;
++	u32 hash;
++	u32 packets, bytes;
++};
++
++static bool ieee80211_xdp_flow(const struct xdp_frame *xdpf,
++			       struct ieee80211_xdp_flow *flow)
++{
++	const struct ethhdr *eth = xdpf->data;
++	const struct ipv6hdr *ip6 = (const void *)(eth + 1);
++	const struct iphdr *ip = (const void *)(eth + 1);
++	const void *l4;
++
++	memset(flow, 0, sizeof(*flow));
++	if (eth->h_proto == htons(ETH_P_IP)) {
++		l4 = ip + 1;
++		if (l4 + sizeof(flow->ports) > xdpf->data + xdpf->len ||
++		    ip->ihl != 5 || ip_is_fragment(ip))
++			return false;
++		flow->addrs[0] = ip->saddr;
++		flow->addrs[1] = ip->daddr;
++		flow->proto = ip->protocol;
++	} else if (eth->h_proto == htons(ETH_P_IPV6)) {
++		l4 = ip6 + 1;
++		if (l4 + sizeof(flow->ports) > xdpf->data + xdpf->len)
++			return false;
++		memcpy(flow->addrs, &ip6->addrs, sizeof(flow->addrs));
++		flow->label = ip6_flowlabel(ip6);
++		flow->proto = ip6->nexthdr | BIT(8);
++	} else {
++		return false;
++	}
++
++	flow->ports = *(const __be32 *)l4;
++
++	return (u8)flow->proto == IPPROTO_TCP || (u8)flow->proto == IPPROTO_UDP;
++}
++
++/*
++ * The hash that __skb_get_hash_net() gives an skb of the same flow. Frames come in
++ * bursts, so it is mostly the one of the frame before.
++ */
++static u32 ieee80211_xdp_hash(struct ieee80211_xdp_tx *tx,
++			      const struct xdp_frame *xdpf)
++{
++	const struct ethhdr *eth = xdpf->data;
++	struct ieee80211_xdp_flow flow;
++	struct flow_keys keys;
++	bool plain;
++
++	plain = ieee80211_xdp_flow(xdpf, &flow);
++	if (plain && !memcmp(&flow, &tx->flow, sizeof(flow)))
++		return tx->hash;
++
++	memset(&keys, 0, sizeof(keys));
++	__skb_flow_dissect(dev_net_rcu(tx->sdata->dev), NULL,
++			   &flow_keys_dissector, &keys, xdpf->data,
++			   eth->h_proto, ETH_HLEN, xdpf->len,
++			   FLOW_DISSECTOR_F_STOP_AT_FLOW_LABEL);
++	tx->hash = flow_hash_from_keys(&keys);
++	if (plain)
++		tx->flow = flow;
++	else
++		tx->flow.proto = 0;
++
++	return tx->hash;
++}
++
++/* The TXQ for a frame, NULL if it has to become an skb */
++static struct txq_info *ieee80211_xdp_prepare(struct ieee80211_xdp_tx *tx,
++					      struct xdp_frame *xdpf,
++					      struct ieee80211_xdp_queued *q)
++{
++	const struct ethhdr *eth = xdpf->data;
++	struct ieee80211_xdp_info *info;
++	struct sta_info *sta;
++	int tid, ac;
++
++	if (unlikely(xdpf->len < ETH_HLEN || xdp_frame_has_frags(xdpf) ||
++		     xdpf->headroom < sizeof(*info)))
++		return NULL;
++
++	if (!tx->sta || !ether_addr_equal(tx->da, eth->h_dest)) {
++		tx->sta = ieee80211_xdp_sta(tx->sdata, eth->h_dest);
++		ether_addr_copy(tx->da, eth->h_dest);
++	}
++	sta = tx->sta;
++	if (!sta)
++		return NULL;
++
++	tid = ieee80211_xdp_tid(tx->sdata, sta, xdpf);
++	if (tid < 0 || !sta->sta.txq[tid])
++		return NULL;
++
++	info = ieee80211_xdp_info(xdpf);
++	info->tx_time_est = 0;
++	info->tid = tid;
++	q->xdpf = xdpf;
++	q->hash = ieee80211_xdp_hash(tx, xdpf);
++
++	ac = ieee80211_ac_from_tid(tid);
++	sta->deflink.tx_stats.packets[ac]++;
++	sta->deflink.tx_stats.bytes[ac] += xdpf->len;
++	tx->packets++;
++	tx->bytes += xdpf->len;
++
++	return to_txq_info(sta->sta.txq[tid]);
++}
+ 
+ static void ieee80211_xdp_xmit_skb(struct net_device *dev,
+ 				   struct xdp_frame *xdpf)
+@@ -53,3 +331,107 @@ int ieee80211_xdp_xmit(struct net_device
+ 
+ 	return n;
+ }
++
++/**
++ * ieee80211_xdp_xmit_8023 - transmit redirected frames with encap offload
++ * @dev: the interface
++ * @n: number of frames
++ * @frames: the frames
++ * @flags: XDP_XMIT flags
++ *
++ * Frames for which the hardware does everything are queued as they are if the
++ * driver takes them, others as skbs.
++ *
++ * Return: the number of frames taken, or a negative error
++ */
++int ieee80211_xdp_xmit_8023(struct net_device *dev, int n,
++			    struct xdp_frame **frames, u32 flags)
++{
++	struct ieee80211_xdp_tx tx = {
++		.sdata = IEEE80211_DEV_TO_SUB_IF(dev),
++	};
++	struct ieee80211_local *local = tx.sdata->local;
++	struct ieee80211_xdp_queued q[IEEE80211_XDP_BATCH], next;
++	struct txq_info *txqi = NULL, *to;
++	int i, num = 0;
++
++	if (!ieee80211_hw_check(&local->hw, SUPPORTS_TX_XDP) ||
++	    unlikely(test_bit(SCAN_SW_SCANNING, &local->scanning) &&
++		     test_bit(SDATA_STATE_OFFCHANNEL, &tx.sdata->state)))
++		return ieee80211_xdp_xmit(dev, n, frames, flags);
++
++	if (unlikely(flags & ~XDP_XMIT_FLAGS_MASK))
++		return -EINVAL;
++	if (unlikely(!ieee80211_sdata_running(tx.sdata)))
++		return -ENETDOWN;
++
++	rcu_read_lock();
++	for (i = 0; i < n; i++) {
++		to = ieee80211_xdp_prepare(&tx, frames[i], &next);
++		if (num && (to != txqi || num == ARRAY_SIZE(q))) {
++			ieee80211_txq_enqueue_xdp(local, txqi, q, num);
++			num = 0;
++		}
++		txqi = to;
++		if (to)
++			q[num++] = next;
++		else
++			ieee80211_xdp_xmit_skb(dev, frames[i]);
++	}
++	if (num)
++		ieee80211_txq_enqueue_xdp(local, txqi, q, num);
++
++	if (tx.packets) {
++		dev_sw_netstats_tx_add(dev, tx.packets, tx.bytes);
++		ieee80211_tpt_led_trig_tx(local, tx.bytes);
++	}
++	rcu_read_unlock();
++
++	return n;
++}
++
++void ieee80211_free_xdp(struct ieee80211_hw *hw, struct ieee80211_sta *pubsta,
++			struct xdp_frame **frames, int n)
++{
++	struct sta_info *sta = NULL;
++	struct xdp_frame_bulk bq;
++	u16 airtime[IEEE80211_NUM_ACS] = {};
++	int i, ac;
++
++	if (pubsta)
++		sta = container_of(pubsta, struct sta_info, sta);
++
++	rcu_read_lock();
++	xdp_frame_bulk_init(&bq);
++	for (i = 0; i < n; i++) {
++		const struct ieee80211_xdp_info *info =
++			ieee80211_xdp_info(frames[i]);
++
++		airtime[ieee80211_ac_from_tid(info->tid)] += info->tx_time_est;
++		xdp_return_frame_bulk(frames[i], &bq);
++	}
++	xdp_flush_frame_bulk(&bq);
++
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
++		if (airtime[ac])
++			ieee80211_sta_update_pending_airtime(hw_to_local(hw),
++							     sta, ac,
++							     airtime[ac], true,
++							     false);
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL(ieee80211_free_xdp);
++
++void ieee80211_tx_status_xdp(struct ieee80211_hw *hw,
++			     struct ieee80211_tx_status *status,
++			     struct xdp_frame **frames, int n)
++{
++	/* one acknowledged frame says what all do, lost ones are counted */
++	int i = status->info->flags & IEEE80211_TX_STAT_ACK ? 1 : n;
++
++	while (i--)
++		ieee80211_tx_status_ext(hw, status);
++
++	ieee80211_free_xdp(hw, status->sta, frames, n);
++}
++EXPORT_SYMBOL(ieee80211_tx_status_xdp);

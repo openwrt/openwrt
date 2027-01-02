@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 14 Nov 2026 22:00:00 +0100
+Subject: [PATCH] net: phy: qcom: qca807x: reset the QSGMII SerDes once the
+ host is up
+
+On the Linksys MR7500 (IPQ6018, QCA8075 in QSGMII mode) the LAN ports
+pass no frames until the next reboot if none of them had a cable at
+boot. The link of a port that gets one later comes up, but nothing
+arrives.
+
+The driver resets the SerDes of the package in .config_init, when its
+first PHY is attached. That reset comes too early, no matter whether the
+host calibrates its SerDes after it, in .pcs_config, or has done so
+before. A second one when the system is up brings all ports to life, also
+while all of them are closed. qca-ssdk does a second one as well, after
+it has calibrated the host.
+
+Keep the reset in .config_init, which the mode change needs, and reset
+the SerDes again on the first .config_aneg of a QSGMII package after
+phy_start(). .config_aneg also runs on a PHY that is not started, from
+phy_ethtool_ksettings_set() and phy_set_asym_pause() when user space
+sets the link options of a port that is still down, so the reset waits
+for phy_is_started().
+
+PSGMII packages keep the single reset, the fault has only been seen in
+QSGMII mode.
+
+Link: https://github.com/openwrt/openwrt/issues/25746
+Tested-by: Ian Ushijima <ian@engiknights.com>
+Tested-by: Rafal Boni <rafal.boni@gmail.com>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/phy/qcom/qca807x.c | 63 ++++++++++++++++++++++++++--------
+ 1 file changed, 49 insertions(+), 14 deletions(-)
+
+--- a/drivers/net/phy/qcom/qca807x.c
++++ b/drivers/net/phy/qcom/qca807x.c
+@@ -114,6 +114,7 @@ enum qca807x_global_phy {
+ struct qca807x_shared_priv {
+ 	unsigned int package_mode;
+ 	u32 tx_drive_strength;
++	bool serdes_reset_pending;
+ };
+ 
+ struct qca807x_gpio_priv {
+@@ -559,6 +560,27 @@ static int qca807x_phy_package_probe_onc
+ 	return 0;
+ }
+ 
++static int qca807x_phy_package_serdes_reset(struct phy_device *phydev)
++{
++	int val, ret;
++
++	val = __phy_package_read(phydev, QCA807X_PQSGMII_ADDR,
++				 PQSGMII_CTRL_REG);
++	val &= ~PQSGMII_ANALOG_SW_RESET;
++	ret = __phy_package_write(phydev, QCA807X_PQSGMII_ADDR,
++				  PQSGMII_CTRL_REG, val);
++	if (ret)
++		return ret;
++
++	msleep(SERDES_RESET_SLEEP);
++
++	val = __phy_package_read(phydev, QCA807X_PQSGMII_ADDR,
++				 PQSGMII_CTRL_REG);
++	val |= PQSGMII_ANALOG_SW_RESET;
++	return __phy_package_write(phydev, QCA807X_PQSGMII_ADDR,
++				   PQSGMII_CTRL_REG, val);
++}
++
+ static int qca807x_phy_package_config_init_once(struct phy_device *phydev)
+ {
+ 	struct qca807x_shared_priv *priv = phy_package_get_priv(phydev);
+@@ -593,23 +615,16 @@ static int qca807x_phy_package_config_in
+ 		goto exit;
+ 
+ 	/* After mode change Serdes reset is required */
+-	val = __phy_package_read(phydev, QCA807X_PQSGMII_ADDR,
+-				 PQSGMII_CTRL_REG);
+-	val &= ~PQSGMII_ANALOG_SW_RESET;
+-	ret = __phy_package_write(phydev, QCA807X_PQSGMII_ADDR,
+-				  PQSGMII_CTRL_REG, val);
++	ret = qca807x_phy_package_serdes_reset(phydev);
+ 	if (ret)
+ 		goto exit;
+ 
+-	msleep(SERDES_RESET_SLEEP);
+-
+-	val = __phy_package_read(phydev, QCA807X_PQSGMII_ADDR,
+-				 PQSGMII_CTRL_REG);
+-	val |= PQSGMII_ANALOG_SW_RESET;
+-	ret = __phy_package_write(phydev, QCA807X_PQSGMII_ADDR,
+-				  PQSGMII_CTRL_REG, val);
+-	if (ret)
+-		goto exit;
++	/* This one is not enough for QSGMII: without a cable at boot, a port
++	 * whose link comes up later passes no frames. Reset the SerDes once
++	 * more when the first PHY of the package is started.
++	 */
++	priv->serdes_reset_pending =
++		priv->package_mode == PHY_INTERFACE_MODE_QSGMII;
+ 
+ 	/* Workaround to enable AZ transmitting ability */
+ 	val = __phy_package_read_mmd(phydev, QCA807X_PQSGMII_ADDR,
+@@ -786,6 +801,24 @@ static int qca807x_config_init(struct ph
+ 			     control_dac);
+ }
+ 
++static int qca807x_config_aneg(struct phy_device *phydev)
++{
++	struct qca807x_shared_priv *priv = phy_package_get_priv(phydev);
++	int ret = 0;
++
++	phy_lock_mdio_bus(phydev);
++	if (priv->serdes_reset_pending && phy_is_started(phydev)) {
++		ret = qca807x_phy_package_serdes_reset(phydev);
++		if (!ret)
++			priv->serdes_reset_pending = false;
++	}
++	phy_unlock_mdio_bus(phydev);
++	if (ret)
++		return ret;
++
++	return genphy_config_aneg(phydev);
++}
++
+ static int qca807x_update_stats(struct phy_device *phydev)
+ {
+ 	struct qca807x_priv *priv = phydev->priv;
+@@ -810,6 +843,7 @@ static struct phy_driver qca807x_drivers
+ 		/* PHY_GBIT_FEATURES */
+ 		.probe		= qca807x_probe,
+ 		.config_init	= qca807x_config_init,
++		.config_aneg	= qca807x_config_aneg,
+ 		.read_status	= qca807x_read_status,
+ 		.config_intr	= at803x_config_intr,
+ 		.handle_interrupt = at803x_handle_interrupt,
+@@ -832,6 +866,7 @@ static struct phy_driver qca807x_drivers
+ 		/* PHY_GBIT_FEATURES */
+ 		.probe		= qca807x_probe,
+ 		.config_init	= qca807x_config_init,
++		.config_aneg	= qca807x_config_aneg,
+ 		.read_status	= qca807x_read_status,
+ 		.config_intr	= at803x_config_intr,
+ 		.handle_interrupt = at803x_handle_interrupt,
