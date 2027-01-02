@@ -50,6 +50,17 @@ define Device/buffalo_wsr-1500ax2s
 endef
 TARGET_DEVICES += buffalo_wsr-1500ax2s
 
+define Device/elecom_wrc-x1800gs2
+  SOC := rtl8198d
+  DEVICE_VENDOR := ELECOM
+  DEVICE_MODEL := WRC-X1800GS2
+  KERNEL_SIZE := 10m
+  IMAGE_SIZE := 25m
+  $(Device/kernel-lzma)
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | sysupgrade-tar rootfs=$$$$@ | append-metadata
+endef
+TARGET_DEVICES += elecom_wrc-x1800gs2
+
 define Device/eltex_rg-5520
   SOC := rtl8198d
   DEVICE_VENDOR := Eltex
