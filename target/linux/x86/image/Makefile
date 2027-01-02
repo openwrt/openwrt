@@ -64,7 +64,7 @@ endef
 # Older releases match the DMI board name, so they refuse the image without
 # -F and print the supported devices, which is where the reason goes.
 layout_disk_size = $(shell expr $(CONFIG_TARGET_KERNEL_PARTSIZE) + $(CONFIG_TARGET_ROOTFS_PARTSIZE) + 2)
-layout_message = - NOTE: the boot partition is now $(CONFIG_TARGET_KERNEL_PARTSIZE) MiB. \
+layout_message = - NOTE: the partition layout of x86 images has changed. \
 	Unless your disk already has this layout, upgrading rewrites all of it: \
 	settings are kept, partitions you added are erased. \
 	The disk must have at least $(layout_disk_size) MiB or it will not boot. \
@@ -83,9 +83,11 @@ layout_metadata_json = \
 		} \
 	}'
 
+# Only the subtargets aligned to 1 MiB changed their layout, whatever the
+# partition sizes are. geode and legacy did not, so they need no warning.
 # Padded to 1000 bytes, fwtool adds 24, so the image stays sector aligned
 define Build/layout-metadata
-	$(if $(filter-out 16,$(CONFIG_TARGET_KERNEL_PARTSIZE)),
+	$(if $(filter 1024,$(PART_ALIGN_KIB)),
 		printf '%-1000s' $(layout_metadata_json) | fwtool -I - $@
 	)
 endef
