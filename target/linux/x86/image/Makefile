@@ -34,6 +34,10 @@ GRUB_TITLE:=$(call qstrip,$(CONFIG_GRUB_TITLE))
 
 BOOTOPTS:=$(call qstrip,$(CONFIG_GRUB_BOOTOPTS))
 
+# Align partitions to 1 MiB (first at sector 2048) like fdisk and parted. geode
+# and legacy stay at 256 KiB, so that their partition layout does not change.
+PART_ALIGN_KIB := $(if $(CONFIG_TARGET_x86_64)$(CONFIG_TARGET_x86_generic),1024,256)
+
 define Build/combined
 	$(CP) $(KDIR)/$(KERNEL_NAME) $@.boot/boot/vmlinuz
 	-$(CP) $(TARGET_DIR_ORIG)/boot/. $@.boot/boot/
@@ -49,7 +53,7 @@ define Build/combined
 		$@ \
 		$(CONFIG_TARGET_KERNEL_PARTSIZE) $@.boot \
 		$(CONFIG_TARGET_ROOTFS_PARTSIZE) $(IMAGE_ROOTFS) \
-		256 || { \
+		$(PART_ALIGN_KIB) || { \
 		echo "ERROR: generating $(notdir $@) failed. Boot partition contents:" \
 			"$$(du -sk $@.boot | cut -f1) KiB, CONFIG_TARGET_KERNEL_PARTSIZE:" \
 			"$(CONFIG_TARGET_KERNEL_PARTSIZE) MiB" >&2; \
