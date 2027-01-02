@@ -134,7 +134,29 @@ extra_command "enabled" "Check if service is started on boot"
 		procd_close_service "$method"
 	}
 
+	# procd kills what is left in an instance's cgroup when the instance
+	# exits: leave the service's cgroup before stopping it or changing
+	# it, so that a restart or reload run from inside the service lives
+	# on to finish.
+	# Take along the processes this one runs for, such as a package
+	# manager or a CGI script, but not the process that procd started.
+	_procd_leave_cgroup() {
+		local pid=$$ ppid key val
+
+		while grep -qs "^0::/services/$1/" /proc/$pid/cgroup; do
+			ppid=1
+			while read -r key val; do
+				[ "$key" = "PPid:" ] && ppid="$val" && break
+			done < /proc/$pid/status
+			[ "$pid" = "$$" ] || [ "$ppid" -gt 1 ] || break
+			echo $pid > /sys/fs/cgroup/cgroup.procs || break
+			pid=$ppid
+		done 2>/dev/null
+		return 0
+	}
+
 	start() {
+		_procd_leave_cgroup "$(basename ${basescript:-$initscript})"
 		rc_procd start_service "$@"
 		if eval "type service_started" 2>/dev/null >/dev/null; then
 			service_started
@@ -156,6 +178,7 @@ extra_command "enabled" "Check if service is started on boot"
 	stop() {
 		procd_lock
 		stop_service "$@"
+		_procd_leave_cgroup "$(basename ${basescript:-$initscript})"
 		procd_kill "$(basename ${basescript:-$initscript})" "$1"
 		if eval "type service_stopped" 2>/dev/null >/dev/null; then
 			service_stopped
