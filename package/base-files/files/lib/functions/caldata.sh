@@ -165,7 +165,7 @@ ath9k_patch_mac_crc() {
 	local mac=$1
 	local mac_offset=$2
 	local chksum_offset=$((mac_offset - 10))
-	local target=$4
+	local target=$3
 
 	caldata_patch_data "${mac//:/}" "$mac_offset" "$chksum_offset" "$target"
 }
