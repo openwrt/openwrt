@@ -70,10 +70,10 @@ int otto_l3tbl_930x_set_egress_intf(struct otto_l3_ctrl *ctrl, int idx,
 				    struct otto_l3tbl_intf *intf);
 int otto_l3tbl_930x_host_route_write(struct otto_l3_ctrl *ctrl, int idx,
 				     struct otto_l3_route *rt);
-void otto_l3tbl_930x_get_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m);
-void otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m);
+int otto_l3tbl_930x_get_router_mac(struct otto_l3_ctrl *ctrl,
+				   u32 idx, struct otto_l3tbl_router_mac *m);
+int otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
+				   u32 idx, struct otto_l3tbl_router_mac *m);
 void otto_l3tbl_930x_get_nexthop(struct otto_l3_ctrl *ctrl,
 				 int idx, u16 *dmac_id, u16 *interface);
 int otto_l3tbl_930x_set_nexthop(struct otto_l3_ctrl *ctrl,

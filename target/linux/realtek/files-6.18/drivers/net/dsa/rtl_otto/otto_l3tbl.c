@@ -373,62 +373,67 @@ int otto_l3tbl_930x_find_host_slot(struct otto_l3_ctrl *ctrl,
  * Reads a MAC entry for L3 termination as entry point for routing from the hardware table.
  * idx is the index into the L3_ROUTER_MAC table
  */
-void otto_l3tbl_930x_get_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m)
+int otto_l3tbl_930x_get_router_mac(struct otto_l3_ctrl *ctrl,
+				   u32 idx, struct otto_l3tbl_router_mac *m)
 {
-	u32 data[7];
-	u32 v, w;
+	u32 data[7], v, w;
+	int err;
 
-	otto_table_read(RTL9300_TBL_L3_ROUTER_MAC, idx, &data);
+	err = otto_table_read(RTL9300_TBL_L3_ROUTER_MAC, idx, &data);
+	if (err)
+		return err;
+
 	v = data[0];
 	w = data[3];
-	m->valid = !!(v & BIT(20));
+	m->valid = !!(v & RTL930X_ROUTER_MAC_VALID);
 	if (!m->valid)
-		return;
+		return 0;
 
 	m->p_type = !!(v & BIT(19));
 	m->p_id = (v >> 13) & 0x3f;  /* trunk id of port */
 	m->vid = v & 0xfff;
+	m->p_mask = !!(w & BIT(19));
+	m->p_id_mask = (w >> 13) & 0x3f;
 	m->vid_mask = w & 0xfff;
-	m->action = data[6] & 0x7;
+	m->action = data[6] & RTL930X_ROUTER_MAC_ACT;
 	m->mac_mask = ((u64)(data[4] & 0xffff) << 32) | data[5];
-	m->mac = ((((u64)data[1]) << 32) & 0xffffffffffffULL) | data[2];
+	m->mac = ((u64)(data[1] & 0xffff) << 32) | data[2];
 	/* Bits L3_INTF and BMSK_L3_INTF are 0 */
+
+	return 0;
 }
 
 /*
  * Writes a MAC entry for L3 termination as entry point for routing into the hardware table
  * idx is the index into the L3_ROUTER_MAC table
  */
-void otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
-				    u32 idx, struct otto_l3tbl_router_mac *m)
+int otto_l3tbl_930x_set_router_mac(struct otto_l3_ctrl *ctrl,
+				   u32 idx, struct otto_l3tbl_router_mac *m)
 {
-	u32 data[7];
-	u32 v, w;
+	u32 data[7], v, w;
 
-	v = m->valid ? BIT(20) : 0; /* port type is 0: individual */
+	/* L3_INTF (bit 12 in word 0) stays 0 */
+	v = m->valid ? RTL930X_ROUTER_MAC_VALID : 0;
+	v |= m->p_type ? BIT(19) : 0;
 	v |= (m->p_id & 0x3f) << 13;
 	v |= (m->vid & 0xfff); /* Set the interface_id to the vlan id */
 
-	w = m->vid_mask;
+	/* BMSK_L3_INTF (bit 12 in word 3) stays 0 */
+	w = m->p_mask ? BIT(19) : 0;
 	w |= (m->p_id_mask & 0x3f) << 13;
+	w |= m->vid_mask & 0xfff;
 
 	data[0] = v;
+	data[1] = (m->mac >> 32) & 0xffff;
+	data[2] = (u32)m->mac;
 	data[3] = w;
-
-	/* Set MAC address, L3_INTF (bit 12 in register 1) needs to be 0 */
-	data[2] = (u32)(m->mac);
-	data[1] = m->mac >> 32;
-
-	/* Set MAC address mask, BMSK_L3_INTF (bit 12 in register 5) needs to be 0 */
-	data[4] = (u32)(m->mac_mask >> 32);
+	data[4] = (m->mac_mask >> 32) & 0xffff;
 	data[5] = (u32)m->mac_mask;
-
-	data[6] = m->action & 0x7;
+	data[6] = m->action & RTL930X_ROUTER_MAC_ACT;
 
 	dev_dbg(ctrl->dev, "writing index %d: %08x %08x %08x %08x %08x %08x %08x\n", idx,
 		 data[0], data[1], data[2], data[3], data[4], data[5], data[6]);
-	otto_table_write(RTL9300_TBL_L3_ROUTER_MAC, idx, &data);
+	return otto_table_write(RTL9300_TBL_L3_ROUTER_MAC, idx, &data);
 }
 
 /* Destination MAC and L3 egress interface ID of a nexthop entry from the SoC's L3_NEXTHOP table */
@@ -778,11 +783,15 @@ int otto_l3tbl_930x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_
 static int otto_l3tbl_alloc_router_mac(struct otto_l3_ctrl *ctrl, u64 mac)
 {
 	struct otto_l3tbl_router_mac m;
-	int free_mac = -1;
+	int free_mac = -1, err;
 
 	mutex_lock(ctrl->lock);
 	for (int i = 0; i < MAX_ROUTER_MACS; i++) {
-		ctrl->cfg->get_router_mac(ctrl, i, &m);
+		err = ctrl->cfg->get_router_mac(ctrl, i, &m);
+		if (err) {
+			mutex_unlock(ctrl->lock);
+			return err;
+		}
 		if (free_mac < 0 && !m.valid) {
 			free_mac = i;
 			continue;
@@ -796,16 +805,13 @@ static int otto_l3tbl_alloc_router_mac(struct otto_l3_ctrl *ctrl, u64 mac)
 	if (free_mac < 0) {
 		dev_err(ctrl->dev, "No free router MACs, cannot offload\n");
 		mutex_unlock(ctrl->lock);
-		return -1;
+		return -ENOSPC;
 	}
 
 	/* Written whole rather than field by field, because the scan above left
 	 * m holding whatever the last entry it read did, and a mask carried
-	 * over from another entry narrows what this one matches. p_mask is the
-	 * one that bites: on a family that programs it, such as the RTL931x, a
-	 * leftover 1 turns "any port" into a particular port type. Nothing
-	 * clears L3_ROUTER_MAC at setup, so the leftover can be the
-	 * bootloader's.
+	 * over from another entry narrows what this one matches (e.g. a
+	 * leftover p_mask turns "any port" into a particular port type).
 	 */
 	m = (struct otto_l3tbl_router_mac){
 		.valid = true,
@@ -821,7 +827,11 @@ static int otto_l3tbl_alloc_router_mac(struct otto_l3_ctrl *ctrl, u64 mac)
 		.action = ctrl->offload_suspended ? ROUTER_MAC_ACT_TRAP2CPU :
 						    ROUTER_MAC_ACT_FORWARD,
 	};
-	ctrl->cfg->set_router_mac(ctrl, free_mac, &m);
+	err = ctrl->cfg->set_router_mac(ctrl, free_mac, &m);
+	if (err) {
+		mutex_unlock(ctrl->lock);
+		return err;
+	}
 	set_bit(free_mac, ctrl->router_mac_bm);
 
 	mutex_unlock(ctrl->lock);
@@ -890,9 +900,11 @@ static int otto_l3tbl_router_mac_track(struct otto_l3_ctrl *ctrl, u64 mac)
 int otto_l3tbl_router_mac_get(struct otto_l3_ctrl *ctrl, struct net_device *ndev)
 {
 	u64 mac = ether_addr_to_u64(ndev->dev_addr);
+	int err;
 
-	if (otto_l3tbl_alloc_router_mac(ctrl, mac))
-		return -ENOSPC;
+	err = otto_l3tbl_alloc_router_mac(ctrl, mac);
+	if (err)
+		return err;
 
 	return otto_l3tbl_router_mac_track(ctrl, mac);
 }
@@ -920,7 +932,11 @@ static void otto_l3tbl_router_mac_sync(struct otto_l3_ctrl *ctrl, bool may_free)
 	 */
 	mutex_lock(ctrl->lock);
 	for_each_set_bit(i, ctrl->router_mac_bm, MAX_ROUTER_MACS) {
-		ctrl->cfg->get_router_mac(ctrl, i, &m);
+		if (ctrl->cfg->get_router_mac(ctrl, i, &m)) {
+			dev_err(ctrl->dev, "failed to read router MAC %d\n", i);
+			mutex_unlock(ctrl->lock);
+			return;
+		}
 		if (m.valid && otto_l3tbl_router_mac_track(ctrl, m.mac)) {
 			mutex_unlock(ctrl->lock);
 			return;
@@ -957,7 +973,11 @@ static void otto_l3tbl_router_mac_sync(struct otto_l3_ctrl *ctrl, bool may_free)
 
 	mutex_lock(ctrl->lock);
 	for_each_set_bit(i, ctrl->router_mac_bm, MAX_ROUTER_MACS) {
-		ctrl->cfg->get_router_mac(ctrl, i, &m);
+		if (ctrl->cfg->get_router_mac(ctrl, i, &m)) {
+			dev_err(ctrl->dev, "failed to read router MAC %d\n", i);
+			mutex_unlock(ctrl->lock);
+			return;
+		}
 		for (k = 0; m.valid && k < n && macs[k] != m.mac; k++)
 			;
 		if (m.valid && k < n) {
@@ -967,9 +987,12 @@ static void otto_l3tbl_router_mac_sync(struct otto_l3_ctrl *ctrl, bool may_free)
 		if (!may_free)
 			continue;
 
-		dev_dbg(ctrl->dev, "freeing router MAC %d\n", i);
 		memset(&m, 0, sizeof(m));
-		ctrl->cfg->set_router_mac(ctrl, i, &m);
+		if (ctrl->cfg->set_router_mac(ctrl, i, &m)) {
+			dev_err(ctrl->dev, "failed to clear router MAC %d\n", i);
+			continue;
+		}
+		dev_dbg(ctrl->dev, "freed router MAC %d\n", i);
 		clear_bit(i, ctrl->router_mac_bm);
 	}
 	mutex_unlock(ctrl->lock);
@@ -1169,6 +1192,19 @@ int otto_l3tbl_930x_setup(struct otto_l3_ctrl *ctrl)
 			uncleared++;
 	if (uncleared)
 		dev_err(ctrl->dev, "%d source MACs not cleared\n", uncleared);
+
+	/* Clear all router MAC entries so no bootloader leftover remains active
+	 * or consumes a slot.
+	 */
+	for (int i = 0; i < MAX_ROUTER_MACS; i++) {
+		struct otto_l3tbl_router_mac empty = {};
+
+		err = otto_l3tbl_930x_set_router_mac(ctrl, i, &empty);
+		if (err) {
+			dev_err(ctrl->dev, "router MAC %d not cleared: %d\n", i, err);
+			return err;
+		}
+	}
 
 	/* Configure the default L3 hash algorithm: selection 0 = 0, selection 1 = 1 */
 	err = regmap_write_bits(priv->map, RTL930X_L3_HOST_TBL_CTRL, BIT(2), 0);
