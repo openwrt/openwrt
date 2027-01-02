@@ -15,3 +15,50 @@
 &firmware {
 	reg = <0x50000 0x1fb0000>;
 };
+
+&ethernet {
+	mdio-bus {
+		status = "okay";
+
+		ephy3: ethernet-phy@3 {
+			reg = <3>;
+		};
+
+		ephy4: ethernet-phy@4 {
+			reg = <4>;
+		};
+	};
+};
+
+&gsw {
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@3 {
+			reg = <3>;
+			label = "lan";
+			phy-handle = <&ephy3>;
+			phy-mode = "mii";
+		};
+
+		port@4 {
+			reg = <4>;
+			label = "wan";
+			phy-handle = <&ephy4>;
+			phy-mode = "mii";
+		};
+
+		port@6 {
+			reg = <6>;
+			ethernet = <&ethernet>;
+			phy-mode = "rgmii";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+				pause;
+			};
+		};
+	};
+};
