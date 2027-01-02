@@ -1,0 +1,137 @@
+From f6efec54b95abf65bcb18b107bff0918ce8edca7 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Tue, 29 Dec 2026 04:52:37 +0100
+Subject: [PATCH] riscv: errata: use the T-Head cache operations on the SF21H8898
+
+The T-Head C908 cores of the Siflower SF21H8898 implement Zicbom, so the
+kernel uses cbo.clean and friends for devices that do not snoop the
+caches. But there the data of a clean can still be on its way to the
+memory after a fence, and even after the write to a device register that
+follows it. The device then reads what was in the memory before.
+
+About one of 120,000 packets sent by all four cores at once left the
+Ethernet port with parts of older packets. In floods of 200-byte UDP
+packets:
+
+  without the patch                   57 bad packets of 6.9 million
+  th.sync.s before the descriptor      0 of 7.0 million
+  with the patch                       0 of 9.2 million
+
+An earlier test with IPsec traffic showed that dma_wmb() or mb() in that
+place do not help.
+
+The cache operations for the older T-Head cores end with th.sync.s. The
+C908 has the same instructions, so use these operations there too. They
+take precedence over the Zicbom ones in the kernel. Also hide Zicbom
+from user space and KVM guests on the cores that need these operations,
+since they would use the same instructions without th.sync.s. This has
+to be known before the ISA extensions are read, so the erratum now needs
+the early boot alternatives.
+
+Han Gao ran the same test on the C908 cores of a Zhihe A210 (mimpid
+0x100d000), without a bad packet in 179 million. The SF21H8898 has an
+early revision of the C908 (C908R0S2). So only do this for the mimpid of
+the SF21H8898.
+
+Suggested-by: Qingfang Deng <qingfang.deng@linux.dev>
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+Link: https://lore.kernel.org/linux-riscv/20261229035237.69657-1-matjss3346@gmail.com/
+---
+--- a/arch/riscv/Kconfig.errata
++++ b/arch/riscv/Kconfig.errata
+@@ -134,6 +134,7 @@ config ERRATA_THEAD_CMO
+ 	bool "Apply T-Head cache management errata"
+ 	depends on ERRATA_THEAD && MMU
+ 	select DMA_DIRECT_REMAP
++	select RISCV_ALTERNATIVE_EARLY
+ 	select RISCV_DMA_NONCOHERENT
+ 	select RISCV_NONSTANDARD_CACHE_OPS
+ 	default y
+--- a/arch/riscv/errata/thead/errata.c
++++ b/arch/riscv/errata/thead/errata.c
+@@ -24,6 +24,10 @@
+ #define CSR_TH_SXSTATUS		0x5c0
+ #define SXSTATUS_MAEE		_AC(0x200000, UL)
+ 
++/* the C908 of the Siflower SF21H8898 */
++#define THEAD_C908_ARCH_ID	(BIT(BITS_PER_LONG - 1) | 0x09140d00)
++#define SIFLOWER_SF21_IMPID	0x8a000
++
+ static bool errata_probe_mae(unsigned int stage,
+ 			     unsigned long arch_id, unsigned long impid)
+ {
+@@ -112,11 +116,20 @@ static bool errata_probe_cmo(unsigned in
+ 	if (!IS_ENABLED(CONFIG_ERRATA_THEAD_CMO))
+ 		return false;
+ 
+-	if (arch_id != 0 || impid != 0)
++	/*
++	 * The C908 has Zicbom, but in the SF21H8898 a fence does not wait
++	 * until the data of a cache clean has reached the memory. th.sync.s
++	 * does. The C908 of the Zhihe A210 (impid 0x100d000) is not affected.
++	 */
++	if ((arch_id != THEAD_C908_ARCH_ID || impid != SIFLOWER_SF21_IMPID) &&
++	    (arch_id != 0 || impid != 0))
+ 		return false;
+ 
+-	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT)
++	if (stage == RISCV_ALTERNATIVES_EARLY_BOOT) {
++		/* a fence after cbo.* is not enough, so hide Zicbom completely */
++		riscv_isa_disable_zicbom();
+ 		return false;
++	}
+ 
+ 	if (stage == RISCV_ALTERNATIVES_BOOT) {
+ 		riscv_cbom_block_size = L1_CACHE_BYTES;
+--- a/arch/riscv/include/asm/cpufeature.h
++++ b/arch/riscv/include/asm/cpufeature.h
+@@ -40,6 +40,8 @@ extern u32 thead_vlenb_of;
+ 
+ void __init riscv_user_isa_enable(void);
+ 
++void riscv_isa_disable_zicbom(void);
++
+ #define _RISCV_ISA_EXT_DATA(_name, _id, _subset_exts, _subset_exts_size, _validate) {	\
+ 	.name = #_name,									\
+ 	.property = #_name,								\
+--- a/arch/riscv/kernel/cpufeature.c
++++ b/arch/riscv/kernel/cpufeature.c
+@@ -34,9 +34,21 @@
+ static bool any_cpu_has_zicboz;
+ static bool any_cpu_has_zicbop;
+ static bool any_cpu_has_zicbom;
++static bool zicbom_unusable;
+ 
+ unsigned long elf_hwcap __read_mostly;
+ 
++/*
++ * Called by the errata code, also with the MMU off, when the Zicbom
++ * operations of the CPU are not enough to make DMA coherent. The kernel
++ * then uses vendor cache operations, and user space and guests must not
++ * see Zicbom either.
++ */
++void riscv_isa_disable_zicbom(void)
++{
++	zicbom_unusable = true;
++}
++
+ /* Host ISA bitmap */
+ static DECLARE_BITMAP(riscv_isa, RISCV_ISA_EXT_MAX) __read_mostly;
+ 
+@@ -1076,6 +1088,16 @@ void __init riscv_fill_hwcap(void)
+ 		}
+ 	}
+ 
++	if (zicbom_unusable && any_cpu_has_zicbom) {
++		unsigned int cpu;
++
++		for_each_possible_cpu(cpu)
++			clear_bit(RISCV_ISA_EXT_ZICBOM, hart_isa[cpu].isa);
++		clear_bit(RISCV_ISA_EXT_ZICBOM, riscv_isa);
++		any_cpu_has_zicbom = false;
++		pr_info("Zicbom disabled, vendor cache operations are used instead\n");
++	}
++
+ 	/*
+ 	 * We don't support systems with F but without D, so mask those out
+ 	 * here.
