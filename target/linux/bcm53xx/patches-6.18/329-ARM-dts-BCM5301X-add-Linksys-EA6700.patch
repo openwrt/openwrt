@@ -1,0 +1,196 @@
+From 92a71485369abe1d2dd1d8af9aa38eec96a42ea4 Mon Sep 17 00:00:00 2001
+From: Erik Conijn <egc112@msn.com>
+Date: Thu, 31 Dec 2026 08:00:00 +0100
+Subject: [PATCH] ARM: dts: BCM5301X: add Linksys EA6700
+
+Linksys EA6700: BCM4708A0, 256 MiB RAM, 128 MiB NAND (BCH-8), a BCM4331
+(2.4 GHz) and a BCM4360 (5 GHz) on PCIe, LAN 1-4 on switch ports 0-3 and
+WAN on port 4, as on the EA6500 V2 (the same boardtype, 0xf646).
+
+The buttons, the logo LED and the USB VBUS switches are on the same GPIOs
+as on the EA6900: WPS 7, reset 11, LED 6 and 8, USB VBUS 9 (USB 3.0
+socket) and 10 (USB 2.0 socket).
+
+The CPU port is switch port 8 (gmac2), as on the EA6900. Port 5 is
+disabled: DSA would take it as the default CPU port otherwise.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Erik Conijn <egc112@msn.com>
+---
+ arch/arm/boot/dts/broadcom/Makefile           |   1 +
+ .../dts/broadcom/bcm4708-linksys-ea6700.dts   | 159 ++++++++++++++++++
+ 2 files changed, 160 insertions(+)
+ create mode 100644 arch/arm/boot/dts/broadcom/bcm4708-linksys-ea6700.dts
+
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm4708-linksys-ea6700.dts
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * Broadcom BCM470X / BCM5301X ARM platform code.
++ * DTS for Linksys EA6700
++ *
++ * BCM4708A0, 256 MiB RAM, 128 MiB NAND (BCH-8), a BCM4331 (2.4 GHz) and a
++ * BCM4360 (5 GHz) on PCIe. The board is the EA6500 V2 (boardtype 0xf646) with
++ * the EA6900's LED and USB power GPIOs. Switch: LAN 1-4 on ports 0-3, WAN on
++ * port 4.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/leds/common.h>
++
++#include "bcm4708.dtsi"
++#include "bcm5301x-nand-cs0-bch8.dtsi"
++
++/ {
++	compatible = "linksys,ea6700", "brcm,bcm4708";
++	model = "Linksys EA6700";
++
++	chosen {
++		bootargs = "console=ttyS0,115200";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x00000000 0x08000000>,
++		      <0x88000000 0x08000000>;
++	};
++
++	nvram@1c080000 {
++		compatible = "brcm,nvram";
++		reg = <0x1c080000 0x100000>;
++
++		et0macaddr: et0macaddr {
++			#nvmem-cell-cells = <1>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-power {
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_POWER;
++			gpios = <&chipcommon 6 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "default-on";
++		};
++
++		/*
++		 * Lights the same logo LED as led-power. Undriven, the pin
++		 * floats high and keeps the logo lit, which hides the status
++		 * blinking of led-power.
++		 */
++		led-wan {
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_WAN;
++			gpios = <&chipcommon 8 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button-wps {
++			label = "WPS";
++			linux,code = <KEY_WPS_BUTTON>;
++			gpios = <&chipcommon 7 GPIO_ACTIVE_LOW>;
++		};
++
++		button-restart {
++			label = "Reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&chipcommon 11 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	/* GPIO 10 = VBUS of the USB 2.0 socket (port 2) */
++	usb2_power: regulator-usb2 {
++		compatible = "regulator-fixed";
++		regulator-name = "usb2-vcc";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&chipcommon 10 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	/* GPIO 9 = VBUS of the USB 3.0 socket (port 1) */
++	usb3_power: regulator-usb3 {
++		compatible = "regulator-fixed";
++		regulator-name = "usb3-vcc";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpios = <&chipcommon 9 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++};
++
++&usb2 {
++	vbus-supply = <&usb2_power>;
++};
++
++&usb3 {
++	vbus-supply = <&usb3_power>;
++};
++
++&usb3_phy {
++	status = "okay";
++};
++
++&gmac2 {
++	status = "okay";
++
++	nvmem-cells = <&et0macaddr 0>;
++	nvmem-cell-names = "mac-address";
++};
++
++&srab {
++	status = "okay";
++
++	ports {
++		port@0 {
++			label = "lan1";
++		};
++
++		port@1 {
++			label = "lan2";
++		};
++
++		port@2 {
++			label = "lan3";
++		};
++
++		port@3 {
++			label = "lan4";
++		};
++
++		port@4 {
++			label = "wan";
++
++			nvmem-cells = <&et0macaddr 1>;
++			nvmem-cell-names = "mac-address";
++		};
++
++		port@5 {
++			status = "disabled";
++		};
++
++		port@7 {
++			status = "disabled";
++		};
++
++		port@8 {
++			label = "cpu";
++		};
++	};
++};
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -57,6 +57,7 @@ dtb-$(CONFIG_ARCH_BCM_5301X) += \
+ 	bcm4708-buffalo-wzr-1166dhp2.dtb \
+ 	bcm4708-linksys-ea6300-v1.dtb \
+ 	bcm4708-linksys-ea6500-v2.dtb \
++	bcm4708-linksys-ea6700.dtb \
+ 	bcm4708-linksys-ea6900.dtb \
+ 	bcm4708-luxul-xap-1510.dtb \
+ 	bcm4708-luxul-xwc-1000.dtb \
