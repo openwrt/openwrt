@@ -90,6 +90,22 @@ extern "C" {
 
 #undef BN_LLONG
 
+/* Build-config sanity: the word-math path selected via config.h must match
+ * the compiler's actual word size. A stale or hand-edited config.h (e.g.
+ * SIZEOF_LONG=8 on a 32-bit target) selects the wrong path and produces
+ * silently-wrong bignum math or crashes deep in SRP. Fail at compile time
+ * instead.
+ */
+#if defined(SIXTY_FOUR_BIT_LONG) && defined(__SIZEOF_LONG__) && (__SIZEOF_LONG__ != 8)
+#error "bn.h: SIXTY_FOUR_BIT_LONG selected but sizeof(long) != 8 - stale/wrong config.h, rerun configure"
+#endif
+#if defined(THIRTY_TWO_BIT) && defined(__SIZEOF_LONG__) && (__SIZEOF_LONG__ != 4)
+#error "bn.h: THIRTY_TWO_BIT selected but sizeof(long) != 4 - stale/wrong config.h, rerun configure"
+#endif
+#if defined(SIXTY_FOUR_BIT) && defined(__SIZEOF_LONG_LONG__) && (__SIZEOF_LONG_LONG__ != 8)
+#error "bn.h: SIXTY_FOUR_BIT selected but sizeof(long long) != 8 - stale/wrong config.h, rerun configure"
+#endif
+
 /* assuming long is 64bit - this is the DEC Alpha
  * unsigned long long is only 64 bits :-(, don't define
  * BN_LLONG for the DEC Alpha */
