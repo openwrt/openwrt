@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+# The Mercku M6 vendor web upgrade always runs "sysupgrade -c", which copies
+# the vendor /etc (QSDK UCI: qcawificfg80211, ifname-based network, ...)
+# into the new rootfs_data. Restoring that on the first OpenWrt boot leaves
+# the device without network or Wi-Fi, so drop it.
+mercku_drop_stock_config() {
+	[ -f /sysupgrade.tgz ] || return 0
+
+	case "$(board_name)" in
+	mercku,m6)
+		tar -tzf /sysupgrade.tgz 2>/dev/null | \
+			grep -qE '(^|/)etc/config/mercku_' || return 0
+		echo "- dropping Mercku vendor configuration -"
+		rm -f /sysupgrade.tgz
+		;;
+	esac
+}
+
+boot_hook_add preinit_mount_root mercku_drop_stock_config
