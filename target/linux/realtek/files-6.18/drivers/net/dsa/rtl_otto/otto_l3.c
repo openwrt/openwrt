@@ -2542,17 +2542,32 @@ static bool otto_l3_rule_default(struct fib_rules_ops *ops, struct fib_rule *rul
 	return def && !otto_l3_rule_dscp(ops, rule);
 }
 
+static int otto_l3_port_up_walk(struct net_device *dev, struct netdev_nested_priv *priv)
+{
+	struct otto_l3_ctrl *ctrl = priv->data;
+
+	return netif_running(dev) && otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0;
+}
+
 /* A device the switch may route packets from, as the kernel sees them come
  * in: a switch port, or a device on top of one, whose packets no bridge or
- * LAG takes over. Called with rtnl held.
+ * LAG takes over. Only a port that is up receives any. A device on top that
+ * is down still counts: its port takes its packets in, and not every chip
+ * keeps them from being routed. Called with rtnl held.
  */
 static bool otto_l3_fwd_ingress(struct otto_l3_ctrl *ctrl, struct net_device *dev)
 {
-	if (netif_is_bridge_port(dev) || netif_is_lag_port(dev))
+	struct netdev_nested_priv priv = { .data = ctrl };
+
+	/* A bond marks a port IFF_NO_ADDRCONF first, then brings it up, and
+	 * only makes it a LAG port after NETDEV_CHANGEUPPER
+	 */
+	if (netif_is_bridge_port(dev) || netif_is_lag_port(dev) ||
+	    dev->priv_flags & IFF_NO_ADDRCONF)
 		return false;
 
-	return otto_dsa_port_from_netdev(dev, ctrl->priv) >= 0 ||
-	       otto_l3_port_dev_lower_find(dev, ctrl) >= 0;
+	return otto_l3_port_up_walk(dev, &priv) ||
+	       netdev_walk_all_lower_dev(dev, otto_l3_port_up_walk, &priv);
 }
 
 /* Whether the switch may route packets that come in through a VRF, which the
@@ -2706,6 +2721,8 @@ static void otto_l3_rules_check(struct otto_l3_ctrl *ctrl, int family, bool vrf_
 	otto_l3_fwd_apply(ctrl, family);
 }
 
+static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl, bool stop_only);
+
 /* The kernel looks up what comes in through a device in the table of its VRF
  * as soon as the device is linked to it. It is marked before that, so stop the
  * offload then. To start it again can wait for fwd_work. Called with rtnl held.
@@ -2740,14 +2757,20 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	 * is up: NETDEV_UP covers what changed while it was down. A device, or
 	 * its in_device or inet6_dev, coming or going is reported through
 	 * netconf as well; those events are only a safety net.
+	 * A port counts only while it is up. One that comes up, or joins a
+	 * device that had no port up, stops the offload right here as well.
 	 */
 	switch (event) {
+	case NETDEV_UP:
 	case NETDEV_PRECHANGEUPPER:	/* the change may still fail */
 	case NETDEV_CHANGEUPPER:
+		mutex_lock(&ctrl->resource_lock);
+		otto_l3_sysctl_check(ctrl, true);
+		mutex_unlock(&ctrl->resource_lock);
 		otto_l3_vrf_check(ctrl);
 		fallthrough;
 	case NETDEV_CHANGE:
-	case NETDEV_UP:
+	case NETDEV_DOWN:
 	case NETDEV_REGISTER:
 	case NETDEV_UNREGISTER:
 	case NETDEV_CHANGEMTU:
@@ -2815,10 +2838,10 @@ static void otto_l3_sysctl_set(struct otto_l3_ctrl *ctrl, int family, struct net
  * disabled, and forwards one only if net.ipv6.conf.all.forwarding is on, or
  * force_forwarding on the device it came in on. The switch's rules cannot
  * tell those devices apart, so it forwards a family only while the kernel
- * would forward from every device the switch may route from. Called with
- * rtnl and resource_lock held.
+ * would forward from every device the switch may route from. With @stop_only
+ * it never starts the offload again. Called with rtnl and resource_lock held.
  */
-static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
+static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl, bool stop_only)
 {
 	struct net_device *dev, *v4_dev = NULL, *v6_dev = NULL;
 	const char *v4_why = NULL, *v6_why = NULL;
@@ -2860,8 +2883,10 @@ static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 #endif
 	}
 
-	otto_l3_sysctl_set(ctrl, AF_INET, v4_dev, v4_why);
-	otto_l3_sysctl_set(ctrl, AF_INET6, v6_dev, v6_why);
+	if (v4_dev || !stop_only)
+		otto_l3_sysctl_set(ctrl, AF_INET, v4_dev, v4_why);
+	if (v6_dev || !stop_only)
+		otto_l3_sysctl_set(ctrl, AF_INET6, v6_dev, v6_why);
 }
 
 #define OTTO_L3_NETCONF_BUDGET	1024	/* receives per run of fwd_work */
@@ -2894,7 +2919,7 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
-	otto_l3_sysctl_check(ctrl);
+	otto_l3_sysctl_check(ctrl, false);
 	/* A device may have left a VRF */
 	vrf_ingress = otto_l3_vrf_ingress(ctrl);
 	otto_l3_rules_check(ctrl, AF_INET, vrf_ingress);
@@ -3936,7 +3961,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		enable_and_queue_work(priv->wq, &ctrl->fwd_work);
 		rtnl_lock();
 		mutex_lock(&ctrl->resource_lock);
-		otto_l3_sysctl_check(ctrl);
+		otto_l3_sysctl_check(ctrl, false);
 		mutex_unlock(&ctrl->resource_lock);
 		rtnl_unlock();
 	}
