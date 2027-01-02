@@ -274,7 +274,7 @@ static int rtl9607_get_temp(struct thermal_zone_device *tz, int *res)
 	 * and fractional point with 0.5 scaling at bits 9~0.
 	 * For simplicity, we only care about the integer part.
 	 */
-	*res = FIELD_GET(RTL9607_TEMP_OUT_INT, val) * slope + offset;
+	*res = (sign_extend32(val, 18) >> 10) * slope + offset;
 
 	return 0;
 }
