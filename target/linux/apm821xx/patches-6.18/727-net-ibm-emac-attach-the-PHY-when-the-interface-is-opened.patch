@@ -16,7 +16,7 @@ Assisted-by: LLM
 ---
 --- a/drivers/net/ethernet/ibm/emac/core.c
 +++ b/drivers/net/ethernet/ibm/emac/core.c
-@@ -1268,18 +1268,57 @@ static struct page_pool *emac_create_rx_
+@@ -1243,18 +1243,57 @@ static struct page_pool *emac_create_rx_
  	return page_pool_create(&pp);
  }
  
@@ -77,7 +77,7 @@ Assisted-by: LLM
  	dev->rx_pool = pool;
  
  	/* Allocate RX ring */
-@@ -1289,6 +1328,7 @@ static int emac_open(struct net_device *
+@@ -1264,6 +1303,7 @@ static int emac_open(struct net_device *
  		if (!va) {
  			printk(KERN_ERR "%s: failed to allocate RX ring\n",
  			       ndev->name);
@@ -85,7 +85,7 @@ Assisted-by: LLM
  			goto oom;
  		}
  		emac_prepare_rx_buf(dev, i, va);
-@@ -1323,7 +1363,9 @@ static int emac_open(struct net_device *
+@@ -1298,7 +1338,9 @@ static int emac_open(struct net_device *
  	return 0;
   oom:
  	emac_clean_rx_ring(dev);
@@ -96,7 +96,7 @@ Assisted-by: LLM
  }
  
  /* Process ctx, rtnl_lock semaphore */
-@@ -1349,6 +1391,7 @@ static int emac_close(struct net_device
+@@ -1324,6 +1366,7 @@ static int emac_close(struct net_device
  	emac_clean_tx_ring(dev);
  	emac_clean_rx_ring(dev);
  
@@ -104,7 +104,7 @@ Assisted-by: LLM
  	netif_carrier_off(ndev);
  
  	return 0;
-@@ -2478,9 +2521,6 @@ static const struct phylink_mac_ops emac
+@@ -2453,9 +2496,6 @@ static const struct phylink_mac_ops emac
  
  static void emac_release_phy(struct emac_instance *dev)
  {
@@ -114,7 +114,7 @@ Assisted-by: LLM
  	phylink_destroy(dev->phylink);
  	dev->phylink = NULL;
  
-@@ -2580,23 +2620,16 @@ static int emac_init_phy(struct emac_ins
+@@ -2555,23 +2595,16 @@ static int emac_init_phy(struct emac_ins
  	emac_configure(dev);
  
  	if (of_property_present(np, "phy-handle")) {

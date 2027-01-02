@@ -1,0 +1,68 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] net: ibm: emac: drop the RX copybreak
+
+RX buffers come from a page_pool, so building an skb around the buffer
+and recycling the page is cheaper than allocating a small skb and
+copying short frames into it. Remove the copy path and its Kconfig
+option.
+
+Routing on a Meraki MX60 (iperf3, Mbit/s): 737 -> 740 up, 530 -> 531 down.
+
+---
+--- a/drivers/net/ethernet/ibm/emac/Kconfig
++++ b/drivers/net/ethernet/ibm/emac/Kconfig
+@@ -25,11 +25,6 @@ config IBM_EMAC_POLL_WEIGHT
+ 	depends on IBM_EMAC
+ 	default "32"
+ 
+-config IBM_EMAC_RX_COPY_THRESHOLD
+-	int "RX skb copy threshold (bytes)"
+-	depends on IBM_EMAC
+-	default "256"
+-
+ config IBM_EMAC_DEBUG
+ 	bool "Debugging"
+ 	depends on IBM_EMAC
+--- a/drivers/net/ethernet/ibm/emac/core.c
++++ b/drivers/net/ethernet/ibm/emac/core.c
+@@ -82,11 +82,6 @@ MODULE_LICENSE("GPL");
+ /* minimum number of free TX descriptors required to wake up TX process */
+ #define EMAC_TX_WAKEUP_THRESH		(NUM_TX_BUFF / 4)
+ 
+-/* If packet size is less than this number, we allocate small skb and copy packet
+- * contents into it instead of just sending original big skb up
+- */
+-#define EMAC_RX_COPY_THRESH		CONFIG_IBM_EMAC_RX_COPY_THRESHOLD
+-
+ /* Since multiple EMACs share MDIO lines in various ways, we need
+  * to avoid re-using the same PHY ID in cases where the arch didn't
+  * setup precise phy_map entries
+@@ -1764,25 +1759,9 @@ static int emac_poll_rx(void *param, int
+ 			goto next;
+ 		}
+ 
+-		if (len && len < EMAC_RX_COPY_THRESH) {
+-			struct sk_buff *copy_skb;
+-
+-			copy_skb = napi_alloc_skb(&dev->mal->napi, len);
+-			if (unlikely(!copy_skb))
+-				goto oom;
+-
+-			emac_rx_sync_for_cpu(dev, slot, len);
+-			memcpy(copy_skb->data - NET_IP_ALIGN,
+-			       dev->rx_buf[slot] + NET_SKB_PAD,
+-			       len + NET_IP_ALIGN);
+-			emac_recycle_rx_skb(dev, slot, len);
+-			skb = copy_skb;
+-			skb_put(skb, len);
+-		} else {
+-			skb = emac_build_rx_skb(dev, slot, len);
+-			if (unlikely(!skb))
+-				goto oom;
+-		}
++		skb = emac_build_rx_skb(dev, slot, len);
++		if (unlikely(!skb))
++			goto oom;
+ 
+ 	push_packet:
+ 		skb->protocol = eth_type_trans(skb, dev->ndev);
