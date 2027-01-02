@@ -8,7 +8,9 @@
 #include "otto_mirror.h"
 #include "otto_dsa.h"
 
+/* MIR_TYPE in bits 1:0, 1: frames of the ports in SPM and DPM, 3: those PIE picks */
 #define RTL930X_MIR_CTRL			(0xA2A0)
+#define RTL930X_MIR_TYPE_FLOW			GENMASK(1, 0)
 #define RTL930X_MIR_DPM_CTRL			(0xA2C0)
 #define RTL930X_MIR_SPM_CTRL			(0xA2B0)
 
@@ -92,19 +94,30 @@ const struct otto_mirror_cfg otto_mirror_839x_cfg = {
 
 const struct otto_mirror_cfg otto_mirror_930x_cfg = {
 	.get_config = otto_mirror_930x_get_config,
+	.pie_group = true,
+	.pie_type = RTL930X_MIR_TYPE_FLOW,
 };
 
 const struct otto_mirror_cfg otto_mirror_931x_cfg = {
 	.get_config = otto_mirror_931x_get_config,
 };
 
+/* Whether a group mirrors to @port already, and a flower rule, or else a port,
+ * can use it as well. Caller must hold priv->reg_mutex
+ */
+static bool otto_mirror_group_match(struct otto_dsa_priv *priv, int group, int port, bool flower)
+{
+	return priv->mirror_group_ports[group] == port &&
+	       (!priv->mirror->pie_type || !!priv->mirror_group_flower[group] == flower);
+}
+
 /* Caller must hold priv->reg_mutex */
-static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port)
+static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port, bool flower)
 {
 	int group;
 
 	for (group = 0; group < 4; group++)
-		if (priv->mirror_group_ports[group] == port)
+		if (otto_mirror_group_match(priv, group, port, flower))
 			return group;
 	for (group = 0; group < 4; group++)
 		if (priv->mirror_group_ports[group] < 0)
@@ -158,7 +171,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			return -EBUSY;
 		}
 
-		group = otto_mirror_group_find(priv, mirror->to_local_port);
+		group = otto_mirror_group_find(priv, mirror->to_local_port, false);
 		if (group < 0)
 			return group;
 
@@ -201,7 +214,7 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 			priv->ports[port].ingress_mirrors--;
 
 		for (group = 0; group < 4; group++) {
-			if (priv->mirror_group_ports[group] == mirror->to_local_port)
+			if (otto_mirror_group_match(priv, group, mirror->to_local_port, false))
 				break;
 		}
 		if (group >= 4)
@@ -219,7 +232,8 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 }
 
 /* A flower rule mirrors through the group of its mirror port: the ACL mirror
- * action picks the frames, the group's port masks stay as they are.
+ * action picks the frames, the group's port masks stay as they are. Where PIE
+ * needs a group of another type, it does not share the one ports mirror through.
  */
 int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 {
@@ -230,7 +244,7 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
-		group = otto_mirror_group_find(priv, port);
+		group = otto_mirror_group_find(priv, port, true);
 		if (group < 0)
 			return group;
 
@@ -238,7 +252,7 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 		if (r < 0)
 			return r;
 
-		regmap_write(priv->map, config.ctrl, config.val);
+		regmap_write(priv->map, config.ctrl, config.val | priv->mirror->pie_type);
 		priv->mirror_group_ports[group] = port;
 		priv->mirror_group_flower[group]++;
 	}

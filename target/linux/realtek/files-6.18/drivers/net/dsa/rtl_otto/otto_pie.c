@@ -61,7 +61,15 @@
 #define RTL930X_PIE_BLK_PHASE_CTRL		(0xA5A4)
 #define RTL931X_PIE_BLK_PHASE_CTRL		(0x4184)
 
+/* Group ID in bits 7:4, logical block ID in bits 3:0 */
 #define RTL930X_PIE_BLK_GROUP_CTRL(block)	(0xA5E4 + ((block) << 2))
+
+/* Which tag the VLAN field of template 0 holds in the VACL phase. SEL 0: the
+ * inner one, FMT 0: as it came in, before the switch assigned a VID.
+ */
+#define RTL930X_PIE_CTRL			(0xA77C)
+#define RTL930X_PIE_CTRL_V_TMPLTE0_IOTAG_FMT	BIT(25)
+#define RTL930X_PIE_CTRL_V_TMPLTE0_IOTAG_SEL	GENMASK(15, 14)
 
 #define RTL930X_PARSER_FIELD_SELECTOR(i)	(0xd6f4 + ((i) << 2))
 #define RTL930X_PARSER_FIELD_SELECTOR_MASK	GENMASK(9, 0)
@@ -83,6 +91,9 @@ void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *s
 					PIE_BLOCK_SIZE);
 		b->failed = !!(priv->pie_failed_blocks & BIT(block));
 		priv->pie->tc_block_status(priv, block, b);
+		/* All its bits are set, but only to keep tc out */
+		if (b->gate)
+			b->used = 0;
 	}
 }
 
@@ -881,7 +892,7 @@ int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
 	return 0;
 }
 
-static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u32 key)
+static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u64 key)
 {
 	for (int i = 0; i < set->n; i++)
 		if (set->want[i].key == key)
@@ -891,7 +902,7 @@ static struct otto_pie_set_rule *otto_pie_set_find(struct otto_pie_set *set, u32
 }
 
 /* Have the rule for @key in the set, for @ports and those it is wanted for already */
-int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports)
+int otto_pie_set_want(struct otto_pie_set *set, u64 key, u16 val, u64 ports)
 {
 	struct otto_pie_set_rule *w = otto_pie_set_find(set, key);
 
@@ -909,6 +920,36 @@ int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports)
 	w->ports |= ports;
 
 	return 0;
+}
+
+/* The ports of all rules that the next otto_pie_set_sync() writes or takes away, for a caller
+ * that has to prepare them. All ports after an error, none if there is nothing to do.
+ */
+u64 otto_pie_set_stale_ports(struct otto_pie_set *set)
+{
+	struct otto_pie_set_rule *have, *w;
+	u64 ports = 0;
+
+	for (w = set->want; w < set->want + set->n; w++)
+		w->match = NULL;
+
+	for (have = set->have; have < set->have + set->max; have++) {
+		w = have->ports ? otto_pie_set_find(set, have->key) : NULL;
+		if (!w) {
+			ports |= have->ports;
+			continue;
+		}
+
+		w->match = have;
+		if (w->ports != have->ports || w->val != have->val)
+			ports |= w->ports | have->ports;
+	}
+
+	for (w = set->want; w < set->want + set->n; w++)
+		if (!w->match)
+			ports |= w->ports;
+
+	return ports;
 }
 
 /* Have row @have do what @r says, for @ports */
@@ -1707,6 +1748,13 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 
 /* RTL930X */
 
+/* Blocks 0..2 are for ingress tc and hold all its templates. The tag gate is
+ * between them and the blocks fasttrack can reserve, and like tc in the VACL
+ * phase. The IACL phase would be too late: the VID of the tag is gone there, and
+ * a redirect in it revives a frame that tc has dropped.
+ */
+#define RTL930X_GATE_BLOCK	3
+
 /* Templates 0-4 are predefined in the SoC; otto_pie_930x_setup() sets up user template 5.
  * Their VLAN field can be another tag, depending on RTL930X_PIE_CTRL: we use the inner one.
  */
@@ -1823,11 +1871,10 @@ static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
 		r[14] |= pr->fwd_sel ? BIT(27) : 0;
 		r[14] |= pr->fwd_act << 18;
 		/* The SDK calls this bit FWD_SEL, and our fwd_sel ACT_MSK_FWD.
-		 * It lets the forward action overwrite any drop. Without
-		 * ACT_MSK_FWD there is no forward action and it does nothing,
-		 * so the companion row of a pair can have it set.
+		 * It lets the forward action overwrite any drop, which only a
+		 * rule that bypasses the other checks as well may do.
 		 */
-		r[14] |= BIT(14);
+		r[14] |= pr->bypass_sel ? BIT(14) : 0;
 	}
 	if (pr->phase == PHASE_VACL)
 		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
@@ -1878,6 +1925,7 @@ static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
 	regmap_read(priv->map, RTL930X_PIE_BLK_TMPLTE_CTRL(block), &templates);
 
 	b->ingress = block < priv->pie->n_blocks / 2;
+	b->gate = block == RTL930X_GATE_BLOCK;
 	b->flow = block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
 		  block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
 	b->iacl = !!(phase & BIT(block));
@@ -1934,6 +1982,26 @@ void otto_pie_930x_flow_release(struct otto_dsa_priv *priv)
 	WRITE_ONCE(priv->flow_pie_reserved, false);
 }
 
+/* Of the rules in a group of blocks that match, only the one at the lowest index
+ * acts. The tag gate gets a group of its own, so that a tc rule that only mirrors
+ * or counts a frame does not hide it. Where both groups act, the one with the
+ * lower ID comes first, which is group 0 of tc (Realtek GPL SDK, dal_longan_pie.c).
+ */
+static int otto_pie_930x_gate_block_init(struct otto_dsa_priv *priv)
+{
+	int err;
+
+	err = regmap_write(priv->map, RTL930X_PIE_BLK_GROUP_CTRL(RTL930X_GATE_BLOCK),
+			   RTL930X_GATE_BLOCK << 4 | RTL930X_GATE_BLOCK);
+	if (err)
+		return err;
+
+	/* A port without a VLAN filter replaces the VID, so match the original tag */
+	return regmap_clear_bits(priv->map, RTL930X_PIE_CTRL,
+				 RTL930X_PIE_CTRL_V_TMPLTE0_IOTAG_SEL |
+				 RTL930X_PIE_CTRL_V_TMPLTE0_IOTAG_FMT);
+}
+
 static int otto_pie_930x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
@@ -1943,12 +2011,17 @@ static int otto_pie_930x_setup(struct otto_dsa_priv *priv)
 	if (err)
 		return err;
 
-	/* Blocks with the same group ID form a logical block: the eight of tc */
+	/* Blocks with the same group ID form a logical block: the eight of tc, but
+	 * for the one of the tag gate
+	 */
 	for (int i = 0; i < otto_pie_930x_cfg.tc_blocks; i++) {
 		err = regmap_write(priv->map, RTL930X_PIE_BLK_GROUP_CTRL(i), 0);
 		if (err)
 			return err;
 	}
+	err = otto_pie_930x_gate_block_init(priv);
+	if (err)
+		return err;
 
 	err = otto_pie_user_template_write(priv, RTL930X_PIE_TMPLTE_CTRL(PIE_USER_TEMPLATE),
 					   rtl930x_user_template);
@@ -1988,6 +2061,10 @@ static const u8 rtl930x_block_templates[][2] = {
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.cls_flower = true,
 	.flow_first = RTL930X_PIE_FLOW_FIRST,
+	.regions = {
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL930X_GATE_BLOCK, 0), PIE_BLOCK_SIZE / 2 },
+		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL930X_GATE_BLOCK, 64), PIE_BLOCK_SIZE / 2 },
+	},
 	.group_blocks = 8,
 	.n_blocks = ARRAY_SIZE(rtl930x_block_templates),
 	.rule_id_is_log_counter = true,

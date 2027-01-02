@@ -766,8 +766,8 @@ static void otto_fdb_vlan_macs_prune(struct otto_dsa_priv *priv)
 }
 
 /* RTNL keeps the port list and bridge associations stable for the scan. */
-static bool otto_fdb_first_bridge_port(struct dsa_switch *ds,
-				       struct dsa_port *first, struct net_device *br)
+bool otto_fdb_first_bridge_port(struct dsa_switch *ds, struct dsa_port *first,
+				struct net_device *br)
 {
 	struct dsa_port *dp;
 

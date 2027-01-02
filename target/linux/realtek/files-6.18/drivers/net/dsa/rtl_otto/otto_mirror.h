@@ -40,6 +40,10 @@ struct otto_mirror_cfg {
 	int (*get_config)(struct otto_mirror_config *config, int group, int port);
 	/* PIE mirrors through a group instead of a copy-to-port action. */
 	bool pie_group;
+	/* The type in @ctrl of a group PIE mirrors through, where that is another
+	 * than for ports. Such a group is not shared with ports.
+	 */
+	u32 pie_type;
 };
 
 extern const struct otto_mirror_cfg otto_mirror_838x_cfg;

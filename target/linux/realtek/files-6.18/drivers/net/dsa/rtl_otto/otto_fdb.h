@@ -36,6 +36,8 @@ int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv);
 void otto_fdb_vlan_macs_stop(struct otto_dsa_priv *priv);
 void otto_fdb_vlan_macs_drop(struct otto_dsa_priv *priv, u16 vid);
 void otto_fdb_vlan_macs_changed(struct otto_dsa_priv *priv);
+bool otto_fdb_first_bridge_port(struct dsa_switch *ds, struct dsa_port *first,
+				struct net_device *br);
 
 int otto_fdb_init(struct device *dev, struct otto_dsa_priv *priv);
 

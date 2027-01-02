@@ -21,8 +21,8 @@
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
-/* Fasttrack can reserve blocks 3..15; blocks 0..2 always remain with tc */
-#define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
+/* Fasttrack can reserve blocks 4..15; block 3 is the tag gate, 0..2 stay with tc */
+#define RTL930X_PIE_FLOW_FIRST	(4 * PIE_BLOCK_SIZE)
 #define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
 
 struct pie_rule;
@@ -33,6 +33,7 @@ struct otto_pie_tc_block {
 	u16 used;
 	u8 templates[2];
 	bool ingress;
+	bool gate;	/* holds the tag gate, never tc rules */
 	bool flow;	/* flow offload can reserve it */
 	bool iacl;	/* in the IACL phase, not in the VACL phase */
 	bool lookup;
@@ -109,7 +110,7 @@ struct otto_pie_cfg {
 /* What happens to the frames of @key, say a VLAN, that come in on @ports */
 struct otto_pie_set_rule {
 	u64 ports;	/* none: no rule, all bits: after an error nobody knows */
-	u32 key;	/* a set has one rule for each */
+	u64 key;	/* a set has one rule for each */
 	u16 val;
 	struct otto_pie_set_rule *match;	/* the one wanted in this row, or its row */
 };
@@ -143,7 +144,8 @@ int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
 		      enum otto_pie_region region,
 		      void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
 				   struct pie_rule *pr));
-int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports);
+int otto_pie_set_want(struct otto_pie_set *set, u64 key, u16 val, u64 ports);
+u64 otto_pie_set_stale_ports(struct otto_pie_set *set);
 int otto_pie_set_grow(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_shrink(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_sync(struct otto_dsa_priv *priv, struct otto_pie_set *set);

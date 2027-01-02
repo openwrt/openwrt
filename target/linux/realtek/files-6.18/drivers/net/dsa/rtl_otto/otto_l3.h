@@ -152,8 +152,8 @@ struct otto_l3_config {
 	/* DMAC entries the next hop field of an L2 entry can name, at most MAX_DMACS */
 	int n_dmacs;
 	int (*host_route_write)(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt);
-	void (*get_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
-	void (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx, struct otto_l3tbl_router_mac *m);
+	int (*set_router_mac)(struct otto_l3_ctrl *ctrl, u32 idx,
+			      const struct otto_l3tbl_router_mac *m);
 	void (*get_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 *dmac_id, u16 *interface);
 	int (*set_nexthop)(struct otto_l3_ctrl *ctrl, int idx, u16 dmac_id, u16 interface);
 	int (*route_lookup_hw)(struct otto_l3_ctrl *ctrl, struct otto_l3_route *rt);
@@ -175,6 +175,12 @@ struct otto_l3_config {
 	/* ROUTING_EXCPT_CTRL of a family that routes through the PIE */
 	u32 excpt_ctrl;
 	int (*setup)(struct otto_l3_ctrl *ctrl);
+	/* Write what depends on the ports, bridges, VLANs and uppers again, where
+	 * that has changed: PIE routes and the tag gate, or the router MACs.
+	 * isolation_work calls it with RTNL and resource_lock held, and again
+	 * after an error.
+	 */
+	int (*isolation_sync)(struct otto_l3_ctrl *ctrl);
 	void (*dbgfs_init)(struct otto_l3_ctrl *ctrl);
 	/* Print the router MAC table as the hardware holds it */
 	int (*router_mac_dump)(struct otto_l3_ctrl *ctrl, struct seq_file *s);
@@ -205,7 +211,7 @@ struct otto_l3_ctrl {
 	struct notifier_block ne_nb;
 	struct notifier_block nd_nb;
 	struct notifier_block inet6addr_nb;	/* addresses come and go: disable_ipv6 */
-	struct notifier_block sw_nb;	/* VLANs of bridges themselves, for the tag gate */
+	struct notifier_block sw_nb;	/* VLANs of bridges and their ports, for isolation_work */
 	struct delayed_work resync_work;
 	unsigned int resync_delay;
 	bool resync_wanted;
@@ -227,14 +233,14 @@ struct otto_l3_ctrl {
 	struct work_struct bridge_work;	/* follows the VIDs of bridges */
 	struct delayed_work l2_wait_work;	/* looks for these entries */
 	atomic64_t ports_changed;
-	struct delayed_work isolation_work;	/* writes PIE routes again */
-	struct otto_pie_set gate;	/* VLANs that Linux routes, see otto_l3pie_gate_sync() */
+	struct delayed_work isolation_work;	/* calls isolation_sync() */
+	/* The tag gate, see otto_l3pie_gate_sync() and otto_l3tbl_gate_collect() */
+	struct otto_pie_set gate;	/* VLANs that Linux routes */
 	struct otto_pie_set gate_traps;	/* of the other frames */
-	struct otto_pie_set gate_shut;	/* of all while a rule is missing */
+	struct otto_pie_set gate_shut;	/* of all while a rule is missing, RTL83xx */
 	struct list_head routes_list;
 	struct otto_l3_route *pie_routes[PIE_ROUTE_ROWS];	/* the one in each row, RTL83xx */
 	DECLARE_HASHTABLE(gw_routes, 8);	/* routes by type, gateway and its device */
-	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);
 	DECLARE_BITMAP(host_route_use_bm, MAX_HOST_ROUTES);
 	struct otto_l3tbl_intf interfaces[MAX_SMACS];
@@ -243,7 +249,9 @@ struct otto_l3_ctrl {
 	unsigned int *dmac_refs;		/* routes holding each */
 	u64 switch_macs[MAX_SWITCH_MACS];	/* MAC of each switch MAC entry */
 	unsigned int switch_mac_refs[MAX_SWITCH_MACS];	/* routes holding each */
-	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries written here */
+	DECLARE_BITMAP(router_mac_bm, MAX_ROUTER_MACS);	/* entries the hardware may hold */
+	struct otto_l3tbl_router_mac rmac_have[MAX_ROUTER_MACS];	/* valid where known */
+	struct otto_l3tbl_router_mac rmac_want[MAX_ROUTER_MACS];	/* under resource_lock */
 	bool prefix_rows_stale;	/* a move failed, the rows are not where we say */
 	bool v4_fwd_off;	/* IPv4 forwarding stays in software */
 	bool v6_fwd_off;	/* IPv6 forwarding stays in software */
