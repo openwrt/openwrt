@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zheng Dai <dai20240131@163.com>
+Date: Fri, 1 Jan 2027 22:00:00 +0800
+Subject: [PATCH] arm64: dts: rockchip: add LED aliases for Orange Pi 5 Ultra
+
+Add OpenWrt LED aliases so the blue LED can show boot, failsafe,
+running and upgrade status. Drop the default heartbeat trigger and
+turn the LED on by default.
+
+Signed-off-by: Zheng Dai <dai20240131@163.com>
+---
+
+--- a/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-ultra.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-ultra.dts
+@@ -12,6 +12,13 @@
+ 	model = "Xunlong Orange Pi 5 Ultra";
+ 	compatible = "xunlong,orangepi-5-ultra", "rockchip,rk3588";
+
++	aliases {
++		led-boot = &led_blue_pwm;
++		led-failsafe = &led_blue_pwm;
++		led-running = &led_blue_pwm;
++		led-upgrade = &led_blue_pwm;
++	};
++
+ 	hdmi1-con {
+ 		compatible = "hdmi-connector";
+ 		type = "a";
+@@ -57,6 +64,8 @@
+
+ &led_blue_pwm {
+ 	pwms = <&pwm4 0 25000 PWM_POLARITY_INVERTED>;
++	/delete-property/ linux,default-trigger;
++	default-state = "on";
+ };
+
+ &led_green_pwm {

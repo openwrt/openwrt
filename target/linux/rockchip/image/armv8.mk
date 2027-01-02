@@ -504,6 +504,14 @@ define Device/widora_mangopi-m28k
 endef
 TARGET_DEVICES += widora_mangopi-m28k
 
+define Device/xunlong_orangepi-5-ultra
+  $(Device/rk3588)
+  DEVICE_VENDOR := Xunlong
+  DEVICE_MODEL := Orange Pi 5 Ultra
+  DEVICE_PACKAGES := blkdiscard block-mount kmod-button-hotplug kmod-hwmon-pwmfan kmod-input-adc-keys kmod-nvme kmod-r8169
+endef
+TARGET_DEVICES += xunlong_orangepi-5-ultra
+
 define Device/xunlong_orangepi-r1-plus
   $(Device/rk3328)
   DEVICE_VENDOR := Xunlong
