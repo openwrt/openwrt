@@ -213,7 +213,16 @@ kernel_nconfig: prepare_kernel_conf
 kernel_xconfig: prepare_kernel_conf
 	$(_SINGLE)$(NO_TRACE_MAKE) -C target/linux xconfig
 
-$(STAGING_DIR_HOST)/.prereq-build: include/prereq-build.mk
+# The stamp lists the host tool links set up by the check. Depend only on
+# those that are broken now, so that the check reruns if a tool is gone, but
+# not if it is merely newer than the stamp. An empty stamp predates the list.
+PREREQ_HOST_LINKS:=$(if $(wildcard $(STAGING_DIR_HOST)/.prereq-build),$(shell cat $(STAGING_DIR_HOST)/.prereq-build))
+PREREQ_BROKEN_LINKS:=$(foreach l,$(addprefix $(STAGING_DIR_HOST)/bin/,$(PREREQ_HOST_LINKS)),$(if $(realpath $(l)),,$(l)))
+
+$(PREREQ_BROKEN_LINKS): ;
+
+$(STAGING_DIR_HOST)/.prereq-build: include/prereq-build.mk $(if $(wildcard $(STAGING_DIR_HOST)/.prereq-build),$(if $(PREREQ_HOST_LINKS),$(PREREQ_BROKEN_LINKS),FORCE))
+	rm -f $@
 	mkdir -p tmp
 	@$(_SINGLE)$(NO_TRACE_MAKE) -j1 -r -s -f $(TOPDIR)/include/prereq-build.mk prereq 2>/dev/null || { \
 		echo "Prerequisite check failed. Use FORCE=1 to override."; \
@@ -225,7 +234,8 @@ $(STAGING_DIR_HOST)/.prereq-build: include/prereq-build.mk
 		false; \
 	}
   endif
-	touch $@
+	@$(_SINGLE)$(NO_TRACE_MAKE) -r -s -f $(TOPDIR)/include/prereq-build.mk host-links > $@.tmp
+	mv $@.tmp $@
 
 printdb: FORCE
 	@$(_SINGLE)$(NO_TRACE_MAKE) -p $@ V=99 DUMP_TARGET_DB=1 2>&1
