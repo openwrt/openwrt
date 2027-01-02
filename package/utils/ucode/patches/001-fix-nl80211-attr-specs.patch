@@ -1,0 +1,59 @@
+From 16e456da71d82decf47579f7598aa9703e23cba0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Lutz=20M=C3=BCller?= <github@topfrose.de>
+Date: Fri, 25 Dec 2026 23:08:26 +0100
+Subject: [PATCH] nl80211: fix NL80211_ATTR_BSS_BASIC_RATES, NL80211_ATTR_KEYS,
+ and NL80211_ATTR_MESH_ID specs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Linux kernel's nl80211 attribute policy expects
+NL80211_ATTR_BSS_BASIC_RATES as a binary array of u8 IEEE 802.11 rate
+values (in 500 kbps units) rather than u32 elements.
+
+Additionally, NL80211_ATTR_KEYS lacks DF_MULTIPLE alongside DF_AUTOIDX,
+causing array inputs to pack as an empty nested container so WEP keys
+are omitted on IBSS joins, and NL80211_ATTR_MESH_ID lacks DF_BINARY,
+causing nla_put() to include the trailing NUL terminator in nla_len() so
+mesh IDs do not match peers configured by iw or wpa_supplicant.
+
+Change NL80211_ATTR_BSS_BASIC_RATES from DT_U32 to DT_U8, add
+DF_MULTIPLE to NL80211_ATTR_KEYS, and add DF_BINARY to
+NL80211_ATTR_MESH_ID so NL80211_CMD_JOIN_IBSS and NL80211_CMD_JOIN_MESH
+requests succeed with proper attribute encoding.
+
+Suggested-by: Mieczyslaw Nalewaj <namiltd@yahoo.com>
+Signed-off-by: Lutz Müller <github@topfrose.de>
+---
+ lib/nl80211.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/lib/nl80211.c
++++ b/lib/nl80211.c
+@@ -965,7 +965,7 @@ static const uc_nl_nested_spec_t nl80211
+ 		{ NL80211_ATTR_BEACON_INTERVAL, "beacon_interval", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_BEACON_TAIL, "beacon_tail", DT_STRING, DF_BINARY, NULL },
+ 		{ NL80211_ATTR_BSS, "bss", DT_NESTED, 0, &nl80211_bss_nla },
+-		{ NL80211_ATTR_BSS_BASIC_RATES, "bss_basic_rates", DT_U32, DF_ARRAY, NULL },
++		{ NL80211_ATTR_BSS_BASIC_RATES, "bss_basic_rates", DT_U8, DF_ARRAY, NULL },
+ 		{ NL80211_ATTR_CENTER_FREQ1, "center_freq1", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_CENTER_FREQ2, "center_freq2", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_CHANNEL_WIDTH, "channel_width", DT_U32, 0, NULL },
+@@ -998,7 +998,7 @@ static const uc_nl_nested_spec_t nl80211
+ 		{ NL80211_ATTR_IFTYPE, "iftype", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_INACTIVITY_TIMEOUT, "inactivity_timeout", DT_U16, 0, NULL },
+ 		{ NL80211_ATTR_INTERFACE_COMBINATIONS, "interface_combinations", DT_NESTED, DF_MULTIPLE|DF_AUTOIDX, &nl80211_ifcomb_nla },
+-		{ NL80211_ATTR_KEYS, "keys", DT_NESTED, DF_AUTOIDX, &nl80211_keys_nla },
++		{ NL80211_ATTR_KEYS, "keys", DT_NESTED, DF_MULTIPLE|DF_AUTOIDX, &nl80211_keys_nla },
+ 		{ NL80211_ATTR_KEY_SEQ, "key_seq", DT_STRING, DF_BINARY, NULL },
+ 		{ NL80211_ATTR_KEY_TYPE, "key_type", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_LOCAL_MESH_POWER_MODE, "local_mesh_power_mode", DT_U32, 0, NULL },
+@@ -1006,7 +1006,7 @@ static const uc_nl_nested_spec_t nl80211
+ 		{ NL80211_ATTR_MAC_MASK, "mac_mask", DT_LLADDR, 0, NULL },
+ 		{ NL80211_ATTR_MCAST_RATE, "mcast_rate", DT_U32, 0, NULL },
+ 		{ NL80211_ATTR_MEASUREMENT_DURATION, "measurement_duration", DT_U16, 0, NULL },
+-		{ NL80211_ATTR_MESH_ID, "mesh_id", DT_STRING, 0, NULL },
++		{ NL80211_ATTR_MESH_ID, "mesh_id", DT_STRING, DF_BINARY, NULL },
+ 		{ NL80211_ATTR_MESH_PARAMS, "mesh_params", DT_NESTED, 0, &nl80211_mesh_params_nla },
+ 		{ NL80211_ATTR_MESH_SETUP, "mesh_setup", DT_NESTED, 0, &nl80211_mesh_setup_nla },
+ 		{ NL80211_ATTR_MGMT_SUBTYPE, "mgmt_subtype", DT_U8, 0, NULL },
