@@ -1,0 +1,123 @@
+From 237e913f77c9ca04be7e705373832401082992c3 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 18 Dec 2026 18:30:00 +0100
+Subject: [PATCH] netfilter: flowtable: check the dst of direct xmit flows
+
+A direct xmit flow does not keep its dst, so nothing notices when the
+route or an xfrm policy changes. With hardware offload enabled all flows
+to Ethernet devices are direct xmit flows. They keep using the old
+gateway, and bypass a new IPsec policy in plaintext, for as long as
+there is traffic. Without the offload flag both work at once.
+
+Commit edd51a233438 ("netfilter: flowtable: tear down flow entries with
+stale dst from GC") is meant for hardware offload, but has no dst to
+check for these flows.
+
+Hold the dst in direct xmit flows too and include that check in the gc,
+so that the flow is torn down within a second. The next packet takes the
+normal path, and sets up a new flow.
+
+Fixes: 73f97025a972 ("netfilter: nft_flow_offload: use direct xmit if hardware offload is enabled")
+Link: https://lore.kernel.org/all/20261219133335.1600025-1-matjss3346@gmail.com/
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+--- a/include/net/netfilter/nf_flow_table.h
++++ b/include/net/netfilter/nf_flow_table.h
+@@ -141,12 +141,10 @@ struct flow_offload_tuple {
+ 					port_vlans:2,
+ 					in_vlan_ingress:2;
+ 	u16				mtu;
++	u32				dst_cookie;
++	struct dst_entry		*dst_cache;
+ 	union {
+-		struct {
+-			struct dst_entry *dst_cache;
+-			u32		ifidx;
+-			u32		dst_cookie;
+-		};
++		u32			ifidx;
+ 		struct {
+ 			u32		ifidx;
+ 			u32		hw_ifidx;
+@@ -297,6 +295,14 @@ int flow_offload_add(struct nf_flowtable
+ void flow_offload_refresh(struct nf_flowtable *flow_table,
+ 			  struct flow_offload *flow, bool force);
+ 
++static inline bool nf_flow_dst_check(struct flow_offload_tuple *tuple)
++{
++	if (!tuple->dst_cache)
++		return true;
++
++	return dst_check(tuple->dst_cache, tuple->dst_cookie);
++}
++
+ struct flow_offload_tuple_rhash *flow_offload_lookup(struct nf_flowtable *flow_table,
+ 						     struct flow_offload_tuple *tuple);
+ void nf_flow_table_gc_run(struct nf_flowtable *flow_table);
+--- a/net/netfilter/nf_flow_table_core.c
++++ b/net/netfilter/nf_flow_table_core.c
+@@ -121,6 +121,12 @@ static int flow_offload_fill_route(struc
+ 	}
+ 	flow_tuple->encap_num = route->tuple[dir].in.num_encaps;
+ 
++	/* A direct xmit flow does not send through the dst, but holds it to
++	 * notice that the route or the xfrm policies changed.
++	 */
++	flow_tuple->dst_cache = dst;
++	flow_tuple->dst_cookie = flow_offload_dst_cookie(flow_tuple);
++
+ 	switch (route->tuple[dir].xmit_type) {
+ 	case FLOW_OFFLOAD_XMIT_DIRECT:
+ 		memcpy(flow_tuple->out.h_dest, route->tuple[dir].out.h_dest,
+@@ -132,13 +138,10 @@ static int flow_offload_fill_route(struc
+ 		flow_tuple->bridge_vlan = route->tuple[dir].out.bridge_vlan;
+ 		flow_tuple->port_vlans = route->tuple[dir].out.port_vlans;
+ 		flow_tuple->out.hw_ifidx = route->tuple[dir].out.hw_ifindex;
+-		dst_release(dst);
+ 		break;
+ 	case FLOW_OFFLOAD_XMIT_XFRM:
+ 	case FLOW_OFFLOAD_XMIT_NEIGH:
+ 		flow_tuple->ifidx = route->tuple[dir].out.ifindex;
+-		flow_tuple->dst_cache = dst;
+-		flow_tuple->dst_cookie = flow_offload_dst_cookie(flow_tuple);
+ 		break;
+ 	default:
+ 		WARN_ON_ONCE(1);
+@@ -152,9 +155,7 @@ static int flow_offload_fill_route(struc
+ static void nft_flow_dst_release(struct flow_offload *flow,
+ 				 enum flow_offload_tuple_dir dir)
+ {
+-	if (flow->tuplehash[dir].tuple.xmit_type == FLOW_OFFLOAD_XMIT_NEIGH ||
+-	    flow->tuplehash[dir].tuple.xmit_type == FLOW_OFFLOAD_XMIT_XFRM)
+-		dst_release(flow->tuplehash[dir].tuple.dst_cache);
++	dst_release(flow->tuplehash[dir].tuple.dst_cache);
+ }
+ 
+ void flow_offload_route_init(struct flow_offload *flow,
+@@ -618,6 +619,8 @@ static void nf_flow_offload_gc_step(stru
+ 
+ 	if (nf_flow_has_expired(flow) ||
+ 	    nf_ct_is_dying(flow->ct) ||
++	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_ORIGINAL].tuple) ||
++	    !nf_flow_dst_check(&flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple) ||
+ 	    !nf_flow_dst_valid(flow_table, flow, FLOW_OFFLOAD_DIR_ORIGINAL) ||
+ 	    !nf_flow_dst_valid(flow_table, flow, FLOW_OFFLOAD_DIR_REPLY) ||
+ 	    nf_flow_custom_gc(flow_table, flow)) {
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -258,15 +258,6 @@ static bool nf_flow_exceeds_mtu(const st
+ 	return true;
+ }
+ 
+-static inline bool nf_flow_dst_check(struct flow_offload_tuple *tuple)
+-{
+-	if (tuple->xmit_type != FLOW_OFFLOAD_XMIT_NEIGH &&
+-	    tuple->xmit_type != FLOW_OFFLOAD_XMIT_XFRM)
+-		return true;
+-
+-	return dst_check(tuple->dst_cache, tuple->dst_cookie);
+-}
+-
+ static unsigned int nf_flow_xmit_xfrm(struct sk_buff *skb,
+ 				      const struct nf_hook_state *state,
+ 				      struct dst_entry *dst)

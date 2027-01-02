@@ -1,0 +1,86 @@
+From 9d20b7b8d18767f811725116b7b2493134a431a6 Mon Sep 17 00:00:00 2001
+From: Mateusz Trzesiński <matjss3346@gmail.com>
+Date: Fri, 18 Dec 2026 22:30:00 +0100
+Subject: [PATCH] netfilter: flowtable: check the inbound xfrm policy
+
+ip_forward() and ip6_forward() drop packets that should have arrived
+through IPsec according to the inbound xfrm policies, but did not. The
+flowtable does not check this, so it still forwards plaintext packets
+that match a flow.
+
+Check the policy before the flowtable takes a packet. If it fails, pass
+the packet on to the normal path, which drops it, or accepts it if
+disable_policy is set on the interface. Do it before the flow is
+refreshed, so that these packets do not keep it alive. Decrypted packets
+have a secpath and pass. Without xfrm policies this costs no lookup.
+
+A policy can be for one output device only. Attach the route of the flow
+for the check, so that it sees the device, as in the forward path.
+
+Fixes: 97add9f0d66d ("netfilter: flow table support for IPv4")
+Fixes: 0995210753a2 ("netfilter: flow table support for IPv6")
+Signed-off-by: Mateusz Trzesiński <matjss3346@gmail.com>
+---
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -13,6 +13,7 @@
+ #include <net/ipv6.h>
+ #include <net/ip6_route.h>
+ #include <net/neighbour.h>
++#include <net/xfrm.h>
+ #include <net/netfilter/nf_flow_table.h>
+ #include <net/netfilter/nf_conntrack_acct.h>
+ /* For layer 4 checksum field offset. */
+@@ -367,6 +368,25 @@ nf_flow_offload_lookup(struct nf_flowtab
+ 	return flow_offload_lookup(flow_table, &tuple);
+ }
+ 
++/* As in ip_forward() and ip6_forward(), where the packet has its route: the
++ * policies can be for one output device only.
++ */
++static bool nf_flow_xfrm_policy_check(const struct flow_offload_tuple *tuple,
++				      struct sk_buff *skb,
++				      unsigned short family)
++{
++	bool ret;
++
++	if (!tuple->dst_cache || skb_dst(skb))
++		return xfrm_policy_check(NULL, XFRM_POLICY_FWD, skb, family);
++
++	skb_dst_set_noref(skb, tuple->dst_cache);
++	ret = xfrm_policy_check(NULL, XFRM_POLICY_FWD, skb, family);
++	skb_dst_drop(skb);
++
++	return ret;
++}
++
+ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 				   struct nf_flowtable *flow_table,
+ 				   struct flow_offload_tuple_rhash *tuplehash,
+@@ -394,6 +414,13 @@ static int nf_flow_offload_forward(struc
+ 		return 0;
+ 	}
+ 
++	/* Leave it to ip_forward() to drop the packet, which also knows about
++	 * disable_policy. The policy check looks at IPCB.
++	 */
++	memset(IPCB(skb), 0, sizeof(struct inet_skb_parm));
++	if (!nf_flow_xfrm_policy_check(&tuplehash->tuple, skb, AF_INET))
++		return 0;
++
+ 	if (skb_try_make_writable(skb, thoff + ctx->hdrsize))
+ 		return -1;
+ 
+@@ -690,6 +717,12 @@ static int nf_flow_offload_ipv6_forward(
+ 		return 0;
+ 	}
+ 
++	/* Leave it to ip6_forward() to drop the packet, which also knows about
++	 * disable_policy.
++	 */
++	if (!nf_flow_xfrm_policy_check(&tuplehash->tuple, skb, AF_INET6))
++		return 0;
++
+ 	if (skb_try_make_writable(skb, thoff + ctx->hdrsize))
+ 		return -1;
+ 
