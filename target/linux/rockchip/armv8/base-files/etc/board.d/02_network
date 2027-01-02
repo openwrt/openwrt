@@ -35,6 +35,13 @@ rockchip_setup_interfaces()
 	widora,mangopi-m28k)
 		ucidef_set_interfaces_lan_wan 'eth0' 'eth1'
 		;;
+	friendlyarm,nanopc-t6-lts)
+		ucidef_set_network_device_path 'eth0' \
+		'platform/a41000000.pcie/pci0004:40/0004:40:00.0/0004:41:00.0'
+		ucidef_set_network_device_path 'eth1' \
+		'platform/a40800000.pcie/pci0002:20/0002:20:00.0/0002:21:00.0'
+		ucidef_set_interfaces_lan_wan 'eth0' 'eth1'
+		;;
 	friendlyarm,nanopi-r5s)
 		ucidef_set_interfaces_lan_wan 'eth1 eth2' 'eth0'
 		;;
@@ -83,6 +90,7 @@ rockchip_setup_macs()
 	case "$board" in
 	armsom,sige7|\
 	friendlyarm,nanopc-t6|\
+	friendlyarm,nanopc-t6-lts|\
 	friendlyarm,nanopi-m5|\
 	friendlyarm,nanopi-r2c|\
 	friendlyarm,nanopi-r2s|\
