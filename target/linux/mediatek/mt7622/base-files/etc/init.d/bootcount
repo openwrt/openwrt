@@ -6,10 +6,15 @@ boot() {
 	case $(board_name) in
 	dlink,eagle-pro-ai-m32-a1|\
 	dlink,eagle-pro-ai-r32-a1)
+		local want cur
 		if grep -q boot_part=Kernel1 /proc/cmdline; then
-			fw_setenv boot_part 1
+			want=1
 		else
-			fw_setenv boot_part 2
+			want=2
+		fi
+		cur="$(fw_printenv -n boot_part 2>/dev/null)"
+		if [ "$cur" != "$want" ]; then
+			fw_setenv boot_part "$want"
 		fi
 		;;
 	linksys,e8450)
