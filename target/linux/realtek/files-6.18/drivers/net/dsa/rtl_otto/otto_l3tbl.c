@@ -1146,17 +1146,19 @@ int otto_l3tbl_930x_setup(struct otto_l3_ctrl *ctrl)
 	if (err)
 		return err;
 
-	err = regmap_write_bits(priv->map, RTL930X_L3_IP_MTU_CTRL(1), 0xffff, DEFAULT_MTU);
+	priv->intf_mtus[2] = DEFAULT_MTU;
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP_MTU_CTRL(2), 0xffff, DEFAULT_MTU);
 	if (err)
 		return err;
-	err = regmap_write_bits(priv->map, RTL930X_L3_IP6_MTU_CTRL(1), 0xffff, DEFAULT_MTU);
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP6_MTU_CTRL(2), 0xffff, DEFAULT_MTU);
 	if (err)
 		return err;
-	err = regmap_write_bits(priv->map, RTL930X_L3_IP_MTU_CTRL(1), 0xffff0000,
+	priv->intf_mtus[3] = DEFAULT_MTU;
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP_MTU_CTRL(2), 0xffff0000,
 				DEFAULT_MTU << 16);
 	if (err)
 		return err;
-	err = regmap_write_bits(priv->map, RTL930X_L3_IP6_MTU_CTRL(1), 0xffff0000,
+	err = regmap_write_bits(priv->map, RTL930X_L3_IP6_MTU_CTRL(2), 0xffff0000,
 				DEFAULT_MTU << 16);
 	if (err)
 		return err;
