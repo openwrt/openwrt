@@ -194,8 +194,7 @@ static void otto_mac_838x_set_eee(struct otto_dsa_priv *priv, int port, bool ena
 {
 	u32 v;
 
-	/* This works only for Ethernet ports, and on the RTL838X, ports from 24 are SFP */
-	if (port >= 24)
+	if (port >= priv->mac->eee_ports)
 		return;
 
 	pr_debug("In %s: setting port %d to %d\n", __func__, port, enable);
@@ -240,8 +239,7 @@ static void otto_mac_839x_set_eee(struct otto_dsa_priv *priv, int port, bool ena
 {
 	u32 v;
 
-	/* This works only for Ethernet ports, and on the RTL839X, ports above 47 are SFP */
-	if (port >= 48)
+	if (port >= priv->mac->eee_ports)
 		return;
 
 	pr_debug("In %s: setting port %d to %d\n", __func__, port, enable);
@@ -290,8 +288,7 @@ static void otto_mac_930x_set_eee(struct otto_dsa_priv *priv, int port, bool ena
 {
 	u32 v;
 
-	/* This works only for Ethernet ports, and on the RTL930X, ports from 26 are SFP */
-	if (port >= 26)
+	if (port >= priv->mac->eee_ports)
 		return;
 
 	pr_debug("In %s: setting port %d to %d\n", __func__, port, enable);
@@ -836,7 +833,7 @@ bool otto_mac_support_eee(struct dsa_switch *ds, int port)
 	struct otto_dsa_priv *priv = ds->priv;
 
 	/* TODO: do this better */
-	return (priv->ports[port].phy != 0);
+	return priv->ports[port].phy && port < priv->mac->eee_ports;
 }
 
 int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e)
@@ -883,6 +880,7 @@ static const struct phylink_mac_ops otto_mac_93xx_phylink_ops = {
 
 const struct otto_mac_cfg otto_mac_838x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
+	.eee_ports = 24,
 	.force_mode = {
 		.duplex_mask = RTL838X_DUPLEX_MODE,
 		.fc_force_en_mask = RTL838X_MAC_FORCE_FC_EN,
@@ -906,6 +904,7 @@ const struct otto_mac_cfg otto_mac_838x_cfg = {
 
 const struct otto_mac_cfg otto_mac_839x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 | MAC_1000FD,
+	.eee_ports = 48,
 	.force_mode = {
 		.duplex_mask = RTL839X_DUPLEX_MODE,
 		.fc_force_en_mask = RTL839X_MAC_FORCE_FC_EN,
@@ -929,6 +928,7 @@ const struct otto_mac_cfg otto_mac_839x_cfg = {
 const struct otto_mac_cfg otto_mac_930x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 |
 			MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
+	.eee_ports = 26,
 	.force_mode = {
 		.duplex_mask = RTL930X_DUPLEX_MODE,
 		.fc_force_en_mask = RTL930X_MAC_FORCE_FC_EN,
@@ -954,6 +954,7 @@ const struct otto_mac_cfg otto_mac_930x_cfg = {
 const struct otto_mac_cfg otto_mac_931x_cfg = {
 	.capabilities = MAC_ASYM_PAUSE | MAC_SYM_PAUSE | MAC_10 | MAC_100 |
 			MAC_1000FD | MAC_2500FD | MAC_5000FD | MAC_10000FD,
+	.eee_ports = RTL931X_CPU_PORT,
 	.force_mode = {
 		.duplex_mask = RTL931X_DUPLEX_MODE,
 		.fc_force_en_mask = RTL931X_MAC_FORCE_FC_EN,
