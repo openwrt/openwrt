@@ -101,6 +101,18 @@ config KERNEL_X86_VSYSCALL_EMULATION
 	  Disabling this option saves about 7K of kernel size and
 	  possibly 4K of additional runtime pagetable memory.
 
+config KERNEL_VIRTUALIZATION
+	bool
+
+config KERNEL_KVM
+	bool "Enable KVM hypervisor support on bcm2712 (Raspberry Pi 5)"
+	depends on TARGET_bcm27xx_bcm2712
+	select KERNEL_VIRTUALIZATION
+	help
+	  Build the arm64 Kernel-based Virtual Machine (KVM) hypervisor into
+	  the kernel, so the device can host virtual machines through
+	  /dev/kvm.
+
 config KERNEL_PERF_EVENTS
 	bool "Compile the kernel with performance events and counters"
 	select KERNEL_ARM_PMU if (arm || aarch64)
