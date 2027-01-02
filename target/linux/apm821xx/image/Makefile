@@ -41,6 +41,11 @@ define Build/export-dtb
 	cp $(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb $@
 endef
 
+# part 2 of the multi image: the separate initramfs, or a fake initrd
+MUIMAGE_INITRD = $(strip $(if $(CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE), \
+	$(KERNEL_BUILD_DIR)/initrd$(if $(TARGET_PER_DEVICE_ROOTFS),.$(ROOTFS_ID/$(DEVICE_NAME))).cpio$(strip $(call Build/initrd_compression)), \
+	$@.fakerd))
+
 define Build/MuImage-initramfs
 	rm -rf $@.fakerd $@.new
 
@@ -54,18 +59,21 @@ define Build/MuImage-initramfs
 	# Sadly, the "multi" image has to consists of three
 	# "fixed" parts in the following "fixed" order:
 	# 1. The kernel which is in $@
-	# 2. The (fake) initrd which is in $@.fakerd
+	# 2. The initrd: the separate initramfs, if the subtarget
+	#    builds one, or else a fake one in $@.fakerd
 	# 3. The device tree binary which is in $@.dtb
 	#
-	# Now, given that we use the function for the kernel which
-	# already has a initramfs image inside, we still have to
-	# add a "fake" initrd (which a mkimage header) in the second
-	# part of the legacy multi image. Since we need to put the
-	# device tree stuff into part 3.
+	# A kernel with the initramfs inside still needs the "fake"
+	# initrd (with a mkimage header) in the second part of the
+	# legacy multi image, since the device tree has to be part 3.
+	#
+	# A separate initramfs keeps the kernel small: U-Boot places
+	# the device tree right below 16 MiB and the kernel must not
+	# reach it (including its BSS), or it hangs without output.
 
 	-$(STAGING_DIR_HOST)/bin/mkimage -A $(LINUX_KARCH) -O linux -T multi -C $(1) \
 		-a $(KERNEL_LOADADDR) -e $(KERNEL_ENTRY) -n '$(BOARD_NAME) initramfs' \
-		-d $@:$@.fakerd:$(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb $@.new
+		-d $@:$(MUIMAGE_INITRD):$(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb $@.new
 	mv $@.new $@
 	rm -rf $@.fakerd
 endef
