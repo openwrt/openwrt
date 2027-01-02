@@ -1,0 +1,39 @@
+From f6cbf30c1a57633966fc626220fa2e3147db5aa4 Mon Sep 17 00:00:00 2001
+From: sudobrrr <saitejapalegarthuli4@gmail.com>
+Date: Sat, 19 Dec 2026 11:49:02 +0000
+Subject: [PATCH] wifi: brcmfmac: fix NULL pointer dereference in
+ brcmf_p2p_ifp_removed()
+
+When creating the P2P device interface fails in brcmf_p2p_create_p2pdev()
+(for instance if "p2p_disc" fails or times out), the driver disarms the
+vif event and frees p2p_vif. If the firmware still emits BRCMF_E_IF_ADD
+for that interface, brcmf_add_if() allocates a non-netdev brcmf_if and
+registers it in drvr->iflist[], while brcmf_notify_vif_event() aborts
+without assigning ifp->vif because the vif event is no longer armed.
+
+When the firmware subsequently sends BRCMF_E_IF_DEL (or during detach),
+brcmf_del_if() calls brcmf_p2p_ifp_removed() for that non-netdev ifp,
+which unconditionally dereferences ifp->vif via wdev_to_cfg(&vif->wdev)
+and causes a kernel NULL pointer dereference.
+
+Guard against a NULL ifp->vif in brcmf_p2p_ifp_removed() and return
+early so brcmf_del_if() can still free the orphaned ifp and clear
+drvr->iflist[].
+
+Closes: https://github.com/raspberrypi/linux/issues/7734
+Signed-off-by: sudobrrr <saitejapalegarthuli4@gmail.com>
+---
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c
+@@ -2438,6 +2438,8 @@ void brcmf_p2p_ifp_removed(struct brcmf_
+ 
+ 	brcmf_dbg(INFO, "P2P: device interface removed\n");
+ 	vif = ifp->vif;
++	if (!vif)
++		return;
+ 	cfg = wdev_to_cfg(&vif->wdev);
+ 	cfg->p2p.bss_idx[P2PAPI_BSSCFG_DEVICE].vif = NULL;
+ 	if (!locked) {

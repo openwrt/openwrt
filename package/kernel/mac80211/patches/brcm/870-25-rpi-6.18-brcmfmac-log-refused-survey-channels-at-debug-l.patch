@@ -1,0 +1,41 @@
+From 7b0090ac2e6ef164e94320a1a8e1617f542510f7 Mon Sep 17 00:00:00 2001
+From: Akkshar <57217402+Akkshar@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 19:30:43 +0000
+Subject: [PATCH] wifi: brcmfmac: log refused survey channels at debug level
+
+brcmf_set_channel() is only used by brcmf_cfg80211_dump_survey(), which
+skips a channel when the firmware refuses to tune to it. The refusal is
+logged with brcmf_err(), once per channel per survey. With
+CONFIG_BRCMDBG, as in the Raspberry Pi defconfigs, brcmf_err() is not
+rate limited at all; without it, net_ratelimit() still lets a burst of
+ten through.
+
+On a kernel without PREEMPT_RT that prints errors to a serial console,
+each line is written with interrupts off: about 7 ms for an
+82-character line at 115200 baud.
+
+The survey already handles the failure, so log it with brcmf_dbg(INFO).
+
+Tested on rpi-6.12.y (6.12.105, PREEMPT_VOLUNTARY) with a minute of
+scanning while disconnected: the firmware still refused 60 chanspec
+iovars, but nothing was logged and the worst wake-up was 51 us (stock:
+60 error lines, 60 stalls over 1 ms, worst 7,170 us).
+
+Link: https://github.com/raspberrypi/linux/issues/6049
+Signed-off-by: Akkshar <57217402+Akkshar@users.noreply.github.com>
+---
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -8503,7 +8503,8 @@ brcmf_set_channel(struct brcmf_cfg80211_
+ 	if (chspec != INVCHANSPEC) {
+ 		err = brcmf_fil_iovar_int_set(ifp, "chanspec", chspec);
+ 		if (err) {
+-			brcmf_err("set chanspec 0x%04x fail, reason %d\n", chspec, err);
++			brcmf_dbg(INFO, "set chanspec 0x%04x fail, reason %d\n",
++				  chspec, err);
+ 			err = -EINVAL;
+ 		}
+ 	} else {
