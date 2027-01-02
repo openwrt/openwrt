@@ -9,6 +9,7 @@
 
 #include "otto_l2.h"
 #include "otto_dsa.h"
+#include "otto_vlan.h"
 
 #define RTL838X_L2_BC_FLD(pmsk)			(pmsk << 9)
 #define RTL838X_L2_CTRL_0			(0x3200)
@@ -1932,6 +1933,7 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.enable_bcast_flood = otto_l2_930x_enable_bcast_flood,
 	.enable_flood = otto_l2_930x_enable_flood,
 	.enable_learning = otto_l2_930x_enable_learning,
+	.enable_mcast_flood = otto_vlan_930x_enable_mcast_flood,
 	.fast_age = otto_l2_930x_fast_age,
 	.hash_key = otto_l2_930x_hash_key,
 	.hash_seed = otto_l2_930x_hash_seed,
@@ -1962,6 +1964,7 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.enable_bcast_flood = otto_l2_931x_enable_bcast_flood,
 	.enable_flood = otto_l2_931x_enable_flood,
 	.enable_learning = otto_l2_931x_enable_learning,
+	.enable_mcast_flood = otto_vlan_931x_enable_mcast_flood,
 	.fast_age = otto_l2_931x_fast_age,
 	.hash_key = otto_l2_931x_hash_key,
 	.hash_seed = otto_l2_931x_hash_seed,

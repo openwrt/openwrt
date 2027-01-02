@@ -873,6 +873,15 @@ out_err:
 	dev_err(priv->dev, "Failed to configure VLAN profile %d: %d\n", profile, err);
 }
 
+/* Set whether @port is in the L2, IPv4 and IPv6 flood masks of the profile of all VLANs */
+void otto_vlan_930x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	u32 base = RTL930X_VLAN_PROFILE_SET(0) + 8;
+
+	for (int i = 0; i < 3; i++)
+		regmap_assign_bits(priv->map, base + i * 4, BIT(port), enable);
+}
+
 static void otto_vlan_930x_qinq_setup(struct otto_dsa_priv *priv)
 {
 	for (int i = 0; i < 4; i++)
@@ -1070,6 +1079,16 @@ static void otto_vlan_931x_profile_setup(struct otto_dsa_priv *priv, int profile
 	for (int i = 0; i < 7; i++)
 		regmap_write(priv->map, RTL931X_VLAN_PROFILE_SET(profile) + i * 4, p[i]);
 	pr_debug("Leaving %s\n", __func__);
+}
+
+/* Set whether @port is in the L2, IPv4 and IPv6 flood masks of the profile of all VLANs */
+void otto_vlan_931x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	/* Each mask is a pair of words, the one for the high ports first */
+	u32 base = RTL931X_VLAN_PROFILE_SET(0) + 4 + ((63 - port) / 32) * 4;
+
+	for (int i = 0; i < 3; i++)
+		regmap_assign_bits(priv->map, base + i * 8, BIT(port % 32), enable);
 }
 
 static void otto_vlan_931x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,

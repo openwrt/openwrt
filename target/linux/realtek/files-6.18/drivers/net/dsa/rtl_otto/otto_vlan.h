@@ -132,6 +132,8 @@ int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,
 			     struct netlink_ext_ack *extack);
 void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num);
 void otto_vlan_setup(struct otto_dsa_priv *priv);
+void otto_vlan_930x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
+void otto_vlan_931x_enable_mcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port);
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port);
 bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
