@@ -12,12 +12,12 @@ already exist and copy the mac-address used for the device to this
 property. This way, the MAC address can be accessed using procfs.
 
 ---
- net/core/of_net.c | 22 ++++++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ net/core/of_net.c | 39 ++++++++++++++++---
+ 1 file changed, 34 insertions(+), 5 deletions(-)
 
 --- a/net/core/of_net.c
 +++ b/net/core/of_net.c
-@@ -97,6 +97,27 @@ int of_get_mac_address_nvmem(struct devi
+@@ -99,6 +99,27 @@ int of_get_mac_address_nvmem(struct devi
  }
  EXPORT_SYMBOL(of_get_mac_address_nvmem);
  
@@ -42,10 +42,10 @@ property. This way, the MAC address can be accessed using procfs.
 +	return -ENOMEM;
 +}
 +
- /**
-  * of_get_mac_address()
-  * @np:		Caller's Device Node
-@@ -132,17 +153,23 @@ int of_get_mac_address(struct device_nod
+ #define ROCKCHIP_CPUID_LEN	16
+ 
+ /*
+@@ -229,21 +250,29 @@ int of_get_mac_address(struct device_nod
  
  	ret = of_get_mac_addr(np, "mac-address", addr);
  	if (!ret)
@@ -62,11 +62,18 @@ property. This way, the MAC address can be accessed using procfs.
 -		return 0;
 +		goto found;
  
--	return of_get_mac_address_nvmem(np, addr);
-+	ret = of_get_mac_address_nvmem(np, addr);
-+	if (ret)
+ 	ret = of_get_mac_address_nvmem(np, addr);
+-	if (!ret || ret == -EPROBE_DEFER)
++	if (ret == -EPROBE_DEFER)
 +		return ret;
++	if (!ret)
++		goto found;
 +
++	ret = of_get_mac_address_unique_id(np, addr);
++	if (ret)
+ 		return ret;
+ 
+-	return of_get_mac_address_unique_id(np, addr);
 +found:
 +	ret = of_add_mac_address(np, addr);
 +	return ret;
