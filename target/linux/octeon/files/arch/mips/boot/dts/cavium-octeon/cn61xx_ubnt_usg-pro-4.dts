@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree source for Ubiquiti UniFi Security Gateway Pro 4.
+ *
+ * Based on cn5020_ubnt_usg.dts (the USG-3P) adapted for the CN6120.
+ * Hardware probes + U-Boot DTB reconstruction, 2026-12-19:
+ *  - All 4 GbE ports are on pip interface@0 (interface@1 unused).
+ *  - eth0/1 -> smi0 phy@4/5 (Marvell 0x600d8443)
+ *  - eth2/3 -> smi1 phy@0/1 (Broadcom 0x0143bcb2)
+ *  - reset button GPIO 0 (active-low), blue LED GPIO 14, white LED GPIO 15
+ *    (both active-high).
+ */
+
+/include/ "octeon_3xxx.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "ubnt,usg-pro-4";
+	model = "Ubiquiti UniFi Security Gateway Pro 4";
+
+	soc@0 {
+		smi0: mdio@1180000001800 {
+			phy4: ethernet-phy@4 {
+				reg = <4>;
+				compatible = "ethernet-phy-ieee802.3-c22";
+			};
+			phy5: ethernet-phy@5 {
+				reg = <5>;
+				compatible = "ethernet-phy-ieee802.3-c22";
+			};
+		};
+
+		smi1: mdio@1180000001900 {
+			compatible = "cavium,octeon-3860-mdio";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x11800 0x00001900 0x0 0x40>;
+
+			phy0: ethernet-phy@0 {
+				reg = <0>;
+				compatible = "ethernet-phy-ieee802.3-c22";
+			};
+			phy1: ethernet-phy@1 {
+				reg = <1>;
+				compatible = "ethernet-phy-ieee802.3-c22";
+			};
+		};
+
+		pip: pip@11800a0000000 {
+			interface@0 {
+				ethernet@0 {
+					phy-handle = <&phy4>;
+				};
+
+				ethernet@1 {
+					phy-handle = <&phy5>;
+				};
+
+				ethernet@2 {
+					phy-handle = <&phy0>;
+				};
+
+				ethernet@3 {
+					compatible = "cavium,octeon-3860-pip-port";
+					reg = <0x3>;
+					/* placeholder: octeon_fill_mac_addresses() only patches
+					 * local-mac-address when the property exists and is
+					 * all-zero, so it must be present here too (the dtsi
+					 * only defines ports 0-2). */
+					local-mac-address = [00 00 00 00 00 00];
+					phy-handle = <&phy1>;
+				};
+			};
+		};
+
+		uart0: serial@1180000000800 {
+			/* verified against U-Boot DTB: 0x23c34600 = 600 MHz */
+			clock-frequency = <600000000>;
+		};
+
+		usbn: usbn@1180068000000 {
+			refclk-frequency = <12000000>;
+			refclk-type = "crystal";
+		};
+
+		mmc0: mmc@1180000002000 {
+			compatible = "cavium,octeon-6130-mmc";
+			reg = <0x11800 0x2000 0x00 0x100 0x11800 0x168 0x00 0x20>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <0x01 0x13 0x00 0x3f>;
+
+			mmc-slot@0 {
+				compatible = "cavium,octeon-6130-mmc-slot";
+				reg = <0>;
+				voltage-ranges = <0xce4 0xce4>;
+				spi-max-frequency = <26000000>;
+				cavium,bus-max-width = <8>;
+			};
+		};
+
+		uctl: uctl@118006f000000 {
+			compatible = "cavium,octeon-6335-uctl";
+			reg = <0x11800 0x6f000000 0x0 0x100>;
+			ranges; /* Direct mapping */
+			#address-cells = <2>;
+			#size-cells = <2>;
+			/* 12MHz, 24MHz and 48MHz allowed */
+			refclk-frequency = <12000000>;
+			/* Either "crystal" or "external" */
+			refclk-type = "crystal";
+
+			ehci@16f0000000000 {
+				compatible = "cavium,octeon-6335-ehci","usb-ehci";
+				reg = <0x16f00 0x00000000 0x0 0x100>;
+				interrupts = <0 56>;
+				big-endian-regs;
+			};
+			ohci@16f0000000400 {
+				compatible = "cavium,octeon-6335-ohci","usb-ohci";
+				reg = <0x16f00 0x00000400 0x0 0x100>;
+				interrupts = <0 56>;
+				big-endian-regs;
+			};
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_dome_white: led-0 {
+			function = "dome";
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio 15 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_dome_blue: led-1 {
+			function = "dome";
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio 14 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		key-restart {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	aliases {
+		pip = &pip;
+		smi0 = &smi0;
+		smi1 = &smi1;
+		led-boot = &led_dome_white;
+		led-failsafe = &led_dome_blue;
+		led-running = &led_dome_blue;
+		led-upgrade = &led_dome_blue;
+	};
+};

@@ -56,7 +56,8 @@ platform_copy_config() {
 		;;
 	er|\
 	ubnt,edgerouter-4|\
-	ubnt,edgerouter-6p)
+	ubnt,edgerouter-6p|\
+	ubnt,usg-pro-4)
 		platform_copy_config_helper /dev/mmcblk0p1 vfat
 		;;
 	cisco,vedge1000)
@@ -129,7 +130,8 @@ platform_do_upgrade() {
 	case "$board" in
 	er | \
 	ubnt,edgerouter-4 | \
-	ubnt,edgerouter-6p)
+	ubnt,edgerouter-6p | \
+	ubnt,usg-pro-4)
 		kernel=/dev/mmcblk0p1
 		;;
 	ubnt,erlite|\
@@ -166,6 +168,7 @@ platform_check_image() {
 	ubnt,edgerouter-6p | \
 	ubnt,erlite | \
 	ubnt,usg | \
+	ubnt,usg-pro-4 | \
 	cisco,vedge1000)
 		local kernel_length=$(tar xf $tar_file $board_dir/kernel -O | wc -c 2> /dev/null)
 		local rootfs_length=$(tar xf $tar_file $board_dir/root -O | wc -c 2> /dev/null)

@@ -26,6 +26,13 @@ do_sysinfo_octeon() {
 		;;
 
 	"UBNT_E220"*)
+		# The USG Pro 4 shares the E220 board ID with the EdgeRouter Pro.
+		# Distinguish them via the device tree, like E300/USG above.
+		case "$of_machine" in
+		"ubnt,usg-pro-4"*)
+			return 0
+			;;
+		esac
 		name="erpro"
 		;;
 
