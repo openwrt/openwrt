@@ -1052,8 +1052,9 @@ static void otto_l2_930x_learning_setup(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL930X_L2_TRK_STATIC_MV_LRN, 0);
 	regmap_write(priv->map, RTL930X_L2_TRK_STATIC_MV_LRN + 4, 0);
 
-	/* Limit learning to maximum: 32k entries, after that just flood (bits 0-1) */
-	regmap_write(priv->map, RTL930X_L2_LRN_CONSTRT_CTRL, (0x7fff << 2) | 0);
+	/* Limit learning to maximum: 32k entries, after that just flood (bits 0-2) */
+	regmap_write(priv->map, RTL930X_L2_LRN_CONSTRT_CTRL,
+		     (0x7fff << 3) | OTTO_L2_ACTION_FORWARD);
 
 	/* TODO: Figure out if this is necessary */
 	regmap_set_bits(priv->map, RTL930X_L2_PORT_SABLK_CTRL, GENMASK(priv->r->cpu_port - 1, 0));
