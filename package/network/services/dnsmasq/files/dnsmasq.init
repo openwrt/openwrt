@@ -1481,7 +1481,12 @@ dnsmasq_start()
 
 		# EXTRACONFFILE allows new dnsmasq parameters before they are natively handled in this init file
 		config_get extraconftext "$cfg" extraconftext
-		[ -n "$extraconftext" ] && echo -e "$extraconftext" > "$dnsmasqconfdir"/"$EXTRACONFFILE"
+		if [ -n "$extraconftext" ]; then
+			echo -e "$extraconftext" > "$dnsmasqconfdir"/"$EXTRACONFFILE"
+		elif [ "$dnsmasqconfdir" = "/tmp/dnsmasq${cfg:+.$cfg}.d" ]; then
+			# a confdir set by the user may hold a file of that name
+			rm -f "$dnsmasqconfdir"/"$EXTRACONFFILE"
+		fi
 	}
 
 	config_get_bool enable_tftp "$cfg" enable_tftp 0
