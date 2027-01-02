@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nicolas Thibert <nithibert@gmail.com>
+Date: Tue, 8 Dec 2026 16:20:59 +0100
+Subject: serial: 8250_of: set UART_CAP_NOTEMT for the RS485 emulation
+
+Since commit 0c11b88883db ("tty: 8250_of: Use software emulated RS485
+direction control"), 8250_of uses the software RS485 emulation (em485).
+At the end of a transmission, em485 releases the direction line only
+once the transmitter is empty (TEMT). A 16550 has no interrupt on TEMT,
+so when the last THRE interrupt comes before the shift register is
+empty, __stop_tx() returns and nothing releases the direction line
+later: it stays asserted and the board cannot receive the answer from
+the other RS485 node.
+
+8250_dw solves the same problem by setting UART_CAP_NOTEMT, which makes
+__stop_tx() release the line one frame time later instead. Do the same
+in 8250_of, from its rs485_config callback: it runs with the port lock
+held, each time RS485 is enabled, including from uart_configure_port()
+before the port is published when RS485 is enabled at boot. The
+capabilities of the port type are already set at that point, so
+UART_CAP_FIFO is kept.
+
+UART_CAP_NOTEMT is only used by the em485 stop path, so ports without
+RS485 are not affected.
+
+Tested on a QCA9531 board (ns16550a UART, no fifo-size property) with a
+CA-IS2092A RS485 transceiver whose DE/RE pins are driven by a GPIO
+(rts-gpios, linux,rs485-enabled-at-boot-time) and a Modbus RTU meter.
+Without this patch the GPIO stays high after the first transmission and
+no answer is received. With it, the GPIO goes low after each
+transmission, the answers are received, and rx_trig_bytes still shows
+the FIFO trigger level.
+
+The problem was analysed and this patch written with the help of an AI
+coding assistant (Claude, Anthropic); the tests were run on hardware.
+
+Fixes: 0c11b88883db ("tty: 8250_of: Use software emulated RS485 direction control")
+Cc: stable@vger.kernel.org
+Signed-off-by: Nicolas Thibert <nithibert@gmail.com>
+Link: https://lore.kernel.org/r/20261208152059.1280771-1-nithibert@gmail.com
+---
+--- a/drivers/tty/serial/8250/8250_of.c
++++ b/drivers/tty/serial/8250/8250_of.c
+@@ -116,6 +116,20 @@ static int lpc32xx_handle_irq(struct uar
+ }
+ 
+ /*
++ * A 16550 has no interrupt on TEMT: tell em485 to release the RS485
++ * direction one frame time after THRE instead of waiting for TEMT.
++ * Called with the port lock held, also before the port is published.
++ */
++static int of_platform_serial_rs485_config(struct uart_port *port,
++					   struct ktermios *termios,
++					   struct serial_rs485 *rs485)
++{
++	up_to_u8250p(port)->capabilities |= UART_CAP_NOTEMT;
++
++	return serial8250_em485_config(port, termios, rs485);
++}
++
++/*
+  * Fill a struct uart_port for a given device node
+  */
+ static int of_platform_serial_setup(struct platform_device *ofdev,
+@@ -195,7 +209,7 @@ static int of_platform_serial_setup(stru
+ 		goto err_pmruntime;
+ 
+ 	port->type = type;
+-	port->rs485_config = serial8250_em485_config;
++	port->rs485_config = of_platform_serial_rs485_config;
+ 	port->rs485_supported = serial8250_em485_supported;
+ 	up->rs485_start_tx = serial8250_em485_start_tx;
+ 	up->rs485_stop_tx = serial8250_em485_stop_tx;

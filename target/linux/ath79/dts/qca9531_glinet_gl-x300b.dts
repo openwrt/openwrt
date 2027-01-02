@@ -10,6 +10,11 @@
 	compatible = "glinet,gl-x300b", "qca,qca9531";
 	model = "GL.iNet GL-X300B";
 
+	chosen {
+		/* The only UART drives the RS485 bus. */
+		bootargs = "console=";
+	};
+
 	keys {
 		compatible = "gpio-keys";
 
@@ -47,12 +52,6 @@
 			gpios = <&gpio 0 GPIO_ACTIVE_HIGH>;
 		};
 
-		rs485tx_en {
-			gpio-export,name = "rs485tx_en";
-			gpio-export,output = <0>;
-			gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
-		};
-
 		ble_rst {
 			gpio-export,name = "ble_rst";
 			gpio-export,output = <0>;
@@ -66,6 +65,11 @@
 		feed_dog_gpio = <2>;
 		feed_dog_interval = <100000000>;
 	};
+};
+
+&uart {
+	rts-gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
+	linux,rs485-enabled-at-boot-time;
 };
 
 &usb0 {
