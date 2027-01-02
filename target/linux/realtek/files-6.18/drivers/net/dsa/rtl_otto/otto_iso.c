@@ -93,30 +93,6 @@ u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 	return blocked;
 }
 
-static u32 otto_iso_838x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
-{
-	u32 val;
-
-	if (regmap_read(priv->map, reg, &val))
-		return 0;
-	return val;
-}
-
-static void otto_iso_838x_print_matrix(struct otto_dsa_priv *priv)
-{
-	for (int i = 0; i < 28; i += 8)
-		pr_debug("> %8x %8x %8x %8x %8x %8x %8x %8x\n",
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 0)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 1)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 2)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 3)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 4)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 5)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 6)),
-			 otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(i + 7)));
-	pr_debug("CPU_PORT> %8x\n", otto_iso_838x_read_debug_reg(priv, RTL838X_PORT_ISO_CTRL(28)));
-}
-
 static inline int otto_iso_838x_port_iso_ctrl(int p)
 {
 	return RTL838X_PORT_ISO_CTRL(p);
@@ -138,26 +114,6 @@ static void otto_iso_838x_enable(struct otto_dsa_priv *priv, int source, int des
 static void otto_iso_838x_disable(struct otto_dsa_priv *priv, int source, int dest)
 {
 	regmap_write_bits(priv->map, otto_iso_838x_port_iso_ctrl(source), BIT(dest), 0);
-}
-
-static u64 otto_iso_839x_read_debug_matrix(struct otto_dsa_priv *priv, int port)
-{
-	u32 v[2];
-
-	if (regmap_bulk_read(priv->map, RTL839X_PORT_ISO_CTRL(port), v, ARRAY_SIZE(v)))
-		return 0;
-	return ((u64)v[0] << 32) | v[1];
-}
-
-static void otto_iso_839x_print_matrix(struct otto_dsa_priv *priv)
-{
-	for (int i = 0; i < 52; i += 4)
-		pr_debug("> %16llx %16llx %16llx %16llx\n",
-			 otto_iso_839x_read_debug_matrix(priv, i + 0),
-			 otto_iso_839x_read_debug_matrix(priv, i + 1),
-			 otto_iso_839x_read_debug_matrix(priv, i + 2),
-			 otto_iso_839x_read_debug_matrix(priv, i + 3));
-	pr_debug("CPU_PORT> %16llx\n", otto_iso_839x_read_debug_matrix(priv, 52));
 }
 
 static inline int otto_iso_839x_port_iso_ctrl(int p)
@@ -197,18 +153,6 @@ static void otto_iso_839x_disable(struct otto_dsa_priv *priv, int source, int de
 	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), 0);
 }
 
-static void otto_iso_930x_print_matrix(struct otto_dsa_priv *priv)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	for (int i = 0; i < 29; i++) {
-		__otto_table_read(tbl, i, &v);
-		pr_debug("> %08x\n", v);
-	}
-	otto_table_release(tbl);
-}
-
 /* Enable traffic between a source port and a destination port matrix */
 static void otto_iso_930x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
 {
@@ -236,18 +180,6 @@ static void otto_iso_930x_disable(struct otto_dsa_priv *priv, int source, int de
 	__otto_table_read(tbl, source, &v);
 	v &= ~BIT(dest + 3);
 	__otto_table_write(tbl, source, &v);
-	otto_table_release(tbl);
-}
-
-static void otto_iso_931x_print_matrix(struct otto_dsa_priv *priv)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	u32 v[2];
-
-	for (int i = 0; i < 64; i++) {
-		__otto_table_read(tbl, i, &v);
-		pr_debug("> %08x %08x\n", v[0], v[1]);
-	}
 	otto_table_release(tbl);
 }
 
@@ -287,27 +219,23 @@ static void otto_iso_931x_disable(struct otto_dsa_priv *priv, int source, int de
 const struct otto_iso_cfg otto_iso_838x_cfg = {
 	.disable = otto_iso_838x_disable,
 	.enable = otto_iso_838x_enable,
-	.print_matrix = otto_iso_838x_print_matrix,
 	.set = otto_iso_838x_set,
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {
 	.disable = otto_iso_839x_disable,
 	.enable = otto_iso_839x_enable,
-	.print_matrix = otto_iso_839x_print_matrix,
 	.set = otto_iso_839x_set,
 };
 
 const struct otto_iso_cfg otto_iso_930x_cfg = {
 	.disable = otto_iso_930x_disable,
 	.enable = otto_iso_930x_enable,
-	.print_matrix = otto_iso_930x_print_matrix,
 	.set = otto_iso_930x_set,
 };
 
 const struct otto_iso_cfg otto_iso_931x_cfg = {
 	.disable = otto_iso_931x_disable,
 	.enable = otto_iso_931x_enable,
-	.print_matrix = otto_iso_931x_print_matrix,
 	.set = otto_iso_931x_set,
 };

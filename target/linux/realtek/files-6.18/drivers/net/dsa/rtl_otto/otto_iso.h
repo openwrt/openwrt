@@ -11,7 +11,6 @@ struct otto_dsa_priv;
 struct otto_iso_cfg {
 	void (*disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*enable)(struct otto_dsa_priv *priv, int source, int dest);
-	void (*print_matrix)(struct otto_dsa_priv *priv);
 	void (*set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
 };
 

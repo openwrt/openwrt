@@ -156,7 +156,6 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	otto_dsa_static_move_setup(priv);
 
-	priv->iso->print_matrix(priv);
 	otto_stats_init(priv);
 	otto_stats_init_counters(priv);
 
@@ -221,8 +220,6 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	priv->iso->set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
 
 	otto_dsa_static_move_setup(priv);
-
-	priv->iso->print_matrix(priv);
 
 	otto_stats_init(priv);
 	otto_stats_init_counters(priv);
