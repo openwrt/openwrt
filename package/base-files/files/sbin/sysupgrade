@@ -442,7 +442,16 @@ if [ -n "$CONF_IMAGE" ]; then
 			exit 1
 		;;
 	esac
-	get_image "$CONF_IMAGE" "cat" > "$CONF_TAR"
+	CONF_IMAGE="$(readlink -f "$CONF_IMAGE")"
+	if [ $TEST -eq 0 ] && [ "$CONF_IMAGE" != "$CONF_TAR" ]; then
+		# $CONF_TAR may be a link to the archive, do not write through it
+		rm -f "$CONF_TAR"
+		get_image "$CONF_IMAGE" "cat" > "$CONF_TAR" || {
+			echo "Failed to copy config file to $CONF_TAR" >&2
+			rm -f "$CONF_TAR"
+			exit 1
+		}
+	fi
 	export SAVE_CONFIG=1
 elif ask_bool $SAVE_CONFIG "Keep config files over reflash"; then
 	[ $TEST -eq 1 ] || create_backup_archive "$CONF_TAR" || exit
