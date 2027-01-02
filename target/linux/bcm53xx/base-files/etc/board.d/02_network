@@ -10,6 +10,7 @@ bcm53xx_setup_interfaces()
 	local board="$1"
 
 	case "$board" in
+	apple,airport-time-capsule-a1470 | \
 	asus,rt-ac87u)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 		;;
@@ -56,6 +57,16 @@ bcm53xx_setup_macs()
 	wan_macaddr="$(nvram get wan_hwaddr)"
 
 	case "$board" in
+	apple,airport-time-capsule-a1470)
+		local mtd=$(find_mtd_part "apple-nvram")
+		if [ -n "$mtd" ]; then
+			local base_mac=$(dd if="$mtd" bs=16384 count=1 2>/dev/null | tr '\0' '\n' | sed -n 's/^ethaddr=//p' | head -n1)
+			if [ -n "$base_mac" ]; then
+				ucidef_set_interface_macaddr "lan" "$base_mac"
+				wan_macaddr=$(macaddr_add "$base_mac" 1)
+			fi
+		fi
+		;;
 	netgear,r7900 | \
 	netgear,r8000 | \
 	netgear,r8500)

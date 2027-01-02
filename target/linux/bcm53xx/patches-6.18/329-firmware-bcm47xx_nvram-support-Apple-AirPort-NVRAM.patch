@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TimeCapsule OpenWrt Port <openwrt@local>
+Subject: [PATCH] firmware: bcm47xx_nvram: append Apple AirPort flash3 NVRAM
+
+Apple AirPort Time Capsule A1470 / Extreme A1521 store only minimal CFE
+settings in the Broadcom FLSH NVRAM ("nvram" MTD partition at 0x80000),
+while factory Wi-Fi SROM rev 11 calibration data (pci/1/0/* for 5 GHz
+on pcie0, pci/1/1/* for 2.4 GHz on pcie1) and ethaddr live in a separate
+"apple-nvram" partition at 0xa0000 (4-byte header followed by
+NUL-separated key=value pairs starting with "POST=").
+
+Append those entries into nvram_buf from nvram_init() (via MTD) as well
+as the iomem/mem init paths when running on Apple A1470, remapping
+pci/1/0/ -> pci/1/1/ and pci/1/1/ -> pci/2/1/ so bcm47xx_sprom matches
+both PCIe domains.
+---
+--- a/drivers/firmware/broadcom/bcm47xx_nvram.c
++++ b/drivers/firmware/broadcom/bcm47xx_nvram.c
+@@ -13,6 +13,7 @@
+ #include <linux/kernel.h>
+ #include <linux/string.h>
+ #include <linux/mtd/mtd.h>
++#include <linux/of.h>
+ #include <linux/bcm47xx_nvram.h>
+ 
+ #define NVRAM_MAGIC			0x48534C46	/* 'FLSH' */
+@@ -66,6 +67,91 @@
+ 	nvram_len = copy_size;
+ }
+ 
++static void bcm47xx_nvram_append_apple_buf(const char *apple_tmp, size_t max_len)
++{
++	size_t pos = 4, dst = nvram_len;
++	const char *p;
++
++	if (max_len < 16 || memcmp(apple_tmp + 4, "POST=", 5) != 0)
++		return;
++
++	/* Trim trailing NULs from CFE FLSH NVRAM so appended entries are scanned */
++	while (dst > sizeof(struct nvram_header) && nvram_buf[dst - 1] == 0)
++		dst--;
++	if (dst > sizeof(struct nvram_header))
++		nvram_buf[dst++] = 0;
++
++	while (pos < max_len - 1 && apple_tmp[pos] != 0) {
++		size_t elen = strnlen(apple_tmp + pos, max_len - 1 - pos);
++		p = apple_tmp + pos;
++		if (dst + elen + 2 >= NVRAM_SPACE)
++			break;
++		if (strncmp(p, "pci/1/0/", 8) == 0) {
++			memcpy(nvram_buf + dst, "pci/1/1/", 8);
++			memcpy(nvram_buf + dst + 8, p + 8, elen - 8);
++		} else if (strncmp(p, "pci/1/1/", 8) == 0) {
++			memcpy(nvram_buf + dst, "pci/2/1/", 8);
++			memcpy(nvram_buf + dst + 8, p + 8, elen - 8);
++		} else {
++			memcpy(nvram_buf + dst, p, elen);
++		}
++		dst += elen;
++		nvram_buf[dst++] = 0;
++		pos += elen + 1;
++	}
++	if (dst < NVRAM_SPACE)
++		nvram_buf[dst++] = 0;
++	nvram_len = dst;
++	pr_info("bcm47xx_nvram: appended Apple AirPort NVRAM (%zu bytes total)\n",
++		nvram_len);
++}
++
++static void bcm47xx_nvram_append_apple_xip(void)
++{
++	static char apple_tmp[0x4000];
++	void __iomem *iobase;
++
++	if (!of_machine_is_compatible("apple,airport-time-capsule-a1470"))
++		return;
++
++	iobase = ioremap(0x1c0a0000, sizeof(apple_tmp));
++	if (!iobase)
++		return;
++
++	__ioread32_copy(apple_tmp, iobase, sizeof(apple_tmp) / 4);
++	iounmap(iobase);
++	apple_tmp[sizeof(apple_tmp) - 1] = 0;
++
++	bcm47xx_nvram_append_apple_buf(apple_tmp, sizeof(apple_tmp));
++}
++
++#ifdef CONFIG_MTD
++static void bcm47xx_nvram_append_apple_mtd(void)
++{
++	static char apple_tmp[0x4000];
++	struct mtd_info *amtd;
++	size_t bytes_read = 0;
++	int err;
++
++	if (!of_machine_is_compatible("apple,airport-time-capsule-a1470"))
++		return;
++
++	amtd = get_mtd_device_nm("apple-nvram");
++	if (IS_ERR(amtd))
++		return;
++
++	err = mtd_read(amtd, 0, sizeof(apple_tmp), &bytes_read, (u8 *)apple_tmp);
++	put_mtd_device(amtd);
++	if (err && err != -EUCLEAN)
++		return;
++	if (bytes_read < 16)
++		return;
++
++	apple_tmp[min(bytes_read, sizeof(apple_tmp) - 1)] = 0;
++	bcm47xx_nvram_append_apple_buf(apple_tmp, bytes_read);
++}
++#endif
++
+ /**
+  * bcm47xx_nvram_find_and_copy - find NVRAM on flash mapping & copy it
+  */
+@@ -106,6 +192,7 @@
+ 
+ found:
+ 	bcm47xx_nvram_copy(flash_start + offset, res_size - offset);
++	bcm47xx_nvram_append_apple_xip();
+ 
+ 	return 0;
+ }
+@@ -123,6 +210,7 @@
+ 	}
+ 
+ 	bcm47xx_nvram_copy(nvram_start, res_size);
++	bcm47xx_nvram_append_apple_xip();
+ 
+ 	return 0;
+ }
+@@ -175,6 +263,8 @@
+ 
+ 		err = mtd_read(mtd, 0, nvram_len, &nvram_len,
+ 			       (u8 *)nvram_buf);
++		if (!err)
++			bcm47xx_nvram_append_apple_mtd();
+ 		return err;
+ 	}
+ #endif
