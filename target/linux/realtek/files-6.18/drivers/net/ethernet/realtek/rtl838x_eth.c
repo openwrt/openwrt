@@ -1885,8 +1885,7 @@ static int rteth_probe(struct platform_device *pdev)
 	dev->ethtool_ops = &rteth_ethtool_ops;
 	dev->min_mtu = ETH_ZLEN;
 	dev->max_mtu = ctrl->cfg->max_mtu;
-	dev->features = NETIF_F_RXCSUM;
-	dev->hw_features = NETIF_F_RXCSUM;
+	dev->hw_features = NETIF_F_RXCSUM; /* off: the switch checks the frame only */
 	dev->netdev_ops = &rteth_netdev_ops;
 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
 
