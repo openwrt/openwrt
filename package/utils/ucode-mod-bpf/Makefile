@@ -12,7 +12,7 @@ define Package/ucode-mod-bpf
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=ucode eBPF module
-  DEPENDS:=+libucode +libbpf
+  DEPENDS:=@KERNEL_BPF_SYSCALL +libucode +libbpf
 endef
 
 define Package/ucode-mod-bpf/description
