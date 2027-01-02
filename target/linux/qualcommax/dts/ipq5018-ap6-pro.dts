@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/dts-v1/;
+
+#include "ipq5018-ap6-common.dtsi"
+
+/ {
+	model = "Alta Labs AP6 Pro";
+	compatible = "alta,ap6-pro", "qcom,ipq5018";
+};
+
+&pcie0_phy {
+	status = "okay";
+};
+
+/* QCN9074, 5 GHz 4x4 */
+&pcie0 {
+	status = "okay";
+
+	perst-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+
+	pcie@0 {
+		wifi@0,0 {
+			status = "okay";
+
+			/* QCN9074: ath11k lacks DT compatible for PCI cards */
+			compatible = "pci17cb,1104";
+			reg = <0x00010000 0 0 0 0>;
+
+			qcom,calibration-variant = "Alta-Labs-AP6-Pro";
+
+			nvmem-cells = <&caldata_5g>, <&macaddr_art_0 2>;
+			nvmem-cell-names = "calibration", "mac-address";
+		};
+	};
+};
+
+/* IPQ5018 internal radio, 2.4 GHz 2x2 */
+&q6v5_wcss {
+	firmware-name = "ath11k/IPQ5018/hw1.0/q6_fw.mdt",
+			"ath11k/IPQ5018/hw1.0/m3_fw.mdt";
+};
+
+&wifi {
+	status = "okay";
+
+	qcom,rproc = <&q6v5_wcss>;
+	qcom,calibration-variant = "Alta-Labs-AP6-Pro";
+	qcom,ath11k-fw-memory-mode = <1>;
+
+	nvmem-cells = <&caldata_ipq5018>, <&macaddr_art_0 1>;
+	nvmem-cell-names = "calibration", "mac-address";
+};

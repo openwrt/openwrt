@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/dts-v1/;
+
+#include "ipq5018-ap6-common.dtsi"
+#include "ipq5018-qcn6122.dtsi"
+
+/ {
+	model = "Alta Labs AP6";
+	compatible = "alta,ap6", "qcom,ipq5018";
+};
+
+/* the QCN6122 instance keeps its BDF and M3 dump above 0x4e000000 */
+&q6_region {
+	reg = <0x0 0x4b000000 0x0 0x4d00000>;
+};
+
+&q6v5_wcss {
+	/*
+	 * Same as stock: <PCIe, length, userPD, reset GPIO, 0, 0> per
+	 * entry; the QCN6122 is userPD 3, reset on GPIO 15
+	 */
+	boot-args = <1 4 3 15 0 0  2 4 2 18 0 0>;
+};
+
+/* IPQ5018 internal radio, 2.4 GHz 2x2 */
+&wifi {
+	status = "okay";
+
+	qcom,rproc = <&q6_wcss_pd1>;
+	qcom,userpd-subsys-name = "q6v5_wcss_userpd1";
+	qcom,calibration-variant = "Alta-Labs-AP6";
+	qcom,ath11k-fw-memory-mode = <1>;
+	qcom,bdf-addr = <0x4c400000>;
+
+	nvmem-cells = <&caldata_ipq5018>, <&macaddr_art_0 1>;
+	nvmem-cell-names = "calibration", "mac-address";
+};
+
+/*
+ * QCN6122, 5 GHz 2x2. Wired to the second instance: the stock device
+ * tree enables wifi2/userpd3 and leaves wifi1/userpd2 disabled.
+ */
+&wifi2 {
+	status = "okay";
+
+	qcom,rproc = <&q6_wcss_pd3>;
+	qcom,userpd-subsys-name = "q6v5_wcss_userpd3";
+	qcom,calibration-variant = "Alta-Labs-AP6";
+	qcom,ath11k-fw-memory-mode = <1>;
+	qcom,bdf-addr = <0x4e500000>;
+	qcom,m3-dump-addr = <0x4f200000>;
+
+	nvmem-cells = <&caldata_5g>, <&macaddr_art_0 2>;
+	nvmem-cell-names = "calibration", "mac-address";
+};
