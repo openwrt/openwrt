@@ -1,0 +1,101 @@
+From 79c94a0c661ceadfa44ad7df29edd50536325364 Mon Sep 17 00:00:00 2001
+From: Akshat Singh <automobilehacks@gmail.com>
+Date: Sun, 15 Nov 2026 19:26:02 +0000
+Subject: [PATCH] irqchip/econet-en751221: Chain the handler to all parent
+ interrupts
+
+The EN751221 interrupt controller does not drive one CPU interrupt line
+per source. It presents the number of the pending interrupt plus one, in
+binary, on the CPU interrupt lines IP2-IP7. In VEIC mode the CPU takes
+that number as the vector, but without VEIC the driver chains its handler
+to the first parent interrupt only, IP2 in the existing device trees. An
+odd-numbered interrupt then never interrupts the CPU by itself: it is
+handled only when an even-numbered one happens to run the handler, which
+on an idle system is the next timer interrupt. That covers the frame
+engine's QDMA (21), xHCI (17) and the first PCIe port (23).
+
+On a Nokia G-140W-C, whose 34Kc does not report VEIC, this delayed
+received packets by up to 10 ms, and ping round-trip times to the device
+cycled through 1-11 ms.
+
+Without VEIC, chain the handler to every parent interrupt listed in the
+device tree. One interrupt usually raises several lines, so the later
+runs of the handler find nothing pending; don't count those as spurious.
+
+VEIC mode is unchanged.
+
+Signed-off-by: Akshat Singh <automobilehacks@gmail.com>
+Signed-off-by: Thomas Gleixner <tglx@kernel.org>
+Tested-by: Caleb James DeLisle <cjd@cjdns.fr>
+Link: https://patch.msgid.link/20261115-en751221-intc-all-lines-v1-2-dc03a40f47f0@gmail.com
+[ akshat: adapt to 6.18, whose driver has no VEIC mode yet: chain the
+  extra parents in econet_intc_of_init() itself ]
+Signed-off-by: Akshat Singh <automobilehacks@gmail.com>
+---
+ drivers/irqchip/irq-econet-en751221.c | 34 +++++++++++++++++++++++----
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+--- a/drivers/irqchip/irq-econet-en751221.c
++++ b/drivers/irqchip/irq-econet-en751221.c
+@@ -18,6 +18,15 @@
+  * When VPE#1 requests IRQ 30, the driver manipulates the mask bit for IRQ 29,
+  * telling the hardware to mask VPE#1's view of IRQ 30.
+  *
++ * The controller does not give each source its own CPU interrupt line. It
++ * presents the number of the pending interrupt plus one, in binary, on the
++ * CPU interrupt lines IP2-IP7, which a CPU in VEIC mode takes as the vector.
++ * Without VEIC, IRQ 21, for example, shows up as 22 = 0b010110 on IP3, IP4
++ * and IP6, so the controller is chained to every CPU line listed in its
++ * "interrupts" property. Chained to IP2 alone, it would see the odd-numbered
++ * IRQs only when an even-numbered one, such as the timer, happened to run
++ * the handler.
++ *
+  * Copyright (C) 2025 Caleb James DeLisle <cjd@cjdns.fr>
+  */
+ 
+@@ -139,9 +148,12 @@ static void econet_intc_from_parent(stru
+ 	pending0 = ioread32(econet_intc.membase + REG_PENDING0);
+ 	pending1 = ioread32(econet_intc.membase + REG_PENDING1);
+ 
+-	if (unlikely(!(pending0 | pending1))) {
+-		spurious_interrupt();
+-	} else {
++	/*
++	 * An interrupt usually raises several CPU lines. It is handled when
++	 * the first of them runs this function, and the others find nothing
++	 * pending.
++	 */
++	if (pending0 | pending1) {
+ 		domain = irq_desc_get_handler_data(desc);
+ 		econet_intc_handle_pending(domain, pending0, 0);
+ 		econet_intc_handle_pending(domain, pending1, 32);
+@@ -253,7 +265,7 @@ static int __init econet_intc_of_init(st
+ {
+ 	struct irq_domain *domain;
+ 	struct resource res;
+-	int ret, irq;
++	int ret, irq, i, nr_parents;
+ 
+ 	ret = get_shadow_interrupts(node);
+ 	if (ret)
+@@ -296,6 +308,20 @@ static int __init econet_intc_of_init(st
+ 
+ 	irq_set_chained_handler_and_data(irq, econet_intc_from_parent, domain);
+ 
++	nr_parents = of_irq_count(node);
++	for (i = 1; i < nr_parents; i++) {
++		int parent = irq_of_parse_and_map(node, i);
++
++		if (!parent) {
++			pr_warn("%pOF: DT: Failed to get IRQ %d from 'interrupts'\n",
++				node, i);
++			continue;
++		}
++
++		irq_set_chained_handler_and_data(parent, econet_intc_from_parent,
++						 domain);
++	}
++
+ 	return 0;
+ 
+ err_unmap:
