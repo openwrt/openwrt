@@ -1,0 +1,39 @@
+From 2a4f53590464357b76e3d45847e41cda2f6bb87b Mon Sep 17 00:00:00 2001
+From: Yanghan Ye <yyh94306@gmail.com>
+Date: Thu, 10 Dec 2026 17:48:52 -0800
+Subject: [PATCH 10/10] net: airoha: npu: release PPE statistics mapping on
+ deinit
+
+airoha_npu_ppe_stats_setup() maps the NPU PPE flow-statistics region
+with devm_ioremap() on npu->dev and stores the pointer in npu->stats,
+but airoha_npu_ppe_deinit() never unmaps it. Because the mapping is
+tied to npu->dev, tearing down and reprobing Ethernet while the NPU
+supplier stays bound leaves the old mapping behind.
+
+In airoha_ppe_deinit(), callers already clear eth->npu and wait for RCU
+readers before invoking airoha_npu_ppe_deinit(). Release npu->stats
+with devm_iounmap() and clear the pointer at the start of
+airoha_npu_ppe_deinit() before mailbox allocation can fail.
+
+Fixes: b81e0f2b58be ("net: airoha: Add FLOW_CLS_STATS callback support")
+Signed-off-by: Yanghan Ye <yyh94306@gmail.com>
+Link: https://patch.msgid.link/20261211014852.2956651-4-yyh94306@gmail.com
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/airoha/airoha_npu.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -357,6 +357,11 @@ static int airoha_npu_ppe_deinit(struct
+ 	struct ppe_mbox_data *ppe_data;
+ 	int err;
+ 
++	if (npu->stats) {
++		devm_iounmap(npu->dev, npu->stats);
++		npu->stats = NULL;
++	}
++
+ 	ppe_data = kzalloc(sizeof(*ppe_data), GFP_KERNEL);
+ 	if (!ppe_data)
+ 		return -ENOMEM;

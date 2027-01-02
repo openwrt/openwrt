@@ -1,0 +1,55 @@
+From 89f37b2eb0907f2db78743753e0c78bb641775cb Mon Sep 17 00:00:00 2001
+From: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Date: Mon, 30 Nov 2026 15:44:19 +0800
+Subject: [PATCH 07/10] net: airoha: deinit PPE on offload setup failures
+
+airoha_ppe_offload_setup() calls the NPU PPE init callback before
+waiting for the firmware-side configuration and before initializing flow
+stats.
+
+When either later step fails, the error path only drops the NPU
+reference. That leaves the PPE side initialized even though setup did
+not complete, while the normal teardown path calls ppe_deinit().
+
+Run the PPE deinit callback before dropping the NPU reference on those
+failures, matching the successful setup teardown sequence.
+
+Fixes: 105ce7ad57e4 ("net: airoha: npu: Add a NPU callback to initialize flow stats")
+Fixes: f3206328bb52 ("net: airoha: Wait for NPU PPE configuration to complete in airoha_ppe_offload_setup()")
+Cc: stable+noautosel@kernel.org # untested, unlikely driver error path
+Signed-off-by: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Reviewed-by: Lorenzo Bianconi <lorenzo@kernel.org>
+Link: https://patch.msgid.link/20261130074419.98169-1-zhiqizhangg@gmail.com
+Signed-off-by: Willem de Bruijn <willemb@google.com>
+---
+ drivers/net/ethernet/airoha/airoha_ppe.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1454,14 +1454,14 @@ static int airoha_ppe_offload_setup(stru
+ 	/* Wait for NPU PPE configuration to complete */
+ 	err = airoha_ppe_wait_for_npu_init(eth);
+ 	if (err)
+-		goto error_npu_put;
++		goto error_ppe_deinit;
+ 
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries > 0) {
+ 		err = npu->ops.ppe_init_stats(npu, ppe->foe_stats_dma,
+ 					      ppe_num_stats_entries);
+ 		if (err)
+-			goto error_npu_put;
++			goto error_ppe_deinit;
+ 	}
+ 
+ 	airoha_ppe_hw_init(ppe);
+@@ -1472,6 +1472,8 @@ static int airoha_ppe_offload_setup(stru
+ 
+ 	return 0;
+ 
++error_ppe_deinit:
++	npu->ops.ppe_deinit(npu);
+ error_npu_put:
+ 	airoha_npu_put(npu);
+ 
