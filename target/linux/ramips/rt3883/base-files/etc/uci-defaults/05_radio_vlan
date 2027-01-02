@@ -1,0 +1,118 @@
+#
+# Boards with a RT3352 behind the switch need a VLAN for this radio. Add it to
+# new configurations and to those of versions without 2.4 GHz support.
+#
+# swconfig takes more notations than config_generate writes, like 0x1f for VLAN
+# 31. They count as a conflict here: a needless message is better than a VLAN
+# that connects the radio with another network.
+#
+
+. /lib/functions.sh
+
+# ralink,vlan-id in the device tree. This is the last one that the switch driver
+# takes without enable_vlan4k, so that it is hardly ever in use already.
+RADIO_VLAN=31
+RADIO_PORT=7
+CPU_PORT=6
+
+enabled=	# switch0 is set up, with VLANs
+found=		# the VLAN of the radio is there
+conflict=	# something else uses it or the port, or is not understood
+
+log() {
+	echo "2.4 GHz radio: $*" > /dev/kmsg
+}
+
+# swconfig ignores lists, but config_get does not tell them from strings
+list_cb() {
+	local type
+
+	config_get type "$CONFIG_SECTION" TYPE
+	case "$type" in
+	switch*) conflict=1 ;;
+	esac
+}
+
+check_switch() {
+	local name enable_vlan
+
+	config_get name "$1" name "$1"
+	config_get enable_vlan "$1" enable_vlan 1
+
+	case "$name:$enable_vlan" in
+	switch0:1) enabled=1 ;;
+	*) conflict=1 ;;
+	esac
+}
+
+check_vlan() {
+	local device vlan ports
+
+	config_get device "$1" device
+	config_get vlan "$1" vlan
+	config_get ports "$1" ports
+	# without one of them the section has no effect
+	[ -n "$device" ] && [ -n "$vlan" ] && [ -n "$ports" ] || return 0
+	[ "$device" = switch0 ] || conflict=1
+
+	# any white space separates ports, and '*' is no file name
+	set -f
+	set -- $ports
+	case "$vlan:$*" in
+	"$RADIO_VLAN:$RADIO_PORT ${CPU_PORT}t"|"$RADIO_VLAN:${CPU_PORT}t $RADIO_PORT") found=1 ;;
+	"$RADIO_VLAN":*|0*|*[!0-9]*:*|*:*"$RADIO_PORT"*) conflict=1 ;;
+	esac
+}
+
+check_port() {
+	local device port pvid
+
+	config_get device "$1" device
+	config_get port "$1" port
+	config_get pvid "$1" pvid
+	[ -n "$device" ] && [ -n "$port" ] && [ -n "$pvid" ] || return 0
+	[ "$device" = switch0 ] || conflict=1
+
+	case "$port:$pvid" in
+	"$RADIO_PORT:$RADIO_VLAN") ;;
+	*"$RADIO_PORT"*:*|*:"$RADIO_VLAN"|*:0*|*:*[!0-9]*) conflict=1 ;;
+	esac
+}
+
+add_vlan() {
+	local section
+
+	section="$(uci -q add network switch_vlan)" &&
+	uci -q set "network.$section.device=switch0" &&
+	uci -q set "network.$section.vlan=$RADIO_VLAN" &&
+	uci -q set "network.$section.ports=$RADIO_PORT ${CPU_PORT}t" &&
+	uci -q commit network && return 0
+
+	[ -z "$section" ] || uci -q delete "network.$section"
+	return 1
+}
+
+case "$(board_name)" in
+asus,rt-n65u)
+	# after an error this script stays, and the next boot tries again
+	# (config_load alone does not report a damaged file)
+	uci -q export network > /dev/null && config_load network || {
+		log "cannot read the network configuration"
+		exit 1
+	}
+	config_foreach check_switch switch
+	config_foreach check_vlan switch_vlan
+	config_foreach check_port switch_port
+
+	if [ -z "$enabled" ] || [ -n "$conflict" ]; then
+		log "it needs switch0 with enable_vlan 1, VLAN $RADIO_VLAN with the ports '$RADIO_PORT ${CPU_PORT}t', and no other VLAN or PVID for port $RADIO_PORT. Please correct the network configuration."
+	elif [ -z "$found" ]; then
+		add_vlan || {
+			log "cannot add VLAN $RADIO_VLAN to the network configuration"
+			exit 1
+		}
+	fi
+	;;
+esac
+
+exit 0

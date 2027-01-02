@@ -23,7 +23,18 @@
 	rtl8367rb {
 		compatible = "realtek,rtl8367b";
 		realtek,extif = <6 1 0 1 1 1 1 1 1 2>;
+		realtek,extif-aux = <7 1 0 1 1 1 1 1 1 2>; // RT3352, 2.4GHz
 		mii-bus = <&mdio0>;
+	};
+
+	// 2.4GHz: a RT3352 SoC on switch port 7, alone in this VLAN (05_radio_vlan)
+	wifi {
+		compatible = "ralink,rt3352-inic";
+		ethernet = <&ethernet>;
+		ralink,vlan-id = <31>;
+		reset-gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
+		nvmem-cells = <&eeprom_factory_8000>;
+		nvmem-cell-names = "eeprom";
 	};
 
 	keys {
@@ -69,12 +80,8 @@
 			gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
 		};
 
-		// There are also two LEDs for Wi-Fi:
-		// - AIR2 (2.4GHz) can be turned on via <&gpio0 1 GPIO_ACTIVE_LOW>,
-		//	 but not off: the RT3352 iNIC coprocessor drives the same line
-		//	 independently, so it isn't declared as a controllable LED here.
-		// - AIR5 (5GHz) is tied directly to the wmac radio state and turns
-		//	 on/off automatically with it; no separate GPIO controls it.
+		// The two Wi-Fi LEDs are driven by the radios themselves: AIR2 (2.4GHz)
+		// by the RT3352 coprocessor, AIR5 (5GHz) by the wmac.
 	};
 };
 
@@ -119,6 +126,10 @@
 
 					macaddr_factory_4: macaddr@4 {
 						reg = <0x4 0x6>;
+					};
+
+					eeprom_factory_8000: eeprom@8000 {
+						reg = <0x8000 0x200>;
 					};
 				};
 			};

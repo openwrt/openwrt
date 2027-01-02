@@ -811,7 +811,7 @@ static int rtl8367b_extif_init(struct rtl8366_smi *smi, int id,
 }
 
 static int rtl8367b_extif_init_of(struct rtl8366_smi *smi,
-				  const char *name)
+				  const char *name, u32 *used)
 {
 	struct rtl8367_extif_config *cfg;
 	const __be32 *prop;
@@ -823,8 +823,7 @@ static int rtl8367b_extif_init_of(struct rtl8366_smi *smi,
 	prop = of_get_property(smi->parent->of_node, name, &size);
 	if (!prop || (size != (10 * sizeof(*prop)))) {
 		dev_err(smi->parent, "%s property is not defined or invalid\n", name);
-		err = -EINVAL;
-		goto err_init;
+		return -EINVAL;
 	}
 
 	cpu_port = be32_to_cpup(prop++);
@@ -837,16 +836,14 @@ static int rtl8367b_extif_init_of(struct rtl8366_smi *smi,
 				id = 1;
 			else {
 				dev_err(smi->parent, "wrong cpu_port %u in %s property\n", cpu_port, name);
-				err = -EINVAL;
-				goto err_init;
+				return -EINVAL;
 			}
 		} else if (smi->rtl8367b_chip == RTL8367B_CHIP_RTL8367S_VB) { /* for the RTL8367S-VB chip, cpu_port 7 corresponds to extif1, cpu_port 6 corresponds to extif0 */
 			if (cpu_port != RTL8367B_CPU_PORT_NUM) {
 				id = cpu_port - RTL8367B_CPU_PORT_NUM - 1;
 			} else {
 				dev_err(smi->parent, "wrong cpu_port %u in %s property\n", cpu_port, name);
-				err = -EINVAL;
-				goto err_init;
+				return -EINVAL;
 			}
 		} else {
 			id = cpu_port - RTL8367B_CPU_PORT_NUM;
@@ -858,8 +855,12 @@ static int rtl8367b_extif_init_of(struct rtl8366_smi *smi,
 		break;
 	default:
 		dev_err(smi->parent, "wrong cpu_port %u in %s property\n", cpu_port, name);
-		err = -EINVAL;
-		goto err_init;
+		return -EINVAL;
+	}
+
+	if (*used & BIT(id)) {
+		dev_err(smi->parent, "%s: extif%u is already in use\n", name, id);
+		return -EINVAL;
 	}
 
 	cfg = kzalloc(sizeof(struct rtl8367_extif_config), GFP_KERNEL);
@@ -878,17 +879,16 @@ static int rtl8367b_extif_init_of(struct rtl8366_smi *smi,
 
 	err = rtl8367b_extif_init(smi, id, cfg);
 	kfree(cfg);
-
-err_init:
-	if (id != 0) rtl8367b_extif_init(smi, 0, NULL);
-	if (id != 1) rtl8367b_extif_init(smi, 1, NULL);
-	if (id != 2) rtl8367b_extif_init(smi, 2, NULL);
+	if (!err)
+		*used |= BIT(id);
 
 	return err;
 }
 
 static int rtl8367b_setup(struct rtl8366_smi *smi)
 {
+	bool aux = false;
+	u32 used = 0;
 	int err;
 	int i;
 
@@ -901,13 +901,30 @@ static int rtl8367b_setup(struct rtl8366_smi *smi)
 		return err;
 
 	/* initialize external interfaces */
-	err = rtl8367b_extif_init_of(smi, "realtek,extif");
+	err = rtl8367b_extif_init_of(smi, "realtek,extif", &used);
+
+	/*
+	 * Optional second interface, e.g. for a coprocessor; not a CPU port.
+	 * The switch stays usable without it.
+	 */
+	if (!err && of_property_present(smi->parent->of_node, "realtek,extif-aux")) {
+		aux = !rtl8367b_extif_init_of(smi, "realtek,extif-aux", &used);
+		if (!aux)
+			dev_warn(smi->parent, "auxiliary external interface not available\n");
+	}
+
+	for (i = 0; i < 3; i++)
+		if (!(used & BIT(i)))
+			rtl8367b_extif_init(smi, i, NULL);
 	if (err)
 		return err;
 
-	/* set maximum packet length to 1536 bytes */
+	/*
+	 * Set maximum packet length to 1536 bytes. A coprocessor may need a
+	 * header around a full Ethernet frame.
+	 */
 	REG_RMW(smi, RTL8367B_SWC0_REG, RTL8367B_SWC0_MAX_LENGTH_MASK,
-		RTL8367B_SWC0_MAX_LENGTH_1536);
+		aux ? RTL8367B_SWC0_MAX_LENGTH_1552 : RTL8367B_SWC0_MAX_LENGTH_1536);
 
 	/*
 	 * discard VLAN tagged packets if the port is not a member of

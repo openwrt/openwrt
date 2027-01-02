@@ -604,6 +604,7 @@ static int fe_vlan_rx_add_vid(struct net_device *dev,
 		}
 		fe_w32(vlan_cfg, fe_reg_table[FE_REG_FE_DMA_VID_BASE] +
 				((idx >> 1) << 2));
+		priv->vlan_vid[idx] = vid;
 		set_bit(idx, &priv->vlan_map);
 	}
 
@@ -1303,13 +1304,29 @@ void fe_fwd_config(struct fe_priv *priv)
 
 	fwd_cfg = fe_r32(DMA_FWD_REG);
 
-	/* disable jumbo frame */
-	if (priv->flags & FE_FLAG_JUMBO_FRAME)
-		fwd_cfg &= ~FE_GDM1_JMB_EN;
-
 	/* set unicast/multicast/broadcast frame to cpu */
 	fwd_cfg &= ~0xffff;
 
+	fe_w32(fwd_cfg, DMA_FWD_REG);
+}
+
+static void fe_jumbo_config(struct fe_priv *priv, int mtu)
+{
+	int frag_size;
+	u32 fwd_cfg;
+
+	if (!(priv->flags & FE_FLAG_JUMBO_FRAME) || IS_ENABLED(CONFIG_SOC_MT7621))
+		return;
+
+	fwd_cfg = fe_r32(DMA_FWD_REG);
+	if (mtu <= ETH_DATA_LEN) {
+		fwd_cfg &= ~FE_GDM1_JMB_EN;
+	} else {
+		frag_size = fe_max_frag_size(mtu);
+		fwd_cfg &= ~(FE_GDM1_JMB_LEN_MASK << FE_GDM1_JMB_LEN_SHIFT);
+		fwd_cfg |= (DIV_ROUND_UP(frag_size, 1024) <<
+			    FE_GDM1_JMB_LEN_SHIFT) | FE_GDM1_JMB_EN;
+	}
 	fe_w32(fwd_cfg, DMA_FWD_REG);
 }
 
@@ -1345,6 +1362,12 @@ void fe_csum_config(struct fe_priv *priv)
 	fe_rxcsum_config((dev->features & NETIF_F_RXCSUM));
 }
 
+static u32 fe_vlan_slot_vid(struct fe_priv *priv, int idx)
+{
+	return test_bit(idx, &priv->vlan_map) ? priv->vlan_vid[idx] : idx;
+}
+
+/* Also called after a reset of the engine, so keep the settings of the device. */
 static void fe_hw_config(struct net_device *dev)
 {
 	struct fe_priv *priv = netdev_priv(dev);
@@ -1363,12 +1386,14 @@ static void fe_hw_config(struct net_device *dev)
 	/* frame engine will push VLAN tag regarding to VIDX feild in Tx desc */
 	if (fe_reg_table[FE_REG_FE_DMA_VID_BASE])
 		for (i = 0; i < 16; i += 2)
-			fe_w32(((i + 1) << 16) + i,
+			fe_w32((fe_vlan_slot_vid(priv, i + 1) << 16) |
+			       fe_vlan_slot_vid(priv, i),
 			       fe_reg_table[FE_REG_FE_DMA_VID_BASE] +
 			       (i * 2));
 
 	if (priv->soc->fwd_config(priv))
 		netdev_err(dev, "unable to get clock\n");
+	fe_jumbo_config(priv, dev->mtu);
 
 	if (fe_reg_table[FE_REG_FE_RST_GL]) {
 		fe_reg_w32(1, FE_REG_FE_RST_GL);
@@ -1438,6 +1463,10 @@ static int fe_stop(struct net_device *dev)
 	unsigned long flags;
 	int i;
 	u32 dma_cfg;
+
+	/* fe_open() has failed, so there is nothing to stop */
+	if (!priv->rx_ring.rx_dma)
+		return 0;
 
 	netif_tx_disable(dev);
 	fe_int_disable(priv->soc->tx_int | priv->soc->rx_int);
@@ -1576,50 +1605,52 @@ static int fe_do_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
 	return phy_mii_ioctl(priv->phy_dev, ifr, cmd);
 }
 
-static int fe_change_mtu(struct net_device *dev, int new_mtu)
+/* only while the rings are off */
+static void fe_set_mtu(struct net_device *dev, int mtu)
 {
 	struct fe_priv *priv = netdev_priv(dev);
-	int frag_size, old_mtu;
-	u32 fwd_cfg;
 
-	old_mtu = dev->mtu;
-	dev->mtu = new_mtu;
-
-	if (!(priv->flags & FE_FLAG_JUMBO_FRAME))
-		return 0;
-
-	/* return early if the buffer sizes will not change */
-	if (old_mtu <= ETH_DATA_LEN && new_mtu <= ETH_DATA_LEN)
-		return 0;
-	if (old_mtu > ETH_DATA_LEN && new_mtu > ETH_DATA_LEN)
-		return 0;
-
-	if (new_mtu <= ETH_DATA_LEN)
+	dev->mtu = mtu;
+	if (mtu <= ETH_DATA_LEN)
 		priv->rx_ring.frag_size = fe_max_frag_size(ETH_DATA_LEN);
 	else
 		priv->rx_ring.frag_size = PAGE_SIZE;
 	priv->rx_ring.rx_buf_size = fe_max_buf_size(priv->rx_ring.frag_size);
+	fe_jumbo_config(priv, mtu);
+}
 
+static int fe_change_mtu(struct net_device *dev, int new_mtu)
+{
+	struct fe_priv *priv = netdev_priv(dev);
+	int err, old_mtu = dev->mtu;
+
+	/* The buffer sizes will not change. Large buffers hold every length that
+	 * the engine is set to here, so there is no need to stop it.
+	 */
+	if (!(priv->flags & FE_FLAG_JUMBO_FRAME) ||
+	    (old_mtu <= ETH_DATA_LEN) == (new_mtu <= ETH_DATA_LEN)) {
+		dev->mtu = new_mtu;
+		fe_jumbo_config(priv, new_mtu);
+		return 0;
+	}
+
+	/* this unmaps the old buffers, so it has to know their size */
 	if (netif_running(dev))
 		fe_stop(dev);
 
-	if (!IS_ENABLED(CONFIG_SOC_MT7621)) {
-		fwd_cfg = fe_r32(DMA_FWD_REG);
-		if (new_mtu <= ETH_DATA_LEN) {
-			fwd_cfg &= ~FE_GDM1_JMB_EN;
-		} else {
-			frag_size = fe_max_frag_size(new_mtu);
-			fwd_cfg &= ~(FE_GDM1_JMB_LEN_MASK << FE_GDM1_JMB_LEN_SHIFT);
-			fwd_cfg |= (DIV_ROUND_UP(frag_size, 1024) <<
-			FE_GDM1_JMB_LEN_SHIFT) | FE_GDM1_JMB_EN;
-		}
-		fe_w32(fwd_cfg, DMA_FWD_REG);
-	}
+	fe_set_mtu(dev, new_mtu);
+	if (!netif_running(dev))
+		return 0;
 
-	if (netif_running(dev))
-		return fe_open(dev);
+	err = fe_open(dev);
+	if (!err)
+		return 0;
 
-	return 0;
+	netdev_err(dev, "no buffers for a MTU of %d\n", new_mtu);
+	fe_set_mtu(dev, old_mtu);
+	if (fe_open(dev))
+		dev_close(dev);
+	return err;
 }
 
 static const struct net_device_ops fe_netdev_ops = {
@@ -1650,6 +1681,10 @@ static void fe_reset_pending(struct fe_priv *priv)
 	int err;
 
 	rtnl_lock();
+	/* it may have been closed since the timeout */
+	if (!netif_running(dev))
+		goto unlock;
+
 	fe_stop(dev);
 
 	err = fe_open(dev);
@@ -1658,6 +1693,7 @@ static void fe_reset_pending(struct fe_priv *priv)
 			    "Driver up/down cycle failed, closing device.\n");
 		dev_close(dev);
 	}
+unlock:
 	rtnl_unlock();
 }
 
@@ -1751,7 +1787,8 @@ static int fe_probe(struct platform_device *pdev)
 				  NETIF_F_HW_VLAN_CTAG_RX);
 	netdev->features |= netdev->hw_features;
 
-	if (IS_ENABLED(CONFIG_SOC_MT7620) || IS_ENABLED(CONFIG_SOC_MT7621))
+	if (IS_ENABLED(CONFIG_SOC_MT7620) || IS_ENABLED(CONFIG_SOC_MT7621) ||
+	    IS_ENABLED(CONFIG_SOC_RT3883))
 		netdev->max_mtu = 2048;
 
 	/* fake rx vlan filter func. to support tx vlan offload func */

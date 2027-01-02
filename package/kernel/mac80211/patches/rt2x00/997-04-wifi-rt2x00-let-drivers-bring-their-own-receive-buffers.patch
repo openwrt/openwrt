@@ -1,0 +1,80 @@
+From 17df5a8d88fcd4061d193e832d9a6550b77ef7a3 Mon Sep 17 00:00:00 2001
+From: "Josef H.B. Schneider" <git@netpage.dk>
+Date: Fri, 25 Dec 2026 10:38:23 +0100
+Subject: [PATCH 1/3] wifi: rt2x00: let drivers bring their own receive buffers
+
+rt2x00 allocates a buffer for each entry of the receive queue, for the
+hardware to write to. A driver that gets its frames in buffers of someone
+else would have to copy them.
+
+With the new flag REQUIRE_OWN_RXSKB the entries stay empty and the driver
+puts the buffer with the frame there before it calls rt2x00lib_rxdone().
+Nothing changes for the other drivers.
+
+Assisted-by: LLM
+Signed-off-by: Josef H.B. Schneider <git@netpage.dk>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2x00.h      |  1 +
+ drivers/net/wireless/ralink/rt2x00/rt2x00dev.c   | 13 +++++++++----
+ drivers/net/wireless/ralink/rt2x00/rt2x00queue.c |  4 ++++
+ 3 files changed, 14 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00.h
+@@ -687,6 +687,7 @@ enum rt2x00_capability_flags {
+ 	REQUIRE_DMA,
+ 	REQUIRE_COPY_IV,
+ 	REQUIRE_L2PAD,
++	REQUIRE_OWN_RXSKB,
+ 	REQUIRE_TXSTATUS_FIFO,
+ 	REQUIRE_TXSTATUS_SAMPLING,
+ 	REQUIRE_TASKLET_CONTEXT,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00dev.c
+@@ -817,7 +817,7 @@ void rt2x00lib_rxdone(struct queue_entry
+ {
+ 	struct rt2x00_dev *rt2x00dev = entry->queue->rt2x00dev;
+ 	struct rxdone_entry_desc rxdesc;
+-	struct sk_buff *skb;
++	struct sk_buff *skb = NULL;
+ 	struct ieee80211_rx_status *rx_status;
+ 	unsigned int header_length;
+ 	int rate_idx;
+@@ -833,9 +833,11 @@ void rt2x00lib_rxdone(struct queue_entry
+ 	 * Allocate a new sk_buffer. If no new buffer available, drop the
+ 	 * received frame and reuse the existing buffer.
+ 	 */
+-	skb = rt2x00queue_alloc_rxskb(entry, gfp);
+-	if (!skb)
+-		goto submit_entry;
++	if (!rt2x00_has_cap_flag(rt2x00dev, REQUIRE_OWN_RXSKB)) {
++		skb = rt2x00queue_alloc_rxskb(entry, gfp);
++		if (!skb)
++			goto submit_entry;
++	}
+ 
+ 	/*
+ 	 * Unmap the skb.
+@@ -948,6 +950,9 @@ renew_skb:
+ 	entry->skb = skb;
+ 
+ submit_entry:
++	/* dropped before it was passed on */
++	if (rt2x00_has_cap_flag(rt2x00dev, REQUIRE_OWN_RXSKB))
++		rt2x00queue_free_skb(entry);
+ 	entry->flags = 0;
+ 	rt2x00queue_index_inc(entry, Q_INDEX_DONE);
+ 	if (test_bit(DEVICE_STATE_PRESENT, &rt2x00dev->flags) &&
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
+@@ -1281,6 +1281,10 @@ static int rt2x00queue_alloc_rxskbs(stru
+ 	struct sk_buff *skb;
+ 	struct page_pool *pp;
+ 
++	/* The driver puts the received buffer itself into the entry. */
++	if (rt2x00_has_cap_flag(queue->rt2x00dev, REQUIRE_OWN_RXSKB))
++		return 0;
++
+ 	/*
+ 	 * Buffers for aggregated frames do not fit into a single page,
+ 	 * use pages large enough to be shared by three buffers.

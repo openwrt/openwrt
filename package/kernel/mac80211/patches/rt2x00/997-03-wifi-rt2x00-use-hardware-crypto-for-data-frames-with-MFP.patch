@@ -1,0 +1,97 @@
+From e131be6c248b43c2b8ef5f5be1d4af4a64964cf8 Mon Sep 17 00:00:00 2001
+From: "Josef H.B. Schneider" <git@netpage.dk>
+Date: Fri, 25 Dec 2026 03:07:23 +0100
+Subject: [PATCH] wifi: rt2x00: use hardware crypto for data frames with MFP
+
+With management frame protection rt2x00 leaves the encryption of all frames
+of a station to mac80211, because the hardware cannot handle protected
+management frames. With WPA3 or OWE a 500 MHz MIPS CPU then spends most of
+its time in AES.
+
+The RT3352 and the RT3883 hand over received protected management frames as
+they came in, neither decrypted nor marked with an error. So mac80211 can
+take care of these frames alone. For transmission, set
+IEEE80211_KEY_FLAG_SW_MGMT_TX and do not name the station in the TXWI, else
+the hardware would encrypt the frame once more.
+
+Assisted-by: LLM
+Signed-off-by: Josef H.B. Schneider <git@netpage.dk>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c   |  8 +++++++-
+ drivers/net/wireless/ralink/rt2x00/rt2x00.h      |  1 +
+ drivers/net/wireless/ralink/rt2x00/rt2x00mac.c   | 14 ++++++++++++--
+ drivers/net/wireless/ralink/rt2x00/rt2x00queue.c |  9 +++++++++
+ 4 files changed, 29 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -12452,8 +12452,14 @@ int rt2800_probe_hw(struct rt2x00_dev *r
+ 		__set_bit(REQUIRE_FIRMWARE, &rt2x00dev->cap_flags);
+ 	__set_bit(REQUIRE_L2PAD, &rt2x00dev->cap_flags);
+ 	__set_bit(REQUIRE_TXSTATUS_FIFO, &rt2x00dev->cap_flags);
+-	if (!rt2800_hwcrypt_disabled(rt2x00dev))
++	if (!rt2800_hwcrypt_disabled(rt2x00dev)) {
+ 		__set_bit(CAPABILITY_HW_CRYPTO, &rt2x00dev->cap_flags);
++		/* These hand over protected management frames as they came in. */
++		if (rt2x00_rt(rt2x00dev, RT3352) ||
++		    rt2x00_rt(rt2x00dev, RT3883))
++			__set_bit(CAPABILITY_HW_CRYPTO_MFP,
++				  &rt2x00dev->cap_flags);
++	}
+ 	__set_bit(CAPABILITY_LINK_TUNING, &rt2x00dev->cap_flags);
+ 	__set_bit(REQUIRE_HT_TX_DESC, &rt2x00dev->cap_flags);
+ 	if (rt2x00_is_usb(rt2x00dev))
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00.h
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00.h
+@@ -700,6 +700,7 @@ enum rt2x00_capability_flags {
+ 	 */
+ 	CAPABILITY_HW_BUTTON,
+ 	CAPABILITY_HW_CRYPTO,
++	CAPABILITY_HW_CRYPTO_MFP,
+ 	CAPABILITY_POWER_LIMIT,
+ 	CAPABILITY_CONTROL_FILTERS,
+ 	CAPABILITY_CONTROL_FILTER_PSPOLL,
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00mac.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00mac.c
+@@ -475,11 +475,21 @@ int rt2x00mac_set_key(struct ieee80211_h
+ 	if (!test_bit(DEVICE_STATE_PRESENT, &rt2x00dev->flags))
+ 		return 0;
+ 
+-	/* The hardware can't do MFP */
+-	if (!rt2x00_has_cap_hw_crypto(rt2x00dev) || (sta && sta->mfp))
++	if (!rt2x00_has_cap_hw_crypto(rt2x00dev))
+ 		return -EOPNOTSUPP;
+ 
+ 	/*
++	 * The hardware can't do MFP. Where management frames can bypass it,
++	 * only those are left to mac80211, otherwise all frames are.
++	 */
++	if (sta && sta->mfp) {
++		if (!rt2x00_has_cap_flag(rt2x00dev, CAPABILITY_HW_CRYPTO_MFP))
++			return -EOPNOTSUPP;
++		if (cmd == SET_KEY)
++			key->flags |= IEEE80211_KEY_FLAG_SW_MGMT_TX;
++	}
++
++	/*
+ 	 * To support IBSS RSN, don't program group keys in IBSS, the
+ 	 * hardware will then not attempt to decrypt the frames.
+ 	 */
+--- a/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2x00queue.c
+@@ -330,6 +330,15 @@ static void rt2x00queue_create_tx_descri
+ 	}
+ 
+ 	/*
++	 * The hardware encrypts any protected frame if there is a key for its
++	 * station. Do not name the station if mac80211 has done that already.
++	 */
++	if (rt2x00_has_cap_flag(rt2x00dev, CAPABILITY_HW_CRYPTO_MFP) &&
++	    ieee80211_is_mgmt(hdr->frame_control) &&
++	    ieee80211_has_protected(hdr->frame_control))
++		txdesc->u.ht.wcid = 0xff;
++
++	/*
+ 	 * If IEEE80211_TX_RC_MCS is set txrate->idx just contains the
+ 	 * mcs rate to be used
+ 	 */
