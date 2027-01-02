@@ -294,11 +294,10 @@ static void otto_dsa_port_disable(struct dsa_switch *ds, int port)
 	otto_l3_isolation_changed(priv);
 }
 
-static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
+/* A bridge with an ageing time of 0 learns no addresses */
+static bool otto_dsa_port_learns(const struct otto_dsa_port *p)
 {
-	struct otto_dsa_priv *priv = ds->priv;
-
-	return priv->l2->set_ageing_time(priv, msec);
+	return (p->cached_flags & BR_LEARNING) && !p->ageing_off;
 }
 
 /* On a locked port, trap frames with an unknown source address to the CPU, so that
@@ -318,7 +317,7 @@ static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port, b
 	if (flags & BR_PORT_LOCKED) {
 		new_sa = OTTO_L2_ACTION_TRAP2CPU;
 		move = OTTO_L2_ACTION_DROP;
-	} else if (mab && (flags & BR_LEARNING)) {
+	} else if (mab && otto_dsa_port_learns(&priv->ports[port])) {
 		new_sa = OTTO_L2_ACTION_TRAP2CPU;
 		move = OTTO_L2_ACTION_TRAP2CPU;
 	}
@@ -341,6 +340,45 @@ static void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const str
 	dsa_switch_for_each_user_port(dp, priv->ds)
 		if (priv->ports[dp->index].bridge_dev == br)
 			otto_dsa_port_sync_sa_action(priv, dp->index, mab);
+}
+
+static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	unsigned long shortest = 0;
+	struct dsa_port *dp;
+
+	dsa_switch_for_each_user_port(dp, ds) {
+		struct otto_dsa_port *p = &priv->ports[dp->index];
+		unsigned long age;
+		bool learns;
+
+		if (!p->bridge_dev)
+			continue;
+
+		age = br_get_ageing_time(p->bridge_dev);
+		shortest = min_not_zero(shortest, age);
+		if (p->ageing_off == !age)
+			continue;
+
+		p->ageing_off = !age;
+		otto_dsa_bridge_sync_sa_action(priv, p->bridge_dev);
+		learns = otto_dsa_port_learns(p);
+		otto_l2_port_set_salrn(priv, dp->index,
+				       learns && !(p->cached_flags & BR_PORT_LOCKED));
+		priv->l2->enable_learning(priv, dp->index, learns);
+		if (!age)
+			otto_dsa_fast_age(priv, dp->index, -1);
+	}
+
+	/* The register is for all bridges, and 0 is no ageing at all there, which is
+	 * also what much less than a second is rounded to. DSA gives the shortest
+	 * time of the bridges, but not if this one has 0.
+	 */
+	if (!msec)
+		msec = jiffies_to_msecs(clock_t_to_jiffies(shortest));
+
+	return msec ? priv->l2->set_ageing_time(priv, max(msec, 1000U)) : 0;
 }
 
 /* The addresses of the switch itself are static entries of the CPU port. While a
@@ -406,6 +444,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
 		priv->ports[port].bridged = true;
 	priv->ports[port].bridge_dev = bridge.dev;
+	priv->ports[port].ageing_off = !br_get_ageing_time(bridge.dev);
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
@@ -449,6 +488,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
 		priv->ports[port].bridged = false;
 	priv->ports[port].bridge_dev = NULL;
+	priv->ports[port].ageing_off = false;
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
 
@@ -599,7 +639,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		if (flags.mask & BR_PORT_LOCKED)
 			otto_dsa_port_fast_age_notify(dp);
 	} else {
-		otto_l2_port_set_salrn(priv, port, !!(cached_flags & BR_LEARNING));
+		otto_l2_port_set_salrn(priv, port, otto_dsa_port_learns(&priv->ports[port]));
 	}
 
 	if ((flags.mask & BR_FLOOD) && priv->l2->enable_flood)
@@ -616,7 +656,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	if (flags.mask & BR_PORT_LOCKED)
 		otto_dsa_sync_own_sa_trap(priv);
 
-	priv->l2->enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
+	priv->l2->enable_learning(priv, port, otto_dsa_port_learns(&priv->ports[port]));
 
 	if ((flags.mask & BR_MCAST_FLOOD) && priv->l2->enable_mcast_flood)
 		priv->l2->enable_mcast_flood(priv, port, !!(cached_flags & BR_MCAST_FLOOD));
