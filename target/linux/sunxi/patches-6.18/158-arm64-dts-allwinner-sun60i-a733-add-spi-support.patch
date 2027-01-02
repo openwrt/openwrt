@@ -1,0 +1,129 @@
+From 06a1917a6b325fadabb098ec91cb8ccedb654c9a Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Thu, 17 Dec 2026 21:12:43 +0100
+Subject: [PATCH] arm64: dts: allwinner: sun60i-a733: add spi support
+
+The A733 has five SPI controllers with the same IP as the A523.
+Like the A523, one of them (spi1) also supports DBI mode.
+
+Add device nodes for them, and the spi0 pin groups on port C.
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 92 +++++++++++++++++++
+ 1 file changed, 92 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -197,6 +197,22 @@
+ 				allwinner,pinmux = <3>;
+ 			};
+ 
++			/omit-if-no-ref/
++			spi0_pins: spi0-pins {
++				pins = "PC12", "PC2", "PC4";
++				function = "spi0";
++				allwinner,pinmux = <5>;
++				drive-strength = <20>;
++			};
++
++			/omit-if-no-ref/
++			spi0_cs0_pins: spi0-cs0-pins {
++				pins = "PC3";
++				function = "spi0";
++				allwinner,pinmux = <5>;
++				drive-strength = <20>;
++			};
++
+ 			uart0_pb_pins: uart0-pb-pins {
+ 				pins = "PB9", "PB10";
+ 				function = "uart0";
+@@ -507,6 +523,67 @@
+ 			status = "disabled";
+ 		};
+ 
++		spi0: spi@2540000 {
++			compatible = "allwinner,sun60i-a733-spi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x02540000 0x1000>;
++			interrupts = <GIC_SPI 24 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_SPI0>, <&ccu CLK_SPI0>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 23>, <&dma 23>;
++			dma-names = "rx", "tx";
++			resets = <&ccu RST_BUS_SPI0>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		spi1: spi@2541000 {
++			compatible = "allwinner,sun60i-a733-spi-dbi",
++				     "allwinner,sun55i-a523-spi-dbi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x02541000 0x1000>;
++			interrupts = <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_SPI1>, <&ccu CLK_SPI1>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 24>, <&dma 24>;
++			dma-names = "rx", "tx";
++			resets = <&ccu RST_BUS_SPI1>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		spi2: spi@2542000 {
++			compatible = "allwinner,sun60i-a733-spi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x02542000 0x1000>;
++			interrupts = <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_SPI2>, <&ccu CLK_SPI2>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 25>, <&dma 25>;
++			dma-names = "rx", "tx";
++			resets = <&ccu RST_BUS_SPI2>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		spi3: spi@2543000 {
++			compatible = "allwinner,sun60i-a733-spi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x02543000 0x1000>;
++			interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_SPI3>, <&ccu CLK_SPI3>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 26>, <&dma 26>;
++			dma-names = "rx", "tx";
++			resets = <&ccu RST_BUS_SPI3>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
+ 		gic: interrupt-controller@3400000 {
+ 			compatible = "arm,gic-v3";
+ 			reg = <0x03400000 0x10000>, <0x03460000 0x100000>;
+@@ -736,5 +813,20 @@
+ 			clock-names = "bus", "hosc", "ahb";
+ 			#clock-cells = <1>;
+ 		};
++
++		r_spi: spi@7092000 {
++			compatible = "allwinner,sun60i-a733-spi",
++				     "allwinner,sun55i-a523-spi";
++			reg = <0x07092000 0x1000>;
++			interrupts = <GIC_SPI 210 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&r_ccu CLK_BUS_R_SPI>, <&r_ccu CLK_R_SPI>;
++			clock-names = "ahb", "mod";
++			dmas = <&dma 53>, <&dma 53>;
++			dma-names = "rx", "tx";
++			resets = <&r_ccu RST_BUS_R_SPI>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
+ 	};
+ };

@@ -1,7 +1,7 @@
-From 26a5fb2370615b1b20ed6425bc608b333a68d2ca Mon Sep 17 00:00:00 2001
+From 6be2f3969dbceef94754974d1caa1ab1e9d7ee37 Mon Sep 17 00:00:00 2001
 From: Andre Przywara <andre.przywara@arm.com>
 Date: Sun, 14 Sep 2025 12:50:10 +0100
-Subject: [PATCH 6/8] feat(allwinner): plat_core_pos: support MT bit
+Subject: [PATCH] feat(allwinner): plat_core_pos: support MT bit
 
 So far all CPU cores used in Allwinner SoCs use the older MPIDR
 affinity style, where the MT bit is clear, and the cores are enumerated
@@ -12,8 +12,9 @@ bit and put the core number in the Aff1 field.
 To accommodate both generations within the shared code, query the MT bit
 during the calculation, and use one or the other calculation method.
 
-Change-Id: I2aa5de8c759e0ae5d1cd4a04b6dcc82cadf855ef
 Signed-off-by: Andre Przywara <andre.przywara@arm.com>
+Change-Id: I2aa5de8c759e0ae5d1cd4a04b6dcc82cadf855ef
+(cherry picked from commit 4a10776759a94793aa3a2702d02ac843a02c88d4)
 ---
  plat/allwinner/common/plat_helpers.S   |  9 ++++++---
  plat/allwinner/common/sunxi_topology.c | 18 ++++++++++++------

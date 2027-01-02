@@ -1,0 +1,115 @@
+From c2fcc18d9fc2b6a5c72826040f4ed780a6f12d90 Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Fri, 13 Nov 2026 13:32:22 +1100
+Subject: [PATCH] arm64: spl: Support disposable .init.rodata section after
+ _image_binary_end
+
+Some SoCs with tight SRAM budgets (such as Allwinner A733, where TF-A
+BL31 loads into SRAM A2 at 0x00058000) carry large one-time DRAM
+initialization tables and PHY firmware in SPL that are never referenced
+after DRAM bringup completes.
+
+Add CONFIG_SPL_DISPOSABLE_INIT_RODATA and CONFIG_SPL_ACTIVE_MAX_SIZE so
+ARM64 SPL builds with separate BSS and no SPL DT append can emit
+.init.rodata immediately after _image_binary_end, copy it into
+u-boot-spl-nodtb.bin via SPL_OBJCFLAGS, and enforce a linker ASSERT on
+the active SPL ceiling before the reclaimable region begins.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ arch/arm/config.mk                |  4 ++++
+ arch/arm/cpu/armv8/u-boot-spl.lds | 20 ++++++++++++++++++++
+ arch/arm/cpu/armv8/u-boot.lds     |  1 +
+ common/spl/Kconfig                | 18 ++++++++++++++++++
+ 4 files changed, 43 insertions(+)
+
+--- a/arch/arm/config.mk
++++ b/arch/arm/config.mk
+@@ -165,6 +165,10 @@ endif
+ # 2) unit tests include device tree blobs
+ OBJCOPYFLAGS += -j .dtb.init.rodata
+ 
++ifeq ($(CONFIG_SPL_DISPOSABLE_INIT_RODATA),y)
++SPL_OBJCFLAGS += -j .init.rodata
++endif
++
+ ifdef CONFIG_EFI_LOADER
+ OBJCOPYFLAGS += -j .efi_runtime -j .efi_runtime_rel
+ endif
+--- a/arch/arm/cpu/armv8/u-boot-spl.lds
++++ b/arch/arm/cpu/armv8/u-boot-spl.lds
+@@ -33,6 +33,9 @@ SECTIONS
+ 	.rodata : {
+ 		. = ALIGN(8);
+ 		*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.rodata*)))
++#if !CONFIG_IS_ENABLED(DISPOSABLE_INIT_RODATA)
++		*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.init.rodata*)))
++#endif
+ 	} >.sram
+ 
+ 	.data : {
+@@ -67,6 +70,18 @@ SECTIONS
+ 	_end = .;
+ 	_image_binary_end = .;
+ 
++#if CONFIG_IS_ENABLED(DISPOSABLE_INIT_RODATA)
++	/*
++	 * Disposable early-init read-only tables (e.g. DRAM PHY firmware/tables)
++	 * placed after _image_binary_end so subsequent firmware loads (such as
++	 * TF-A BL31) can reclaim this SRAM region once early bringup completes.
++	 */
++	.init.rodata : {
++		. = ALIGN(8);
++		*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.init.rodata*)))
++	} >.sram
++#endif
++
+ #ifdef CONFIG_SPL_SEPARATE_BSS
+ 	.bss : {
+ 		__bss_start = .;
+@@ -102,3 +117,8 @@ ASSERT(_image_binary_end % 8 == 0, \
+ 
+ ASSERT(ADDR(.bss) % 8 == 0, \
+        ".bss must be 8-byte aligned");
++
++#if CONFIG_IS_ENABLED(DISPOSABLE_INIT_RODATA) && CONFIG_SPL_ACTIVE_MAX_SIZE > 0
++ASSERT(_image_binary_end - __image_copy_start <= CONFIG_SPL_ACTIVE_MAX_SIZE, \
++       "SPL active binary exceeds CONFIG_SPL_ACTIVE_MAX_SIZE");
++#endif
+--- a/arch/arm/cpu/armv8/u-boot.lds
++++ b/arch/arm/cpu/armv8/u-boot.lds
+@@ -120,6 +120,7 @@ SECTIONS
+ #endif
+ 		__start_rodata = .;
+ 		*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.rodata*)))
++		*(SORT_BY_ALIGNMENT(SORT_BY_NAME(.init.rodata*)))
+ 	}
+ 
+ 	__u_boot_list ALIGN(8) : {
+--- a/common/spl/Kconfig
++++ b/common/spl/Kconfig
+@@ -86,6 +86,24 @@ config SPL_MAX_SIZE
+ 	  sections), BSS excluded.  When defined, the linker checks that the
+ 	  actual size does not exceed it.
+ 
++config SPL_DISPOSABLE_INIT_RODATA
++	bool
++	depends on ARM64 && SPL_SEPARATE_BSS && !SPL_OF_CONTROL
++	help
++	  Place .init.rodata* sections after _image_binary_end in the SPL
++	  SRAM image so one-time initialization tables (such as DRAM PHY
++	  firmware) can be reclaimed by subsequent firmware stages (e.g.
++	  TF-A BL31) once early hardware bringup completes.
++
++config SPL_ACTIVE_MAX_SIZE
++	hex
++	depends on SPL_DISPOSABLE_INIT_RODATA
++	default 0x0
++	help
++	  When non-zero, maximum size in bytes of the active SPL image
++	  (_image_binary_end - __image_copy_start) before the disposable
++	  .init.rodata region begins.
++
+ config SPL_PAD_TO
+ 	hex "Offset to which the SPL should be padded before appending the SPL payload"
+ 	default 0x7f8000 if ARCH_ROCKCHIP

@@ -1,0 +1,82 @@
+From 4a30fe90b36f2c94fbc1efad0824a7cdc571ff22 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:20:32 +0000
+Subject: [PATCH] drm/sun4i: dw-hdmi: Add support for the A733
+
+The A733 has a DesignWare HDMI 2.0 transmitter which handles pixel
+clocks up to 594 MHz. Its pixel clock comes from an integer PLL, so a
+mode is only accepted when the clock the PLL can generate is within
+the 0.5 % tolerance CTA-861 allows.
+
+Hand the driver data to the DesignWare callbacks for that.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c | 35 +++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
++++ b/drivers/gpu/drm/sun4i/sun8i_dw_hdmi.c
+@@ -55,6 +55,31 @@ sun8i_dw_hdmi_mode_valid_h6(struct dw_hd
+ 	return MODE_OK;
+ }
+ 
++/* Pixel clock tolerance of CTA-861 in parts per thousand */
++#define SUN60I_HDMI_CLOCK_TOLERANCE	5
++
++static enum drm_mode_status
++sun8i_dw_hdmi_mode_valid_a733(struct dw_hdmi *dw_hdmi, void *data,
++			      const struct drm_display_info *info,
++			      const struct drm_display_mode *mode)
++{
++	unsigned long rate = mode->clock * 1000UL;
++	struct sun8i_dw_hdmi *hdmi = data;
++	unsigned long rounded;
++
++	if (mode->clock > 594000)
++		return MODE_CLOCK_HIGH;
++
++	rounded = sun60i_phy_clk_round_rate(hdmi->phy, rate);
++	if (!rounded)
++		return MODE_NOCLOCK;
++
++	if (abs_diff(rounded, rate) > mode->clock * SUN60I_HDMI_CLOCK_TOLERANCE)
++		return MODE_CLOCK_RANGE;
++
++	return MODE_OK;
++}
++
+ static bool sun8i_dw_hdmi_node_is_tcon_top(struct device_node *node)
+ {
+ 	return IS_ENABLED(CONFIG_DRM_SUN8I_TCON_TOP) &&
+@@ -186,6 +211,7 @@ static int sun8i_dw_hdmi_bind(struct dev
+ 
+ 	plat_data->mode_valid = hdmi->quirks->mode_valid;
+ 	plat_data->use_drm_infoframe = hdmi->quirks->use_drm_infoframe;
++	plat_data->priv_data = hdmi;
+ 	sun8i_hdmi_phy_set_ops(hdmi->phy, plat_data);
+ 
+ 	platform_set_drvdata(pdev, hdmi);
+@@ -251,6 +277,11 @@ static const struct sun8i_dw_hdmi_quirks
+ 	.use_drm_infoframe = true,
+ };
+ 
++static const struct sun8i_dw_hdmi_quirks sun60i_a733_quirks = {
++	.mode_valid = sun8i_dw_hdmi_mode_valid_a733,
++	.use_drm_infoframe = true,
++};
++
+ static const struct of_device_id sun8i_dw_hdmi_dt_ids[] = {
+ 	{
+ 		.compatible = "allwinner,sun8i-a83t-dw-hdmi",
+@@ -260,6 +291,10 @@ static const struct of_device_id sun8i_d
+ 		.compatible = "allwinner,sun50i-h6-dw-hdmi",
+ 		.data = &sun50i_h6_quirks,
+ 	},
++	{
++		.compatible = "allwinner,sun60i-a733-dw-hdmi",
++		.data = &sun60i_a733_quirks,
++	},
+ 	{ /* sentinel */ },
+ };
+ MODULE_DEVICE_TABLE(of, sun8i_dw_hdmi_dt_ids);

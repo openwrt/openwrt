@@ -1,0 +1,181 @@
+From 7cf3d3821be867fa23e55229cae700d5d2a1b053 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 02:13:40 +0000
+Subject: [PATCH] clk: sunxi-ng: Add A733 DPSS top clock controller
+
+The display subsystem top block in front of the TV timing controllers
+of the A733 holds the pixel clock mux of TCON TV0 in bit 3 of its
+register 0x00, with the PLL of the HDMI PHY as input 0 and the HDMI TV
+clock of the main clock controller as input 1. Bits 20 and 28 of
+register 0x20 gate that clock towards the timing controller and the
+HDMI transmitter.
+
+Rate requests are passed on to the selected input. The mux keeps its
+input on a rate change, as the board decides which one is wired up.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/Kconfig                  |   5 +
+ drivers/clk/sunxi-ng/Makefile                 |   2 +
+ .../clk/sunxi-ng/ccu-sun60i-a733-dpss-top.c   | 123 ++++++++++++++++++
+ 3 files changed, 130 insertions(+)
+ create mode 100644 drivers/clk/sunxi-ng/ccu-sun60i-a733-dpss-top.c
+
+--- a/drivers/clk/sunxi-ng/Kconfig
++++ b/drivers/clk/sunxi-ng/Kconfig
+@@ -72,6 +72,11 @@ config SUN60I_A733_CCU
+ 	default ARCH_SUNXI
+ 	depends on ARM64 || COMPILE_TEST
+ 
++config SUN60I_A733_DPSS_TOP_CCU
++	tristate "Support for the Allwinner A733 display subsystem top clocks"
++	default ARCH_SUNXI
++	depends on ARM64 || COMPILE_TEST
++
+ config SUN60I_A733_R_CCU
+ 	tristate "Support for the Allwinner A733 PRCM CCU"
+ 	default ARCH_SUNXI
+--- a/drivers/clk/sunxi-ng/Makefile
++++ b/drivers/clk/sunxi-ng/Makefile
+@@ -37,6 +37,7 @@ obj-$(CONFIG_SUN55I_A523_CCU)	+= sun55i-
+ obj-$(CONFIG_SUN55I_A523_MCU_CCU)	+= sun55i-a523-mcu-ccu.o
+ obj-$(CONFIG_SUN55I_A523_R_CCU)	+= sun55i-a523-r-ccu.o
+ obj-$(CONFIG_SUN60I_A733_CCU)	+= sun60i-a733-ccu.o
++obj-$(CONFIG_SUN60I_A733_DPSS_TOP_CCU)	+= sun60i-a733-dpss-top-ccu.o
+ obj-$(CONFIG_SUN60I_A733_R_CCU)	+= sun60i-a733-r-ccu.o
+ obj-$(CONFIG_SUN4I_A10_CCU)	+= sun4i-a10-ccu.o
+ obj-$(CONFIG_SUN5I_CCU)		+= sun5i-ccu.o
+@@ -67,6 +68,7 @@ sun55i-a523-ccu-y		+= ccu-sun55i-a523.o
+ sun55i-a523-mcu-ccu-y		+= ccu-sun55i-a523-mcu.o
+ sun55i-a523-r-ccu-y		+= ccu-sun55i-a523-r.o
+ sun60i-a733-ccu-y		+= ccu-sun60i-a733.o
++sun60i-a733-dpss-top-ccu-y	+= ccu-sun60i-a733-dpss-top.o
+ sun60i-a733-r-ccu-y		+= ccu-sun60i-a733-r.o
+ sun4i-a10-ccu-y			+= ccu-sun4i-a10.o
+ sun5i-ccu-y			+= ccu-sun5i.o
+--- /dev/null
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733-dpss-top.c
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A733 display subsystem top clock controller
++ */
++
++#include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++
++#include <dt-bindings/clock/allwinner,sun60i-a733-dpss-top.h>
++
++#include "ccu_common.h"
++#include "ccu_gate.h"
++#include "ccu_mux.h"
++
++#define CLK_DPSS_TV0_SRC	2
++#define CLK_DPSS_NUMBER		3
++
++#define DPSS_TOP_TV_SETUP_REG	0x00
++#define DPSS_TOP_CLK_GATE_REG	0x20
++
++static const struct clk_parent_data tv0_src_parents[] = {
++	{ .fw_name = "hdmi-phy" },
++	{ .fw_name = "hdmi-tv" },
++};
++
++static SUNXI_CCU_MUX_DATA(tv0_src_clk, "dpss-tv0-src", tv0_src_parents,
++			  DPSS_TOP_TV_SETUP_REG, 3, 1,
++			  CLK_SET_RATE_PARENT | CLK_SET_RATE_NO_REPARENT);
++
++static SUNXI_CCU_GATE_HW(tcon_tv0_clk, "dpss-tcon-tv0", &tv0_src_clk.common.hw,
++			 DPSS_TOP_CLK_GATE_REG, BIT(20), CLK_SET_RATE_PARENT);
++static SUNXI_CCU_GATE_HW(hdmi_clk, "dpss-hdmi", &tv0_src_clk.common.hw,
++			 DPSS_TOP_CLK_GATE_REG, BIT(28), CLK_SET_RATE_PARENT);
++
++static struct ccu_common *sun60i_a733_dpss_top_clks[] = {
++	&tv0_src_clk.common,
++	&tcon_tv0_clk.common,
++	&hdmi_clk.common,
++};
++
++static struct clk_hw_onecell_data sun60i_a733_dpss_top_hw_clks = {
++	.hws	= {
++		[CLK_DPSS_TCON_TV0]	= &tcon_tv0_clk.common.hw,
++		[CLK_DPSS_HDMI]		= &hdmi_clk.common.hw,
++		[CLK_DPSS_TV0_SRC]	= &tv0_src_clk.common.hw,
++	},
++	.num	= CLK_DPSS_NUMBER,
++};
++
++static const struct sunxi_ccu_desc sun60i_a733_dpss_top_desc = {
++	.ccu_clks	= sun60i_a733_dpss_top_clks,
++	.num_ccu_clks	= ARRAY_SIZE(sun60i_a733_dpss_top_clks),
++
++	.hw_clks	= &sun60i_a733_dpss_top_hw_clks,
++};
++
++static void sun60i_a733_dpss_top_assert(void *data)
++{
++	reset_control_assert(data);
++}
++
++static int sun60i_a733_dpss_top_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct reset_control *rstc;
++	void __iomem *reg;
++	struct clk *clk;
++	int ret;
++
++	reg = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(reg))
++		return PTR_ERR(reg);
++
++	rstc = devm_reset_control_array_get_exclusive(dev);
++	if (IS_ERR(rstc))
++		return dev_err_probe(dev, PTR_ERR(rstc),
++				     "Couldn't get reset controls\n");
++
++	ret = reset_control_deassert(rstc);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, sun60i_a733_dpss_top_assert, rstc);
++	if (ret)
++		return ret;
++
++	clk = devm_clk_get_enabled(dev, "ahb");
++	if (IS_ERR(clk))
++		return dev_err_probe(dev, PTR_ERR(clk),
++				     "Couldn't get ahb clk\n");
++
++	clk = devm_clk_get_enabled(dev, "bus");
++	if (IS_ERR(clk))
++		return dev_err_probe(dev, PTR_ERR(clk),
++				     "Couldn't get bus clk\n");
++
++	return devm_sunxi_ccu_probe(dev, reg, &sun60i_a733_dpss_top_desc);
++}
++
++static const struct of_device_id sun60i_a733_dpss_top_ids[] = {
++	{ .compatible = "allwinner,sun60i-a733-dpss-top" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, sun60i_a733_dpss_top_ids);
++
++static struct platform_driver sun60i_a733_dpss_top_driver = {
++	.probe	= sun60i_a733_dpss_top_probe,
++	.driver	= {
++		.name			= "sun60i-a733-dpss-top",
++		.suppress_bind_attrs	= true,
++		.of_match_table		= sun60i_a733_dpss_top_ids,
++	},
++};
++module_platform_driver(sun60i_a733_dpss_top_driver);
++
++MODULE_IMPORT_NS("SUNXI_CCU");
++MODULE_DESCRIPTION("Support for the Allwinner A733 display subsystem top clocks");
++MODULE_LICENSE("GPL");

@@ -1,0 +1,30 @@
+From 0da2c96cf69df277275b3e7e57118a34b50c8177 Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Thu, 24 Sep 2026 18:05:50 +0200
+Subject: [PATCH] dt-bindings: i2c: mv64xxx: Add Allwinner A733 compatible
+ string
+
+The I2C controller IP used in the Allwinner A733 SoC is
+compatible with the ones used in the other recent Allwinner SoCs.
+
+Add the A733 specific compatible string to the list of existing names
+falling back to the allwinner,sun8i-v536-i2c string.
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Signed-off-by: Andi Shyti <andi.shyti@kernel.org>
+Link: https://patch.msgid.link/20260924-allwinner-a733-i2c-compatible-v2-1-0f5f1e9af969@baylibre.com
+---
+ Documentation/devicetree/bindings/i2c/marvell,mv64xxx-i2c.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/i2c/marvell,mv64xxx-i2c.yaml
++++ b/Documentation/devicetree/bindings/i2c/marvell,mv64xxx-i2c.yaml
+@@ -34,6 +34,7 @@ properties:
+               - allwinner,sun50i-h616-i2c
+               - allwinner,sun50i-r329-i2c
+               - allwinner,sun55i-a523-i2c
++              - allwinner,sun60i-a733-i2c
+           - const: allwinner,sun8i-v536-i2c
+           - const: allwinner,sun6i-a31-i2c
+       - const: marvell,mv64xxx-i2c

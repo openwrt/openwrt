@@ -1,0 +1,25 @@
+From 1458a9de0e303d0feb0ec5dc3db73835c5b53acb Mon Sep 17 00:00:00 2001
+From: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Date: Wed, 2 Dec 2026 22:04:38 +0700
+Subject: [PATCH] dt-bindings: media: sunxi-ir: Add Allwinner A733 compatible
+
+The A733 main and always-on IR receivers use the register interface
+already supported by the A31 driver. Add the A733 identifier with the
+A31 fallback so future SoC nodes can describe these receivers.
+
+Signed-off-by: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+---
+ .../devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml        | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml
++++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-ir.yaml
+@@ -29,6 +29,7 @@ properties:
+               - allwinner,sun50i-h6-ir
+               - allwinner,sun50i-h616-ir
+               - allwinner,sun55i-a523-ir
++              - allwinner,sun60i-a733-ir
+           - const: allwinner,sun6i-a31-ir
+ 
+   reg:

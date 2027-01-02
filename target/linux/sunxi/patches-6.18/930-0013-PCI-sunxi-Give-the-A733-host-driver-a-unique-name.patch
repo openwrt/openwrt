@@ -1,0 +1,26 @@
+From c65eb44cf29bea1cbbf7d2a6d6573f7c1a0e15b0 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 01:40:42 +0000
+Subject: [PATCH] PCI: sunxi: Give the A733 host driver a unique name
+
+The platform bus refuses a second driver called "sunxi-pcie", which is
+the name the Allwinner A523 PCIe host driver registers with. Name the
+A733 driver after the PCIe generation of its controller so that both
+can be built into one kernel.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/pci/controller/dwc/pcie-sunxi.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/pci/controller/dwc/pcie-sunxi.c
++++ b/drivers/pci/controller/dwc/pcie-sunxi.c
+@@ -495,7 +495,7 @@ static struct platform_driver sunxi_pcie
+ 	.probe	= sunxi_pcie_probe,
+ 	.remove	= sunxi_pcie_remove,
+ 	.driver	= {
+-		.name		= "sunxi-pcie",
++		.name		= "sunxi-pcie-gen3",
+ 		.of_match_table	= sunxi_pcie_of_match,
+ 	},
+ };

@@ -1,0 +1,133 @@
+From 1fbf862685fa6e7c0673d7aa0939ed71adcabbce Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Tue, 4 Nov 2025 19:09:18 +0100
+Subject: [PATCH] drm/sun4i: layers: Make atomic commit functions void
+
+Functions called by atomic_commit callback should not fail. None of them
+actually returns error, so make them void.
+
+No functional change.
+
+Reviewed-by: Chen-Yu Tsai <wens@csie.org>
+Tested-by: Ryan Walklin <ryan@testtoast.com>
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+Link: https://patch.msgid.link/20251104180942.61538-7-jernej.skrabec@gmail.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ drivers/gpu/drm/sun4i/sun8i_ui_layer.c | 20 +++++++-------------
+ drivers/gpu/drm/sun4i/sun8i_vi_layer.c | 20 +++++++-------------
+ 2 files changed, 14 insertions(+), 26 deletions(-)
+
+--- a/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_ui_layer.c
+@@ -46,9 +46,9 @@ static void sun8i_ui_layer_update_alpha(
+ 			   mask, val);
+ }
+ 
+-static int sun8i_ui_layer_update_coord(struct sun8i_mixer *mixer, int channel,
+-				       int overlay, struct drm_plane *plane,
+-				       unsigned int zpos)
++static void sun8i_ui_layer_update_coord(struct sun8i_mixer *mixer, int channel,
++					int overlay, struct drm_plane *plane,
++					unsigned int zpos)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	u32 src_w, src_h, dst_w, dst_h;
+@@ -124,12 +124,10 @@ static int sun8i_ui_layer_update_coord(s
+ 	regmap_write(bld_regs,
+ 		     SUN8I_MIXER_BLEND_ATTR_INSIZE(bld_base, zpos),
+ 		     outsize);
+-
+-	return 0;
+ }
+ 
+-static int sun8i_ui_layer_update_formats(struct sun8i_mixer *mixer, int channel,
+-					 int overlay, struct drm_plane *plane)
++static void sun8i_ui_layer_update_formats(struct sun8i_mixer *mixer, int channel,
++					  int overlay, struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	const struct drm_format_info *fmt;
+@@ -144,12 +142,10 @@ static int sun8i_ui_layer_update_formats
+ 	regmap_update_bits(mixer->engine.regs,
+ 			   SUN8I_MIXER_CHAN_UI_LAYER_ATTR(ch_base, overlay),
+ 			   SUN8I_MIXER_CHAN_UI_LAYER_ATTR_FBFMT_MASK, val);
+-
+-	return 0;
+ }
+ 
+-static int sun8i_ui_layer_update_buffer(struct sun8i_mixer *mixer, int channel,
+-					int overlay, struct drm_plane *plane)
++static void sun8i_ui_layer_update_buffer(struct sun8i_mixer *mixer, int channel,
++					 int overlay, struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	struct drm_framebuffer *fb = state->fb;
+@@ -184,8 +180,6 @@ static int sun8i_ui_layer_update_buffer(
+ 	regmap_write(mixer->engine.regs,
+ 		     SUN8I_MIXER_CHAN_UI_LAYER_TOP_LADDR(ch_base, overlay),
+ 		     lower_32_bits(dma_addr));
+-
+-	return 0;
+ }
+ 
+ static int sun8i_ui_layer_atomic_check(struct drm_plane *plane,
+--- a/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
++++ b/drivers/gpu/drm/sun4i/sun8i_vi_layer.c
+@@ -48,9 +48,9 @@ static void sun8i_vi_layer_update_alpha(
+ 	}
+ }
+ 
+-static int sun8i_vi_layer_update_coord(struct sun8i_mixer *mixer, int channel,
+-				       int overlay, struct drm_plane *plane,
+-				       unsigned int zpos)
++static void sun8i_vi_layer_update_coord(struct sun8i_mixer *mixer, int channel,
++					int overlay, struct drm_plane *plane,
++					unsigned int zpos)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	const struct drm_format_info *format = state->fb->format;
+@@ -191,8 +191,6 @@ static int sun8i_vi_layer_update_coord(s
+ 	regmap_write(bld_regs,
+ 		     SUN8I_MIXER_BLEND_ATTR_INSIZE(bld_base, zpos),
+ 		     outsize);
+-
+-	return 0;
+ }
+ 
+ static u32 sun8i_vi_layer_get_csc_mode(const struct drm_format_info *format)
+@@ -211,8 +209,8 @@ static u32 sun8i_vi_layer_get_csc_mode(c
+ 	}
+ }
+ 
+-static int sun8i_vi_layer_update_formats(struct sun8i_mixer *mixer, int channel,
+-					 int overlay, struct drm_plane *plane)
++static void sun8i_vi_layer_update_formats(struct sun8i_mixer *mixer, int channel,
++					  int overlay, struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	u32 val, ch_base, csc_mode, hw_fmt;
+@@ -246,12 +244,10 @@ static int sun8i_vi_layer_update_formats
+ 	regmap_update_bits(mixer->engine.regs,
+ 			   SUN8I_MIXER_CHAN_VI_LAYER_ATTR(ch_base, overlay),
+ 			   SUN8I_MIXER_CHAN_VI_LAYER_ATTR_RGB_MODE, val);
+-
+-	return 0;
+ }
+ 
+-static int sun8i_vi_layer_update_buffer(struct sun8i_mixer *mixer, int channel,
+-					int overlay, struct drm_plane *plane)
++static void sun8i_vi_layer_update_buffer(struct sun8i_mixer *mixer, int channel,
++					 int overlay, struct drm_plane *plane)
+ {
+ 	struct drm_plane_state *state = plane->state;
+ 	struct drm_framebuffer *fb = state->fb;
+@@ -305,8 +301,6 @@ static int sun8i_vi_layer_update_buffer(
+ 								 overlay, i),
+ 			     lower_32_bits(dma_addr));
+ 	}
+-
+-	return 0;
+ }
+ 
+ static int sun8i_vi_layer_atomic_check(struct drm_plane *plane,

@@ -1,0 +1,61 @@
+From 09b651d3fdf6e43fae03d2ac16fef2ba4c6c9bc5 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 1 Jan 2027 16:47:00 +0000
+Subject: [PATCH 3/5] arm64: dts: allwinner: a733: Add R_IR
+
+Describe the CIR receiver of the standby domain and the three port L
+pins it can take its input from.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -1493,6 +1493,27 @@
+ 			};
+ 
+ 			/omit-if-no-ref/
++			r_ir_rx_pl4_pin: r-ir-rx-pl4-pin {
++				pins = "PL4";
++				function = "r_ir_rx";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
++			r_ir_rx_pl6_pin: r-ir-rx-pl6-pin {
++				pins = "PL6";
++				function = "r_ir_rx";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
++			r_ir_rx_pl12_pin: r-ir-rx-pl12-pin {
++				pins = "PL12";
++				function = "r_ir_rx";
++				allwinner,pinmux = <5>;
++			};
++
++			/omit-if-no-ref/
+ 			r_spi_pl_pins: r-spi-pl-pins {
+ 				pins = "PL5", "PL6", "PL7";
+ 				function = "r_spi0";
+@@ -1507,6 +1528,17 @@
+ 			};
+ 		};
+ 
++		r_ir: ir@7040000 {
++			compatible = "allwinner,sun60i-a733-ir",
++				     "allwinner,sun6i-a31-ir";
++			reg = <0x07040000 0x400>;
++			interrupts = <GIC_SPI 206 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&r_ccu CLK_BUS_R_IR_RX>, <&r_ccu CLK_R_IR_RX>;
++			clock-names = "apb", "ir";
++			resets = <&r_ccu RST_BUS_R_IR_RX>;
++			status = "disabled";
++		};
++
+ 		pck600: power-controller@7060000 {
+ 			compatible = "allwinner,sun60i-a733-pck-600";
+ 			reg = <0x07060000 0xb000>;

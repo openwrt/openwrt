@@ -1,0 +1,78 @@
+From f1066af23328e9a99425c1fcf45eeb3fc3e936af Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 24 Dec 2026 17:38:20 +0000
+Subject: [PATCH] pinctrl: sunxi: a733: set bank modes from their supplies
+
+The two-bit PIO_POW_MOD_SEL fields of the A733 are set to automatic
+detection (0b01) at init and never written again, although the device
+tree describes the supply of most banks. Once a pin of a bank is
+requested, set its field from the vcc-pX-supply voltage, as the other
+io-bias variants do: the 1.8V mode (0b11) for a supply of up to 1.8V,
+the 3.3V mode (0b10) otherwise. A bank without a supply stays in
+automatic mode.
+
+The mode has to match the supply: on the Orange Pi 4 Pro, the PH bank
+carries 1.8V RGMII, and with its field in the 3.3V mode the GMAC
+passes no frames in either direction.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/pinctrl/sunxi/pinctrl-sunxi.c | 14 ++++++++++++--
+ drivers/pinctrl/sunxi/pinctrl-sunxi.h |  9 ++++++++-
+ 2 files changed, 20 insertions(+), 3 deletions(-)
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
+@@ -732,8 +732,7 @@ static int sunxi_pinctrl_set_io_bias_cfg
+ 	u32 val, reg;
+ 	int uV;
+ 
+-	if (pctl->desc->io_bias_cfg_variant == BIAS_VOLTAGE_NONE ||
+-	    pctl->desc->io_bias_cfg_variant == BIAS_VOLTAGE_PIO_POW_AUTO)
++	if (!pctl->desc->io_bias_cfg_variant)
+ 		return 0;
+ 
+ 	uV = regulator_get_voltage(supply);
+@@ -796,6 +795,17 @@ static int sunxi_pinctrl_set_io_bias_cfg
+ 		       pctl->membase + pctl->pow_mod_sel_offset);
+ 		raw_spin_unlock_irqrestore(&pctl->lock, flags);
+ 		return 0;
++	case BIAS_VOLTAGE_PIO_POW_AUTO:
++		val = uV <= 1800000 ? PIO_POW_MOD_SEL_2B_1V8 :
++				      PIO_POW_MOD_SEL_2B_3V3;
++
++		raw_spin_lock_irqsave(&pctl->lock, flags);
++		reg = readl(pctl->membase + pctl->pow_mod_sel_offset);
++		reg &= ~(PIO_POW_MOD_SEL_2B_MASK << (2 * bank));
++		writel(reg | val << (2 * bank),
++		       pctl->membase + pctl->pow_mod_sel_offset);
++		raw_spin_unlock_irqrestore(&pctl->lock, flags);
++		return 0;
+ 	default:
+ 		return -EINVAL;
+ 	}
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.h
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.h
+@@ -107,6 +107,9 @@
+ #define PIO_POW_MOD_SEL_REG		0x340
+ #define PIO_11B_POW_MOD_SEL_REG		0x380
+ #define PIO_POW_MOD_CTL_OFS		0x004
++#define PIO_POW_MOD_SEL_2B_MASK 0x3
++#define PIO_POW_MOD_SEL_2B_3V3 0x2
++#define PIO_POW_MOD_SEL_2B_1V8 0x3
+ 
+ #define PIO_BANK_K_OFFSET		0x500
+ 
+@@ -130,7 +133,11 @@ enum sunxi_desc_bias_voltage {
+ 	 */
+ 	BIAS_VOLTAGE_PIO_POW_MODE_CTL,
+ 	BIAS_VOLTAGE_PIO_POW_MODE_CTL_INV,
+-	/* Two-bit PIO_POW_MOD_SEL fields set to automatic voltage detection. */
++	/*
++	 * Two-bit PIO_POW_MOD_SEL fields, set to automatic voltage
++	 * detection at init and to the 1.8V or 3.3V mode of the bank
++	 * supply once a pin of the bank is requested, as seen on A733.
++	 */
+ 	BIAS_VOLTAGE_PIO_POW_AUTO,
+ };
+ 

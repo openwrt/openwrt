@@ -1,0 +1,100 @@
+From a28d723d238201c86bdd7e8ac0f83905aaace982 Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Fri, 27 Nov 2026 11:37:36 +0100
+Subject: [PATCH] mfd: axp20x-i2c: Fix i2c instantiation
+
+Apparently this device never really supported i2c instantiation via
+sysfs, because the driver does not even look at the i2c device data,
+which are not set. It would only probe if the device matched through DT.
+
+Fix that for correctness, even-though it is probably useless.
+Add the missing AXP323 while at it.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/r/20260717090209.2A09B1F000E9@smtp.kernel.org
+Fixes: 41751b033aaa ("mfd: axp20x-i2c: Add i2c-ids to fix module auto-loading")
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Acked-by: Chen-Yu Tsai <wens@kernel.org>
+Tested-by: Alastair D'Silva <alastair@d-silva.org> # OrangePi 4 Pro
+Tested-by: Norman Herms <dockseed@proton.me> # Radxa Cubie A7S (A733)
+Link: https://patch.msgid.link/20261127-axp318-regulator-v9-2-986b68f3c4a0@baylibre.com
+Signed-off-by: Lee Jones <lee@kernel.org>
+---
+ drivers/mfd/axp20x-i2c.c   | 24 +++++++++++++-----------
+ drivers/mfd/axp20x-rsb.c   |  1 +
+ drivers/mfd/axp20x.c       |  1 -
+ include/linux/mfd/axp20x.h |  3 +--
+ 4 files changed, 15 insertions(+), 14 deletions(-)
+
+--- a/drivers/mfd/axp20x-i2c.c
++++ b/drivers/mfd/axp20x-i2c.c
+@@ -35,6 +35,7 @@ static int axp20x_i2c_probe(struct i2c_c
+ 	axp20x->irq = i2c->irq;
+ 	dev_set_drvdata(axp20x->dev, axp20x);
+ 
++	axp20x->variant = (kernel_ulong_t)i2c_get_match_data(i2c);
+ 	ret = axp20x_match_device(axp20x);
+ 	if (ret)
+ 		return ret;
+@@ -76,17 +77,18 @@ MODULE_DEVICE_TABLE(of, axp20x_i2c_of_ma
+ #endif
+ 
+ static const struct i2c_device_id axp20x_i2c_id[] = {
+-	{ "axp152" },
+-	{ "axp192" },
+-	{ "axp202" },
+-	{ "axp209" },
+-	{ "axp221" },
+-	{ "axp223" },
+-	{ "axp313a" },
+-	{ "axp717" },
+-	{ "axp803" },
+-	{ "axp806" },
+-	{ "axp15060" },
++	{ .name = "axp152",	.driver_data = AXP152_ID },
++	{ .name = "axp192",	.driver_data = AXP192_ID },
++	{ .name = "axp202",	.driver_data = AXP202_ID },
++	{ .name = "axp209",	.driver_data = AXP209_ID },
++	{ .name = "axp221",	.driver_data = AXP221_ID },
++	{ .name = "axp223",	.driver_data = AXP223_ID },
++	{ .name = "axp313a",	.driver_data = AXP313A_ID },
++	{ .name = "axp323",	.driver_data = AXP323_ID },
++	{ .name = "axp717",	.driver_data = AXP717_ID },
++	{ .name = "axp803",	.driver_data = AXP803_ID },
++	{ .name = "axp806",	.driver_data = AXP806_ID },
++	{ .name = "axp15060",	.driver_data = AXP15060_ID },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, axp20x_i2c_id);
+--- a/drivers/mfd/axp20x-rsb.c
++++ b/drivers/mfd/axp20x-rsb.c
+@@ -35,6 +35,7 @@ static int axp20x_rsb_probe(struct sunxi
+ 	axp20x->irq = rdev->irq;
+ 	dev_set_drvdata(&rdev->dev, axp20x);
+ 
++	axp20x->variant = (kernel_ulong_t)device_get_match_data(axp20x->dev);
+ 	ret = axp20x_match_device(axp20x);
+ 	if (ret)
+ 		return ret;
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1264,7 +1264,6 @@ int axp20x_match_device(struct axp20x_de
+ 	const struct mfd_cell *cells_no_irq = NULL;
+ 	int nr_cells_no_irq = 0;
+ 
+-	axp20x->variant = (long)device_get_match_data(dev);
+ 	switch (axp20x->variant) {
+ 	case AXP152_ID:
+ 		axp20x->nr_cells = ARRAY_SIZE(axp152_cells);
+--- a/include/linux/mfd/axp20x.h
++++ b/include/linux/mfd/axp20x.h
+@@ -994,8 +994,7 @@ static inline int axp20x_read_variable_w
+ /**
+  * axp20x_match_device(): Setup axp20x variant related fields
+  *
+- * @axp20x: axp20x device to setup (.dev field must be set)
+- * @dev: device associated with this axp20x device
++ * @axp20x: axp20x device to setup (.dev and variant fields must be set)
+  *
+  * This lets the axp20x core configure the mfd cells and register maps
+  * for later use.

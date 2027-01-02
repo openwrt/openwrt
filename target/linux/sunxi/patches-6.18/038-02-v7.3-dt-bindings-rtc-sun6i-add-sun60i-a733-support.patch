@@ -1,0 +1,40 @@
+From 38d6b194a21c8626647b0a773bb8db5f2b84b0ad Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Mon, 6 Jul 2026 11:32:10 +0200
+Subject: [PATCH] dt-bindings: rtc: sun6i: add sun60i-a733 support
+
+Add a new rtc compatible for the sun60i-a733 SoC and new IDs for the
+peripheral oscillator clock gates of this SoC.
+
+Acked-by: Alexandre Belloni <alexandre.belloni@bootlin.com>
+Acked-by: Conor Dooley <conor.dooley@microchip.com>
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+Link: https://patch.msgid.link/20260706-a733-rtc-v4-2-f330728db3d3@baylibre.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+---
+ .../devicetree/bindings/rtc/allwinner,sun6i-a31-rtc.yaml      | 1 +
+ include/dt-bindings/clock/sun6i-rtc.h                         | 4 ++++
+ 2 files changed, 5 insertions(+)
+
+--- a/Documentation/devicetree/bindings/rtc/allwinner,sun6i-a31-rtc.yaml
++++ b/Documentation/devicetree/bindings/rtc/allwinner,sun6i-a31-rtc.yaml
+@@ -33,6 +33,7 @@ properties:
+           - enum:
+               - allwinner,sun20i-d1-rtc
+               - allwinner,sun55i-a523-rtc
++              - allwinner,sun60i-a733-rtc
+           - const: allwinner,sun50i-r329-rtc
+ 
+   reg:
+--- a/include/dt-bindings/clock/sun6i-rtc.h
++++ b/include/dt-bindings/clock/sun6i-rtc.h
+@@ -6,5 +6,9 @@
+ #define CLK_OSC32K		0
+ #define CLK_OSC32K_FANOUT	1
+ #define CLK_IOSC		2
++#define CLK_HOSC_UFS		8
++#define CLK_HOSC_HDMI		9
++#define CLK_HOSC_SERDES0	10
++#define CLK_HOSC_SERDES1	11
+ 
+ #endif /* _DT_BINDINGS_CLK_SUN6I_RTC_H_ */

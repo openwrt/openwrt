@@ -1,0 +1,25 @@
+From 62668fbfdb479752300eb8d696df6a081e6dde36 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Thu, 26 Nov 2026 06:15:42 +0000
+Subject: [PATCH] arm64: dts: allwinner: orangepi-4-pro: Add RTC aliases
+
+The board has two real time clocks, the one inside the SoC and the
+HYM8563 on R_I2C2. Give the HYM8563 the first index, so that the
+system time is taken from and saved to the external clock.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-4-pro.dts
+@@ -20,6 +20,8 @@
+ 		mmc0 = &mmc0;
+ 		mmc1 = &mmc1;
+ 		mmc2 = &mmc2;
++		rtc0 = &hym8563;
++		rtc1 = &rtc;
+ 		serial0 = &uart0;
+ 	};
+ 

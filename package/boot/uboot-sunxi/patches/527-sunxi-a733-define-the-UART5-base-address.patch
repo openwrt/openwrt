@@ -1,0 +1,24 @@
+From 5a00d85d5bc774a4185b8f10b5ded6232f750c0d Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 16:19:56 +0000
+Subject: [PATCH] sunxi: a733: define the UART5 base address
+
+sunxi-common.h maps the sixth NS16550 console of every NCAT2 SoC to
+SUNXI_UART5_BASE. The A733 has its own block of UART base addresses, so
+define UART5 there as well; its UARTs are 0x1000 apart.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm/include/asm/arch-sunxi/serial.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/arch/arm/include/asm/arch-sunxi/serial.h
++++ b/arch/arm/include/asm/arch-sunxi/serial.h
+@@ -20,6 +20,7 @@
+ #elif defined(CONFIG_MACH_SUN60I_A733)
+ #define SUNXI_UART0_BASE		0x02500000
+ #define SUNXI_R_UART_BASE		0x07080000
++#define SUNXI_UART5_BASE		(SUNXI_UART0_BASE + 0x5000)
+ #elif defined(CONFIG_SUNXI_GEN_NCAT2)
+ #define SUNXI_UART0_BASE		0x02500000
+ #define SUNXI_R_UART_BASE		0		// 0x07080000 (?>

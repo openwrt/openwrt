@@ -1,0 +1,26 @@
+From 9ca627e352fc2b77e9bdc26ab029c0b2ede54a94 Mon Sep 17 00:00:00 2001
+From: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Date: Wed, 2 Dec 2026 22:04:26 +0700
+Subject: [PATCH] dt-bindings: leds: sun50i-a100: Add Allwinner A733 compatible
+
+The A733 LED controller shares the A523 register interface and can use
+the existing A100 driver. Add its compatible with the A100 fallback.
+
+Signed-off-by: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+Link: https://patch.msgid.link/20261202150426.174248-1-tien.nguyenminh@embeddedlinux.blog
+Signed-off-by: Lee Jones <lee@kernel.org>
+---
+ .../devicetree/bindings/leds/allwinner,sun50i-a100-ledc.yaml     | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/leds/allwinner,sun50i-a100-ledc.yaml
++++ b/Documentation/devicetree/bindings/leds/allwinner,sun50i-a100-ledc.yaml
+@@ -22,6 +22,7 @@ properties:
+               - allwinner,sun20i-d1-ledc
+               - allwinner,sun50i-r329-ledc
+               - allwinner,sun55i-a523-ledc
++              - allwinner,sun60i-a733-ledc
+           - const: allwinner,sun50i-a100-ledc
+ 
+   reg:

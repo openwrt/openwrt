@@ -1,0 +1,26 @@
+From 75e4f38f2c961954a8b125e7985213e9ff69e349 Mon Sep 17 00:00:00 2001
+From: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Date: Wed, 2 Dec 2026 22:04:16 +0700
+Subject: [PATCH] ASoC: dt-bindings: sun4i-i2s: Add Allwinner A733 compatible
+
+The A733 I2S controller shares the D1 register interface supported by
+the R329 variant. Add its compatible with the R329 fallback, retaining
+the existing clock, DMA and reset requirements.
+
+Signed-off-by: Nguyen Minh Tien <tien.nguyenminh@embeddedlinux.blog>
+Link: https://patch.msgid.link/20261202150416.174091-1-tien.nguyenminh@embeddedlinux.blog
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ .../devicetree/bindings/sound/allwinner,sun4i-a10-i2s.yaml       | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/sound/allwinner,sun4i-a10-i2s.yaml
++++ b/Documentation/devicetree/bindings/sound/allwinner,sun4i-a10-i2s.yaml
+@@ -36,6 +36,7 @@ properties:
+           - enum:
+               - allwinner,sun20i-d1-i2s
+               - allwinner,sun55i-a523-i2s
++              - allwinner,sun60i-a733-i2s
+           - const: allwinner,sun50i-r329-i2s
+ 
+   reg:

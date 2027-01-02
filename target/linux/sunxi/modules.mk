@@ -144,6 +144,21 @@ endef
 
 $(eval $(call KernelPackage,phy-sun6i-mipi-dphy))
 
+define KernelPackage/sound-soc-sunxi-i2s
+  TITLE:=Allwinner I2S support
+  KCONFIG:=CONFIG_SND_SUN4I_I2S
+  FILES:=$(LINUX_DIR)/sound/soc/sunxi/sun4i-i2s.ko
+  AUTOLOAD:=$(call AutoProbe,sun4i-i2s)
+  DEPENDS:=@TARGET_sunxi +kmod-sound-soc-core
+  $(call AddDepends/sound)
+endef
+
+define KernelPackage/sound-soc-sunxi-i2s/description
+  Kernel support for the I2S and PCM controllers of Allwinner SoCs
+endef
+
+$(eval $(call KernelPackage,sound-soc-sunxi-i2s))
+
 define KernelPackage/drm-sun4i
   SUBMENU:=$(VIDEO_MENU)
   TITLE:=Allwinner display engine DRM support
@@ -270,3 +285,23 @@ define KernelPackage/drm-sun8i-dw-hdmi/description
 endef
 
 $(eval $(call KernelPackage,drm-sun8i-dw-hdmi))
+
+define KernelPackage/video-sunxi-cedrus
+  TITLE:=Allwinner Cedrus video decoder support
+  DEPENDS:=@TARGET_sunxi +kmod-video-mem2mem +kmod-video-dma-contig
+  KCONFIG:= \
+	CONFIG_STAGING_MEDIA=y \
+	CONFIG_MEDIA_CONTROLLER_REQUEST_API=y \
+	CONFIG_VIDEO_SUNXI=y \
+	CONFIG_VIDEO_SUNXI_CEDRUS
+  FILES:=$(LINUX_DIR)/drivers/staging/media/sunxi/cedrus/sunxi-cedrus.ko
+  AUTOLOAD:=$(call AutoProbe,sunxi-cedrus)
+  $(call AddDepends/video)
+endef
+
+define KernelPackage/video-sunxi-cedrus/description
+  Stateless V4L2 decoder driver for the Allwinner video engine, which
+  decodes MPEG-2, H.264, HEVC and VP8 depending on the SoC.
+endef
+
+$(eval $(call KernelPackage,video-sunxi-cedrus))

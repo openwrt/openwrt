@@ -1,0 +1,49 @@
+From 0ed13f3810c6fece6f9d0577046986a968e8c91b Mon Sep 17 00:00:00 2001
+From: Jernej Skrabec <jernej.skrabec@gmail.com>
+Date: Thu, 26 Nov 2026 22:44:23 +0100
+Subject: [PATCH] dt-bindings: display: sun4i-tcon: Add R40 TCON LCD
+
+R40 TCON LCD is similar to the A83T one: it has a TCON clock, which it
+also provides as pixel clock, and separate LCD and LVDS resets.
+
+Add a compatible for it. H616 TCON LCD is compatible with it.
+
+Signed-off-by: Jernej Skrabec <jernej.skrabec@gmail.com>
+---
+ .../devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
++++ b/Documentation/devicetree/bindings/display/allwinner,sun4i-a10-tcon.yaml
+@@ -29,6 +29,7 @@ properties:
+       - const: allwinner,sun8i-a33-tcon
+       - const: allwinner,sun8i-a83t-tcon-lcd
+       - const: allwinner,sun8i-a83t-tcon-tv
++      - const: allwinner,sun8i-r40-tcon-lcd
+       - const: allwinner,sun8i-r40-tcon-tv
+       - const: allwinner,sun8i-v3s-tcon
+       - const: allwinner,sun9i-a80-tcon-lcd
+@@ -231,6 +232,7 @@ allOf:
+           contains:
+             enum:
+               - allwinner,sun8i-a83t-tcon-lcd
++              - allwinner,sun8i-r40-tcon-lcd
+               - allwinner,sun8i-v3s-tcon
+               - allwinner,sun9i-a80-tcon-lcd
+               - allwinner,sun20i-d1-tcon-lcd
+@@ -280,6 +282,7 @@ allOf:
+               - allwinner,sun9i-a80-tcon-lcd
+               - allwinner,sun4i-a10-tcon
+               - allwinner,sun8i-a83t-tcon-lcd
++              - allwinner,sun8i-r40-tcon-lcd
+               - allwinner,sun20i-d1-tcon-lcd
+ 
+     then:
+@@ -297,6 +300,7 @@ allOf:
+               - allwinner,sun8i-a23-tcon
+               - allwinner,sun8i-a33-tcon
+               - allwinner,sun8i-a83t-tcon-lcd
++              - allwinner,sun8i-r40-tcon-lcd
+               - allwinner,sun20i-d1-tcon-lcd
+ 
+     then:

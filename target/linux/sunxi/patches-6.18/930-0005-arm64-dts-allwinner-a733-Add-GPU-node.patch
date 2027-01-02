@@ -1,0 +1,35 @@
+From 687836fdbd90c973acf81b877931ed3562bac0d6 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Wed, 25 Nov 2026 15:39:43 +0000
+Subject: [PATCH] arm64: dts: allwinner: a733: Add GPU node
+
+Describe the IMG BXM-4-64 MC1 of the A733. The GPU_CORE power domain is
+kept on by the PCK-600 driver, so the node references GPU_TOP only.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -147,6 +147,19 @@
+ 		#size-cells = <1>;
+ 		ranges = <0x0 0x0 0x0 0x40000000>;
+ 
++		gpu: gpu@1800000 {
++			compatible = "allwinner,sun60i-a733-gpu",
++				     "img,img-bxm-4-64", "img,img-rogue";
++			reg = <0x01800000 0x90000>;
++			interrupts = <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_GPU0>, <&ccu CLK_MBUS_GPU0>,
++				 <&ccu CLK_BUS_GPU0>;
++			clock-names = "core", "mem", "sys";
++			resets = <&ccu RST_BUS_GPU0>;
++			power-domains = <&pck600 PD_GPU_TOP>;
++			status = "disabled";
++		};
++
+ 		pio: pinctrl@2000000 {
+ 			compatible = "allwinner,sun60i-a733-pinctrl";
+ 			reg = <0x02000000 0x800>;

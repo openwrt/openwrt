@@ -1,0 +1,259 @@
+From a09bd4d7ee66569fae6da9a6b09773edfb6fb337 Mon Sep 17 00:00:00 2001
+From: Jerome Brunet <jbrunet@baylibre.com>
+Date: Thu, 17 Dec 2026 21:12:42 +0100
+Subject: [PATCH] arm64: dts: allwinner: sun60i-a733: add dma support
+
+Add the main DMA controller and the request lines of the UART
+and I2C controllers.
+
+Signed-off-by: Jerome Brunet <jbrunet@baylibre.com>
+---
+ .../arm64/boot/dts/allwinner/sun60i-a733.dtsi | 62 +++++++++++++++++++
+ 1 file changed, 62 insertions(+)
+
+--- a/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun60i-a733.dtsi
+@@ -223,6 +223,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART0>;
+ 			resets = <&ccu RST_BUS_UART0>;
++			dmas = <&dma 14>, <&dma 14>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -235,6 +237,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART1>;
+ 			resets = <&ccu RST_BUS_UART1>;
++			dmas = <&dma 15>, <&dma 15>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -247,6 +251,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART2>;
+ 			resets = <&ccu RST_BUS_UART2>;
++			dmas = <&dma 16>, <&dma 16>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -259,6 +265,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART3>;
+ 			resets = <&ccu RST_BUS_UART3>;
++			dmas = <&dma 17>, <&dma 17>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -271,6 +279,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART4>;
+ 			resets = <&ccu RST_BUS_UART4>;
++			dmas = <&dma 18>, <&dma 18>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -283,6 +293,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART5>;
+ 			resets = <&ccu RST_BUS_UART5>;
++			dmas = <&dma 19>, <&dma 19>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -295,6 +307,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&ccu CLK_BUS_UART6>;
+ 			resets = <&ccu RST_BUS_UART6>;
++			dmas = <&dma 20>, <&dma 20>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -306,6 +320,8 @@
+ 			interrupts = <GIC_SPI 11 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C0>;
+ 			resets = <&ccu RST_BUS_I2C0>;
++			dmas = <&dma 37>, <&dma 37>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -319,6 +335,8 @@
+ 			interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C1>;
+ 			resets = <&ccu RST_BUS_I2C1>;
++			dmas = <&dma 38>, <&dma 38>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -332,6 +350,8 @@
+ 			interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C2>;
+ 			resets = <&ccu RST_BUS_I2C2>;
++			dmas = <&dma 39>, <&dma 39>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -345,6 +365,8 @@
+ 			interrupts = <GIC_SPI 14 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C3>;
+ 			resets = <&ccu RST_BUS_I2C3>;
++			dmas = <&dma 40>, <&dma 40>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -358,6 +380,8 @@
+ 			interrupts = <GIC_SPI 15 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C4>;
+ 			resets = <&ccu RST_BUS_I2C4>;
++			dmas = <&dma 41>, <&dma 41>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -371,6 +395,8 @@
+ 			interrupts = <GIC_SPI 16 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C5>;
+ 			resets = <&ccu RST_BUS_I2C5>;
++			dmas = <&dma 42>, <&dma 42>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -384,6 +410,8 @@
+ 			interrupts = <GIC_SPI 17 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C6>;
+ 			resets = <&ccu RST_BUS_I2C6>;
++			dmas = <&dma 43>, <&dma 43>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -397,6 +425,8 @@
+ 			interrupts = <GIC_SPI 18 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C7>;
+ 			resets = <&ccu RST_BUS_I2C7>;
++			dmas = <&dma 44>, <&dma 44>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -410,6 +440,8 @@
+ 			interrupts = <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C8>;
+ 			resets = <&ccu RST_BUS_I2C8>;
++			dmas = <&dma 45>, <&dma 45>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -423,6 +455,8 @@
+ 			interrupts = <GIC_SPI 20 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C9>;
+ 			resets = <&ccu RST_BUS_I2C9>;
++			dmas = <&dma 58>, <&dma 58>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -436,6 +470,8 @@
+ 			interrupts = <GIC_SPI 21 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C10>;
+ 			resets = <&ccu RST_BUS_I2C10>;
++			dmas = <&dma 59>, <&dma 59>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -449,6 +485,8 @@
+ 			interrupts = <GIC_SPI 22 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C11>;
+ 			resets = <&ccu RST_BUS_I2C11>;
++			dmas = <&dma 60>, <&dma 60>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -462,6 +500,8 @@
+ 			interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&ccu CLK_BUS_I2C12>;
+ 			resets = <&ccu RST_BUS_I2C12>;
++			dmas = <&dma 61>, <&dma 61>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -546,6 +586,18 @@
+ 			status = "disabled";
+ 		};
+ 
++		dma: dma-controller@4601000 {
++			compatible = "allwinner,sun60i-a733-dma";
++			reg = <0x04601000 0x2000>;
++			interrupts = <GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&ccu CLK_BUS_DMA0>, <&ccu CLK_MBUS_DMA0>;
++			clock-names = "bus", "mbus";
++			dma-channels = <16>;
++			dma-requests = <64>;
++			resets = <&ccu RST_BUS_DMA0>;
++			#dma-cells = <1>;
++		};
++
+ 		r_ccu: clock-controller@7010000 {
+ 			compatible = "allwinner,sun60i-a733-r-ccu";
+ 			reg = <0x07010000 0x250>;
+@@ -611,6 +663,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&r_ccu CLK_BUS_R_UART0>;
+ 			resets = <&r_ccu RST_BUS_R_UART0>;
++			dmas = <&dma 50>, <&dma 50>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -623,6 +677,8 @@
+ 			reg-io-width = <4>;
+ 			clocks = <&r_ccu CLK_BUS_R_UART1>;
+ 			resets = <&r_ccu RST_BUS_R_UART1>;
++			dmas = <&dma 51>, <&dma 51>;
++			dma-names = "tx", "rx";
+ 			status = "disabled";
+ 		};
+ 
+@@ -634,6 +690,8 @@
+ 			interrupts = <GIC_SPI 203 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&r_ccu CLK_BUS_R_I2C0>;
+ 			resets = <&r_ccu RST_BUS_R_I2C0>;
++			dmas = <&dma 47>, <&dma 47>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -647,6 +705,8 @@
+ 			interrupts = <GIC_SPI 204 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&r_ccu CLK_BUS_R_I2C1>;
+ 			resets = <&r_ccu RST_BUS_R_I2C1>;
++			dmas = <&dma 48>, <&dma 48>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";
+@@ -660,6 +720,8 @@
+ 			interrupts = <GIC_SPI 205 IRQ_TYPE_LEVEL_HIGH 0>;
+ 			clocks = <&r_ccu CLK_BUS_R_I2C2>;
+ 			resets = <&r_ccu RST_BUS_R_I2C2>;
++			dmas = <&dma 49>, <&dma 49>;
++			dma-names = "rx", "tx";
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";

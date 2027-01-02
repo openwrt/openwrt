@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Mon, 7 Dec 2026 11:59:08 +0000
+Subject: [PATCH] dt-bindings: usb: allwinner,sun60i-a733-dwc3: Add bus gates
+
+The A733 DWC3 reads its ID register at probe through the bus gates of
+the USB 3.1 controller in the SerDes top register block, before it
+initialises any PHY. Combo PHY 0 provides these gates as a clock. List
+it as the ninth clock of the controller, so that the controller cannot
+probe before the gates exist.
+---
+ .../bindings/usb/allwinner,sun60i-a733-dwc3.yaml           | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/Documentation/devicetree/bindings/usb/allwinner,sun60i-a733-dwc3.yaml
++++ b/Documentation/devicetree/bindings/usb/allwinner,sun60i-a733-dwc3.yaml
+@@ -32,6 +32,7 @@ properties:
+       - description: USB2 PIPE clock
+       - description: USB2 system clock
+       - description: USB MBUS DMA clock
++      - description: SerDes bus gates of the controller, provided by Combo PHY 0
+ 
+   clock-names:
+     items:
+@@ -43,6 +44,7 @@ properties:
+       - const: pipe
+       - const: sys
+       - const: mbus
++      - const: usb3-bus
+ 
+   resets:
+     maxItems: 1
+@@ -95,9 +97,10 @@ examples:
+                  <&ccu CLK_USB2_U3_UTMI>,
+                  <&ccu CLK_USB2_U2_PIPE>,
+                  <&ccu CLK_USB2_SYS>,
+-                 <&ccu CLK_MBUS_MSI_LITE2>;
++                 <&ccu CLK_MBUS_MSI_LITE2>,
++                 <&combophy0>;
+         clock-names = "bus_early", "ref", "suspend",
+-                      "ahb", "utmi", "pipe", "sys", "mbus";
++                      "ahb", "utmi", "pipe", "sys", "mbus", "usb3-bus";
+         resets = <&ccu RST_BUS_USB2>;
+         power-domains = <&pck600 PD_USB2>;
+         phys = <&u2phy>, <&combophy0 PHY_TYPE_USB3>;

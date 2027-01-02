@@ -1,0 +1,250 @@
+From 8b367fc08be4d7fe7892db4351bf8bc51682ac1b Mon Sep 17 00:00:00 2001
+From: Andre Przywara <andre.przywara@arm.com>
+Date: Thu, 10 Sep 2026 15:35:14 +0200
+Subject: [PATCH] pinctrl: sunxi: refactor IRQ register accessors
+
+So far on Allwinner SoCs the registers for controlling the IRQ
+capabilities of each bank are grouped separately, behind all the pinmux
+related register for all banks:
+    0x000   0x024      0x144       0x200  0x220     0x320
+    PortA   PortB  ... PortJ <gap> IRQ-A  IRQ-B ... IRQ-J
+
+The newest SoCs now group the IRQ registers together with the other
+per-bank registers, so we need to change the accessor functions to
+account for that:
+    0x080 0x0c0   0x100 0x140      0x580 0x5c0
+    PortA IRQ-A   PortB IRQ-B  ... PortK IRQ-K
+
+In preparation for supporting those newer SoCs, pass in the pointer to
+"struct sunxi_pinctrl" instead of just its member "desc", so that we gain
+access to the flags, to later determine which of the layout variants we
+need to use. To simplify that, add a new sunxi_irq_base_reg() function
+that returns the respective IRQ register base address.
+Also split off the IRQ control register base offset (0x200) from each
+IRQ register's offset, so that the individual offsets can be added later
+separately, to that base address.
+
+No functional change at this point, just refactoring.
+
+Signed-off-by: Andre Przywara <andre.przywara@arm.com>
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/pinctrl/sunxi/pinctrl-sunxi.c | 21 +++++-----
+ drivers/pinctrl/sunxi/pinctrl-sunxi.h | 55 ++++++++++++++++-----------
+ 2 files changed, 44 insertions(+), 32 deletions(-)
+
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.c
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.c
+@@ -763,9 +763,10 @@ static int sunxi_pinctrl_set_io_bias_cfg
+ 		else
+ 			val = 0xD; /* 3.3V */
+ 
+-		reg = readl(pctl->membase + sunxi_grp_config_reg(pin));
++		reg = readl(pctl->membase + sunxi_grp_config_reg(pctl, pin));
+ 		reg &= ~IO_BIAS_MASK;
+-		writel(reg | val, pctl->membase + sunxi_grp_config_reg(pin));
++		writel(reg | val, pctl->membase +
++		       sunxi_grp_config_reg(pctl, pin));
+ 		return 0;
+ 	case BIAS_VOLTAGE_PIO_POW_MODE_CTL_INV:
+ 		inverted = true;
+@@ -1169,7 +1170,7 @@ static void sunxi_pinctrl_irq_release_re
+ static int sunxi_pinctrl_irq_set_type(struct irq_data *d, unsigned int type)
+ {
+ 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
+-	u32 reg = sunxi_irq_cfg_reg(pctl->desc, d->hwirq);
++	u32 reg = sunxi_irq_cfg_reg(pctl, d->hwirq);
+ 	u8 index = sunxi_irq_cfg_offset(d->hwirq);
+ 	unsigned long flags;
+ 	u32 regval;
+@@ -1216,7 +1217,7 @@ static int sunxi_pinctrl_irq_set_type(st
+ static void sunxi_pinctrl_irq_ack(struct irq_data *d)
+ {
+ 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
+-	u32 status_reg = sunxi_irq_status_reg(pctl->desc, d->hwirq);
++	u32 status_reg = sunxi_irq_status_reg(pctl, d->hwirq);
+ 	u8 status_idx = sunxi_irq_status_offset(d->hwirq);
+ 
+ 	/* Clear the IRQ */
+@@ -1226,7 +1227,7 @@ static void sunxi_pinctrl_irq_ack(struct
+ static void sunxi_pinctrl_irq_mask(struct irq_data *d)
+ {
+ 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
+-	u32 reg = sunxi_irq_ctrl_reg(pctl->desc, d->hwirq);
++	u32 reg = sunxi_irq_ctrl_reg(pctl, d->hwirq);
+ 	u8 idx = sunxi_irq_ctrl_offset(d->hwirq);
+ 	unsigned long flags;
+ 	u32 val;
+@@ -1243,7 +1244,7 @@ static void sunxi_pinctrl_irq_mask(struc
+ static void sunxi_pinctrl_irq_unmask(struct irq_data *d)
+ {
+ 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
+-	u32 reg = sunxi_irq_ctrl_reg(pctl->desc, d->hwirq);
++	u32 reg = sunxi_irq_ctrl_reg(pctl, d->hwirq);
+ 	u8 idx = sunxi_irq_ctrl_offset(d->hwirq);
+ 	unsigned long flags;
+ 	u32 val;
+@@ -1347,7 +1348,7 @@ static void sunxi_pinctrl_irq_handler(st
+ 
+ 	chained_irq_enter(chip, desc);
+ 
+-	reg = sunxi_irq_status_reg_from_bank(pctl->desc, bank);
++	reg = sunxi_irq_status_reg_from_bank(pctl, bank);
+ 	val = readl(pctl->membase + reg);
+ 
+ 	if (val) {
+@@ -1588,7 +1589,7 @@ static int sunxi_pinctrl_setup_debounce(
+ 
+ 		writel(src | div << 4,
+ 		       pctl->membase +
+-		       sunxi_irq_debounce_reg_from_bank(pctl->desc, i));
++		       sunxi_irq_debounce_reg_from_bank(pctl, i));
+ 	}
+ 
+ 	return 0;
+@@ -1799,10 +1800,10 @@ int sunxi_pinctrl_init_with_flags(struct
+ 	for (i = 0; i < pctl->desc->irq_banks; i++) {
+ 		/* Mask and clear all IRQs before registering a handler */
+ 		writel(0, pctl->membase +
+-			  sunxi_irq_ctrl_reg_from_bank(pctl->desc, i));
++			  sunxi_irq_ctrl_reg_from_bank(pctl, i));
+ 		writel(0xffffffff,
+ 		       pctl->membase +
+-		       sunxi_irq_status_reg_from_bank(pctl->desc, i));
++		       sunxi_irq_status_reg_from_bank(pctl, i));
+ 
+ 		irq_set_chained_handler_and_data(pctl->irq[i],
+ 						 sunxi_pinctrl_irq_handler,
+--- a/drivers/pinctrl/sunxi/pinctrl-sunxi.h
++++ b/drivers/pinctrl/sunxi/pinctrl-sunxi.h
+@@ -57,20 +57,21 @@
+ 
+ #define IRQ_PER_BANK		32
+ 
+-#define IRQ_CFG_REG		0x200
++#define IRQ_REGS_OFFSET		0x200
++#define IRQ_CFG_REG_OFFSET	0x00
+ #define IRQ_CFG_IRQ_PER_REG		8
+ #define IRQ_CFG_IRQ_BITS		4
+ #define IRQ_CFG_IRQ_MASK		((1 << IRQ_CFG_IRQ_BITS) - 1)
+-#define IRQ_CTRL_REG		0x210
++#define IRQ_CTRL_REG_OFFSET	0x10
+ #define IRQ_CTRL_IRQ_PER_REG		32
+ #define IRQ_CTRL_IRQ_BITS		1
+ #define IRQ_CTRL_IRQ_MASK		((1 << IRQ_CTRL_IRQ_BITS) - 1)
+-#define IRQ_STATUS_REG		0x214
++#define IRQ_STATUS_REG_OFFSET	0x14
+ #define IRQ_STATUS_IRQ_PER_REG		32
+ #define IRQ_STATUS_IRQ_BITS		1
+ #define IRQ_STATUS_IRQ_MASK		((1 << IRQ_STATUS_IRQ_BITS) - 1)
+ 
+-#define IRQ_DEBOUNCE_REG	0x218
++#define IRQ_DEBOUNCE_REG_OFFSET	0x18
+ 
+ #define IRQ_MEM_SIZE		0x20
+ 
+@@ -235,7 +236,8 @@ struct sunxi_pinctrl {
+ 		.irqnum = _irq,					\
+ 	}
+ 
+-static inline u32 sunxi_irq_hw_bank_num(const struct sunxi_pinctrl_desc *desc, u8 bank)
++static inline u32 sunxi_irq_hw_bank_num(const struct sunxi_pinctrl_desc *desc,
++					u8 bank)
+ {
+ 	if (!desc->irq_bank_map)
+ 		return bank;
+@@ -243,68 +245,77 @@ static inline u32 sunxi_irq_hw_bank_num(
+ 		return desc->irq_bank_map[bank];
+ }
+ 
+-static inline u32 sunxi_irq_cfg_reg(const struct sunxi_pinctrl_desc *desc,
++static inline u32 sunxi_irq_base_reg(const struct sunxi_pinctrl *pctl, u16 bank)
++{
++	return IRQ_REGS_OFFSET +
++	       sunxi_irq_hw_bank_num(pctl->desc, bank) * IRQ_MEM_SIZE;
++}
++
++static inline u32 sunxi_irq_cfg_reg(const struct sunxi_pinctrl *pctl,
+ 				    u16 irq)
+ {
+ 	u8 bank = irq / IRQ_PER_BANK;
+ 	u8 reg = (irq % IRQ_PER_BANK) / IRQ_CFG_IRQ_PER_REG * 0x04;
+ 
+-	return IRQ_CFG_REG +
+-	       sunxi_irq_hw_bank_num(desc, bank) * IRQ_MEM_SIZE + reg;
++	return sunxi_irq_base_reg(pctl, bank) + IRQ_CFG_REG_OFFSET + reg;
+ }
+ 
+ static inline u32 sunxi_irq_cfg_offset(u16 irq)
+ {
+ 	u32 irq_num = irq % IRQ_CFG_IRQ_PER_REG;
++
+ 	return irq_num * IRQ_CFG_IRQ_BITS;
+ }
+ 
+-static inline u32 sunxi_irq_ctrl_reg_from_bank(const struct sunxi_pinctrl_desc *desc, u8 bank)
++static inline u32 sunxi_irq_ctrl_reg_from_bank(const struct sunxi_pinctrl *pctl,
++					       u8 bank)
+ {
+-	return IRQ_CTRL_REG + sunxi_irq_hw_bank_num(desc, bank) * IRQ_MEM_SIZE;
++	return sunxi_irq_base_reg(pctl, bank) + IRQ_CTRL_REG_OFFSET;
+ }
+ 
+-static inline u32 sunxi_irq_ctrl_reg(const struct sunxi_pinctrl_desc *desc,
+-				     u16 irq)
++static inline u32 sunxi_irq_ctrl_reg(const struct sunxi_pinctrl *pctl, u16 irq)
+ {
+ 	u8 bank = irq / IRQ_PER_BANK;
+ 
+-	return sunxi_irq_ctrl_reg_from_bank(desc, bank);
++	return sunxi_irq_ctrl_reg_from_bank(pctl, bank);
+ }
+ 
+ static inline u32 sunxi_irq_ctrl_offset(u16 irq)
+ {
+ 	u32 irq_num = irq % IRQ_CTRL_IRQ_PER_REG;
++
+ 	return irq_num * IRQ_CTRL_IRQ_BITS;
+ }
+ 
+-static inline u32 sunxi_irq_debounce_reg_from_bank(const struct sunxi_pinctrl_desc *desc, u8 bank)
++static inline
++u32 sunxi_irq_debounce_reg_from_bank(const struct sunxi_pinctrl *pctl, u8 bank)
+ {
+-	return IRQ_DEBOUNCE_REG +
+-	       sunxi_irq_hw_bank_num(desc, bank) * IRQ_MEM_SIZE;
++	return sunxi_irq_base_reg(pctl, bank) + IRQ_DEBOUNCE_REG_OFFSET;
+ }
+ 
+-static inline u32 sunxi_irq_status_reg_from_bank(const struct sunxi_pinctrl_desc *desc, u8 bank)
++static inline
++u32 sunxi_irq_status_reg_from_bank(const struct sunxi_pinctrl *pctl, u8 bank)
+ {
+-	return IRQ_STATUS_REG +
+-	       sunxi_irq_hw_bank_num(desc, bank) * IRQ_MEM_SIZE;
++	return sunxi_irq_base_reg(pctl, bank) + IRQ_STATUS_REG_OFFSET;
+ }
+ 
+-static inline u32 sunxi_irq_status_reg(const struct sunxi_pinctrl_desc *desc,
++static inline u32 sunxi_irq_status_reg(const struct sunxi_pinctrl *pctl,
+ 				       u16 irq)
+ {
+ 	u8 bank = irq / IRQ_PER_BANK;
+ 
+-	return sunxi_irq_status_reg_from_bank(desc, bank);
++	return sunxi_irq_status_reg_from_bank(pctl, bank);
+ }
+ 
+ static inline u32 sunxi_irq_status_offset(u16 irq)
+ {
+ 	u32 irq_num = irq % IRQ_STATUS_IRQ_PER_REG;
++
+ 	return irq_num * IRQ_STATUS_IRQ_BITS;
+ }
+ 
+-static inline u32 sunxi_grp_config_reg(u16 pin)
++static inline u32 sunxi_grp_config_reg(const struct sunxi_pinctrl *pctl,
++				       u16 pin)
+ {
+ 	u8 bank = pin / PINS_PER_BANK;
+ 

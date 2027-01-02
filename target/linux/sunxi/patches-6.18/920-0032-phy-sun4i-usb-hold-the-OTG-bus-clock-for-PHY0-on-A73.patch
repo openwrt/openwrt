@@ -1,0 +1,56 @@
+From 098e28d48e8eb319a8cd23facd962230503a68fa Mon Sep 17 00:00:00 2001
+From: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+Date: Thu, 10 Dec 2026 08:25:57 -0300
+Subject: [PATCH] phy: sun4i-usb: hold the OTG bus clock for PHY0 on A733
+
+On the A733 the PHY0 control registers (ISCR, PHYCTL and OTGCTL) sit
+behind the OTG bus gate. On the D1 and the A523 the MUSB controller
+holds that gate, but a host-only USB0 port has no MUSB, so nothing
+would open it.
+
+Take the required "bus" clock as PHY0's extra clock for the A733. Init
+enables it before the first PHY0 register access, and exit disables it
+once phy_exit() has finished its own register writes. That doesn't
+cover other code that touches PHY0 after phy_exit(), such as the detect
+work, which is a separate issue. PHY1 never uses phy_ctrl and doesn't
+take the clock. The other SoCs are not changed.
+
+Signed-off-by: Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>
+---
+ drivers/phy/allwinner/phy-sun4i-usb.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/drivers/phy/allwinner/phy-sun4i-usb.c
++++ b/drivers/phy/allwinner/phy-sun4i-usb.c
+@@ -106,6 +106,7 @@ struct sun4i_usb_phy_cfg {
+ 	bool needs_phy2_siddq;
+ 	bool siddq_in_base;
+ 	bool siddq_before_reset;
++	bool needs_otg_bus_clk;
+ 	bool poll_vbusen;
+ 	int missing_phys;
+ };
+@@ -851,6 +852,15 @@ static int sun4i_usb_phy_probe(struct pl
+ 				dev_err(dev, "failed to get clock %s\n", name);
+ 				return PTR_ERR(phy->clk2);
+ 			}
++		} else if (i == 0 && data->cfg->needs_otg_bus_clk) {
++			/*
++			 * The PHY0 control registers are behind the OTG bus
++			 * gate: hold it as PHY0's extra clock, from init to exit.
++			 */
++			phy->clk2 = devm_clk_get(dev, "bus");
++			if (IS_ERR(phy->clk2))
++				return dev_err_probe(dev, PTR_ERR(phy->clk2),
++						     "failed to get clock bus\n");
+ 		} else {
+ 			snprintf(name, sizeof(name), "pmu%d_clk", i);
+ 			phy->clk2 = devm_clk_get_optional(dev, name);
+@@ -1043,6 +1053,7 @@ static const struct sun4i_usb_phy_cfg su
+ 	.phy0_dual_route = true,
+ 	.siddq_in_base = true,
+ 	.siddq_before_reset = true,
++	.needs_otg_bus_clk = true,
+ };
+ 
+ static const struct of_device_id sun4i_usb_phy_of_match[] = {

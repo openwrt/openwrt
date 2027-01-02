@@ -1,0 +1,42 @@
+From bf3f249a60bff9d8791df0c3cae6ef4bf5671cc9 Mon Sep 17 00:00:00 2001
+From: khaliforce <kforce@gmail.com>
+Date: Wed, 7 Oct 2026 00:58:33 +0900
+Subject: [PATCH] usb: stop generic OHCI and EHCI at OS handoff
+
+The generic OHCI and EHCI drivers provide remove callbacks, but do
+not set DM_FLAG_ACTIVE_DMA. Their controllers can remain active
+when U-Boot hands control to the operating system.
+
+An active controller may continue DMA after the operating system
+starts reusing U-Boot memory. In particular, OHCI may continue
+accessing its HCCA.
+
+Set DM_FLAG_ACTIVE_DMA on both drivers so their existing remove
+callbacks stop the controllers during OS preparation.
+
+Signed-off-by: khaliforce <kforce@gmail.com>
+Signed-off-by: Tom Rini <trini@konsulko.com>
+---
+ drivers/usb/host/ehci-generic.c | 2 +-
+ drivers/usb/host/ohci-generic.c | 3 ++-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/usb/host/ehci-generic.c
++++ b/drivers/usb/host/ehci-generic.c
+@@ -167,5 +167,5 @@ U_BOOT_DRIVER(ehci_generic) = {
+ 	.remove = ehci_usb_remove,
+ 	.ops	= &ehci_usb_ops,
+ 	.priv_auto	= sizeof(struct generic_ehci),
+-	.flags	= DM_FLAG_ALLOC_PRIV_DMA,
++	.flags	= DM_FLAG_ALLOC_PRIV_DMA | DM_FLAG_ACTIVE_DMA,
+ };
+--- a/drivers/usb/host/ohci-generic.c
++++ b/drivers/usb/host/ohci-generic.c
+@@ -110,5 +110,6 @@ U_BOOT_DRIVER(ohci_generic) = {
+ 	.remove = ohci_usb_remove,
+ 	.ops	= &ohci_usb_ops,
+ 	.priv_auto	= sizeof(struct generic_ohci),
+-	.flags	= DM_FLAG_ALLOC_PRIV_DMA,
++	/* Stop HCCA DMA before Linux reuses the controller memory. */
++	.flags	= DM_FLAG_ALLOC_PRIV_DMA | DM_FLAG_ACTIVE_DMA,
+ };

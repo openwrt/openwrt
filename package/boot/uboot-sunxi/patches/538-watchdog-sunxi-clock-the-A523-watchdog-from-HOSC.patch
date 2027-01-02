@@ -1,0 +1,54 @@
+From 3808b15f1f1abb273c83ab813d2e4a42f9c1a219 Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Sat, 12 Dec 2026 20:42:38 +0000
+Subject: [PATCH] watchdog: sunxi: clock the A523 watchdog from HOSC
+
+The A523 watchdog can count either the low-frequency oscillator or the
+high-frequency oscillator divided internally, selected by bit 8 of its
+CFG register. The driver leaves the bit at its reset value, LOSC, which
+does not run before the operating system's RTC driver starts it, so the
+watchdog started by U-Boot never expires. Select HOSC, which always
+runs. The hardware scales its cycle counts with the source, so the
+timeouts stay the same.
+
+Link: https://lore.kernel.org/r/73cb895b88d10d92f891fcd158ed1b862c5d6c15.1797111541.git.daniel@makrotopia.org
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/watchdog/sunxi_wdt.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/drivers/watchdog/sunxi_wdt.c
++++ b/drivers/watchdog/sunxi_wdt.c
+@@ -18,6 +18,8 @@
+ 
+ #define WDT_MODE_EN		BIT(0)
+ 
++#define SUN55I_WDT_CFG_HOSC_SEL BIT(8)
++
+ struct sunxi_wdt_reg {
+ 	u8 wdt_ctrl;
+ 	u8 wdt_cfg;
+@@ -26,6 +28,7 @@ struct sunxi_wdt_reg {
+ 	u8 wdt_reset_mask;
+ 	u8 wdt_reset_val;
+ 	u32 wdt_key_val;
++	u32 wdt_hosc_sel;
+ };
+ 
+ struct sunxi_wdt_priv {
+@@ -80,6 +83,7 @@ static int sunxi_wdt_start(struct udevic
+ 	val = readl(base + regs->wdt_cfg);
+ 	val &= ~regs->wdt_reset_mask;
+ 	val |= regs->wdt_reset_val;
++	val |= regs->wdt_hosc_sel;
+ 	val |= regs->wdt_key_val;
+ 	writel(val, base + regs->wdt_cfg);
+ 
+@@ -161,6 +165,7 @@ static const struct sunxi_wdt_reg sun55i
+ 	.wdt_reset_mask		= 0x03,
+ 	.wdt_reset_val		= 0x01,
+ 	.wdt_key_val		= 0x16aa0000,
++	.wdt_hosc_sel		= SUN55I_WDT_CFG_HOSC_SEL,
+ };
+ 
+ static const struct udevice_id sunxi_wdt_ids[] = {

@@ -1,0 +1,119 @@
+From b9f4d1736434470f7d66bf678f0523b018fad5ed Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Fri, 27 Nov 2026 22:50:41 +0000
+Subject: [PATCH 1/2] clk: sunxi-ng: a733: Feed the audio PLLs from the
+ oscillator
+
+PLL_AUDIO0 and PLL_AUDIO1 take their reference straight from the DCXO,
+not from PLL_REF. On boards with a 26 MHz crystal, such as the Orange
+Pi 4 Pro, their factors are computed for 24 MHz, so every audio clock
+runs 13/12 too fast: I2S samples at 52 kHz when 48 kHz is requested.
+
+Parent both PLLs to hosc and, for a 26 MHz crystal, use sigma-delta
+patterns computed for that input, so 24.576 MHz and 22.5792 MHz are
+produced on both crystal frequencies.
+
+Fixes: 93c637ce9f0a ("clk: sunxi-ng: a733: Add PLL clocks support")
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 38 ++++++++++++++++++++------
+ 1 file changed, 29 insertions(+), 9 deletions(-)
+
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -17,6 +17,7 @@
+  * manual. For now, follow the vendor BSP, which keeps them on hosc.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
+@@ -358,35 +359,42 @@ static struct ccu_nkmp pll_ve1_clk = {
+  * The M factor must be an even number to produce a 50% duty cycle output.
+  */
+ #define SUN60I_A733_PLL_AUDIO0_REG	0x260
+-static struct ccu_sdm_setting pll_audio0_sdm_table[] = {
++static struct ccu_sdm_setting pll_audio0_sdm_table_24m[] = {
+ 	{ .rate = 90316800, .pattern = 0xa002872b, .m = 20, .n = 75 }, /* 22.5792 * 4 */
+ };
+ 
++static struct ccu_sdm_setting pll_audio0_sdm_table_26m[] = {
++	{ .rate = 90316800, .pattern = 0xa002f2ed, .m = 20, .n = 69 }, /* 22.5792 * 4 */
++};
++
+ static struct ccu_nm pll_audio0_4x_clk = {
+ 	.enable		= BIT(27),
+ 	.lock		= BIT(28),
+ 	.n		= _SUNXI_CCU_MULT_MIN(8, 8, 11),
+ 	.m		= _SUNXI_CCU_DIV(16, 7),
+-	.sdm		= _SUNXI_CCU_SDM_DUAL_PAT(pll_audio0_sdm_table, 0,
++	.sdm		= _SUNXI_CCU_SDM_DUAL_PAT(pll_audio0_sdm_table_24m, 0,
+ 						  0x268, BIT(31),
+ 						  0x26c, BIT(27) | BIT(31)),
+ 	.common		= {
+ 		.reg		= SUN60I_A733_PLL_AUDIO0_REG,
+ 		.features	= CCU_FEATURE_SIGMA_DELTA_MOD,
+-		.hw.init	= CLK_HW_INIT_PARENTS_HW("pll-audio0-4x", pll_ref_hws,
+-							 &ccu_nm_ops,
+-							 CLK_SET_RATE_GATE),
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-audio0-4x", hosc,
++							   &ccu_nm_ops,
++							   CLK_SET_RATE_GATE),
+ 	},
+ };
+ 
+ #define SUN60I_A733_PLL_AUDIO1_REG	0x280
++static struct ccu_sdm_setting pll_audio1_sdm_table_26m[] = {
++	{ .rate = 3072000000, .pattern = 0xa0024ec5, .m = 1, .n = 118 },
++};
++
+ static struct ccu_nm pll_audio1_clk = {
+ 	.enable		= BIT(27),
+ 	.lock		= BIT(28),
+ 	.n		= _SUNXI_CCU_MULT_MIN(8, 8, 11),
+ 	.m		= _SUNXI_CCU_DIV(1, 1),	/* input divider */
+ 	.sdm		= {
+-		/* PLL_AUDIO1 does not use fractional rates. */
+ 		.pat0_enable	= BIT(31),
+ 		.pat0_reg	= 0x288,
+ 		.pat1_enable	= BIT(27) | BIT(31),
+@@ -395,9 +403,9 @@ static struct ccu_nm pll_audio1_clk = {
+ 	.common		= {
+ 		.reg		= SUN60I_A733_PLL_AUDIO1_REG,
+ 		.features	= CCU_FEATURE_SIGMA_DELTA_MOD,
+-		.hw.init	= CLK_HW_INIT_PARENTS_HW("pll-audio1", pll_ref_hws,
+-							 &ccu_nm_ops,
+-							 CLK_SET_RATE_GATE),
++		.hw.init	= CLK_HW_INIT_PARENTS_DATA("pll-audio1", hosc,
++							   &ccu_nm_ops,
++							   CLK_SET_RATE_GATE),
+ 	},
+ };
+ 
+@@ -2367,6 +2375,7 @@ static const u32 pll_regs[] = {
+ 
+ static int sun60i_a733_ccu_probe(struct platform_device *pdev)
+ {
++	struct clk *hosc_clk;
+ 	void __iomem *reg;
+ 	int i, ret;
+ 	u32 val;
+@@ -2375,6 +2384,17 @@ static int sun60i_a733_ccu_probe(struct
+ 	if (IS_ERR(reg))
+ 		return PTR_ERR(reg);
+ 
++	hosc_clk = devm_clk_get(&pdev->dev, "hosc");
++	if (IS_ERR(hosc_clk))
++		return PTR_ERR(hosc_clk);
++
++	if (clk_get_rate(hosc_clk) == 26000000) {
++		pll_audio0_4x_clk.sdm.table = pll_audio0_sdm_table_26m;
++		pll_audio0_4x_clk.sdm.table_size = ARRAY_SIZE(pll_audio0_sdm_table_26m);
++		pll_audio1_clk.sdm.table = pll_audio1_sdm_table_26m;
++		pll_audio1_clk.sdm.table_size = ARRAY_SIZE(pll_audio1_sdm_table_26m);
++	}
++
+ 	/*
+ 	 * The CCU framework only models one enable bit per PLL, while the
+ 	 * hardware has separate PLL, LDO, lock, and output gate controls.
