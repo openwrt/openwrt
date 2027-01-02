@@ -304,6 +304,19 @@ function config_init(uci)
 
 				let config = parse_attribute_list(data, handler.vlan);
 
+				/* follow the isolation settings of the wifi-iface, unless
+				 * the wifi-vlan sets its own */
+				let parent = vif.config;
+				config.bridge_isolate ??= parent.bridge_isolate;
+				config.isolate ??= parent.isolate ?? parent.ap_isolate;
+
+				/* the wifi-iface multicast_to_unicast and proxy_arp set
+				 * ap_isolate for the whole BSS, so the bridge port of a
+				 * wifi-vlan must use the same values to get a matching
+				 * hairpin setting */
+				config.multicast_to_unicast = parent.multicast_to_unicast_all ?? parent.multicast_to_unicast;
+				config.proxy_arp = parent.proxy_arp;
+
 				let vlan = {
 					name,
 					config

@@ -5,7 +5,7 @@
 	"type": "object",
 	"properties": {
 		"bridge_isolate": {
-			"description": "Enable bridge port isolation for the wireless interface",
+			"description": "Enable bridge port isolation for the wireless interface, defaults to the bridge_isolate option of the wifi-iface",
 			"type": "boolean"
 		},
 		"iface": {
@@ -16,11 +16,11 @@
 			}
 		},
 		"isolate": {
-			"description": "Isolates wireless clients from each other",
+			"description": "Disables hairpin mode on the bridge port of this VLAN, defaults to the isolate option of the wifi-iface; isolation of the clients within the VLAN follows the isolate option of the wifi-iface",
 			"type": "boolean"
 		},
 		"multicast_to_unicast": {
-			"description": "Request that the AP will do multicast-to-unicast conversion for ARP, IPv4, and IPv6 frames",
+			"description": "Ignored, the bridge port of this VLAN follows the multicast_to_unicast option of the wifi-iface",
 			"type": "boolean"
 		},
 		"name": {
@@ -42,7 +42,7 @@
 			}
 		},
 		"proxy_arp": {
-			"description": "Proxy ARP",
+			"description": "Ignored, the bridge port of this VLAN follows the proxy_arp option of the wifi-iface",
 			"type": "boolean"
 		},
 		"vid": {
