@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AOYAGI Hideyuki <solact@gmail.com>
+Date: Tue, 29 Dec 2026 22:10:00 +0900
+Subject: [PATCH] bus: mhi: host: pci_generic: Add CKB01 SDX55 profile
+
+The OPPO CKB01 (SoftBank Air Terminal 5) SDX55 reports PCI IDs
+17cb:0306 with subsystem 17cb:010c, shared with the SC8280XP CRD
+and flashless SDX55M, so the ID table selects the Foxconn profile.
+Its firmware instead expects the Qualcomm reference layout (QMI,
+IPCR, IP_SW0, IP_HW0) and a 60 second controller timeout.
+
+IP_SW0 is required: the host must answer the modem SysDaemon
+heartbeat over it, otherwise the modem watchdog force-reboots the
+board within a few minutes.
+
+Runtime M3 must stay off: autosuspend would park the modem
+between heartbeats with nothing to wake it, and the missed
+heartbeats would trip the watchdog.  Mark the profile no_m3.
+
+Select the profile by machine compatible, gated on the exact
+PCI IDs.
+
+The modem boots from its own NAND, so no firmware or EDL image is
+specified.
+
+Signed-off-by: AOYAGI Hideyuki <solact@gmail.com>
+---
+ drivers/bus/mhi/host/pci_generic.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -12,6 +12,7 @@
+ #include <linux/device.h>
+ #include <linux/mhi.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/timer.h>
+@@ -395,6 +396,32 @@ static const struct mhi_pci_dev_info mhi
+ 	.sideband_wake = false,
+ };
+ 
++/* CKB01 SDX55: Qualcomm reference layout, no runtime M3. */
++static const struct mhi_controller_config modem_ckb01_sdx55_config = {
++	.max_channels = 128,
++	.timeout_ms = 60000,
++	.num_channels = ARRAY_SIZE(modem_qcom_v1_mhi_channels),
++	.ch_cfg = modem_qcom_v1_mhi_channels,
++	.num_events = ARRAY_SIZE(modem_qcom_v1_mhi_events),
++	.event_cfg = modem_qcom_v1_mhi_events,
++};
++
++static const struct mhi_pci_dev_info mhi_ckb01_sdx55_info = {
++	.name = "ckb01-sdx55",
++	.config = &modem_ckb01_sdx55_config,
++	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
++	.dma_data_width = 32,
++	.mru_default = 32768,
++	.sideband_wake = false,
++	.no_m3 = true,
++};
++
++static const struct pci_device_id mhi_ckb01_sdx55_ids[] = {
++	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306,
++			 PCI_VENDOR_ID_QCOM, 0x010c) },
++	{}
++};
++
+ static const struct mhi_pci_dev_info mhi_qcom_sdx55_info = {
+ 	.name = "qcom-sdx55m",
+ 	.fw = "qcom/sdx55m/sbl1.mbn",
+@@ -1365,6 +1392,11 @@ static int mhi_pci_probe(struct pci_dev
+ 	unsigned int dma_data_width;
+ 	int err;
+ 
++	/* PCI IDs are shared with the SC8280XP CRD; match the machine. */
++	if (of_machine_is_compatible("oppo,ckb01") &&
++	    pci_match_id(mhi_ckb01_sdx55_ids, pdev))
++		info = &mhi_ckb01_sdx55_info;
++
+ 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
+ 
+ 	/* mhi_pdev.mhi_cntrl must be zero-initialized */

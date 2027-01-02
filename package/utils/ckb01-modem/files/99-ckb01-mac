@@ -1,0 +1,71 @@
+#!/bin/sh
+
+# The stock MAC addresses are not stored on the AP side; they live in
+# /data/devbak/DeviceMacData on the modem.  Fetch the ETH0 entry on
+# first boot and store the LAN and wireless MAC addresses in the
+# configuration.  The calibration data only carries placeholder MAC
+# addresses, so the wireless ones have to be set explicitly.
+#
+# This runs from boot (S10), before the modem init script (S15)
+# rescans the PCIe bus, so rescan here until the modem appears.
+# The heartbeat only starts after this script, so keep the total
+# wait bounded well below the modem watchdog allowance; on
+# failure the script stays and retries on the next boot.
+
+. /lib/functions/system.sh
+
+for i in $(seq 0 14); do
+	[ -d /sys/class/net/mhi_swip0 ] && break
+	echo 1 > /sys/bus/pci/rescan
+	sleep 2
+done
+[ -d /sys/class/net/mhi_swip0 ] || exit 1
+
+ifconfig mhi_swip0 169.254.10.1 netmask 255.255.255.0 up
+
+macfile=$(mktemp)
+for i in $(seq 0 3); do
+	oatprsync -g 169.254.10.2 "$macfile" \
+		/data/devbak/DeviceMacData 2>/dev/null && break
+	sleep 2
+done
+
+mac=$(sed -n 's/.*"MAC":"\([0-9A-Fa-f:]\{17\}\)","interface":"ETH0".*/\1/p' \
+	"$macfile" 2>/dev/null)
+rm -f "$macfile"
+[ -n "$mac" ] || exit 1
+
+for dev in $(uci -q show network | \
+	sed -n 's/^network\.\([^.=]*\)=device$/\1/p'); do
+	[ "$(uci -q get "network.$dev.name")" = "br-lan" ] && \
+		uci set "network.$dev.macaddr=$mac"
+done
+uci commit network
+
+wifi config >/dev/null 2>&1
+got5g= got2g=
+for iface in $(uci -q show wireless | \
+	sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+	dev=$(uci -q get "wireless.$iface.device")
+	# Only the first interface of each band gets the stock
+	# address; extra interfaces must not share it.
+	case "$(uci -q get "wireless.$dev.band")" in
+	5g)
+		[ -n "$got5g" ] || [ -n "$(uci -q get "wireless.$iface.macaddr")" ] || uci set \
+			"wireless.$iface.macaddr=$(macaddr_add "$mac" -2)"
+		got5g=1
+		;;
+	2g)
+		[ -n "$got2g" ] || [ -n "$(uci -q get "wireless.$iface.macaddr")" ] || uci set \
+			"wireless.$iface.macaddr=$(macaddr_add "$mac" -3)"
+		got2g=1
+		;;
+	esac
+done
+uci commit wireless
+
+if [ -z "$got5g" ] || [ -z "$got2g" ]; then
+	exit 1
+fi
+
+exit 0

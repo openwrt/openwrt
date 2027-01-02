@@ -1,0 +1,16 @@
+#!/bin/sh
+
+# The CKB01 only boots an initramfs image, for which 80_mount_root
+# skips mounting the overlay. Mount rootfs_data here so that the
+# configuration persists. This must run before 70_initramfs_test
+# breaks out of the preinit hooks.
+
+preinit_ckb01_mount_root() {
+	case $(board_name) in
+	oppo,ckb01)
+		mount_root start
+		;;
+	esac
+}
+
+boot_hook_add preinit_main preinit_ckb01_mount_root
