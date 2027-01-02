@@ -1,0 +1,98 @@
+From 65e4a0a4ad863a8d0147b5d040fd0ca5b3d505f4 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 14:43:35 +0100
+Subject: [PATCH] net: gso: give every fraglist segment the TTL of the
+ forwarded packet
+
+With rx-gro-list, GRO chains the packets of a flow into one
+SKB_GSO_FRAGLIST packet in which each keeps its own headers. Forwarding
+decrements the TTL or hop limit in the first header only, and
+skb_segment_list() copies the MAC header to the other segments but not
+the network header, so all of them leave with the TTL they arrived with.
+A DSCP or CE mark set on the way is missing from them as well.
+
+Copy TTL, TOS and DF, or hop limit, traffic class and flow label, from
+the first segment to the others in inet_gso_segment() and
+ipv6_gso_segment(), which already rewrite the network header of every
+segment. GRO chains only packets in which these fields are equal.
+
+Eric Dumazet asked about this in a review. I confirmed it on an IPQ8074
+router that runs OpenWrt (kernel 7.3) and has rx-gro-list on its LAN
+port: of a routed UDP stream of 4000 datagrams, 37 to 78 per run arrived
+with the TTL that the sender had set. With this change none did, over
+IPv4 and IPv6 in 3 runs each. The selftest in the next patch fails on an
+unmodified net kernel and passes with the fix.
+
+Fixes: 9fd1ff5d2ac7 ("udp: Support UDP fraglist GRO/GSO.")
+Fixes: bee88cd5bd83 ("net: add support for segmenting TCP fraglist GSO packets")
+Reported-by: Eric Dumazet <edumazet@kernel.org>
+Closes: https://lore.kernel.org/netdev/CAL4Wiiq+z9rcCXUWyscc1=EJPaDwvHBNbXRbFunSurVy2wiuew@mail.gmail.com/
+Link: https://lore.kernel.org/netdev/65e4a0a4ad863a8d0147b5d040fd0ca5b3d505f4.1798465950.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/ipv4/af_inet.c     | 14 ++++++++++++++
+ net/ipv6/ip6_offload.c | 13 +++++++++++++
+ 2 files changed, 27 insertions(+)
+
+--- a/net/ipv4/af_inet.c
++++ b/net/ipv4/af_inet.c
+@@ -1352,8 +1352,10 @@ void inet_sk_state_store(struct sock *sk
+ struct sk_buff *inet_gso_segment(struct sk_buff *skb,
+ 				 netdev_features_t features)
+ {
++	bool fraglist = skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST;
+ 	bool udpfrag = false, fixedid = false, gso_partial, encap;
+ 	struct sk_buff *segs = ERR_PTR(-EINVAL);
++	const struct iphdr *iph0 = NULL;
+ 	const struct net_offload *ops;
+ 	unsigned int offset = 0;
+ 	struct iphdr *iph;
+@@ -1415,6 +1417,18 @@ struct sk_buff *inet_gso_segment(struct
+ 	skb = segs;
+ 	do {
+ 		iph = (struct iphdr *)(skb_mac_header(skb) + nhoff);
++		/* Forwarding updated the first header only. GRO required
++		 * these fields to be equal.
++		 */
++		if (fraglist) {
++			if (iph0) {
++				iph->tos = iph0->tos;
++				iph->ttl = iph0->ttl;
++				iph->frag_off = iph0->frag_off;
++			} else {
++				iph0 = iph;
++			}
++		}
+ 		if (udpfrag) {
+ 			iph->frag_off = htons(offset >> 3);
+ 			if (skb->next)
+--- a/net/ipv6/ip6_offload.c
++++ b/net/ipv6/ip6_offload.c
+@@ -116,7 +116,9 @@ static int ipv6_gso_pull_exthdrs(struct
+ static struct sk_buff *ipv6_gso_segment(struct sk_buff *skb,
+ 	netdev_features_t features)
+ {
++	bool fraglist = skb_shinfo(skb)->gso_type & SKB_GSO_FRAGLIST;
+ 	struct sk_buff *segs = ERR_PTR(-EINVAL);
++	const struct ipv6hdr *ipv6h0 = NULL;
+ 	struct ipv6hdr *ipv6h;
+ 	const struct net_offload *ops;
+ 	int proto;
+@@ -172,6 +174,17 @@ static struct sk_buff *ipv6_gso_segment(
+ 
+ 	for (skb = segs; skb; skb = skb->next) {
+ 		ipv6h = (struct ipv6hdr *)(skb_mac_header(skb) + nhoff);
++		/* Forwarding updated the first header only. GRO required
++		 * these fields to be equal.
++		 */
++		if (fraglist) {
++			if (ipv6h0) {
++				*(__be32 *)ipv6h = *(const __be32 *)ipv6h0;
++				ipv6h->hop_limit = ipv6h0->hop_limit;
++			} else {
++				ipv6h0 = ipv6h;
++			}
++		}
+ 		if (gso_partial && skb_is_gso(skb))
+ 			payload_len = skb_shinfo(skb)->gso_size +
+ 				      SKB_GSO_CB(skb)->data_offset +

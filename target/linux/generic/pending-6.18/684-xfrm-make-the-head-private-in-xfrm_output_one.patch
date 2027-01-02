@@ -1,0 +1,86 @@
+From 04a8bb9729234ecaab827d80be6c37925fc1446a Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 22:31:28 +0100
+Subject: [PATCH] xfrm: make the head private in xfrm_output_one()
+
+The mode and type outputs that xfrm_output_one() calls write into the
+head of the packet, but xfrm_skb_check_space() expands the head only when
+headroom or tailroom is short. Another clone of the packet sees these
+writes.
+
+tc mirred can send two clones of a frame into a vrf or xfrm interface
+with a transport mode ESP SA. For the first clone xfrm4_transport_output()
+moves the IPv4 header to the front by the length of the ESP header and
+the IV, 16 bytes with AES-GCM, and the destination address then lies where
+the second clone has its version and header length. If that length is
+larger than the second packet, skb->len wraps in xfrm4_transport_output()
+and the ESP header reaches past the end of the packet, for a frame from a
+tap device into skb_shared_info:
+
+  Oops: general protection fault [...]
+  RIP: 0010:skb_release_data+0x7f/0x170
+  Call Trace:
+   sk_skb_reason_drop+0x53/0x150
+   xfrm_output_resume+0x254/0x650
+   vrf_xmit+0x3b5/0x4d0
+   dev_hard_start_xmit+0x5e/0x1c0
+
+Other lengths crash in the AES-GCM code, which gets the wrapped length.
+An unprivileged user can do this in a user and network namespace of its
+own. With IPv6 the second clone leaves with a destroyed header.
+
+Let xfrm_skb_check_space() expand a cloned head as well. SKB_GSO_ESP goes
+into the shared info of the same head: set it behind that call instead of
+in xfrm_output().
+
+JongHyuk Kim reported the crash on 6.12.123 for a vrf and an xfrm
+interface, found in an LLM-assisted code audit; an AI code review agent
+had pointed at the missing check before. I confirmed it in QEMU on an
+unmodified ipsec tree as an unprivileged user: a vrf crashes in each of 3
+runs, and so does an xfrm interface when nfqueue holds both clones behind
+the header check in xfrmi_xmit(). With the fix neither crashes.
+
+Fixes: 1181412c1a67 ("net/ipv4: VTI support new module for ip_vti.")
+Cc: stable@vger.kernel.org
+Reported-by: JongHyuk Kim <malhyuk97@gmail.com>
+Closes: https://lore.kernel.org/netdev/20261224125300.1460537-1-malhyuk97@gmail.com/
+Link: https://lore.kernel.org/netdev/20261228142500.xfrm-cow-v1-1-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/xfrm/xfrm_output.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+--- a/net/xfrm/xfrm_output.c
++++ b/net/xfrm/xfrm_output.c
+@@ -36,10 +36,11 @@ static int xfrm_skb_check_space(struct s
+ 	int ntail = dst->dev->needed_tailroom - skb_tailroom(skb);
+ 
+ 	if (nhead <= 0) {
+-		if (ntail <= 0)
++		if (ntail <= 0 && !skb_header_cloned(skb))
+ 			return 0;
+ 		nhead = 0;
+-	} else if (ntail < 0)
++	}
++	if (ntail < 0)
+ 		ntail = 0;
+ 
+ 	return pskb_expand_head(skb, nhead, ntail, GFP_ATOMIC);
+@@ -558,6 +559,8 @@ static int xfrm_output_one(struct sk_buf
+ 		}
+ 
+ 		if (xfrm_offload(skb)) {
++			if (skb_is_gso(skb))
++				skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
+ 			x->type_offload->encap(x, skb);
+ 		} else {
+ 			/* Inner headers are invalid now. */
+@@ -814,8 +817,6 @@ int xfrm_output(struct sock *sk, struct
+ 		if (skb_is_gso(skb)) {
+ 			if (skb->inner_protocol && x->props.mode == XFRM_MODE_TUNNEL)
+ 				return xfrm_output_gso(net, sk, skb);
+-
+-			skb_shinfo(skb)->gso_type |= SKB_GSO_ESP;
+ 			goto out;
+ 		}
+ 
