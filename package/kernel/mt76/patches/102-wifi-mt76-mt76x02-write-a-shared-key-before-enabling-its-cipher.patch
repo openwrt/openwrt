@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sun, 13 Dec 2026 15:21:32 -0800
+Subject: [PATCH] wifi: mt76: mt76x02: write a shared key before enabling its
+ cipher
+
+mt76x02_mac_shared_key_setup() sets the cipher of a shared key slot in
+MT_SKEY_MODE before it writes the key to MT_SKEY. On PCIe the 32 bytes
+of key go out as eight register writes, temporal key first and RX MIC
+key last, while RX is running. A group frame that comes in between can
+then be decrypted with the new cipher and a partly written key: with
+TKIP, it passes the ICV check and fails the Michael MIC check against a
+zero or partial RX MIC key.
+
+So far the driver ignored the MIC error bit, but the next patch reports
+it to mac80211, where two such frames within 60 seconds would start
+TKIP countermeasures.
+
+Write a new key before enabling its cipher, and keep disabling the
+cipher before clearing the key.
+
+Fixes: 7bc04215a66b ("mt76: add driver code for MT76x2e")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+
+--- a/mt76x02_mac.c
++++ b/mt76x02_mac.c
+@@ -66,13 +66,23 @@ int mt76x02_mac_shared_key_setup(struct
+ 	if (cipher == MT76X02_CIPHER_NONE && key)
+ 		return -EOPNOTSUPP;
+ 
++	/*
++	 * Write a new key before its cipher is enabled, and disable the
++	 * cipher before the key is cleared, so that the hardware never
++	 * decrypts with a partly written key.
++	 */
++	if (key)
++		mt76_wr_copy(dev, MT_SKEY(vif_idx, key_idx), key_data,
++			     sizeof(key_data));
++
+ 	val = mt76_rr(dev, MT_SKEY_MODE(vif_idx));
+ 	val &= ~(MT_SKEY_MODE_MASK << MT_SKEY_MODE_SHIFT(vif_idx, key_idx));
+ 	val |= cipher << MT_SKEY_MODE_SHIFT(vif_idx, key_idx);
+ 	mt76_wr(dev, MT_SKEY_MODE(vif_idx), val);
+ 
+-	mt76_wr_copy(dev, MT_SKEY(vif_idx, key_idx), key_data,
+-		     sizeof(key_data));
++	if (!key)
++		mt76_wr_copy(dev, MT_SKEY(vif_idx, key_idx), key_data,
++			     sizeof(key_data));
+ 
+ 	return 0;
+ }
