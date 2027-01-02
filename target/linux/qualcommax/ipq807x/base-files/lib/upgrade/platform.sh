@@ -146,6 +146,93 @@ linksys_mx_pre_upgrade() {
 	fi
 }
 
+# Datto AP840: NOR with the U-Boot "datchk" patchset. The SoC has two image
+# regions (slot 1: 0:HLOS + rootfs, slot 2: bakhlos + bakroot), but U-Boot
+# only passes "boot_select" to Linux, not a rootfs selector, and OpenWrt's
+# "rootfs" mtd label is static (slot 1). So OpenWrt lives in slot 1 only:
+# sysupgrade writes slot 1 in place from the stage2 ramfs and updates the
+# datchk checksums + bootseq. Slot 2 remains the vendor image as a fallback.
+datto_ap840_do_upgrade() {
+	local tar_file="$1"
+	local setenv_script="/tmp/fw_env_upgrade"
+	local next_boot_part=1
+	local kernel_part="0:HLOS"
+	local rootfs_part="rootfs"
+	local bootseq="1,2"
+
+	local kernel_mtd="$(find_mtd_index "$kernel_part")"
+	local kernel_offset="$(cat /sys/class/mtd/mtd${kernel_mtd}/offset)"
+	local kernel_erasesize="$(cat /sys/class/mtd/mtd${kernel_mtd}/erasesize)"
+	local total_size="$(cat /sys/class/mtd/mtd${kernel_mtd}/size)"
+
+	local rootfs_mtd="$(find_mtd_index "$rootfs_part")"
+	local rootfs_offset="$(cat /sys/class/mtd/mtd${rootfs_mtd}/offset)"
+	local rootfs_size="$(cat /sys/class/mtd/mtd${rootfs_mtd}/size)"
+
+	local board_dir="$(tar tf "$tar_file" | grep -m 1 '^sysupgrade-.*/$')"
+	board_dir="${board_dir%/}"
+
+	local kernel_length="$(tar xf "$tar_file" "${board_dir}/kernel" -O | wc -c)"
+	local kernel_length_padded=$(((kernel_length + kernel_erasesize - 1) / kernel_erasesize))
+	kernel_length_padded=$((kernel_length_padded * kernel_erasesize))
+	local rootfs_length="$(tar xf "$tar_file" "${board_dir}/root" -O | wc -c)"
+	# size/checksum of the rootfs exclude the 4-byte appended EOF marker
+	rootfs_length=$((rootfs_length - 4))
+
+	# Refuse an image that would overflow its partition before erasing
+	# anything, so an oversized payload cannot brick the device.
+	if [ "$kernel_length_padded" -gt "$total_size" ]; then
+		echo "kernel too big for the 0:HLOS partition"
+		return 1
+	fi
+	if [ "$((rootfs_length + 4))" -gt "$rootfs_size" ]; then
+		echo "rootfs too big for the rootfs partition"
+		return 1
+	fi
+
+	local kernel_md5="$(tar xf "$tar_file" "${board_dir}/kernel" -O | md5sum)"
+	kernel_md5="${kernel_md5%% *}"
+	local rootfs_md5="$(tar xf "$tar_file" "${board_dir}/root" -O | \
+		dd bs=1 count="$rootfs_length" 2>/dev/null | md5sum)"
+	rootfs_md5="${rootfs_md5%% *}"
+
+	local restore_backup
+	[ -n "$UPGRADE_BACKUP" ] && restore_backup="${MTD_CONFIG_ARGS} -j ${UPGRADE_BACKUP}"
+
+	# Write by mtd device node, not label: the "mtd" tool mis-parses the
+	# "0:" prefix in labels like "0:HLOS" and silently fails to open it.
+	# Stop on any erase/write failure before touching the next partition or
+	# the boot environment, so the bootloader never gets checksums for bytes
+	# that were not fully written.
+	mtd -q erase "/dev/mtd${kernel_mtd}" || return 1
+	tar xf "$tar_file" "${board_dir}/kernel" -O | \
+		mtd write - "/dev/mtd${kernel_mtd}" || return 1
+
+	mtd -q erase "/dev/mtd${rootfs_mtd}" || return 1
+	tar xf "$tar_file" "${board_dir}/root" -O | \
+		mtd $restore_backup write - "/dev/mtd${rootfs_mtd}" || return 1
+
+	local rootfs_part_length=$((total_size - kernel_length_padded))
+
+	{
+		printf "bootseq %s\n" "$bootseq"
+		printf "kernel_size_%i 0x%08x\n" "$next_boot_part" "$kernel_length_padded"
+		printf "vmlinux_start_addr 0x%08x\n" "$kernel_offset"
+		printf "vmlinux_size 0x%08x\n" "$kernel_length"
+		printf "vmlinux_checksum %s\n" "$kernel_md5"
+		printf "rootfs_size_%i 0x%08x\n" "$next_boot_part" "$rootfs_part_length"
+		printf "rootfs_start_addr 0x%08x\n" "$rootfs_offset"
+		printf "rootfs_size 0x%08x\n" "$rootfs_length"
+		printf "rootfs_checksum %s\n" "$rootfs_md5"
+	} > "$setenv_script"
+
+	mkdir -p /var/lock
+	fw_setenv -s "$setenv_script" || {
+		echo "failed to update U-Boot environment"
+		return 1
+	}
+}
+
 platform_check_image() {
 	return 0;
 }
@@ -209,6 +296,9 @@ platform_do_upgrade() {
 		nand_do_flash_file "$1" || nand_do_upgrade_failed
 		nand_do_restore_config || nand_do_upgrade_failed
 		buffalo_upgrade_optvol
+		;;
+	datto,ap840)
+		datto_ap840_do_upgrade "$1"
 		;;
 	edgecore,eap102)
 		active="$(fw_printenv -n active)"
