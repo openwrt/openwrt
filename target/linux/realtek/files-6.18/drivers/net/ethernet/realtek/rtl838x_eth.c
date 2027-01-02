@@ -1605,23 +1605,6 @@ static void rteth_set_rx_mode(struct net_device *dev)
 	ctrl->cfg->set_rx_mode(dev);
 }
 
-static int rteth_setup_tc(struct net_device *dev, enum tc_setup_type type, void *type_data)
-{
-	struct dsa_switch *ds;
-	struct dsa_port *dp;
-
-	if (!netdev_uses_dsa(dev))
-		return -EOPNOTSUPP;
-
-	dp = dev->dsa_ptr;
-	ds = dp->ds;
-
-	if (!ds->ops->port_setup_tc)
-		return -EOPNOTSUPP;
-
-	return ds->ops->port_setup_tc(ds, dp->index, type, type_data);
-}
-
 static const struct net_device_ops rteth_netdev_ops = {
 	.ndo_open		= rteth_open,
 	.ndo_stop		= rteth_stop,
@@ -1631,7 +1614,6 @@ static const struct net_device_ops rteth_netdev_ops = {
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_set_rx_mode	= rteth_set_rx_mode,
 	.ndo_tx_timeout		= rteth_tx_timeout,
-	.ndo_setup_tc		= rteth_setup_tc,
 };
 
 static const struct rteth_cfg rteth_838x_cfg = {
