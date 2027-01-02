@@ -1,0 +1,47 @@
+From b1a5d49677551d1c8df69cd897a98bd263b43c44 Mon Sep 17 00:00:00 2001
+From: Enrico Lorenzoni <enricolorenzoni59@gmail.com>
+Date: Wed, 18 Nov 2026 22:07:30 +0000
+Subject: [PATCH] media: cxd2880: do not keep the attach state in a static
+ variable
+
+cxd2880_attach() declares the pointer to the new frontend state as a
+function-local static:
+
+	static struct cxd2880_priv *priv;
+
+The pointer is only used during the call, between the kzalloc() and the
+assignment to fe->demodulator_priv, so there is no reason for it to
+outlive the call. Being static, it is shared by every CXD2880 in the
+system: when two devices are attached at the same time, for example two
+Raspberry Pi TV HATs on SPI0 and SPI1 probed concurrently, one call can
+overwrite the pointer set by the other before it is stored, leaving both
+frontends on the same state and leaking the other allocation.
+
+Make it an ordinary local variable.
+
+This was found while running two CXD2880 tuners on one Raspberry Pi. I
+have not captured a failure that I can attribute to this race; the same
+change has been running in an out-of-tree build of this driver on two
+Raspberry Pi systems with two tuners each for several weeks without
+problems.
+
+The change and this changelog were prepared with the help of an AI coding
+assistant (Anthropic Claude). I have reviewed them.
+
+Fixes: 9593810cd42a ("media: cxd2880: Add top level of the driver")
+Signed-off-by: Enrico Lorenzoni <enricolorenzoni59@gmail.com>
+---
+ drivers/media/dvb-frontends/cxd2880/cxd2880_top.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/media/dvb-frontends/cxd2880/cxd2880_top.c
++++ b/drivers/media/dvb-frontends/cxd2880/cxd2880_top.c
+@@ -1881,7 +1881,7 @@ struct dvb_frontend *cxd2880_attach(stru
+ 	int ret;
+ 	enum cxd2880_tnrdmd_chip_id chipid =
+ 					CXD2880_TNRDMD_CHIP_ID_UNKNOWN;
+-	static struct cxd2880_priv *priv;
++	struct cxd2880_priv *priv;
+ 	u8 data = 0;
+ 
+ 	if (!fe) {

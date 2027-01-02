@@ -342,6 +342,26 @@ endef
 
 $(eval $(call KernelPackage,dvb-usb-dvbsky))
 
+# ------------------------------ DVB SPI drivers ------------------------------
+
+define KernelPackage/dvb-cxd2880-spi
+  SUBMENU:=$(DVB_MENU)
+  TITLE:=Sony CXD2880 SPI interface
+  KCONFIG:= \
+	CONFIG_SPI=y \
+	CONFIG_CXD2880_SPI_DRV
+  FILES:=$(LINUX_DIR)/drivers/media/spi/cxd2880-spi.ko
+  AUTOLOAD:=$(call AutoProbe,cxd2880-spi)
+  DEPENDS:=@PACKAGE_kmod-video-core +kmod-dvb-core +kmod-dvb-cxd2880
+endef
+
+define KernelPackage/dvb-cxd2880-spi/description
+ SPI interface driver for the Sony CXD2880 DVB-T2/T tuner and
+ demodulator, as found on the Raspberry Pi TV HAT.
+endef
+
+$(eval $(call KernelPackage,dvb-cxd2880-spi))
+
 # ------------------------------ DVB frontends --------------------------------
 
 define DvbFrontend
@@ -386,6 +406,23 @@ define KernelPackage/dvb-cxd2841er/description
 endef
 
 $(eval $(call KernelPackage,dvb-cxd2841er))
+
+define KernelPackage/dvb-cxd2880
+  SUBMENU:=$(DVB_MENU)
+  TITLE:=Sony CXD2880 DVB-T2/T tuner and demodulator
+  KCONFIG:= \
+	CONFIG_SPI=y \
+	CONFIG_DVB_CXD2880
+  FILES:=$(LINUX_DIR)/drivers/media/dvb-frontends/cxd2880/cxd2880.ko
+  AUTOLOAD:=$(call AutoProbe,cxd2880)
+  DEPENDS:=@PACKAGE_kmod-dvb-core
+endef
+
+define KernelPackage/dvb-cxd2880/description
+ Sony CXD2880 DVB-T2/T tuner and demodulator.
+endef
+
+$(eval $(call KernelPackage,dvb-cxd2880))
 
 define KernelPackage/dvb-rtl2830
   TITLE:=Realtek RTL2830 DVB-T
