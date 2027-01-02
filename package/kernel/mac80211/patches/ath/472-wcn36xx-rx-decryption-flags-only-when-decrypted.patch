@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladimir Bely <vlwwwwww@gmail.com>
+Subject: [PATCH ath-next v2 1/3] wifi: wcn36xx: set RX decryption flags only on
+ encrypted data frames
+
+Upstream: https://patchwork.kernel.org/patch/15043934/ (not yet merged)
+
+wcn36xx_rx_skb() unconditionally sets RX_FLAG_IV_STRIPPED,
+RX_FLAG_MMIC_STRIPPED and RX_FLAG_DECRYPTED on every received frame,
+regardless of whether hardware decryption actually took place.
+
+That hides two cases from mac80211:
+
+  * management frames, which the firmware delivers untouched with
+    bd->dpu_ne == 1 when rmf == 0, so software CCMP/BIP verification
+    never runs;
+  * unencrypted data frames such as the 4-way handshake EAPOL
+    (fc 0x0288), where the hardware leaves bd->dpu_ne == 0.
+
+It also breaks every key that is deliberately kept in software: with
+the AP group key handled by mac80211 (471-wcn36xx-keep-ap-group-key-
+in-software) the firmware has no GTK and cannot decrypt group-addressed
+frames, yet the driver still reports them as decrypted, so mac80211
+forwards ciphertext.
+
+Only set the hardware-decryption flags when the frame was actually
+decrypted: bd->dpu_ne clear, not a management frame, and the Protected
+bit set (verified on WCN3620 that the hardware preserves the Protected
+bit on both CCMP and TKIP hardware-decrypted data frames).
+
+Signed-off-by: Vladimir Bely <vlwwwwww@gmail.com>
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+ drivers/net/wireless/ath/wcn36xx/txrx.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/wireless/ath/wcn36xx/txrx.c
++++ b/drivers/net/wireless/ath/wcn36xx/txrx.c
+@@ -358,9 +358,11 @@ int wcn36xx_rx_skb(struct wcn36xx *wcn,
+ 	status.antenna = 1;
+ 	status.flag = 0;
+ 	status.rx_flags = 0;
+-	status.flag |= RX_FLAG_IV_STRIPPED |
+-		       RX_FLAG_MMIC_STRIPPED |
+-		       RX_FLAG_DECRYPTED;
++	if (!bd->dpu_ne && !ieee80211_is_mgmt(hdr->frame_control) &&
++	    ieee80211_has_protected(hdr->frame_control))
++		status.flag |= RX_FLAG_IV_STRIPPED |
++			       RX_FLAG_MMIC_STRIPPED |
++			       RX_FLAG_DECRYPTED;
+ 
+ 	wcn36xx_dbg(WCN36XX_DBG_RX, "status.flags=%x\n", status.flag);
+ 

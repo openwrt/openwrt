@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shitalkumar Gandhi <shitalkumar.gandhi@cambiumnetworks.com>
+Subject: [PATCH ath-next v2] wifi: wcn36xx: validate HAL message length in rx callback
+
+Upstream: https://patchwork.kernel.org/patch/14710918/ (not yet merged)
+
+wcn36xx_smd_rsp_process() dereferences msg_header->msg_type to dispatch an
+incoming message before checking that the buffer is large enough to hold a
+struct wcn36xx_hal_msg_header.  The length is controlled by the remote
+firmware and can be shorter than the header, causing an out-of-bounds read.
+
+Reject messages shorter than the header.  Return 0 rather than an error so
+the SMD transport still consumes the malformed packet, matching the
+oversized-message handling later in the same function.
+
+Signed-off-by: Shitalkumar Gandhi <shitalkumar.gandhi@cambiumnetworks.com>
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+ drivers/net/wireless/ath/wcn36xx/smd.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -3254,6 +3254,11 @@ int wcn36xx_smd_rsp_process(struct rpmsg
+ 	struct wcn36xx_hal_ind_msg *msg_ind;
+ 	wcn36xx_dbg_dump(WCN36XX_DBG_SMD_DUMP, "SMD <<< ", buf, len);
+ 
++	if (len < sizeof(*msg_header)) {
++		wcn36xx_warn("Corrupted HAL message: length %d\n", len);
++		return 0;
++	}
++
+ 	switch (msg_header->msg_type) {
+ 	case WCN36XX_HAL_START_RSP:
+ 	case WCN36XX_HAL_CONFIG_STA_RSP:

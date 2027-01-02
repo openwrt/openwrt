@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wei Fang <fuwh1120@163.com>
+Subject: [PATCH v2 1/2] wifi: wcn36xx: fix reference leaks in
+ wcn36xx_platform_get_resources()
+
+Upstream: https://patchwork.kernel.org/patch/15040554/ (not yet merged)
+
+The two early error paths in wcn36xx_platform_get_resources() return
+directly: the smem state reference taken for "tx-enable" is leaked when
+"tx-rings-empty" fails, and both references are leaked when qcom,mmio is
+missing.  Probe runs again after every -EPROBE_DEFER, so each retry leaks
+another pair of refs.
+
+Route both failures through the existing cleanup labels instead.
+
+Signed-off-by: Wei Fang <fuwh1120@163.com>
+Signed-off-by: Akbar <akbar.npj@protonmail.com>
+---
+ drivers/net/wireless/ath/wcn36xx/main.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -1588,13 +1588,15 @@ static int wcn36xx_platform_get_resource
+ 			"tx-rings-empty", &wcn->tx_rings_empty_state_bit);
+ 	if (IS_ERR(wcn->tx_rings_empty_state)) {
+ 		wcn36xx_err("failed to get tx-rings-empty state\n");
+-		return PTR_ERR(wcn->tx_rings_empty_state);
++		ret = PTR_ERR(wcn->tx_rings_empty_state);
++		goto put_enable_handle;
+ 	}
+ 
+ 	mmio_node = of_parse_phandle(pdev->dev.parent->of_node, "qcom,mmio", 0);
+ 	if (!mmio_node) {
+ 		wcn36xx_err("failed to acquire qcom,mmio reference\n");
+-		return -EINVAL;
++		ret = -EINVAL;
++		goto put_empty_handle;
+ 	}
+ 
+ 	wcn->is_pronto = !!of_device_is_compatible(mmio_node, "qcom,pronto");
+@@ -1638,6 +1640,10 @@ unmap_ccu:
+ 	iounmap(wcn->ccu_base);
+ put_mmio_node:
+ 	of_node_put(mmio_node);
++put_empty_handle:
++	qcom_smem_state_put(wcn->tx_rings_empty_state);
++put_enable_handle:
++	qcom_smem_state_put(wcn->tx_enable_state);
+ 	return ret;
+ }
+ 
