@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * HP MSM720 Premium Mobility Controller (J9694A)
+ *
+ * Freescale P1020 (2x e500v2 @ 800 MHz), 1 GiB DDR3, 512 MiB NAND on eLBC,
+ * Marvell 98DX3133 switch on PCIe1 with 4 copper + 2 combo (RJ45/SFP) ports.
+ * The board CPLD (i2c1 0x70) drives the front LEDs, the Clear button,
+ * the LED Mode button and the SFP slots.
+ *
+ * HP U-Boot (20.18) boots a legacy uImage without an FDT and fixes up
+ * nothing, so every clock and the memory size are set here.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/include/ "fsl/p1020si-pre.dtsi"
+
+/ {
+	model = "Hewlett-Packard MSM720 J9694A";
+	compatible = "hpe,msm720", "hpe,msm460";
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_fault;
+		led-running = &led_power;
+		led-upgrade = &led_fault;
+		label-mac-device = &enet1;
+		/* eTSEC1 is not wired; eTSEC2 = LAN (ports 1-4), eTSEC3 = ports 5/6 */
+		ethernet0 = &enet1;
+		ethernet1 = &enet2;
+		/delete-property/ ethernet2;
+		/* fixed bus numbers: i2c-0 carries the SFP EEPROMs, i2c-1 the CPLD */
+		i2c0 = "/soc@ffe00000/i2c@3000";
+		i2c1 = "/soc@ffe00000/i2c@3100";
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 ubi.mtd=ubi,2048";
+		/* Needed for initramfs */
+		bootargs-override = "console=ttyS0,115200 ubi.mtd=ubi,2048";
+		stdout-path = &serial0;
+	};
+
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* U-Boot parks cpu1 here (boot page via BPTR) */
+		spin-table@3ffff000 {
+			reg = <0x0 0x3ffff000 0x0 0x1000>;
+			no-map;
+		};
+	};
+
+	cpus {
+		PowerPC,P1020@0 {
+			clock-frequency = <800000000>;
+			timebase-frequency = <50000000>;
+			bus-frequency = <400000000>;
+		};
+
+		PowerPC,P1020@1 {
+			enable-method = "spin-table";
+			cpu-release-addr = <0x0 0x3ffff240>;
+			clock-frequency = <800000000>;
+			timebase-frequency = <50000000>;
+			bus-frequency = <400000000>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* port LED mode indicators, stepped by the LED Mode button */
+		led-0 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "spd";
+			gpios = <&cpld 0 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+
+		led-1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "fdx";
+			gpios = <&cpld 1 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+
+		led-2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "act";
+			gpios = <&cpld 2 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+
+		led-3 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "test";
+			gpios = <&cpld 3 GPIO_ACTIVE_HIGH>;
+			default-state = "keep";
+		};
+
+		led-4 {
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "test";
+			gpios = <&cpld 4 GPIO_ACTIVE_HIGH>;
+			default-state = "keep";
+		};
+
+		led-5 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = "locator";
+			gpios = <&cpld 5 GPIO_ACTIVE_HIGH>;
+			default-state = "keep";
+		};
+
+		led_fault: led-6 {
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_FAULT;
+			gpios = <&cpld 6 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+
+		led_power: led-7 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&cpld 7 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+	};
+
+	lbc: localbus@ffe05000 {
+		reg = <0x0 0xffe05000 0x0 0x1000>;
+		ranges = <0x1 0x0 0x0 0xffa00000 0x40000>;
+
+		nand@1,0 {
+			compatible = "fsl,p1020-fcm-nand", "fsl,elbc-fcm-nand";
+			reg = <0x1 0x0 0x40000>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "boot";
+					reg = <0x0 0xc0000>;
+					read-only;
+				};
+
+				partition@c0000 {
+					label = "colubris-bid";
+					reg = <0xc0000 0x40000>;
+					read-only;
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						macaddr_bid_1f822: macaddr@1f822 {
+							compatible = "mac-base";
+							reg = <0x1f822 0x6>;
+							#nvmem-cell-cells = <1>;
+						};
+					};
+				};
+
+				/* HP U-Boot autoboot reads the uImage here (HP "kernel" area) */
+				partition@100000 {
+					label = "kernel";
+					reg = <0x100000 0x1300000>;
+				};
+
+				/* HP "nvinfo" and "slash" areas */
+				partition@1400000 {
+					label = "ubi";
+					reg = <0x1400000 0x8000000>;
+				};
+
+				/* the remaining HP areas, kept so stock firmware can be restored */
+				partition@9400000 {
+					label = "hp-pool";
+					reg = <0x9400000 0x1000000>;
+					read-only;
+				};
+
+				partition@a400000 {
+					label = "hp-flash";
+					reg = <0xa400000 0x7c00000>;
+					read-only;
+				};
+
+				partition@12000000 {
+					label = "hp-unused";
+					reg = <0x12000000 0x400000>;
+					read-only;
+				};
+
+				partition@12400000 {
+					label = "hp-image";
+					reg = <0x12400000 0xd800000>;
+					read-only;
+				};
+
+				/* HP nandbbx bad block table */
+				partition@1fc00000 {
+					label = "hp-bbt";
+					reg = <0x1fc00000 0x400000>;
+					read-only;
+				};
+			};
+		};
+	};
+
+	soc: soc@ffe00000 {
+		ranges = <0x0 0x0 0xffe00000 0x100000>;
+
+		i2c@3100 {
+			cpld: cpld@70 {
+				compatible = "hpe,msm720-cpld";
+				reg = <0x70>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				/* IRQ1: LED Mode button, IRQ2: SFP presence */
+				interrupts = <1 0 0 0>, <2 0 0 0>;
+
+				keys {
+					compatible = "gpio-keys-polled";
+					poll-interval = <100>;
+
+					clear {
+						label = "clear";
+						linux,code = <KEY_RESTART>;
+						gpios = <&cpld 8 GPIO_ACTIVE_LOW>;
+						debounce-interval = <60>;
+					};
+				};
+			};
+		};
+
+		mdio@24000 {
+			switch@0 {
+				compatible = "marvell,98dx3133-smi";
+				reg = <0x0>;
+				/* isolated port groups: <cpu-port members...>;
+				 * LAN = front 1-4 via eTSEC2, front 5/6 via eTSEC3
+				 */
+				hpe,port-group-0 = <24 0 1 2 3>;
+				hpe,port-group-1 = <25 26 27>;
+			};
+		};
+
+		mdio@25000 {
+			tbi0: tbi-phy@1f {
+				reg = <0x1f>;
+				device_type = "tbi-phy";
+			};
+		};
+
+		mdio@26000 {
+			tbi1: tbi-phy@1f {
+				reg = <0x1f>;
+				device_type = "tbi-phy";
+			};
+		};
+
+		enet0: ethernet@b0000 {
+			status = "disabled";
+		};
+
+		enet1: ethernet@b1000 {
+			phy-connection-type = "sgmii";
+			tbi-handle = <&tbi0>;
+			nvmem-cells = <&macaddr_bid_1f822 0>;
+			nvmem-cell-names = "mac-address";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+
+		enet2: ethernet@b2000 {
+			phy-connection-type = "sgmii";
+			tbi-handle = <&tbi1>;
+			nvmem-cells = <&macaddr_bid_1f822 1>;
+			nvmem-cell-names = "mac-address";
+
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+
+		usb@22000 {
+			status = "disabled";
+		};
+
+		usb@23000 {
+			status = "disabled";
+		};
+	};
+
+	/* not wired */
+	pci0: pcie@ffe09000 {
+		reg = <0x0 0xffe09000 0x0 0x1000>;
+		ranges = <0x2000000 0x0 0xa0000000 0x0 0xa0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0x0 0xffc10000 0x0 0x10000>;
+		status = "disabled";
+
+		pcie@0 {
+			ranges = <0x2000000 0x0 0xa0000000
+				  0x2000000 0x0 0xa0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x100000>;
+		};
+	};
+
+	/* Marvell 98DX3133 switch */
+	pci1: pcie@ffe0a000 {
+		reg = <0x0 0xffe0a000 0x0 0x1000>;
+		ranges = <0x2000000 0x0 0xc0000000 0x0 0xc0000000 0x0 0x20000000
+			  0x1000000 0x0 0x00000000 0x0 0xffc30000 0x0 0x10000>;
+
+		pcie@0 {
+			ranges = <0x2000000 0x0 0xc0000000
+				  0x2000000 0x0 0xc0000000
+				  0x0 0x20000000
+
+				  0x1000000 0x0 0x0
+				  0x1000000 0x0 0x0
+				  0x0 0x10000>;
+		};
+	};
+};
+
+/include/ "fsl/p1020si-post.dtsi"
+
+/* HP U-Boot does not fix up the device tree: CCB 400 MHz, eSDHC 200 MHz */
+&soc {
+	bus-frequency = <400000000>;
+
+	sdhc@2e000 {
+		clock-frequency = <200000000>;
+	};
+
+	/* pq3-etsec2-2.dtsi points at eTSEC2's TBIPA (0xb1030); eTSEC3's is 0xb2030 */
+	mdio@26000 {
+		reg = <0x26000 0x1000 0xb2030 0x4>;
+	};
+};
+
+&serial0 {
+	clock-frequency = <400000000>;
+};
+
+&serial1 {
+	clock-frequency = <400000000>;
+};

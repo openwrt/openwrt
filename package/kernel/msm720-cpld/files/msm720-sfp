@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Set up combo port 5/6 for the SFP module in slot SLOT (0 = port 5, 1 = port 6).
+# Usage: msm720-sfp SLOT PRESENT
+# Inserted: 100 Mbit modules (ID byte 6 = 0x40/0x41, rate <= 400 MBd) get
+# sgmii, everything else 1000base-x, as the stock firmware does; then the
+# transmitter is enabled. Removed: transmitter off, PHY back to default.
+SLOT=$1 PRESENT=$2
+case "$SLOT" in 0|1) ;; *) echo "usage: $0 0|1 0|1" >&2; exit 1 ;; esac
+PORT=$((SLOT + 5))
+C=/sys/bus/i2c/devices/1-0070
+M=$(ls /sys/bus/mdio_bus/devices/*/sfp_media 2>/dev/null | head -n 1)
+log() { logger -t msm720-sfp "port $PORT: $*"; }
+[ -e "$C/sfp_tx_disable" ] || exit 0
+
+exec 9> /var/lock/msm720-sfp.lock
+flock 9
+
+present() { set -- $(cat "$C/sfp_present"); [ "$SLOT" = 0 ] && [ "$1" = 1 ] || { [ "$SLOT" = 1 ] && [ "$2" = 1 ]; }; }
+
+# Events may run out of order: act only if the slot still matches this one.
+if [ "$PRESENT" = 1 ]; then
+	sleep 2
+	present || exit 0
+	set -- $(hexdump -v -n 13 -e '13/1 "%u "' "$C/sfp${SLOT}_eeprom" 2>/dev/null)
+	if [ $# -eq 13 ]; then
+		b6=$7 b12=${13}
+	else
+		b6=255 b12=255
+		log "module EEPROM unreadable, using HP default media"
+	fi
+	if { [ "$b6" = 64 ] || [ "$b6" = 65 ]; } && [ "$b12" -le 4 ]; then
+		media=sgmii
+	else
+		media=1000base-x
+	fi
+	if [ -z "$M" ] || ! echo "$PORT $media" > "$M"; then
+		log "PHY setup ($media) failed, TX stays off"
+		exit 0
+	fi
+	present || exit 0
+	echo "$SLOT 0" > "$C/sfp_tx_disable"
+	log "$media (ID byte 6 = $b6, rate $((b12 * 100)) MBd), TX enabled"
+else
+	present && exit 0
+	echo "$SLOT 1" > "$C/sfp_tx_disable"
+	[ -n "$M" ] && echo "$PORT default" > "$M"
+	log "module removed: TX disabled, PHY media default"
+fi

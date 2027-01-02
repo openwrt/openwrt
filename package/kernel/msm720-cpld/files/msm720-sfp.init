@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Port LED mode Act at boot, and setup of SFP modules already present
+# (they raise no insertion event).
+START=19
+
+start() {
+	local c=/sys/bus/i2c/devices/1-0070 p0 p1
+	[ -e $c/port_led_mode ] && echo act > $c/port_led_mode
+	[ -e $c/sfp_present ] || return 0
+	read p0 p1 < $c/sfp_present
+	[ "$p0" = 1 ] && /usr/libexec/msm720-sfp 0 1 &
+	[ "$p1" = 1 ] && /usr/libexec/msm720-sfp 1 1 &
+	return 0
+}
