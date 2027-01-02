@@ -211,7 +211,8 @@ platform_check_image() {
 	meraki,mr32 | \
 	meraki,mx64 | \
 	meraki,mx64-a0 | \
-	meraki,mx65)
+	meraki,mx65 | \
+	meraki,mx65w)
 		# NAND sysupgrade
 		return 0
 		;;
@@ -416,7 +417,8 @@ platform_do_upgrade() {
 		;;
 	meraki,mx64 | \
 	meraki,mx64-a0 | \
-	meraki,mx65)
+	meraki,mx65 | \
+	meraki,mx65w)
 		REQUIRE_IMAGE_METADATA=1
 		nand_do_upgrade "$1"
 		;;

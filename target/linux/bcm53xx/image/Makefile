@@ -490,6 +490,13 @@ define Device/meraki_mx65
 endef
 TARGET_DEVICES += meraki_mx65
 
+define Device/meraki_mx65w
+  $(call Device/meraki_mx65)
+  DEVICE_MODEL := MX65W
+  DEVICE_DTS := bcm958625-meraki-mx65w
+endef
+TARGET_DEVICES += meraki_mx65w
+
 define Device/netgear
   DEVICE_VENDOR := NETGEAR
   IMAGES := chk

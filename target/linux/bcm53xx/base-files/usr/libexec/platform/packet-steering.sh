@@ -13,7 +13,8 @@ flow_offloading_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
 . /lib/functions.sh
 
 case "$(board_name)" in
-meraki,mx65)
+meraki,mx65|\
+meraki,mx65w)
 	# WAN uses the second CPU port (eth0), LAN the first one (eth1): give
 	# each its own CPU, RPS on top of that only costs throughput
 	for dev in eth0 eth1; do
