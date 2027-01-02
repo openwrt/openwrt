@@ -8,7 +8,6 @@
 	#address-cells = <1>;
 	#size-cells = <1>;
 
-
 	aliases {
 		serial0 = &uart0;
 		serial1 = &uart1;
@@ -123,7 +122,7 @@
 			};
 		};
 
-		wlan_rf: phy@11c00000{
+		wlan_rf: phy@11c00000 {
 			compatible = "siflower,sf19a2890-rf";
 			reg = <0x11c00000 0x600000>;
 			interrupts = <GIC_SHARED 187 IRQ_TYPE_LEVEL_HIGH>;
@@ -389,7 +388,7 @@
 			clocks = <&clk CLK_MUXDIV_PBUS>, <&clk CLK_MUXDIV_PBUS>, <&clk CLK_MUXDIV_PBUS>,
 				 <&clk CLK_MUXDIV_UART>, <&clk CLK_MUXDIV_UART>, <&clk CLK_MUXDIV_UART>;
 			clock-output-names = "uart0_apb", "uart1_apb", "uart2_apb",
-					     "uart0", "uart1","uart2";
+					     "uart0", "uart1", "uart2";
 			siflower,valid-gates = <0x77>;
 			siflower,critical-gates = <0x11>;
 			#clock-cells = <1>;
@@ -623,7 +622,6 @@
 					function = "func0";
 				};
 			};
-
 
 			i2c0_pins: i2c0-pins {
 				pins {

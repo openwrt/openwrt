@@ -56,34 +56,34 @@
 #define SWITCH_PORT(p, l, m) \
 	port##p: port@##p { \
 		reg = <##p>; \
-		label = SWITCH_PORT_LABEL(l) ; \
+		label = SWITCH_PORT_LABEL(l); \
 		phy-handle = <&phy##p>; \
-		phy-mode = #m ; \
+		phy-mode = #m; \
 	};
 
 #define SWITCH_PORT_SDS(p, l, s, i, m) \
 	port##p: port@##p { \
 		reg = <##p>; \
-		label = SWITCH_PORT_LABEL(l) ; \
+		label = SWITCH_PORT_LABEL(l); \
 		pcs-handle = <&serdes##s i>; \
 		phy-handle = <&phy##p>; \
-		phy-mode = #m ; \
+		phy-mode = #m; \
 	};
 
 #define SWITCH_PORT_LED(p, l, s, i, c, m) \
 	port##p: port@##p { \
 		reg = <##p>; \
-		label = SWITCH_PORT_LABEL(l) ; \
+		label = SWITCH_PORT_LABEL(l); \
 		led-set = <##c>; \
 		pcs-handle = <&serdes##s i>; \
 		phy-handle = <&phy##p>; \
-		phy-mode = #m ; \
+		phy-mode = #m; \
 	};
 
 #define SWITCH_PORT_SFP(p, l, s, c, g) \
 	port##p: port@##p { \
 		reg = <##p>; \
-		label = SWITCH_PORT_LABEL(l) ; \
+		label = SWITCH_PORT_LABEL(l); \
 		led-set = <##c>; \
 		pcs-handle = <&serdes##s 0>; \
 		phy-mode = "1000base-x"; \
