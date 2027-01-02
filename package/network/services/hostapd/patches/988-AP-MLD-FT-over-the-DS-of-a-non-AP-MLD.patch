@@ -533,7 +533,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static int wpa_ft_set_vlan(struct wpa_authenticator *wpa_auth,
  			   const u8 *sta_addr, struct vlan_description *vlan)
  {
-@@ -3887,6 +3933,15 @@ pmk_r1_derived:
+@@ -3880,6 +3926,15 @@ pmk_r1_derived:
  	sm->pairwise = pairwise;
  	sm->PTK_valid = true;
  	sm->tk_already_set = false;
@@ -549,7 +549,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_ft_install_ptk(sm, 0);
  
  	if (wpa_ft_set_vlan(sm->wpa_auth, sm->addr, &vlan) < 0) {
-@@ -4336,7 +4391,8 @@ int wpa_ft_action_rx(struct wpa_state_ma
+@@ -4329,7 +4384,8 @@ int wpa_ft_action_rx(struct wpa_state_ma
  	 * APs in the MD (if such a list were configured).
  	 */
  	if ((target_ap[0] & 0x01) ||
@@ -559,7 +559,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_DEBUG, "FT: Invalid Target AP in FT Action "
  			   "frame");
  		return -1;
-@@ -4356,7 +4412,9 @@ int wpa_ft_action_rx(struct wpa_state_ma
+@@ -4349,7 +4405,9 @@ int wpa_ft_action_rx(struct wpa_state_ma
  	frame->frame_type = RSN_REMOTE_FRAME_TYPE_FT_RRB;
  	frame->packet_type = FT_PACKET_REQUEST;
  	frame->action_length = host_to_le16(len);
@@ -570,7 +570,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	os_memcpy(frame + 1, data, len);
  
  	wpa_ft_rrb_send(sm->wpa_auth, target_ap, (u8 *) frame,
-@@ -4379,9 +4437,101 @@ static void wpa_ft_rrb_rx_request_cb(voi
+@@ -4372,9 +4430,101 @@ static void wpa_ft_rrb_rx_request_cb(voi
  }
  
  
@@ -673,7 +673,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  {
  	struct wpa_state_machine *sm;
  	u16 status;
-@@ -4389,6 +4539,11 @@ static int wpa_ft_rrb_rx_request(struct
+@@ -4382,6 +4532,11 @@ static int wpa_ft_rrb_rx_request(struct
  	size_t resp_ies_len;
  	int res;
  
@@ -685,7 +685,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	sm = wpa_ft_add_sta(wpa_auth, sta_addr);
  	if (sm == NULL) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to add new STA based on "
-@@ -4423,6 +4578,8 @@ static int wpa_ft_send_rrb_auth_resp(str
+@@ -4416,6 +4571,8 @@ static int wpa_ft_send_rrb_auth_resp(str
  				     size_t resp_ies_len)
  {
  	struct wpa_authenticator *wpa_auth = sm->wpa_auth;
@@ -694,7 +694,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	size_t rlen;
  	struct ft_rrb_frame *frame;
  	u8 *pos;
-@@ -4433,32 +4590,54 @@ static int wpa_ft_send_rrb_auth_resp(str
+@@ -4426,32 +4583,54 @@ static int wpa_ft_send_rrb_auth_resp(str
  		   status2str(status));
  	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
  
@@ -754,7 +754,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_ft_rrb_send(wpa_auth, current_ap, (u8 *) frame,
  			sizeof(*frame) + rlen);
-@@ -5301,6 +5480,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5294,6 +5473,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  	const u8 *pos, *end, *start;
  	u8 action;
  	const u8 *sta_addr, *target_ap_addr;
@@ -762,7 +762,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	wpa_printf(MSG_DEBUG, "FT: RRB received frame from remote AP " MACSTR,
  		   MAC2STR(src_addr));
-@@ -5370,15 +5550,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+@@ -5363,15 +5543,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
  			return -1;
  		}
  
@@ -1065,7 +1065,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  
  static int hostapd_wpa_auth_add_sta_ft(void *ctx, const u8 *sta_addr)
-@@ -1446,10 +1640,29 @@ static int hostapd_wpa_auth_set_vlan(voi
+@@ -1452,10 +1646,29 @@ static int hostapd_wpa_auth_set_vlan(voi
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
@@ -1095,7 +1095,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_VLAN_OFFLOAD)) {
  		if (vlan->notempty &&
-@@ -1482,13 +1695,41 @@ static int hostapd_wpa_auth_set_vlan(voi
+@@ -1488,13 +1701,41 @@ static int hostapd_wpa_auth_set_vlan(voi
  }
  
  
@@ -1137,7 +1137,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!sta)
  		return -1;
  
-@@ -1512,8 +1753,21 @@ hostapd_wpa_auth_set_identity(void *ctx,
+@@ -1518,8 +1759,21 @@ hostapd_wpa_auth_set_identity(void *ctx,
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
@@ -1159,7 +1159,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!sta)
  		return -1;
  
-@@ -1582,8 +1836,22 @@ hostapd_wpa_auth_set_radius_cui(void *ct
+@@ -1588,8 +1842,22 @@ hostapd_wpa_auth_set_radius_cui(void *ct
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
@@ -1182,7 +1182,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!sta)
  		return -1;
  
-@@ -1653,8 +1921,18 @@ static void hostapd_wpa_auth_set_session
+@@ -1659,8 +1927,18 @@ static void hostapd_wpa_auth_set_session
  {
  	struct hostapd_data *hapd = ctx;
  	struct sta_info *sta;
@@ -1201,7 +1201,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	if (!sta)
  		return;
  
-@@ -1692,6 +1970,45 @@ static int hostapd_wpa_auth_get_session_
+@@ -1698,6 +1976,45 @@ static int hostapd_wpa_auth_get_session_
  }
  
  
@@ -1247,7 +1247,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  static void hostapd_rrb_receive(void *ctx, const u8 *src_addr, const u8 *buf,
  				size_t len)
  {
-@@ -1703,7 +2020,7 @@ static void hostapd_rrb_receive(void *ct
+@@ -1709,7 +2026,7 @@ static void hostapd_rrb_receive(void *ct
  	wpa_printf(MSG_DEBUG, "FT: RRB received packet " MACSTR " -> "
  		   MACSTR, MAC2STR(ethhdr->h_source), MAC2STR(ethhdr->h_dest));
  	if (!is_multicast_ether_addr(ethhdr->h_dest) &&
@@ -1256,7 +1256,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		return;
  	wpa_ft_rrb_rx(hapd->wpa_auth, ethhdr->h_source, buf + sizeof(*ethhdr),
  		      len - sizeof(*ethhdr));
-@@ -1963,6 +2280,11 @@ int hostapd_setup_wpa(struct hostapd_dat
+@@ -1969,6 +2286,11 @@ int hostapd_setup_wpa(struct hostapd_dat
  #ifdef CONFIG_IEEE80211R_AP
  		.send_ft_action = hostapd_wpa_auth_send_ft_action,
  		.add_sta = hostapd_wpa_auth_add_sta,
@@ -1268,7 +1268,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		.add_sta_ft = hostapd_wpa_auth_add_sta_ft,
  		.set_vlan = hostapd_wpa_auth_set_vlan,
  		.get_vlan = hostapd_wpa_auth_get_vlan,
-@@ -2075,6 +2397,9 @@ void hostapd_deinit_wpa(struct hostapd_d
+@@ -2081,6 +2403,9 @@ void hostapd_deinit_wpa(struct hostapd_d
  	hapd->ptksa = NULL;
  
  	rsn_preauth_iface_deinit(hapd);

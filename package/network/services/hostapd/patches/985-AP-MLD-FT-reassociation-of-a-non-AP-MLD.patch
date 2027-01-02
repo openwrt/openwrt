@@ -667,7 +667,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  	wpa_ft_parse_ies_free(&parse);
  	return pos;
  }
-@@ -3707,6 +4044,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3700,6 +4037,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	size_t kck_len;
  	struct wpa_auth_config *conf;
  	int retval = WLAN_STATUS_UNSPECIFIED_FAILURE;
@@ -675,7 +675,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  	if (sm == NULL)
  		return WLAN_STATUS_UNSPECIFIED_FAILURE;
-@@ -3853,15 +4191,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3846,15 +4184,23 @@ int wpa_ft_validate_reassoc(struct wpa_s
  		kck = sm->PTK.kck;
  		kck_len = sm->PTK.kck_len;
  	}
@@ -701,7 +701,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		       mic) < 0) {
  		wpa_printf(MSG_DEBUG, "FT: Failed to calculate MIC");
  		goto out;
-@@ -3870,7 +4216,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3863,7 +4209,11 @@ int wpa_ft_validate_reassoc(struct wpa_s
  	if (os_memcmp_const(mic, parse.fte_mic, mic_len) != 0) {
  		wpa_printf(MSG_DEBUG, "FT: Invalid MIC in FTIE");
  		wpa_printf(MSG_DEBUG, "FT: addr=" MACSTR " auth_addr=" MACSTR,
@@ -714,7 +714,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_hexdump(MSG_MSGDUMP, "FT: Received MIC",
  			    parse.fte_mic, mic_len);
  		wpa_hexdump(MSG_MSGDUMP, "FT: Calculated MIC", mic, mic_len);
-@@ -3887,10 +4237,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3880,10 +4230,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  		goto out;
  	}
  
@@ -726,7 +726,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  		wpa_printf(MSG_INFO,
  			   "FT: FTE indicated that STA uses RSNXE, but RSNXE was not included");
  		retval = -1; /* discard request */
-@@ -3938,6 +4285,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
+@@ -3931,6 +4278,7 @@ int wpa_ft_validate_reassoc(struct wpa_s
  
  	retval = WLAN_STATUS_SUCCESS;
  out:
