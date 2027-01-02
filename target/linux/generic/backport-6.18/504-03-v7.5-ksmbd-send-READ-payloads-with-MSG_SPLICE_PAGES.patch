@@ -1,0 +1,361 @@
+From 4bf2e24dda64987fa7c87d59475583959d88b1f8 Mon Sep 17 00:00:00 2001
+From: Huiwen He <hehuiwen@kylinos.cn>
+Date: Tue, 24 Nov 2026 21:25:53 +0800
+Subject: [PATCH] ksmbd: send READ payloads with MSG_SPLICE_PAGES
+
+kernel_read() fills the READ response buffer with file data. TCP then
+copies the same data into an skb when sending the reply.
+
+For plain, standalone READs, put the payload in private pages and the
+header in a page fragment. Pass both to TCP with MSG_SPLICE_PAGES so
+it can attach the pages directly to an skb.
+
+Signed-off-by: Huiwen He <hehuiwen@kylinos.cn>
+Reviewed-by: ChenXiaoSong <chenxiaosong@kylinos.cn>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+[adapted to 6.18, which lacks the reworked send path:
+ - send the header with a separate MSG_MORE call and let TCP copy it
+ - pass the flag as an argument of ->writev()]
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+--- a/fs/smb/server/connection.c
++++ b/fs/smb/server/connection.c
+@@ -350,10 +350,27 @@ retry_idle:
+ 	return 0;
+ }
+ 
++static bool ksmbd_can_splice_read(const struct ksmbd_work *work, int size)
++{
++	const struct kvec *iov = work->iov;
++	const struct smb2_read_rsp *rsp;
++
++	/* A credit error or encryption can replace the response iovs */
++	if (!work->splice_read || work->iov_cnt != 3 ||
++	    iov[0].iov_len != sizeof(__be32) ||
++	    iov[1].iov_len != offsetof(struct smb2_read_rsp, Buffer))
++		return false;
++
++	rsp = iov[1].iov_base;
++	return !(rsp->hdr.Flags & SMB2_FLAGS_SIGNED) &&
++		iov[2].iov_len == le32_to_cpu(rsp->DataLength) &&
++		iov[0].iov_len + iov[1].iov_len + iov[2].iov_len == size;
++}
++
+ int ksmbd_conn_write(struct ksmbd_work *work)
+ {
+ 	struct ksmbd_conn *conn = work->conn;
+-	int sent;
++	int sent, size;
+ 
+ 	if (!work->response_buf) {
+ 		pr_err("NULL response header\n");
+@@ -366,12 +383,13 @@ int ksmbd_conn_write(struct ksmbd_work *
+ 	if (!work->iov_idx)
+ 		return -EINVAL;
+ 
++	size = get_rfc1002_len(work->iov[0].iov_base) + 4;
+ 	ksmbd_conn_lock(conn);
+ 	sent = conn->transport->ops->writev(conn->transport, work->iov,
+-			work->iov_cnt,
+-			get_rfc1002_len(work->iov[0].iov_base) + 4,
++			work->iov_cnt, size,
+ 			work->need_invalidate_rkey,
+-			work->remote_key);
++			work->remote_key,
++			ksmbd_can_splice_read(work, size));
+ 	ksmbd_conn_unlock(conn);
+ 
+ 	if (sent < 0) {
+--- a/fs/smb/server/connection.h
++++ b/fs/smb/server/connection.h
+@@ -137,7 +137,7 @@ struct ksmbd_transport_ops {
+ 		    unsigned int size, int max_retries);
+ 	int (*writev)(struct ksmbd_transport *t, struct kvec *iovs, int niov,
+ 		      int size, bool need_invalidate_rkey,
+-		      unsigned int remote_key);
++		      unsigned int remote_key, bool splice_read);
+ 	int (*rdma_read)(struct ksmbd_transport *t,
+ 			 void *buf, unsigned int len,
+ 			 struct smbdirect_buffer_descriptor_v1 *desc,
+--- a/fs/smb/server/ksmbd_work.c
++++ b/fs/smb/server/ksmbd_work.c
+@@ -38,6 +38,14 @@ struct ksmbd_work *ksmbd_alloc_work_stru
+ 	return work;
+ }
+ 
++void ksmbd_free_read_buf(void *buf, struct folio *folio)
++{
++	if (folio)
++		folio_put(folio);
++	else
++		kvfree(buf);
++}
++
+ void ksmbd_free_work_struct(struct ksmbd_work *work)
+ {
+ 	struct aux_read *ar, *tmp;
+@@ -47,7 +55,7 @@ void ksmbd_free_work_struct(struct ksmbd
+ 	kvfree(work->response_buf);
+ 
+ 	list_for_each_entry_safe(ar, tmp, &work->aux_read_list, entry) {
+-		kvfree(ar->buf);
++		ksmbd_free_read_buf(ar->buf, ar->folio);
+ 		list_del(&ar->entry);
+ 		kfree(ar);
+ 	}
+@@ -104,7 +112,8 @@ static inline void __ksmbd_iov_pin(struc
+ }
+ 
+ static int __ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len,
+-			       void *aux_buf, unsigned int aux_size)
++			       void *aux_buf, unsigned int aux_size,
++			       struct folio *folio)
+ {
+ 	struct aux_read *ar = NULL;
+ 	int need_iov_cnt = 1;
+@@ -147,6 +156,7 @@ static int __ksmbd_iov_pin_rsp(struct ks
+ 		inc_rfc1001_len(work->iov[0].iov_base, aux_size);
+ 
+ 		ar->buf = aux_buf;
++		ar->folio = folio;
+ 		list_add(&ar->entry, &work->aux_read_list);
+ 	}
+ 
+@@ -155,13 +165,14 @@ static int __ksmbd_iov_pin_rsp(struct ks
+ 
+ int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len)
+ {
+-	return __ksmbd_iov_pin_rsp(work, ib, len, NULL, 0);
++	return __ksmbd_iov_pin_rsp(work, ib, len, NULL, 0, NULL);
+ }
+ 
+ int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+-			   void *aux_buf, unsigned int aux_size)
++			   void *aux_buf, unsigned int aux_size,
++			   struct folio *folio)
+ {
+-	return __ksmbd_iov_pin_rsp(work, ib, len, aux_buf, aux_size);
++	return __ksmbd_iov_pin_rsp(work, ib, len, aux_buf, aux_size, folio);
+ }
+ 
+ int allocate_interim_rsp_buf(struct ksmbd_work *work)
+--- a/fs/smb/server/ksmbd_work.h
++++ b/fs/smb/server/ksmbd_work.h
+@@ -21,6 +21,8 @@ enum {
+ 
+ struct aux_read {
+ 	void *buf;
++	/* Set if buf is a folio, otherwise buf is kvmalloc()ed */
++	struct folio *folio;
+ 	struct list_head entry;
+ };
+ 
+@@ -76,6 +78,8 @@ struct ksmbd_work {
+ 	/* Is this SYNC or ASYNC ksmbd_work */
+ 	bool                            asynchronous:1;
+ 	bool                            need_invalidate_rkey:1;
++	/* Standalone READ payload is backed by pages TCP can take */
++	bool                            splice_read:1;
+ 
+ 	unsigned int                    remote_key;
+ 	/* cancel works */
+@@ -127,8 +131,10 @@ int ksmbd_work_pool_init(void);
+ int ksmbd_workqueue_init(void);
+ void ksmbd_workqueue_destroy(void);
+ bool ksmbd_queue_work(struct ksmbd_work *work);
++void ksmbd_free_read_buf(void *buf, struct folio *folio);
+ int ksmbd_iov_pin_rsp_read(struct ksmbd_work *work, void *ib, int len,
+-			   void *aux_buf, unsigned int aux_size);
++			   void *aux_buf, unsigned int aux_size,
++			   struct folio *folio);
+ int ksmbd_iov_pin_rsp(struct ksmbd_work *work, void *ib, int len);
+ int allocate_interim_rsp_buf(struct ksmbd_work *work);
+ #endif /* __KSMBD_WORK_H__ */
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -6171,7 +6171,7 @@ iov_pin:
+ 
+ 	rc = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
+ 			offsetof(struct smb2_query_info_rsp, Buffer),
+-			pntsd, secdesclen);
++			pntsd, secdesclen, NULL);
+ err_out:
+ 	if (rc) {
+ 		rsp->OutputBufferLength = 0;
+@@ -7144,7 +7144,7 @@ static noinline int smb2_read_pipe(struc
+ 		nbytes = rpc_resp->payload_sz;
+ 		err = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
+ 					     offsetof(struct smb2_read_rsp, Buffer),
+-					     aux_payload_buf, nbytes);
++					     aux_payload_buf, nbytes, NULL);
+ 		if (err) {
+ 			kvfree(aux_payload_buf);
+ 			goto out;
+@@ -7218,6 +7218,53 @@ static ssize_t smb2_read_rdma_channel(st
+ 	return length;
+ }
+ 
++static bool smb2_read_splice_eligible(struct ksmbd_work *work,
++				      const struct smb2_read_req *req)
++{
++	return !work->next_smb2_rcv_hdr_off && !req->hdr.NextCommand &&
++		!work->encrypted && !work->sess->sign && !work->conn->sign &&
++		!(req->hdr.Flags & SMB2_FLAGS_SIGNED) &&
++		req->Channel == SMB2_CHANNEL_NONE;
++}
++
++static void *smb2_alloc_read_buf(size_t size, bool splice, struct folio **folio)
++{
++	if (splice) {
++		unsigned int order = get_order(size);
++		void *buf;
++
++		if (order <= MAX_PAGE_ORDER) {
++			*folio = folio_alloc(GFP_NOWAIT | __GFP_NORETRY |
++					     __GFP_NOWARN, order);
++			if (*folio)
++				return folio_address(*folio);
++		}
++
++		buf = __vmalloc(size, GFP_KERNEL | __GFP_NORETRY |
++				__GFP_NOWARN);
++		if (buf)
++			return buf;
++	}
++	return kvmalloc(size, KSMBD_DEFAULT_GFP);
++}
++
++static void smb2_set_splice_payload(struct ksmbd_work *work, void *buf,
++				    size_t length, struct folio *folio)
++{
++	if (length < PAGE_SIZE)
++		return;
++	if (folio) {
++		/* A short READ should not pin a mostly unused folio in TCP */
++		if (get_order(length) < folio_order(folio))
++			return;
++	} else {
++		if (!is_vmalloc_addr(buf))
++			return;
++		flush_kernel_vmap_range(buf, length);
++	}
++	work->splice_read = true;
++}
++
+ /**
+  * smb2_read() - handler for smb2 read from file
+  * @work:	smb work containing read command buffer
+@@ -7237,7 +7284,9 @@ int smb2_read(struct ksmbd_work *work)
+ 	bool is_rdma_channel = false;
+ 	unsigned int max_read_size = conn->vals->max_read_size;
+ 	unsigned int id = KSMBD_NO_FID, pid = KSMBD_NO_FID;
+-	void *aux_payload_buf;
++	void *aux_payload_buf = NULL;
++	struct folio *folio = NULL;
++	bool splice;
+ 
+ 	ksmbd_debug(SMB, "Received smb2 read request\n");
+ 
+@@ -7322,7 +7371,9 @@ int smb2_read(struct ksmbd_work *work)
+ 	ksmbd_debug(SMB, "filename %pD, offset %lld, len %zu\n",
+ 		    fp->filp, offset, length);
+ 
+-	aux_payload_buf = kvmalloc(ALIGN(length, 8), KSMBD_DEFAULT_GFP);
++	splice = length >= PAGE_SIZE && !ksmbd_stream_fd(fp) &&
++		 smb2_read_splice_eligible(work, req);
++	aux_payload_buf = smb2_alloc_read_buf(ALIGN(length, 8), splice, &folio);
+ 	if (!aux_payload_buf) {
+ 		err = -ENOMEM;
+ 		goto out;
+@@ -7330,7 +7381,7 @@ int smb2_read(struct ksmbd_work *work)
+ 
+ 	nbytes = ksmbd_vfs_read(work, fp, length, &offset, aux_payload_buf);
+ 	if (nbytes < 0) {
+-		kvfree(aux_payload_buf);
++		ksmbd_free_read_buf(aux_payload_buf, folio);
+ 		err = nbytes;
+ 		goto out;
+ 	}
+@@ -7345,7 +7396,7 @@ int smb2_read(struct ksmbd_work *work)
+ 		memset(aux_payload_buf + nbytes, 0, ALIGN(nbytes, 8) - nbytes);
+ 
+ 	if ((nbytes == 0 && length != 0) || nbytes < mincount) {
+-		kvfree(aux_payload_buf);
++		ksmbd_free_read_buf(aux_payload_buf, folio);
+ 		rsp->hdr.Status = STATUS_END_OF_FILE;
+ 		smb2_set_err_rsp(work);
+ 		ksmbd_fd_put(work, fp);
+@@ -7360,8 +7411,9 @@ int smb2_read(struct ksmbd_work *work)
+ 		remain_bytes = smb2_read_rdma_channel(work, req,
+ 						      aux_payload_buf,
+ 						      nbytes);
+-		kvfree(aux_payload_buf);
++		ksmbd_free_read_buf(aux_payload_buf, folio);
+ 		aux_payload_buf = NULL;
++		folio = NULL;
+ 		nbytes = 0;
+ 		if (remain_bytes < 0) {
+ 			err = (int)remain_bytes;
+@@ -7377,11 +7429,13 @@ int smb2_read(struct ksmbd_work *work)
+ 	rsp->Flags = 0;
+ 	err = ksmbd_iov_pin_rsp_read(work, (void *)rsp,
+ 				     offsetof(struct smb2_read_rsp, Buffer),
+-				     aux_payload_buf, nbytes);
++				     aux_payload_buf, nbytes, folio);
+ 	if (err) {
+-		kvfree(aux_payload_buf);
++		ksmbd_free_read_buf(aux_payload_buf, folio);
+ 		goto out;
+ 	}
++	if (splice)
++		smb2_set_splice_payload(work, aux_payload_buf, nbytes, folio);
+ 	ksmbd_fd_put(work, fp);
+ 	return 0;
+ 
+--- a/fs/smb/server/transport_rdma.c
++++ b/fs/smb/server/transport_rdma.c
+@@ -1508,7 +1508,8 @@ bcredit_failed:
+ 
+ static int smb_direct_writev(struct ksmbd_transport *t,
+ 			     struct kvec *iov, int niovs, int buflen,
+-			     bool need_invalidate, unsigned int remote_key)
++			     bool need_invalidate, unsigned int remote_key,
++			     bool splice_read)
+ {
+ 	struct smb_direct_transport *st = SMBD_TRANS(t);
+ 	struct smbdirect_socket *sc = &st->socket;
+--- a/fs/smb/server/transport_tcp.c
++++ b/fs/smb/server/transport_tcp.c
+@@ -433,10 +433,30 @@ static int ksmbd_tcp_read(struct ksmbd_t
+ 
+ static int ksmbd_tcp_writev(struct ksmbd_transport *t, struct kvec *iov,
+ 			    int nvecs, int size, bool need_invalidate,
+-			    unsigned int remote_key)
++			    unsigned int remote_key, bool splice_read)
+ 
+ {
+ 	struct msghdr smb_msg = {.msg_flags = MSG_NOSIGNAL};
++	int ret, hdr_len;
++
++	if (splice_read) {
++		/* iov[0] and iov[1] are slab memory, so let TCP copy those few
++		 * bytes. It takes references on the payload pages instead.
++		 */
++		hdr_len = iov[0].iov_len + iov[1].iov_len;
++		smb_msg.msg_flags |= MSG_MORE;
++		ret = kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, 2,
++				     hdr_len);
++		if (ret != hdr_len)
++			return ret < 0 ? ret : -EIO;
++
++		smb_msg = (struct msghdr) {
++			.msg_flags = MSG_NOSIGNAL | MSG_SPLICE_PAGES,
++		};
++		ret = kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, &iov[2], 1,
++				     size - hdr_len);
++		return ret < 0 ? ret : ret + hdr_len;
++	}
+ 
+ 	return kernel_sendmsg(TCP_TRANS(t)->sock, &smb_msg, iov, nvecs, size);
+ }
