@@ -1,0 +1,66 @@
+From 7fa1ff55fa8893a81a05b692db6595e7c075a068 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Mon, 28 Dec 2026 09:12:11 +0100
+Subject: [PATCH] bpf, mips: Do not use gp as a temporary register in the
+ 32-bit JIT
+
+The 32-bit JIT uses the gp register for one half of BPF_REG_AX and
+restores it only in the epilogue. But the kernel keeps the pointer to the
+current thread_info in gp. Kernel functions that the program calls use it,
+and interrupt handlers too, because the exception entry code does not set
+gp again when it comes from kernel mode. With a wrong pointer the kernel
+crashes or hangs.
+
+BPF_REG_AX is used for constant blinding, but also in normal programs. The
+verifier uses it for signed divisions by a register, and also when a tc
+program reads skb->tstamp. In QEMU, both hang Linux 6.12.122, 6.18.68,
+7.3.10 and 7.4 when the program runs many times. With
+net.core.bpf_jit_harden=2, Linux 7.3.10 hangs in one of the first tests of
+its test_bpf module.
+
+Use the ra register instead. The JIT already saves and restores ra when a
+program changes it, and nothing needs BPF_REG_AX after a call.
+
+Tested on Linux 7.3.10 with the same module in QEMU, big-endian and
+little-endian. With net.core.bpf_jit_harden=2 I left out the longest
+tests, because one of them alone took almost 15 minutes.
+
+Fixes: eb63cfcd2ee8 ("mips, bpf: Add eBPF JIT for 32-bit MIPS")
+Cc: stable@vger.kernel.org
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/mips/net/bpf_jit_comp32.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+--- a/arch/mips/net/bpf_jit_comp32.c
++++ b/arch/mips/net/bpf_jit_comp32.c
+@@ -88,7 +88,6 @@
+ 	 BIT(MIPS_R_S5) | \
+ 	 BIT(MIPS_R_S6) | \
+ 	 BIT(MIPS_R_S7) | \
+-	 BIT(MIPS_R_GP) | \
+ 	 BIT(MIPS_R_FP) | \
+ 	 BIT(MIPS_R_RA))
+ 
+@@ -103,8 +102,10 @@
+  *    only one general-purpose register is actually needed for the mapping.
+  *    We use the fp register for this purpose, and map the highest bits to
+  *    the MIPS register r0 (zero).
+- * 4) We use the MIPS gp and at registers as internal temporary registers
+- *    for constant blinding. The gp register is callee-saved.
++ * 4) We use the MIPS ra and at registers as internal temporary registers
++ *    for constant blinding. The prologue saves the ra register when it is
++ *    clobbered. The gp register must not be used because it points to the
++ *    current thread_info.
+  * 5) One 64-bit temporary register is mapped for use when sign-extending
+  *    immediate operands. MIPS registers t6-t9 are available to the JIT
+  *    for as temporaries when implementing complex 64-bit operations.
+@@ -135,7 +136,7 @@ static const u8 bpf2mips32[][2] = {
+ 	[BPF_REG_FP] = {MIPS_R_ZERO, MIPS_R_FP},
+ #endif
+ 	/* Temporary register for blinding constants */
+-	[BPF_REG_AX] = {MIPS_R_GP, MIPS_R_AT},
++	[BPF_REG_AX] = {MIPS_R_RA, MIPS_R_AT},
+ 	/* Temporary register for internal JIT use */
+ 	[JIT_REG_TMP] = {MIPS_R_T7, MIPS_R_T6},
+ };
