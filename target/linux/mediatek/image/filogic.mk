@@ -4229,8 +4229,8 @@ TARGET_DEVICES += wavlink_wl-wnt100x3-ubootmod
 define Device/widelantech_wap430x
   DEVICE_VENDOR := Widelantech
   DEVICE_MODEL := WAP430X
-  DEVICE_ALT1_VENDOR := Widelantech
-  DEVICE_ALT1_MODEL := AX3000AM
+  DEVICE_ALT0_VENDOR := Widelantech
+  DEVICE_ALT0_MODEL := AX3000AM
   DEVICE_ALT1_VENDOR := UeeVii
   DEVICE_ALT1_MODEL := UAP200
   DEVICE_DTS := mt7981b-widelantech-wap430x
