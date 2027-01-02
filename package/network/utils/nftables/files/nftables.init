@@ -1,0 +1,38 @@
+#!/bin/sh /etc/rc.common
+
+START=19
+
+RULESET=/etc/nftables.ruleset
+
+load_ruleset() {
+	if [ ! -s "$RULESET" ]; then
+		logger -t nftables -p daemon.err "Ruleset $RULESET is missing or empty"
+		return 1
+	fi
+
+	/usr/sbin/nft -c -f "$RULESET" || {
+		logger -t nftables -p daemon.err "Syntax check failed for $RULESET"
+		return 1
+	}
+
+	/usr/sbin/nft -f - <<EOF
+flush ruleset
+include "$RULESET"
+EOF
+}
+
+start() {
+	load_ruleset
+}
+
+reload() {
+	load_ruleset
+}
+
+restart() {
+	load_ruleset
+}
+
+stop() {
+	/usr/sbin/nft flush ruleset
+}
