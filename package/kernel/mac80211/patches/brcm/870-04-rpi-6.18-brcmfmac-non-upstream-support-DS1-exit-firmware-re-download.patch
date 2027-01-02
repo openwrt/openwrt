@@ -1,4 +1,4 @@
-From e7400640cafcf6bd84049308feb5aeabecf55b46 Mon Sep 17 00:00:00 2001
+From 8f06fce0e503c1901f7dbee62ec90f5fb3af92e1 Mon Sep 17 00:00:00 2001
 From: Praveen Babu C <pucn@cypress.com>
 Date: Tue, 9 Jan 2018 11:33:10 +0530
 Subject: [PATCH] non-upstream: support DS1 exit firmware re-download
@@ -27,7 +27,7 @@ JIRA: SWWLAN-136577
 ---
  .../broadcom/brcm80211/brcmfmac/bus.h         |   2 +-
  .../broadcom/brcm80211/brcmfmac/common.c      |  39 +++
- .../broadcom/brcm80211/brcmfmac/core.c        |  13 +-
+ .../broadcom/brcm80211/brcmfmac/core.c        |  12 +-
  .../broadcom/brcm80211/brcmfmac/debug.h       |   1 +
  .../broadcom/brcm80211/brcmfmac/fweh.h        |  31 ++-
  .../broadcom/brcm80211/brcmfmac/pcie.c        |   2 +-
@@ -35,7 +35,7 @@ JIRA: SWWLAN-136577
  .../broadcom/brcm80211/brcmfmac/sdio.h        | 110 ++++++++
  .../broadcom/brcm80211/brcmfmac/usb.c         |   4 +-
  .../broadcom/brcm80211/include/chipcommon.h   |   2 +
- 10 files changed, 448 insertions(+), 16 deletions(-)
+ 10 files changed, 447 insertions(+), 16 deletions(-)
 
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bus.h
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bus.h
@@ -121,7 +121,7 @@ JIRA: SWWLAN-136577
  {
  	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
  	struct brcmf_pub *drvr = bus_if->drvr;
-@@ -1399,10 +1399,13 @@ int brcmf_attach(struct device *dev)
+@@ -1399,10 +1399,12 @@ int brcmf_attach(struct device *dev)
  
  	brcmf_fwvid_get_cfg80211_ops(drvr);
  
@@ -132,8 +132,7 @@ JIRA: SWWLAN-136577
 +	if (start_bus) {
 +		ret = brcmf_bus_started(drvr, drvr->ops);
 +		if (ret != 0) {
-+			bphy_err(drvr, "dongle is not responding: err=%d\n",
-+				 ret);
++			bphy_err(drvr, "dongle is not responding: err=%d\n", ret);
 +			goto fail;
 +		}
  	}
@@ -197,7 +196,7 @@ JIRA: SWWLAN-136577
 +	u8	command;
 +	u8	len;
 +	u8	maxgetsize;
-+	u8	mask[1];
++	u8	mask[];
 +};
 +
  typedef int (*brcmf_fweh_handler_t)(struct brcmf_if *ifp,
