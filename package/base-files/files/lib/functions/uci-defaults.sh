@@ -114,6 +114,14 @@ _ucidef_set_network_device_common() {
 	json_select ..
 }
 
+_ucidef_set_network_device_bool() {
+	json_select_object "network_device"
+	json_select_object "${1}"
+	json_add_boolean "${2}" "${3}"
+	json_select ..
+	json_select ..
+}
+
 ucidef_set_network_device_mac() {
 	_ucidef_set_network_device_common $1 macaddr $2
 }
@@ -128,7 +136,11 @@ ucidef_set_network_device_path_port() {
 }
 
 ucidef_set_network_device_gro() {
-	_ucidef_set_network_device_common $1 gro $2
+	_ucidef_set_network_device_bool $1 gro $2
+}
+
+ucidef_set_network_device_eee() {
+	_ucidef_set_network_device_bool $1 eee $2
 }
 
 ucidef_set_network_device_conduit() {

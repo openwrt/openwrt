@@ -28,6 +28,7 @@ PKG_CONFIG_DEPENDS += \
 	CONFIG_NAND_SUPPORT \
 	CONFIG_LEGACY_SDCARD_SUPPORT \
 	CONFIG_EMMC_SUPPORT \
+	CONFIG_NET_DSA_QCA8K \
 	CONFIG_CLEAN_IPKG \
 	CONFIG_PER_FEED_REPO \
 	$(foreach feed,$(FEEDS_AVAILABLE),CONFIG_FEED_$(feed))
@@ -167,6 +168,12 @@ ifeq ($(CONFIG_LEGACY_SDCARD_SUPPORT),)
   endef
 endif
 
+ifeq ($(CONFIG_NET_DSA_QCA8K),)
+  define Package/base-files/dsa-qca8k-support
+	rm -f $(1)/etc/board.d/98-qca8k-eee
+  endef
+endif
+
 
 define Package/base-files/install
 	$(CP) ./files/* $(1)/
@@ -174,6 +181,7 @@ define Package/base-files/install
 	$(Package/base-files/nand-support)
 	$(Package/base-files/legacy-sdcard-support)
 	$(Package/base-files/emmc-support)
+	$(Package/base-files/dsa-qca8k-support)
 	if [ -d $(GENERIC_PLATFORM_DIR)/base-files/. ]; then \
 		$(CP) $(GENERIC_PLATFORM_DIR)/base-files/* $(1)/; \
 	fi
