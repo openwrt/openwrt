@@ -1,0 +1,30 @@
+From 13d65c8e031c9d13a632f2cbe37503fde404e819 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:48:47 -0800
+Subject: [PATCH] mailbox: limit the rate of the error for a full queue
+
+mbox_send_message() prints an error each time the queue is full. With the
+Broadcom SPU driver, each message is a crypto request, so IPsec traffic
+above the speed of the system prints thousands of lines. With a serial
+console, this takes most of the CPU time: on a Meraki MX65W, the TCP
+throughput of an IPsec tunnel drops from 250 to 70 Mbit/s.
+
+Limit the rate.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/mailbox/mailbox.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/drivers/mailbox/mailbox.c
++++ b/drivers/mailbox/mailbox.c
+@@ -253,7 +253,8 @@ int mbox_send_message(struct mbox_chan *
+ 
+ 	t = add_to_rbuf(chan, mssg);
+ 	if (t < 0) {
+-		dev_err(chan->mbox->dev, "Try increasing MBOX_TX_QUEUE_LEN\n");
++		dev_err_ratelimited(chan->mbox->dev,
++				    "Try increasing MBOX_TX_QUEUE_LEN\n");
+ 		return t;
+ 	}
+ 

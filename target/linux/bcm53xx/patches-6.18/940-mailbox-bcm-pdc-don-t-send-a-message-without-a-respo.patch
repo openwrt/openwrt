@@ -1,0 +1,38 @@
+From 0d065aeb40a4b697b476ef224aac456e01499812 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:35:34 -0800
+Subject: [PATCH] mailbox: bcm-pdc: don't send a message without a response
+ buffer
+
+If pdc_rx_list_init() can't allocate the buffer for the DMA status,
+pdc_send_data() still adds the other descriptors and starts the transfer.
+The descriptors are then added to the previous message, and the response
+has no start of frame.
+
+Unmap the buffers and return instead. The mailbox keeps the message and
+tries again with the next request or response.
+
+This was found by code inspection.
+
+Fixes: a24532f8d17b ("mailbox: Add Broadcom PDC mailbox driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/mailbox/bcm-pdc-mailbox.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/drivers/mailbox/bcm-pdc-mailbox.c
++++ b/drivers/mailbox/bcm-pdc-mailbox.c
+@@ -1316,7 +1316,12 @@ static int pdc_send_data(struct mbox_cha
+ 
+ 	/* Create rx descriptors to SPU catch response */
+ 	err = pdc_rx_list_init(pdcs, mssg->spu.dst, mssg->ctx);
+-	err |= pdc_rx_list_sg_add(pdcs, mssg->spu.dst);
++	if (unlikely(err)) {
++		dma_unmap_sg(dev, mssg->spu.dst, dst_nent, DMA_FROM_DEVICE);
++		dma_unmap_sg(dev, mssg->spu.src, src_nent, DMA_TO_DEVICE);
++		return err;
++	}
++	err = pdc_rx_list_sg_add(pdcs, mssg->spu.dst);
+ 
+ 	/* Create tx descriptors to submit SPU request */
+ 	err |= pdc_tx_list_sg_add(pdcs, mssg->spu.src);

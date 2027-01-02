@@ -1,0 +1,50 @@
+From 1ca1b580c777f48853290213a7f4a12e825e42b5 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] crypto: bcm - return the IV of skcipher requests
+
+The crypto API expects CBC and CTR implementations to update the IV in the
+request, so that another request can continue where this one ended. This
+driver never does, which breaks users that rely on it and fails the
+self-tests.
+
+Copy the last ciphertext block for CBC, and the next counter for CTR. The
+driver already tracks both to split large requests, except for the last
+chunk of a CBC encryption. Round up when advancing the counter, as a
+partial block at the end uses one as well.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -383,7 +383,8 @@ static int handle_skcipher_req(struct ip
+ 			 * because we only support CTR mode for AES, not for
+ 			 * any other cipher alg.
+ 			 */
+-			add_to_ctr(rctx->msg_buf.iv_ctr, chunksize >> 4);
++			add_to_ctr(rctx->msg_buf.iv_ctr,
++				   DIV_ROUND_UP(chunksize, AES_BLOCK_SIZE));
+ 		}
+ 	}
+ 
+@@ -497,6 +498,14 @@ static void handle_skcipher_resp(struct
+ 
+ 	rctx->total_received += payload_len;
+ 	if (rctx->total_received == rctx->total_todo) {
++		/* Return the IV for a request that continues this one */
++		if (ctx->cipher.mode == CIPHER_MODE_CBC && rctx->is_encrypt)
++			sg_copy_part_to_buf(req->dst, req->iv, rctx->iv_ctr_len,
++					    rctx->total_todo - rctx->iv_ctr_len);
++		else if (ctx->cipher.mode == CIPHER_MODE_CBC ||
++			 ctx->cipher.mode == CIPHER_MODE_CTR)
++			memcpy(req->iv, rctx->msg_buf.iv_ctr, rctx->iv_ctr_len);
++
+ 		atomic_inc(&iproc_priv.op_counts[SPU_OP_CIPHER]);
+ 		atomic_inc(
+ 		   &iproc_priv.cipher_cnt[ctx->cipher.alg][ctx->cipher.mode]);

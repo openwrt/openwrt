@@ -1,0 +1,77 @@
+From 3a96efe2a84c06c39b757fa007032255893be16b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] mailbox: bcm-pdc: report receive errors to the client
+
+If a response is empty or the receive buffer overflowed, pdc_receive_one()
+returns without telling the client. The crypto request never completes and
+its user waits forever. This also leaks the buffer of the response header,
+and leaves any responses that follow in the ring until the next interrupt.
+
+Pass the error to the client in the message and continue as usual. Check
+for it in the SPU driver, the only client, which completes the request
+with the error.
+
+The check is also skipped on Northstar Plus, because the length it looks at
+includes the Broadcom header there. Use the length of the status instead.
+
+This was found by code inspection.
+
+Fixes: a24532f8d17b ("mailbox: Add Broadcom PDC mailbox driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c       | 5 +++++
+ drivers/mailbox/bcm-pdc-mailbox.c | 7 +++----
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1664,6 +1664,11 @@ static void spu_rx_callback(struct mbox_
+ 		goto cb_finish;
+ 	}
+ 
++	/* The mailbox controller did not receive a valid response */
++	err = mssg->error;
++	if (unlikely(err))
++		goto cb_finish;
++
+ 	/* process the SPU status */
+ 	err = spu->spu_status_process(rctx->msg_buf.rx_stat);
+ 	if (err != 0) {
+--- a/drivers/mailbox/bcm-pdc-mailbox.c
++++ b/drivers/mailbox/bcm-pdc-mailbox.c
+@@ -569,7 +569,6 @@ pdc_build_txd(struct pdc_state *pdcs, dm
+  *
+  * Return:  PDC_SUCCESS if one or more receive descriptors was processed
+  *          -EAGAIN indicates that no response message is available
+- *          -EIO an error occurred
+  */
+ static int
+ pdc_receive_one(struct pdc_state *pdcs)
+@@ -577,7 +576,7 @@ pdc_receive_one(struct pdc_state *pdcs)
+ 	struct device *dev = &pdcs->pdev->dev;
+ 	struct mbox_controller *mbc;
+ 	struct mbox_chan *chan;
+-	struct brcm_message mssg;
++	struct brcm_message mssg = {};
+ 	u32 len, rx_status;
+ 	u32 num_frags;
+ 	u8 *resp_hdr;    /* virtual addr of start of resp message DMA header */
+@@ -633,7 +632,7 @@ pdc_receive_one(struct pdc_state *pdcs)
+ 		pdcs->pdc_idx, pdcs->txin, pdcs->txout, pdcs->rxin,
+ 		pdcs->rxout, pdcs->last_rx_curr);
+ 
+-	if (pdcs->pdc_resp_hdr_len == PDC_SPUM_RESP_HDR_LEN) {
++	if (pdcs->rx_status_len == PDC_SPUM_RESP_HDR_LEN) {
+ 		/*
+ 		 * For SPU-M, get length of response msg and rx overflow status.
+ 		 */
+@@ -649,7 +648,7 @@ pdc_receive_one(struct pdc_state *pdcs)
+ 			} else {
+ 				dev_info_ratelimited(dev, "crypto rx len = 0");
+ 			}
+-			return -EIO;
++			mssg.error = -EIO;
+ 		}
+ 	}
+ 

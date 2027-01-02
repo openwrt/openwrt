@@ -1,0 +1,40 @@
+From cf8471dc35e1c39c08ae01fca38e11d051024ade Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:00:42 -0800
+Subject: [PATCH] ARM: dts: NSP: restore the address of the FA2 mailbox
+
+Commit ac4e106d8934 ("ARM: dts: NSP: Correct FA2 mailbox node") moved the
+mailbox to 0x18025c00 and changed its interrupt to SPI 151. However, those
+are the registers of the flow accelerator, not of a DMA engine. Reading the
+offsets of the mailbox's interrupt status and mask there returns 0x86dd0800
+and 0x88648863, which are the EtherTypes the accelerator matches.
+
+The mailbox is the DMA engine of the fourth GMAC at 0x18025000, and uses
+the interrupt after those of the other three, as described originally.
+
+On a Meraki MX65W, the mailbox never gets an interrupt with the current
+node, and every crypto request hangs. With this change, the DMA engine
+handles the requests, and raises the interrupt for the responses.
+
+Fixes: ac4e106d8934 ("ARM: dts: NSP: Correct FA2 mailbox node")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm-nsp.dtsi | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/arch/arm/boot/dts/broadcom/bcm-nsp.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm-nsp.dtsi
+@@ -260,10 +260,10 @@
+ 			status = "disabled";
+ 		};
+ 
+-		mailbox: mailbox@25c00 {
++		mailbox: mailbox@25000 {
+ 			compatible = "brcm,iproc-fa2-mbox";
+-			reg = <0x25c00 0x400>;
+-			interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
++			reg = <0x25000 0x445>;
++			interrupts = <GIC_SPI 150 IRQ_TYPE_LEVEL_HIGH>;
+ 			#mbox-cells = <1>;
+ 			brcm,rx-status-len = <32>;
+ 			brcm,use-bcm-hdr;

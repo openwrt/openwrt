@@ -1,0 +1,53 @@
+From 0d6d53099f4e5a01c191d534d7569b505089ce15 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:19:04 -0800
+Subject: [PATCH] crypto: bcm - fix reading the status of CCM requests
+
+The response for CCM is padded before the ICV, so the status that follows
+the ICV is aligned. However, handle_aead_req() provides a buffer for the same
+padding again between them. A part of the status then ends up in there, and
+spum_status_process() doesn't see its error bits. A message with a wrong ICV
+is accepted.
+
+Don't add the padding twice.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1289,6 +1289,7 @@ static int handle_aead_req(struct iproc_
+ 	u32 spu_hdr_len;
+ 	u32 db_size;
+ 	u32 stat_pad_len;
++	u32 rx_stat_pad_len;
+ 	u32 pad_len;
+ 	struct brcm_message *mssg;	/* mailbox message */
+ 	struct spu_request_opts req_opts;
+@@ -1462,7 +1463,10 @@ static int handle_aead_req(struct iproc_
+ 
+ 	stat_pad_len = spu->spu_wordalign_padlen(db_size);
+ 
+-	if (stat_pad_len)
++	/* For CCM, the padding before the ICV already aligns the status */
++	rx_stat_pad_len = ctx->cipher.mode == CIPHER_MODE_CCM ? 0 :
++								stat_pad_len;
++	if (rx_stat_pad_len)
+ 		rx_frag_num++;
+ 	pad_len = aead_parms.data_pad_len + stat_pad_len;
+ 	if (pad_len) {
+@@ -1516,7 +1520,7 @@ static int handle_aead_req(struct iproc_
+ 	err = spu_aead_rx_sg_create(mssg, req, rctx, rx_frag_num,
+ 				    aead_parms.assoc_size,
+ 				    aead_parms.ret_iv_len, resp_len, digestsize,
+-				    stat_pad_len);
++				    rx_stat_pad_len);
+ 	if (err)
+ 		return err;
+ 

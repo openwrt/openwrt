@@ -418,6 +418,33 @@ endef
 $(eval $(call KernelPackage,crypto-hw-atmel))
 
 
+define KernelPackage/crypto-hw-bcm-spu
+  TITLE:=Broadcom SPU crypto engine
+  DEPENDS:=@TARGET_bcm53xx +kmod-crypto-authenc +kmod-crypto-cbc \
+	+kmod-crypto-ccm +kmod-crypto-ctr +kmod-crypto-des +kmod-crypto-ecb \
+	+kmod-crypto-gcm +kmod-crypto-hmac +kmod-crypto-manager \
+	+kmod-crypto-md5 +kmod-crypto-sha1 +kmod-crypto-sha256 \
+	+kmod-crypto-sha512 +kmod-crypto-xcbc +kmod-crypto-xts
+  KCONFIG:= \
+	CONFIG_CRYPTO_HW=y \
+	CONFIG_MAILBOX=y \
+	CONFIG_BCM_PDC_MBOX \
+	CONFIG_CRYPTO_DEV_BCM_SPU
+  FILES:= \
+	$(LINUX_DIR)/drivers/mailbox/bcm-pdc-mailbox.ko \
+	$(LINUX_DIR)/drivers/crypto/bcm/bcm_crypto_spu.ko
+  AUTOLOAD:=$(call AutoProbe,bcm-pdc-mailbox bcm_crypto_spu)
+  $(call AddDepends/crypto)
+endef
+
+define KernelPackage/crypto-hw-bcm-spu/description
+  Driver for the SPU crypto engine of the Broadcom Northstar Plus
+  (BCM5862x) SoCs, which accelerates IPsec with AES-CBC or AES-GCM.
+endef
+
+$(eval $(call KernelPackage,crypto-hw-bcm-spu))
+
+
 define KernelPackage/crypto-hw-ccp
   TITLE:=AMD Cryptographic Coprocessor
   DEPENDS:= \

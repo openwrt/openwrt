@@ -1,0 +1,56 @@
+From d48aa32d0feb25fbf9904798e9ca8e7c85628e39 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:23:00 -0800
+Subject: [PATCH] crypto: bcm - fix the padding when decrypting GCM with a
+ short ICV
+
+The data has to be padded without the ICV at its end. This is only done for
+CCM. For GCM, the padding is wrong if the ICV isn't 16 bytes long. The
+response is then longer than expected, and overruns the buffers of the next
+request.
+
+Do the same for both.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 19 +++++++------------
+ 1 file changed, 7 insertions(+), 12 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1385,9 +1385,13 @@ static int handle_aead_req(struct iproc_
+ 	aead_parms.aad_pad_len = spu->spu_gcm_ccm_pad_len(ctx->cipher.mode,
+ 						 aead_parms.assoc_size);
+ 
+-	/* General case data padding (CCM decrypt special case below) */
+-	aead_parms.data_pad_len = spu->spu_gcm_ccm_pad_len(ctx->cipher.mode,
+-							   chunksize);
++	/*
++	 * General case data padding. When decrypting, don't include the size of
++	 * the ICV, which is tacked on to end of chunk.
++	 */
++	aead_parms.data_pad_len =
++		spu->spu_gcm_ccm_pad_len(ctx->cipher.mode, rctx->is_encrypt ?
++					 chunksize : chunksize - digestsize);
+ 
+ 	if (ctx->cipher.mode == CIPHER_MODE_CCM) {
+ 		/*
+@@ -1398,15 +1402,6 @@ static int handle_aead_req(struct iproc_
+ 					 ctx->cipher.mode,
+ 					 aead_parms.assoc_size + 2);
+ 
+-		/*
+-		 * And when decrypting CCM, need to pad without including
+-		 * size of ICV which is tacked on to end of chunk
+-		 */
+-		if (!rctx->is_encrypt)
+-			aead_parms.data_pad_len =
+-				spu->spu_gcm_ccm_pad_len(ctx->cipher.mode,
+-							chunksize - digestsize);
+-
+ 		/* CCM also requires software to rewrite portions of IV: */
+ 		spu->spu_ccm_update_iv(digestsize, &cipher_parms, req->assoclen,
+ 				       chunksize, rctx->is_encrypt,

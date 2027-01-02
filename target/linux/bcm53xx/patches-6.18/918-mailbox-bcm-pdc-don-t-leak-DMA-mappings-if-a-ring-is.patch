@@ -1,0 +1,65 @@
+From 04396bd1ba307ad09f6b434c7adc07eca2f0b8ad Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] mailbox: bcm-pdc: don't leak DMA mappings if a ring is full
+
+pdc_send_data() maps the buffers of the message before it checks if the
+rings have enough space, and doesn't unmap them if they don't. The mailbox
+framework keeps the message in its queue and tries again later, which maps
+the same buffers once more.
+
+Check for space first. This doesn't need the DMA addresses.
+
+This was found by code inspection.
+
+Fixes: a24532f8d17b ("mailbox: Add Broadcom PDC mailbox driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/mailbox/bcm-pdc-mailbox.c | 29 +++++++++++++++--------------
+ 1 file changed, 15 insertions(+), 14 deletions(-)
+
+--- a/drivers/mailbox/bcm-pdc-mailbox.c
++++ b/drivers/mailbox/bcm-pdc-mailbox.c
+@@ -1201,6 +1201,21 @@ static int pdc_send_data(struct mbox_cha
+ 	if (unlikely(mssg->type != BRCM_MESSAGE_SPU))
+ 		return -ENOTSUPP;
+ 
++	/*
++	 * Check if the tx and rx rings have enough space. Do this prior to
++	 * mapping the buffers or writing any tx or rx descriptors. Need to
++	 * ensure that we do not write a partial set of descriptors, or write
++	 * just rx descriptors but corresponding tx descriptors don't fit. Note
++	 * that we want this check and the entire sequence of descriptor to
++	 * happen without another thread getting in. The channel spin lock in
++	 * the mailbox framework ensures this.
++	 */
++
++	tx_desc_req = pdc_desc_count(mssg->spu.src);
++	rx_desc_req = pdc_desc_count(mssg->spu.dst);
++	if (unlikely(pdc_rings_full(pdcs, tx_desc_req, rx_desc_req + 1)))
++		return -ENOSPC;
++
+ 	src_nent = sg_nents(mssg->spu.src);
+ 	if (likely(src_nent)) {
+ 		nent = dma_map_sg(dev, mssg->spu.src, src_nent, DMA_TO_DEVICE);
+@@ -1219,20 +1234,6 @@ static int pdc_send_data(struct mbox_cha
+ 		}
+ 	}
+ 
+-	/*
+-	 * Check if the tx and rx rings have enough space. Do this prior to
+-	 * writing any tx or rx descriptors. Need to ensure that we do not write
+-	 * a partial set of descriptors, or write just rx descriptors but
+-	 * corresponding tx descriptors don't fit. Note that we want this check
+-	 * and the entire sequence of descriptor to happen without another
+-	 * thread getting in. The channel spin lock in the mailbox framework
+-	 * ensures this.
+-	 */
+-	tx_desc_req = pdc_desc_count(mssg->spu.src);
+-	rx_desc_req = pdc_desc_count(mssg->spu.dst);
+-	if (unlikely(pdc_rings_full(pdcs, tx_desc_req, rx_desc_req + 1)))
+-		return -ENOSPC;
+-
+ 	/* Create rx descriptors to SPU catch response */
+ 	err = pdc_rx_list_init(pdcs, mssg->spu.dst, mssg->ctx);
+ 	err |= pdc_rx_list_sg_add(pdcs, mssg->spu.dst);

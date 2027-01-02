@@ -1,0 +1,50 @@
+From fca4d41f5686028665dbae2d30338f3605b71185 Mon Sep 17 00:00:00 2001
+From: Bruno Meneguele <bmeneg@redhat.com>
+Date: Thu, 3 Dec 2026 19:31:49 -0300
+Subject: [PATCH] crypto: algapi - add REQ_VIRT to shash/scomp type check
+
+Since commit 9d7a0ab1c753 ("crypto: ahash - Handle partial blocks in API"),
+crypto_ahash_init_tfm() allocates a fallback for every async driver by setting
+the CRYPTO_ALG_REQ_VIRT flag in both type and mask.
+
+However, templates like cmac, xcbc and cbcmac validates the request with:
+
+  crypto_check_attr_type(tb, CRYPTO_ALG_TYPE_SHASH, &mask)
+
+which compares the whole flag word, including the previously set
+CRYPTO_ALG_REQ_VIRT flag, and fails with -EINVAL in the current code because
+REQ_VIRT flag is missing from 'type' during comparison.
+
+The error propagates to crypto_ahash_init_tfm(), even before a driver's own init
+runs, causing the driver to fail on its self-test.  For instance, on NVIDIA
+Tegra:
+
+  alg: hash: failed to allocate transform for tegra-se-cmac: -22
+  alg: self-tests for cmac(aes) using tegra-se-cmac failed (rc=-22)
+
+Considering shash and scomp algorithms always carry CRYPTO_ALG_REQ_VIRT, add the
+flag to the type for those two directly, so the check validates every template.
+
+Fixes: 9d7a0ab1c753 ("crypto: ahash - Handle partial blocks in API")
+Cc: stable@vger.kernel.org
+Suggested-by: Eric Biggers <ebiggers@kernel.org>
+Signed-off-by: Bruno Meneguele <bmeneg@redhat.com>
+Acked-by: Eric Biggers <ebiggers@kernel.org>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ crypto/algapi.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+--- a/crypto/algapi.c
++++ b/crypto/algapi.c
+@@ -918,6 +918,10 @@ int crypto_check_attr_type(struct rtattr
+ 	if (IS_ERR(algt))
+ 		return PTR_ERR(algt);
+ 
++	/* shash and scomp algs always set REQ_VIRT */
++	if (type == CRYPTO_ALG_TYPE_SHASH || type == CRYPTO_ALG_TYPE_SCOMPRESS)
++		type |= CRYPTO_ALG_REQ_VIRT;
++
+ 	if ((algt->type ^ type) & algt->mask)
+ 		return -EINVAL;
+ 

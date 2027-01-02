@@ -1,0 +1,36 @@
+From 3e031e1a6bcddd5e9acece21fac47a7939f1c618 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:35:34 -0800
+Subject: [PATCH] crypto: bcm - don't log every message with a wrong ICV
+
+spum_status_process() prints an error for every AEAD request that fails the
+check of the ICV. With IPsec, anyone who can send packets to the system can
+flood the log with this. SPU2 doesn't print it either, and there is already
+a counter in debugfs.
+
+Don't print it, and limit the rate for other errors.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/spu.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/bcm/spu.c
++++ b/drivers/crypto/bcm/spu.c
+@@ -1113,10 +1113,11 @@ int spum_status_process(u8 *statp)
+ 	status = __be32_to_cpu(*(__be32 *)statp);
+ 	flow_log("SPU response STATUS %#08x\n", status);
+ 	if (status & SPU_STATUS_ERROR_FLAG) {
+-		pr_err("%s() Warning: Error result from SPU: %#08x\n",
+-		       __func__, status);
++		/* Anyone can send messages with a wrong ICV, so don't log it */
+ 		if (status & SPU_STATUS_INVALID_ICV)
+ 			return SPU_INVALID_ICV;
++		pr_err_ratelimited("%s() Warning: Error result from SPU: %#08x\n",
++				   __func__, status);
+ 		return -EBADMSG;
+ 	}
+ 	return 0;

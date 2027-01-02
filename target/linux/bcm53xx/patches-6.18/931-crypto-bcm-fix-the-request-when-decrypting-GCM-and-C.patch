@@ -1,0 +1,40 @@
+From d67bba374ea5c18004b7a4e91cc4c388a665c311 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:13:52 -0800
+Subject: [PATCH] crypto: bcm - fix the request when decrypting GCM and CCM
+
+The ICV is sent from a separate buffer in this case, but the source entries
+are counted with it. If it has its own entries, the scatterlist for the
+mailbox ends with entries that were never set, and mapping it fails.
+
+Also, if there is only an ICV and no data, it was sent as data too.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1230,7 +1230,7 @@ static int spu_aead_tx_sg_create(struct
+ 	}
+ 
+ 	datalen = chunksize;
+-	if ((chunksize > ctx->digestsize) && incl_icv)
++	if (incl_icv)
+ 		datalen -= ctx->digestsize;
+ 	if (datalen) {
+ 		/* For aead, a single msg should consume the entire src sg */
+@@ -1434,6 +1434,9 @@ static int handle_aead_req(struct iproc_
+ 	if (spu_req_incl_icv(ctx->cipher.mode, rctx->is_encrypt)) {
+ 		incl_icv = true;
+ 		tx_frag_num++;
++		/* There may be fewer entries than for chunksize */
++		rctx->src_nents = spu_sg_count(rctx->src_sg, rctx->src_skip,
++					       chunksize - digestsize);
+ 		/* Copy ICV from end of src scatterlist to digest buf */
+ 		sg_copy_part_to_buf(req->src, rctx->msg_buf.digest, digestsize,
+ 				    req->assoclen + rctx->total_sent -

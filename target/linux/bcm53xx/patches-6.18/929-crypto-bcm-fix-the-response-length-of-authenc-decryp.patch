@@ -1,0 +1,74 @@
+From 86f2ec13b98db0a6cda6eefe9323d5e10ba23618 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 20:11:12 -0800
+Subject: [PATCH] crypto: bcm - fix the response length of authenc decryption
+ on SPU-M
+
+When decrypting, the SPU-M returns the payload including the ICV, but no
+separate digest. handle_aead_req() only expects this for GCM and CCM. For
+authenc() it provides buffers for the payload and a digest, so the response
+ends before the last buffer. The DMA engine then stops with a descriptor
+protocol error, and all requests hang.
+
+Catch the ICV in the buffer for the digest in this case too.
+
+Also count the destination entries without the ICV. Otherwise, the list may
+end with entries that were never set.
+
+Found with the crypto self-tests on a Meraki MX65W (BCM58625).
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 20 +++++++++-----------
+ 1 file changed, 9 insertions(+), 11 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1357,12 +1357,9 @@ static int handle_aead_req(struct iproc_
+ 
+ 	/*
+ 	 * Count number of sg entries from the crypto API request that are to
+-	 * be included in this mailbox message. For dst sg, don't count space
+-	 * for digest. Digest gets caught in a separate buffer and copied back
+-	 * to dst sg when processing response.
++	 * be included in this mailbox message.
+ 	 */
+ 	rctx->src_nents = spu_sg_count(rctx->src_sg, rctx->src_skip, chunksize);
+-	rctx->dst_nents = spu_sg_count(rctx->dst_sg, rctx->dst_skip, chunksize);
+ 	if (aead_parms.assoc_size)
+ 		assoc_nents = spu_sg_count(rctx->assoc, 0,
+ 					   aead_parms.assoc_size);
+@@ -1490,7 +1487,6 @@ static int handle_aead_req(struct iproc_
+ 	mssg->ctx = rctx;	/* Will be returned in response */
+ 
+ 	/* Create rx scatterlist to catch result */
+-	rx_frag_num += rctx->dst_nents;
+ 	resp_len = chunksize;
+ 
+ 	/*
+@@ -1501,16 +1497,18 @@ static int handle_aead_req(struct iproc_
+ 	rx_frag_num++;
+ 
+ 	if (((ctx->cipher.mode == CIPHER_MODE_GCM) ||
+-	     (ctx->cipher.mode == CIPHER_MODE_CCM)) && !rctx->is_encrypt) {
++	     (ctx->cipher.mode == CIPHER_MODE_CCM) ||
++	     (spu->spu_type == SPU_TYPE_SPUM)) && !rctx->is_encrypt)
+ 		/*
+ 		 * Input is ciphertxt plus ICV, but ICV not incl
+-		 * in output.
++		 * in output. SPU-M returns the ICV at the end of the
++		 * payload, and no separate digest.
+ 		 */
+ 		resp_len -= ctx->digestsize;
+-		if (resp_len == 0)
+-			/* no rx frags to catch output data */
+-			rx_frag_num -= rctx->dst_nents;
+-	}
++
++	/* There may be fewer entries than for chunksize, without the ICV */
++	rctx->dst_nents = spu_sg_count(rctx->dst_sg, rctx->dst_skip, resp_len);
++	rx_frag_num += rctx->dst_nents;
+ 
+ 	err = spu_aead_rx_sg_create(mssg, req, rctx, rx_frag_num,
+ 				    aead_parms.assoc_size,

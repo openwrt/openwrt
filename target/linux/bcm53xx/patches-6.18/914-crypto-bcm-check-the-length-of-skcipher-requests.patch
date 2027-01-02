@@ -1,0 +1,42 @@
+From c3bb4bc98a5defb2c142e7e3fa4d93e67c509865 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 18:23:56 -0800
+Subject: [PATCH] crypto: bcm - check the length of skcipher requests
+
+The driver passes requests of any length to the hardware. The crypto API
+expects -EINVAL if the length isn't a multiple of the block size for CBC
+and ECB, or if it's less than a block for XTS. An empty request is valid
+for the other modes and has nothing to do.
+
+Check for these cases first.
+
+This was found by code inspection.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -1740,6 +1740,19 @@ static int skcipher_enqueue(struct skcip
+ 
+ 	flow_log("%s() enc:%u\n", __func__, encrypt);
+ 
++	if (ctx->cipher.mode == CIPHER_MODE_XTS &&
++	    req->cryptlen < AES_BLOCK_SIZE)
++		return -EINVAL;
++
++	if (!req->cryptlen)
++		return 0;
++
++	if ((ctx->cipher.mode == CIPHER_MODE_CBC ||
++	     ctx->cipher.mode == CIPHER_MODE_ECB) &&
++	    !IS_ALIGNED(req->cryptlen,
++			crypto_skcipher_blocksize(crypto_skcipher_reqtfm(req))))
++		return -EINVAL;
++
+ 	rctx->gfp = req->base.flags & CRYPTO_TFM_REQ_MAY_SLEEP ?
+ 		    GFP_KERNEL : GFP_ATOMIC;
+ 	rctx->parent = &req->base;

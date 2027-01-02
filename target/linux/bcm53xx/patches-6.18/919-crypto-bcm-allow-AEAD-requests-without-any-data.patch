@@ -1,0 +1,59 @@
+From 7b329e33103ded37b7160aae969f1eb3ae6045c3 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 31 Dec 2026 19:00:42 -0800
+Subject: [PATCH] crypto: bcm - allow AEAD requests without any data
+
+aead_enqueue() looks up where the data starts in the source and destination
+after the associated data, and fails the request with -EINVAL if there is
+nothing there. However, this is valid if the request has no data to encrypt
+or decrypt, and only authenticates the associated data.
+
+The self-test of gcm(aes) fails because of this:
+
+  aead_enqueue() Error: Unable to find start of src data
+  alg: aead: gcm-aes-iproc encryption failed on test vector 0; expected_error=0, actual_error=-22, cfg="out-of-place"
+
+Only look for the data if there is some.
+
+Fixes: 9d12ba86f818 ("crypto: brcm - Add Broadcom SPU driver")
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/bcm/cipher.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/bcm/cipher.c
++++ b/drivers/crypto/bcm/cipher.c
+@@ -2684,7 +2684,10 @@ static int aead_enqueue(struct aead_requ
+ 	 * src_skip set to buffer offset where data begins. (Assoc data could
+ 	 * end in the middle of a buffer.)
+ 	 */
+-	if (spu_sg_at_offset(req->src, req->assoclen, &rctx->src_sg,
++	rctx->src_sg = NULL;
++	rctx->src_skip = 0;
++	if (req->cryptlen &&
++	    spu_sg_at_offset(req->src, req->assoclen, &rctx->src_sg,
+ 			     &rctx->src_skip) < 0) {
+ 		pr_err("%s() Error: Unable to find start of src data\n",
+ 		       __func__);
+@@ -2697,12 +2700,20 @@ static int aead_enqueue(struct aead_requ
+ 		rctx->dst_sg = rctx->src_sg;
+ 		rctx->dst_skip = rctx->src_skip;
+ 	} else {
++		unsigned int dst_len = req->cryptlen;
++
++		if (!is_encrypt)
++			dst_len -= min(dst_len, ctx->digestsize);
++
+ 		/*
+ 		 * Expect req->dst to have room for assoc data followed by
+ 		 * output data and ICV, if encrypt. So initialize dst_sg
+ 		 * to point beyond assoc len offset.
+ 		 */
+-		if (spu_sg_at_offset(req->dst, req->assoclen, &rctx->dst_sg,
++		rctx->dst_sg = NULL;
++		rctx->dst_skip = 0;
++		if (dst_len &&
++		    spu_sg_at_offset(req->dst, req->assoclen, &rctx->dst_sg,
+ 				     &rctx->dst_skip) < 0) {
+ 			pr_err("%s() Error: Unable to find start of dst data\n",
+ 			       __func__);
