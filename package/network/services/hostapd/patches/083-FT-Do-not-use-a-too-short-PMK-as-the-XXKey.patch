@@ -1,0 +1,37 @@
+From 34c38be505e21df97503126f757ee1b19ce77d97 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Tue, 29 Dec 2026 23:05:55 +0200
+Subject: [PATCH] FT: Do not use a too short PMK as the XXKey
+
+INITPSK state copied PMK_LEN octets to sm->xxkey regardless of the actual
+length of the PMK. If the PMK were not available (length 0), this would
+have resulted in use of whatever happened to be in the buffer, e.g.,
+all zeros, as the XXKey. wpa_pmk_to_ptk() rejects an empty PMK, but that
+function is not used with FT.
+
+Leave XXKey unset if the PMK is too short so that the PTK derivation
+fails for FT as well. The callers are not expected to provide such a PMK,
+so this is only for additional protection.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit 34c38be505e21df97503126f757ee1b19ce77d97)
+---
+ src/ap/wpa_auth.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -2916,6 +2916,12 @@ SM_STATE(WPA_PTK, INITPSK)
+ 		     psk_len == SHA256_MAC_LEN))
+ 			sm->xxkey_len = psk_len;
+ #endif /* CONFIG_SAE */
++		if (psk_len < sm->xxkey_len) {
++			wpa_printf(MSG_DEBUG,
++				   "FT: Too short PMK (len=%zu) for XXKey",
++				   psk_len);
++			sm->xxkey_len = 0;
++		}
+ 		os_memcpy(sm->xxkey, psk, sm->xxkey_len);
+ #endif /* CONFIG_IEEE80211R_AP */
+ 	}
