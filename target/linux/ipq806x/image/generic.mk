@@ -404,17 +404,19 @@ define Device/netgear_r7500
 	DEVICE_MODEL := Nighthawk X4 R7500
 	DEVICE_VARIANT := v1
 	SOC := qcom-ipq8064
-	KERNEL_SIZE := 4096k
+	KERNEL_SIZE := 8192k
 	NETGEAR_BOARD_ID := R7500
 	NETGEAR_HW_ID := 29764841+0+128+256+3x3+4x4
 	BLOCKSIZE := 128k
 	PAGESIZE := 2048
+	# Stock TFTP recovery strips the 128-byte DNI header before writing up to 26 MiB.
+	IMAGE/factory.img += | check-size 26m+128
 	BOARD_NAME := r7500
 	SUPPORTED_DEVICES += r7500
 	DEVICE_PACKAGES := ath10k-firmware-qca988x-ct
-	DEVICE_COMPAT_VERSION := 2.0
-	DEVICE_COMPAT_MESSAGE := Sysupgrade does not work due to rootfs ubi partition size change. \
-		Use factory image with the TFTP recovery flash routine.
+	DEVICE_COMPAT_VERSION := 3.0
+	DEVICE_COMPAT_MESSAGE := The kernel partition size and UBI offset have changed. \
+		Use the factory image with TFTP recovery.
 endef
 TARGET_DEVICES += netgear_r7500
 
