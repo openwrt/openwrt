@@ -25,6 +25,13 @@
 		]
 	],
 	[ "if",
+		[ "eq", "SUBSYSTEM", "cec" ],
+		[
+			[ "makedev", "/dev/%DEVNAME%", "0660", "video" ],
+			[ "return" ]
+		]
+	],
+	[ "if",
 		[ "eq", "SUBSYSTEM", "video4linux" ],
 		[
 			[ "makedev", "/dev/%DEVNAME%", "0660" ],
