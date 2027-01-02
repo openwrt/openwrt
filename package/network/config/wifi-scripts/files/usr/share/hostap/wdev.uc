@@ -206,6 +206,9 @@ function state_save(config)
 
 function macaddr_prune(config)
 {
+	if (!ubus)
+		return;
+
 	let names = filter(keys(config), (ifname) => config[ifname].mode != "monitor");
 
 	if (!macaddr_sync(ubus, "wdev", phydev.name, macaddr_keep(names), macaddr_options))
