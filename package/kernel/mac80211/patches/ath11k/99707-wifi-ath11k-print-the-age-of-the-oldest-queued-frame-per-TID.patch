@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:51:08 +0100
+Subject: [PATCH] wifi: ath11k: print the age of the oldest queued frame per TID
+
+The peer statistics show how many frames wait for a station in the
+hardware queue, but not for how long. A newer firmware appends the age of
+the first one to the TID statistics. Print it when it is there.
+
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.c
+@@ -560,7 +560,7 @@ static inline void htt_print_tx_tid_stat
+ 	stats_req->buf_len = len;
+ }
+ 
+-static inline void htt_print_tx_tid_stats_v1_tlv(const void *tag_buf,
++static inline void htt_print_tx_tid_stats_v1_tlv(const void *tag_buf, u16 tag_len,
+ 						 struct debug_htt_stats_req *stats_req)
+ {
+ 	const struct htt_tx_tid_stats_v1_tlv *htt_stats_buf = tag_buf;
+@@ -606,8 +606,13 @@ static inline void htt_print_tx_tid_stat
+ 			 htt_stats_buf->block_module_id);
+ 	len += scnprintf(buf + len, buf_len - len, "allow_n_flags = 0x%x\n",
+ 			 htt_stats_buf->allow_n_flags);
+-	len += scnprintf(buf + len, buf_len - len, "sendn_frms_allowed = %u\n\n",
++	len += scnprintf(buf + len, buf_len - len, "sendn_frms_allowed = %u\n",
+ 			 htt_stats_buf->sendn_frms_allowed);
++	if (tag_len >= offsetofend(typeof(*htt_stats_buf), head_msdu_tqm_latency_us))
++		len += scnprintf(buf + len, buf_len - len,
++				 "head_msdu_tqm_latency_us = %u\n",
++				 le32_to_cpu(htt_stats_buf->head_msdu_tqm_latency_us));
++	len += scnprintf(buf + len, buf_len - len, "\n");
+ 
+ 	if (len >= buf_len)
+ 		buf[buf_len - 1] = 0;
+@@ -4745,7 +4750,7 @@ static int ath11k_dbg_htt_ext_stats_pars
+ 		break;
+ 
+ 	case HTT_STATS_TX_TID_DETAILS_V1_TAG:
+-		htt_print_tx_tid_stats_v1_tlv(tag_buf, stats_req);
++		htt_print_tx_tid_stats_v1_tlv(tag_buf, len, stats_req);
+ 		break;
+ 
+ 	case HTT_STATS_RX_TID_DETAILS_TAG:
+--- a/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.h
++++ b/drivers/net/wireless/ath/ath11k/debugfs_htt_stats.h
+@@ -387,6 +387,13 @@ struct htt_tx_tid_stats_v1_tlv {
+ 	u32 tid_tx_airtime;
+ 	u32 allow_n_flags;
+ 	u32 sendn_frms_allowed;
++	__le32 tid_ext_flags;
++	__le32 tid_ext2_flags;
++	__le32 tid_flush_reason;
++	__le32 mlo_flush[6];
++	/* When the oldest frame of the TID was queued and how long ago */
++	__le32 head_msdu_tqm_timestamp_us;
++	__le32 head_msdu_tqm_latency_us;
+ };
+ 
+ #define	HTT_RX_TID_STATS_SW_PEER_ID	GENMASK(15, 0)

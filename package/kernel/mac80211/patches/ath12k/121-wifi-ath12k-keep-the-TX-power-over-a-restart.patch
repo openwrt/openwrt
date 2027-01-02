@@ -1,0 +1,41 @@
+From d2bdf363eb451508f58a431a698801bea49d4cd9 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 09:53:14 +0100
+Subject: [PATCH] wifi: ath12k: keep the TX power over a restart
+
+The driver sends the TX power of the radio only when it differs from
+the value it sent last. After a firmware restart the firmware is back
+at its maximum, but the driver still has the old value and skips the
+command when mac80211 adds the interfaces again. The radio then
+transmits at the maximum the channel allows, whatever user space has
+set.
+
+Forget the value whenever the radio starts.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Link: https://lore.kernel.org/linux-wireless/d2bdf363eb451508f58a431a698801bea49d4cd9.1798033252.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/mac.c |    4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -1039,8 +1039,6 @@ static void ath12k_pdev_caps_update(stru
+ 	 */
+ 	ar->min_tx_power = 0;
+ 
+-	ar->txpower_limit_2g = ar->max_tx_power;
+-	ar->txpower_limit_5g = ar->max_tx_power;
+ 	ar->txpower_scale = WMI_HOST_TP_SCALE_MAX;
+ }
+ 
+@@ -9797,6 +9795,8 @@ static int ath12k_mac_start(struct ath12
+ 		goto err;
+ 	}
+ 
++	ar->txpower_limit_2g = 0;
++	ar->txpower_limit_5g = 0;
+ 	ar->num_started_vdevs = 0;
+ 	ar->num_created_vdevs = 0;
+ 	ar->num_peers = 0;

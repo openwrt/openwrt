@@ -1,0 +1,41 @@
+From 58f58cb2392e0c792bfebe622ac0e085afa5f0e5 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 23:40:39 +0100
+Subject: [PATCH] wifi: ath11k: find the RX descriptor again after growing
+ the MSDU
+
+When an MSDU spans several RX buffers and does not fit the tailroom of
+the first one, ath11k_dp_rx_msdu_coalesce() calls pskb_expand_head(),
+which moves the data and frees the old head. The RX descriptor sits in
+the headroom of that buffer, but ath11k_dp_rx_process_msdu() and
+rxcb->rx_desc keep pointing into the old head, and the rest of the RX
+path reads the decap type, the rate, the encryption and the attention
+bits from freed memory.
+
+Point both at the copy in the new head.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Link: https://lore.kernel.org/linux-wireless/58f58cb2392e0c792bfebe622ac0e085afa5f0e5.1798007841.git.julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath11k/dp_rx.c |    2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2417,6 +2417,7 @@ static int ath11k_dp_rx_msdu_coalesce(st
+ 		ath11k_dp_rx_free_msdu_bufs(msdu_list);
+ 		return -ENOMEM;
+ 	}
++	rxcb->rx_desc = (struct hal_rx_desc *)(first->data - buf_first_hdr_len);
+ 
+ 	rem_len = msdu_len - buf_first_len;
+ 	while (rem_len > 0 && (skb = __skb_dequeue(msdu_list)) != NULL) {
+@@ -3529,6 +3530,7 @@ static int ath11k_dp_rx_process_msdu(str
+ 				    "failed to coalesce msdu rx buffer%d\n", ret);
+ 			goto free_out;
+ 		}
++		rx_desc = rxcb->rx_desc;
+ 	}
+ 
+ 	if (unlikely(!ath11k_dp_rx_check_hdr_len_valid(ab, rx_desc,

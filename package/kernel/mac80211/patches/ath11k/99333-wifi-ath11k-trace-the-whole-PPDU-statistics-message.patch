@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Wed, 23 Dec 2026 07:57:34 +0100
+Subject: [PATCH] wifi: ath11k: trace the whole PPDU statistics message
+
+The ath11k_htt_ppdu_stats event gets the message from its start, but the
+length of what follows the 16-byte header. The end of the last TLV is
+missing in every trace.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -2175,7 +2175,7 @@ static int ath11k_htt_pull_ppdu_stats(st
+ 	}
+ 
+ 	if (ath11k_debugfs_is_pktlog_lite_mode_enabled(ar))
+-		trace_ath11k_htt_ppdu_stats(ar, skb->data, len);
++		trace_ath11k_htt_ppdu_stats(ar, skb->data, skb->len);
+ 
+ 	spin_lock_bh(&ar->data_lock);
+ 	ppdu_info = ath11k_dp_htt_get_ppdu_desc(ar, ppdu_id);

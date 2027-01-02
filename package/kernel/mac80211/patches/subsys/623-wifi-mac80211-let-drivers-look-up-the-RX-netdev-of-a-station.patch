@@ -1,0 +1,60 @@
+From 195062eae781d20d026dc4377ff3b157e7f839c6 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:11:32 +0100
+Subject: [PATCH] wifi: mac80211: let drivers look up the RX netdev of a
+ station
+
+A driver that merges received TCP segments has to follow the GRO settings
+of the netdev the frames end up on. For a station on an AP_VLAN that is
+not the netdev of the vif, and only mac80211 knows it.
+
+Add ieee80211_sta_rx_netdev().
+
+Link: https://lore.kernel.org/linux-wireless/20261222192245.297995-4-julius@bairaktaris.de/
+[ OpenWrt: backports has container_of() in place of sta_from_pub(). ]
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ include/net/mac80211.h |   13 +++++++++++++
+ net/mac80211/rx.c      |    9 +++++++++
+ 2 files changed, 22 insertions(+)
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5728,6 +5728,19 @@ void ieee80211_rx_napi(struct ieee80211_
+ 		       struct sk_buff *skb, struct napi_struct *napi);
+ 
+ /**
++ * ieee80211_sta_rx_netdev - the netdev the 802.3 frames of a station reach
++ * @sta: the station
++ *
++ * This is the AP_VLAN interface of the station if it is on one. Drivers that
++ * merge received frames look up the GRO settings there.
++ *
++ * Must be called under RCU.
++ *
++ * Return: the netdev, or %NULL if frames of @sta cannot take the 802.3 path
++ */
++struct net_device *ieee80211_sta_rx_netdev(struct ieee80211_sta *sta);
++
++/**
+  * ieee80211_rx - receive frame
+  *
+  * Use this function to hand received frames to mac80211. The receive
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5535,6 +5535,15 @@ static bool ieee80211_prepare_and_rx_han
+ 	return true;
+ }
+ 
++struct net_device *ieee80211_sta_rx_netdev(struct ieee80211_sta *pubsta)
++{
++	struct sta_info *sta = container_of(pubsta, struct sta_info, sta);
++	struct ieee80211_fast_rx *fast_rx = rcu_dereference(sta->fast_rx);
++
++	return fast_rx ? fast_rx->dev : NULL;
++}
++EXPORT_SYMBOL(ieee80211_sta_rx_netdev);
++
+ static void __ieee80211_rx_handle_8023(struct ieee80211_hw *hw,
+ 				       struct ieee80211_sta *pubsta,
+ 				       struct sk_buff *skb,

@@ -1,0 +1,38 @@
+From cb160a81cf3b0d7da265281b093f2502889e65b0 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:11:31 +0100
+Subject: [PATCH] wifi: mac80211: keep the headers of a GSO frame between
+ stations
+
+A received 802.3 frame for another station of the same interface is sent
+out again with ETH_P_802_3 as the protocol and the network header on the
+MAC header. A GSO frame cannot be segmented like that and is dropped.
+
+Leave the protocol of the frame and its network header in place then.
+
+Link: https://lore.kernel.org/linux-wireless/20261222192245.297995-3-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/rx.c |   10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -5268,9 +5268,15 @@ static void ieee80211_rx_8023(struct iee
+ 			 * reclassifying the frame (see cfg80211_classify8021d).
+ 			 */
+ 			xmit_skb->priority += 256;
+-			xmit_skb->protocol = htons(ETH_P_802_3);
+-			skb_reset_network_header(xmit_skb);
+ 			skb_reset_mac_header(xmit_skb);
++			if (skb_is_gso(xmit_skb)) {
++				/* needed to segment it */
++				xmit_skb->protocol = eth_hdr(xmit_skb)->h_proto;
++				skb_set_network_header(xmit_skb, ETH_HLEN);
++			} else {
++				xmit_skb->protocol = htons(ETH_P_802_3);
++				skb_reset_network_header(xmit_skb);
++			}
+ 			dev_queue_xmit(xmit_skb);
+ 		}
+ 

@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Tue, 22 Dec 2026 20:54:11 +0100
+Subject: [PATCH] wifi: ath11k: keep the TID of a frame that is moved to another TCL ring
+
+When a TCL ring is full, ath11k_dp_tx() starts over with the next one. By
+then ath11k_dp_tx_encap_nwifi() has cut the QoS control field out of the
+header. The second pass takes the frame for a non-QoS one, TID 16 does not
+fit the four bits of the descriptor, and the frame goes out with TID 0. A
+voice frame is sent as best effort. hdr also still points to the old start
+of the header, two bytes off for the check of addr3, and in raw mode the
+space for the MIC is added a second time.
+
+Read the header before a ring is chosen.
+
+Fixes: d687275b268b ("ath11k: Add dynamic tcl ring selection logic with retry mechanism")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_tx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_tx.c
+@@ -324,6 +324,34 @@ int ath11k_dp_tx(struct ath11k *ar, stru
+ 	else
+ 		ring_selector = ab->hw_params.hw_ops->get_ring_selector(skb_get_queue_mapping(skb));
+ 
++	/*
++	 * Everything that is read from the 802.11 header, which
++	 * ath11k_dp_tx_encap_nwifi() changes, is set once for all rings.
++	 */
++	if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
++	    ieee80211_has_a4(hdr->frame_control) &&
++	    is_multicast_ether_addr(hdr->addr3) && arsta &&
++	    READ_ONCE(arsta->use_4addr_set)) {
++		ti.meta_data_flags = arsta->tcl_metadata;
++		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
++	} else {
++		ti.meta_data_flags = arvif->tcl_metadata;
++	}
++
++	if (unlikely(test_bit(ATH11K_FLAG_RAW_MODE, &ab->dev_flags))) {
++		if (skb_cb->flags & ATH11K_SKB_CIPHER_SET) {
++			ti.encrypt_type =
++				ath11k_dp_tx_get_encrypt_type(skb_cb->cipher);
++
++			if (ieee80211_has_protected(hdr->frame_control))
++				skb_put(skb, IEEE80211_CCMP_MIC_LEN);
++		} else {
++			ti.encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
++		}
++	}
++
++	ti.tid = ath11k_dp_tx_get_tid(skb);
++
+ tcl_ring_sel:
+ 	tcl_ring_retry = false;
+ 
+@@ -354,29 +382,6 @@ tcl_ring_sel:
+ 		     FIELD_PREP(DP_TX_DESC_ID_MSDU_ID, ret) |
+ 		     FIELD_PREP(DP_TX_DESC_ID_POOL_ID, pool_id);
+ 	ti.encap_type = ath11k_dp_tx_get_encap_type(arvif, skb);
+-
+-	if (!(info->flags & IEEE80211_TX_CTL_HW_80211_ENCAP) &&
+-	    ieee80211_has_a4(hdr->frame_control) &&
+-	    is_multicast_ether_addr(hdr->addr3) && arsta &&
+-	    READ_ONCE(arsta->use_4addr_set)) {
+-		ti.meta_data_flags = arsta->tcl_metadata;
+-		ti.flags0 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO1_TO_FW, 1);
+-	} else {
+-		ti.meta_data_flags = arvif->tcl_metadata;
+-	}
+-
+-	if (unlikely(ti.encap_type == HAL_TCL_ENCAP_TYPE_RAW)) {
+-		if (skb_cb->flags & ATH11K_SKB_CIPHER_SET) {
+-			ti.encrypt_type =
+-				ath11k_dp_tx_get_encrypt_type(skb_cb->cipher);
+-
+-			if (ieee80211_has_protected(hdr->frame_control))
+-				skb_put(skb, IEEE80211_CCMP_MIC_LEN);
+-		} else {
+-			ti.encrypt_type = HAL_ENCRYPT_TYPE_OPEN;
+-		}
+-	}
+-
+ 	ti.addr_search_flags = arvif->hal_addr_search_flags;
+ 	ti.search_type = arvif->search_type;
+ 	ti.type = HAL_TCL_DESC_TYPE_BUFFER;
+@@ -400,8 +405,6 @@ tcl_ring_sel:
+ 
+ 	ti.flags1 |= FIELD_PREP(HAL_TCL_DATA_CMD_INFO2_TID_OVERWRITE, 1);
+ 
+-	ti.tid = ath11k_dp_tx_get_tid(skb);
+-
+ 	switch (ti.encap_type) {
+ 	case HAL_TCL_ENCAP_TYPE_NATIVE_WIFI:
+ 		ath11k_dp_tx_encap_nwifi(skb);

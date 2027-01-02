@@ -1,0 +1,110 @@
+From 184336973dddbbfce261e468e811d793b644e1db Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 6 Dec 2026 15:18:38 +0100
+Subject: [PATCH ath-next v2 02/15] wifi: ath11k: disable the wake CE interrupt
+ for a firmware recovery
+
+ath11k_pci_disable_ce_irqs_except_wake_irq() leaves the interrupt of CE
+ATH11K_PCI_CE_WAKE_IRQ enabled so that the firmware can wake a WoW
+suspended host. WCN6750 uses it as its ce_irq_disable hif op, so
+ath11k_core_reconfigure_on_crash() also leaves that interrupt enabled
+when it tears down the CE pipes for a firmware recovery. The recovery
+then starts the hif again, and ath11k_pcic_start() enables the interrupt
+of every CE, which for the wake CE is an enable_irq() at depth 0:
+"Unbalanced enable for IRQ" with a WARN on each recovery. Meanwhile the
+wake CE interrupt stays enabled and its tasklet is not killed while
+ath11k_ce_cleanup_pipes() and ath11k_hal_srng_clear() tear down the
+rings its handler services.
+
+Keeping the wake CE armed is what a WoW suspend needs, not what the
+device needs on every CE disable. Give the WoW suspend and resume their
+own hif ops, which fall back to ce_irq_enable/disable, and use the
+except-wake functions only there for WCN6750. Its ce_irq_enable/disable
+become ath11k_pcic_ce_irqs_enable() and
+ath11k_pcic_ce_irq_disable_sync(), as for PCI devices, so the disable of
+a recovery covers every CE and pairs with the enable in
+ath11k_pcic_start().
+
+Fixes: d455e805de70 ("wifi: ath11k: rearrange IRQ enable/disable in reset path")
+Link: https://lore.kernel.org/all/20261219055956.3803827-3-julius@bairaktaris.de/
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+v2: WoW suspend and resume use hif ops of their own instead of reading
+    ATH11K_FLAG_CRASH_FLUSH, which is set asynchronously; Fixes now
+    d455e805de70, which added the CE IRQ disable of a recovery (Sashiko).
+
+ drivers/net/wireless/ath/ath11k/ahb.c |  6 ++++--
+ drivers/net/wireless/ath/ath11k/hif.h | 19 +++++++++++++++++++
+ drivers/net/wireless/ath/ath11k/wow.c |  4 ++--
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -877,8 +877,10 @@ static const struct ath11k_hif_ops ath11
+ 	.power_up = ath11k_ahb_power_up,
+ 	.suspend = ath11k_ahb_hif_suspend,
+ 	.resume = ath11k_ahb_hif_resume,
+-	.ce_irq_enable = ath11k_pci_enable_ce_irqs_except_wake_irq,
+-	.ce_irq_disable = ath11k_pci_disable_ce_irqs_except_wake_irq,
++	.ce_irq_enable = ath11k_pcic_ce_irqs_enable,
++	.ce_irq_disable = ath11k_pcic_ce_irq_disable_sync,
++	.wow_ce_irq_enable = ath11k_pci_enable_ce_irqs_except_wake_irq,
++	.wow_ce_irq_disable = ath11k_pci_disable_ce_irqs_except_wake_irq,
+ };
+ 
+ static const struct ath11k_hif_ops ath11k_ahb_hif_ops_qcn6122 = {
+--- a/drivers/net/wireless/ath/ath11k/hif.h
++++ b/drivers/net/wireless/ath/ath11k/hif.h
+@@ -30,6 +30,8 @@ struct ath11k_hif_ops {
+ 				u32 *msi_addr_hi);
+ 	void (*ce_irq_enable)(struct ath11k_base *ab);
+ 	void (*ce_irq_disable)(struct ath11k_base *ab);
++	void (*wow_ce_irq_enable)(struct ath11k_base *ab);
++	void (*wow_ce_irq_disable)(struct ath11k_base *ab);
+ 	void (*get_ce_msi_idx)(struct ath11k_base *ab, u32 ce_id, u32 *msi_idx);
+ 	void (*coredump_download)(struct ath11k_base *ab);
+ 	void (*config_static_window)(struct ath11k_base *ab);
+@@ -47,6 +49,23 @@ static inline void ath11k_hif_ce_irq_dis
+ 		ab->hif.ops->ce_irq_disable(ab);
+ }
+ 
++/* A WoW suspend keeps the CE that wakes the host armed on a bus that has one */
++static inline void ath11k_hif_wow_ce_irq_enable(struct ath11k_base *ab)
++{
++	if (ab->hif.ops->wow_ce_irq_enable)
++		ab->hif.ops->wow_ce_irq_enable(ab);
++	else
++		ath11k_hif_ce_irq_enable(ab);
++}
++
++static inline void ath11k_hif_wow_ce_irq_disable(struct ath11k_base *ab)
++{
++	if (ab->hif.ops->wow_ce_irq_disable)
++		ab->hif.ops->wow_ce_irq_disable(ab);
++	else
++		ath11k_hif_ce_irq_disable(ab);
++}
++
+ static inline int ath11k_hif_start(struct ath11k_base *ab)
+ {
+ 	return ab->hif.ops->start(ab);
+--- a/drivers/net/wireless/ath/ath11k/wow.c
++++ b/drivers/net/wireless/ath/ath11k/wow.c
+@@ -747,7 +747,7 @@ int ath11k_wow_op_suspend(struct ieee802
+ 	ath11k_dp_stop_shadow_timers(ar->ab);
+ 
+ 	ath11k_hif_irq_disable(ar->ab);
+-	ath11k_hif_ce_irq_disable(ar->ab);
++	ath11k_hif_wow_ce_irq_disable(ar->ab);
+ 
+ 	ret = ath11k_hif_suspend(ar->ab);
+ 	if (ret) {
+@@ -790,7 +790,7 @@ int ath11k_wow_op_resume(struct ieee8021
+ 		goto exit;
+ 	}
+ 
+-	ath11k_hif_ce_irq_enable(ar->ab);
++	ath11k_hif_wow_ce_irq_enable(ar->ab);
+ 	ath11k_hif_irq_enable(ar->ab);
+ 
+ 	ret = ath11k_dp_rx_pktlog_start(ar->ab);
