@@ -1374,14 +1374,14 @@ static int rtl8218d_config_init(struct phy_device *phydev)
 	return phy_restore_page(phydev, oldpage, ret);
 }
 
-static void rtl8218b_cmu_reset(struct phy_device *phydev, int reset_id)
+static void __rtl8218b_cmu_reset(struct phy_device *phydev, int reset_id)
 {
 	int bitpos = reset_id * 2;
 
 	/* CMU seems to have 8 pairs of reset bits that always work the same way */
-	phy_modify_paged(phydev, 0x467, 0x14, 0, BIT(bitpos));
-	phy_modify_paged(phydev, 0x467, 0x14, 0, BIT(bitpos + 1));
-	phy_write_paged(phydev, 0x467, 0x14, 0x0);
+	__rtl821x_modify_paged(phydev, 0x467, 0x14, 0, BIT(bitpos));
+	__rtl821x_modify_paged(phydev, 0x467, 0x14, 0, BIT(bitpos + 1));
+	__rtl821x_write_paged(phydev, 0x467, 0x14, 0x0);
 }
 
 static int rtl8218b_config_init(struct phy_device *phydev)
@@ -1398,37 +1398,39 @@ static int rtl8218b_config_init(struct phy_device *phydev)
 	 * so that ports at least get link up and pass traffic.
 	 */
 
-	oldpage = phy_read(phydev, RTL821x_PAGE_SELECT);
-	oldxpage = phy_read(phydev, RTL821x_EXT_PAGE_SELECT);
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, 0x8);
+	phy_lock_mdio_bus(phydev);
+	oldpage = __phy_read(phydev, RTL821x_PAGE_SELECT);
+	oldxpage = __phy_read(phydev, RTL821x_EXT_PAGE_SELECT);
+	__phy_write(phydev, RTL821x_EXT_PAGE_SELECT, RTL821X_MEDIA_PAGE_INTERNAL);
 
 	/* activate 32/40 bit redundancy algorithm for first MAC serdes */
-	phy_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(0, 1), 0x14, 0, BIT(3));
+	__rtl821x_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(0, 1), 0x14, 0, BIT(3));
 	/* magic CMU setting for stable connectivity of first MAC serdes */
-	phy_write_paged(phydev, 0x462, 0x15, 0x6e58);
+	__rtl821x_write_paged(phydev, 0x462, 0x15, 0x6e58);
 	/* magic setting for rate select 10G full */
-	phy_write_paged(phydev, 0x464, 0x15, 0x202a);
+	__rtl821x_write_paged(phydev, 0x464, 0x15, 0x202a);
 	/* magic setting for variable gain amplifier */
-	phy_modify_paged(phydev, 0x464, 0x12, 0, 0x1f80);
+	__rtl821x_modify_paged(phydev, 0x464, 0x12, 0, 0x1f80);
 	/* magic setting for equalizer of second MAC serdes */
-	phy_write_paged(phydev, RTL821X_MAC_SDS_PAGE(1, 8), 0x12, 0x2020);
+	__rtl821x_write_paged(phydev, RTL821X_MAC_SDS_PAGE(1, 8), 0x12, 0x2020);
 	/* unknown magic for second MAC serdes */
-	phy_write_paged(phydev, RTL821X_MAC_SDS_PAGE(1, 9), 0x11, 0xc014);
-	rtl8218b_cmu_reset(phydev, 0);
+	__rtl821x_write_paged(phydev, RTL821X_MAC_SDS_PAGE(1, 9), 0x11, 0xc014);
+	__rtl8218b_cmu_reset(phydev, 0);
 
 	for (int sds = 0; sds < 2; sds++) {
 		/* disable ring PLL for serdes 2+3 */
-		phy_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds + 1, 8), 0x11, BIT(15), 0);
+		__rtl821x_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds + 1, 8), 0x11, BIT(15), 0);
 		/* force negative clock edge */
-		phy_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x17, 0, BIT(14));
-		rtl8218b_cmu_reset(phydev, 5 + sds);
+		__rtl821x_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x17, 0, BIT(14));
+		__rtl8218b_cmu_reset(phydev, 5 + sds);
 		/* soft reset */
-		phy_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x13, 0, BIT(6));
-		phy_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x13, BIT(6), 0);
+		__rtl821x_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x13, 0, BIT(6));
+		__rtl821x_modify_paged(phydev, RTL821X_MAC_SDS_PAGE(sds, 0), 0x13, BIT(6), 0);
 	}
 
-	phy_write(phydev, RTL821x_EXT_PAGE_SELECT, oldxpage);
-	phy_write(phydev, RTL821x_PAGE_SELECT, oldpage);
+	__phy_write(phydev, RTL821x_EXT_PAGE_SELECT, oldxpage);
+	__phy_write(phydev, RTL821x_PAGE_SELECT, oldpage);
+	phy_unlock_mdio_bus(phydev);
 
 	return 0;
 }
