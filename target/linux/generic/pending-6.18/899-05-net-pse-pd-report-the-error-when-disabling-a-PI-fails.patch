@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ross Cawston <ross@r-sc.ca>
+Date: Tue, 22 Dec 2026 22:24:37 -0700
+Subject: [PATCH 5/5] net: pse-pd: report the error when disabling a PI fails
+
+pse_pi_disable() returns 0 even when the PI could not be disabled. The
+regulator core then counts it as disabled, while the PSE core still has
+it admin enabled:
+
+- "ethtool --set-pse <port> c33-pse-admin-control disable" reports
+  success, although the port can still have power, or get it again.
+- The next disable is one too many for the regulator core. It warns
+  about "unbalanced disables" and returns -EIO without calling the
+  driver, and so does every disable after that: the port can't be turned
+  off with ethtool any more.
+- Without software power control, an admin enable first disables a C33 PI
+  that is admin enabled but off in hardware. If the PI did turn off before
+  the error, that fails the same way, and the port can't be turned on
+  either.
+
+The error got lost when the function was changed to call
+_pse_pi_disable(). Return it again, so that it is reported, and the
+disable can be tried again.
+
+This also brings back a warning from before that change: when a PI fails
+to turn off while its PHY is removed, regulator_put() warns that it is
+still enabled. If the PHY is added again, the supply of the PI is counted
+as enabled once too often, also as before. Leave that as it is: the PI
+can still have power, and a consumer can't drop its enable count without
+turning the PI off.
+
+Sashiko, the netdev AI review bot, reported this in its reviews of v1 and
+v2 of "net: pse-pd: don't enable a PI again while disabling it" (the
+Links below). Not seen on hardware. With the PSE and regulator cores on
+User Mode Linux and a mocked controller, a port whose disable failed once
+couldn't be turned off any more before this change, and can with it, with
+and without software power control. Build-tested on mips and x86_64.
+
+Fixes: ffef61d6d273 ("net: pse-pd: Add support for budget evaluation strategies")
+Link: https://lore.kernel.org/netdev/179243532177.3135.6604862508015344848@kernel.org/
+Link: https://lore.kernel.org/netdev/179266373570.3135.5306089916848589884@kernel.org/
+Signed-off-by: Ross Cawston <ross@r-sc.ca>
+---
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -1434,7 +1434,7 @@ static int pse_pi_disable(struct regulat
+ 	pse_led_update(pcdev, id);
+ 
+ 	mutex_unlock(&pcdev->lock);
+-	return 0;
++	return ret;
+ }
+ 
+ static int _pse_pi_get_voltage(struct regulator_dev *rdev)

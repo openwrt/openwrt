@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ross Cawston <ross@r-sc.ca>
+Date: Tue, 22 Dec 2026 19:27:27 -0700
+Subject: [PATCH 4/5] net: pse-pd: offer freed budget to the PIs of all controllers
+
+PSE controllers on the same supply share its power budget, but one that
+frees budget only retries its own PIs. A PI of another controller that
+waits for power stays off, although there is budget for it now, until
+its own controller retries its PIs: after a disconnection, an admin
+disable or a priority change there. Otherwise its PD has to be plugged
+in again, or the PI disabled and enabled again. This doesn't need
+priorities: a switch with more than one controller on its power supply
+is enough.
+
+I saw this on a switch with two RTL8239 controllers, whose driver isn't
+in mainline yet, on OpenWrt's 6.18 kernel, with the patches before this
+one, the last of them in an earlier version. For the test, the budget
+was set to 120 W, and two cameras were counted as 75 W each. A camera
+that waited on one controller stayed off after the devices on the other
+one were unplugged. The whole budget was free for 86 s, until I plugged
+the camera in again.
+
+The controller that frees the budget can't retry the PIs of the others
+itself, as it holds its own lock then, and would need theirs. Mark the
+power domain and offer its unclaimed budget from a worker, to the PIs of
+all its controllers, from the highest priority. pse_pw_d_mutex keeps the
+PIs in the power domain meanwhile, so their controllers can't be freed.
+
+The worker requests the budget without holding the lock of the
+controller. The regulator core holds the lock of the supply when it
+calls pse_pi_enable() and pse_pi_disable(), which take the lock of the
+controller. Taking the two in the other order can deadlock. pse_isr()
+already takes them in that order, and the worker shouldn't be another
+place that does: it also runs right after an admin disable, when the
+user's next request can already be on its way.
+
+So the worker checks that the PI waits for power, requests its budget,
+and checks again before it enables the PI. If the PI changed meanwhile,
+the worker gives the budget back. It also does so if the power domain
+was marked again meanwhile, and starts again from the highest priority.
+It is marked after a PI that was refused budget has been handled, and
+before budget is freed, so that a pass of the worker that already
+started doesn't give it away while the controller that frees it retries
+its own PIs. A pass that starts just after that still can.
+
+A PI that is refused budget while the worker holds it can turn off PIs
+of lower priority on its own controller. If the worker then gives the
+budget back, that wasn't needed. The worker offers them the budget, but
+their PDs have restarted.
+
+The worker doesn't turn off PIs of lower priority to make room. A PI
+only gets unclaimed budget from it. On events of its own controller, a
+PI can still turn off PIs of lower priority on that controller, as
+before, but never those of another one. So a PI of lower priority can
+now take budget that isn't enough for a PI of higher priority on another
+controller, and that PI can't turn it off later. Before this change,
+that budget could stay unclaimed until enough was freed for the PI of
+higher priority. A PI that already had power can lose its place the same
+way: when its PD restarts and is reported as disconnected, the budget
+can go to a PI on another controller before the PD is classified again.
+As a rule, the controller that frees budget still serves its own PIs
+first, whatever their priority.
+
+Move reading the power request of a PI into pse_pi_get_pw_req(), as the
+worker needs it too.
+
+I ran these functions in user space, with two mocked controllers and
+random events, switching at random between the controllers and the
+worker at each lock, budget request and register access. Before this
+change, PIs were left waiting for unclaimed budget. With it, none were,
+as long as register accesses didn't fail and the power limits didn't
+change.
+
+On the switch, with the same budget, a camera that waits on one
+controller now gets power within three seconds when the camera on the
+other one is turned off with an admin disable. In the other direction,
+it does when that camera is unplugged. The test isn't aimed at the cases
+where the worker gives budget back. The change for mainline is
+build-tested.
+
+Fixes: ffef61d6d273 ("net: pse-pd: Add support for budget evaluation strategies")
+Signed-off-by: Ross Cawston <ross@r-sc.ca>
+---
+--- a/drivers/net/pse-pd/pse_core.c
++++ b/drivers/net/pse-pd/pse_core.c
+@@ -137,12 +137,17 @@ struct pse_control {
+  * @refcnt: Number of gets of this pse_power_domain
+  * @budget_eval_strategy: Current power budget evaluation strategy of the
+  *			  power domain
++ * @pis: PIs that use the power domain, under pse_pw_d_mutex
++ * @offer_budget: set when budget is freed, or refused to a PI, until
++ *		  pse_offer_budget_worker() starts to offer the unclaimed budget
+  */
+ struct pse_power_domain {
+ 	int id;
+ 	struct regulator *supply;
+ 	struct kref refcnt;
+ 	u32 budget_eval_strategy;
++	struct list_head pis;
++	int offer_budget;
+ };
+ 
+ static int of_load_single_pse_pi_pairset(struct device_node *node,
+@@ -427,6 +432,24 @@ static int _pse_pi_delivery_power_sw_pw_
+ 					     int id, bool *retry,
+ 					     struct netlink_ext_ack *extack);
+ 
++static void pse_offer_budget_worker(struct work_struct *work);
++static DECLARE_WORK(pse_offer_budget_work, pse_offer_budget_worker);
++
++/**
++ * pse_pw_d_offer_budget - Have the unclaimed budget of a power domain offered
++ *			   to the PIs that wait for it
++ * @pw_d: a pointer to the PSE power domain
++ *
++ * To be called when budget was freed, or refused to a PI: the worker may hold
++ * budget for another PI at that moment.
++ */
++static void pse_pw_d_offer_budget(struct pse_power_domain *pw_d)
++{
++	WRITE_ONCE(pw_d->offer_budget, 1);
++	/* Freezable, as the worker accesses the PSE controllers */
++	queue_work(system_freezable_wq, &pse_offer_budget_work);
++}
++
+ /**
+  * pse_pw_d_retry_power_delivery - Retry power delivery for pending ports in a
+  *				   PSE power domain
+@@ -436,14 +459,16 @@ static int _pse_pi_delivery_power_sw_pw_
+  * Scans the ports of this PSE controller in the specified power domain, from
+  * the highest priority (lowest value) to the lowest, and attempts to enable
+  * power delivery to any ports that have admin enable state set but don't yet
+- * have hardware power enabled. The ports of other controllers that share the
+- * power domain are not scanned. Used when there are changes in connection
++ * have hardware power enabled. A worker then offers the budget left over to the
++ * ports of all controllers that share the power domain, as the locks of the
++ * others can't be taken here. Used when there are changes in connection
+  * status, admin state, or priority that might allow previously unpowered ports
+  * to receive power, especially in over-budget conditions. Going from the
+  * highest priority keeps a port of lower priority from taking the budget that
+  * one of higher priority waits for, only to be turned off for it again. A port
+  * of lower priority can still take budget that one of higher priority can't
+- * use: the port of higher priority can turn it off later.
++ * use: the port of higher priority can turn it off later, if both are on this
++ * controller.
+  */
+ static void pse_pw_d_retry_power_delivery(struct pse_controller_dev *pcdev,
+ 					  struct pse_power_domain *pw_d)
+@@ -465,6 +490,8 @@ static void pse_pw_d_retry_power_deliver
+ 							  &extack);
+ 		}
+ 	}
++
++	pse_pw_d_offer_budget(pw_d);
+ }
+ 
+ /**
+@@ -534,6 +561,11 @@ static void pse_pi_deallocate_pw_budget(
+ 	if (!pi->pw_d || pi->pw_allocated_mW <= pw_keep)
+ 		return;
+ 
++	/* Set before the budget can be requested, so that a pass of the worker
++	 * that already started doesn't give it to a PI of another controller:
++	 * this one retries its own first, and then queues the worker
++	 */
++	WRITE_ONCE(pi->pw_d->offer_budget, 1);
+ 	regulator_free_power_budget(pi->pw_d->supply,
+ 				    pi->pw_allocated_mW - pw_keep);
+ 	pi->pw_allocated_mW = pw_keep;
+@@ -895,6 +927,34 @@ static int pse_pi_allocate_pw_budget(str
+ }
+ 
+ /**
++ * pse_pi_get_pw_req - Get the power request of a PI, limited to its power limit
++ * @pcdev: a pointer to the PSE
++ * @id: index of the PSE PI
++ *
++ * Assumes the PSE lock has been acquired.
++ *
++ * Return: power requested in mW and failure value on error
++ */
++static int pse_pi_get_pw_req(struct pse_controller_dev *pcdev, int id)
++{
++	const struct pse_controller_ops *ops = pcdev->ops;
++	int pw_req, pw_limit;
++
++	pw_req = ops->pi_get_pw_req(pcdev, id);
++	if (pw_req < 0 || !ops->pi_get_pw_limit)
++		return pw_req;
++
++	/* Compare requested power with port power limit and use the lowest
++	 * one.
++	 */
++	pw_limit = ops->pi_get_pw_limit(pcdev, id);
++	if (pw_limit < 0)
++		return pw_limit;
++
++	return min(pw_req, pw_limit);
++}
++
++/**
+  * _pse_pi_delivery_power_sw_pw_ctrl - Enable PSE PI in case of software power
+  *				       control. Assumes the PSE lock has been
+  *				       acquired.
+@@ -934,23 +994,9 @@ static int _pse_pi_delivery_power_sw_pw_
+ 	if (pi->pw_allocated_mW && pse_pi_is_hw_enabled(pcdev, id))
+ 		return 0;
+ 
+-	ret = ops->pi_get_pw_req(pcdev, id);
+-	if (ret < 0)
+-		return ret;
+-
+-	pw_req = ret;
+-
+-	/* Compare requested power with port power limit and use the lowest
+-	 * one.
+-	 */
+-	if (ops->pi_get_pw_limit) {
+-		ret = ops->pi_get_pw_limit(pcdev, id);
+-		if (ret < 0)
+-			return ret;
+-
+-		if (ret < pw_req)
+-			pw_req = ret;
+-	}
++	pw_req = pse_pi_get_pw_req(pcdev, id);
++	if (pw_req < 0)
++		return pw_req;
+ 
+ 	/* A PI that is off can hold budget, as its turn-on can still be
+ 	 * pending in the hardware. It keeps the budget if it requests the
+@@ -998,10 +1044,132 @@ out:
+ 	if (retry && freed)
+ 		*retry = true;
+ 
++	/* The first request was refused: the worker may hold budget for a PI
++	 * of lower priority at the moment
++	 */
++	if (off)
++		pse_pw_d_offer_budget(pi->pw_d);
++
+ 	bitmap_free(off);
+ 	return ret;
+ }
+ 
++/**
++ * pse_pi_get_waiting_pw_req - Get the power request of a PI that waits for
++ *			       budget. Assumes the PSE lock has been acquired.
++ * @pcdev: a pointer to the PSE
++ * @id: index of the PSE PI
++ *
++ * Return: power requested in mW, 0 if the PI doesn't wait for budget, and
++ *	   failure value on error
++ */
++static int pse_pi_get_waiting_pw_req(struct pse_controller_dev *pcdev, int id)
++{
++	if (!pcdev->ops->pi_get_pw_req || pcdev->pi[id].pw_allocated_mW ||
++	    !pse_pi_is_admin_enable_pending(pcdev, id))
++		return 0;
++
++	return pse_pi_get_pw_req(pcdev, id);
++}
++
++/**
++ * pse_pi_offer_budget - Power a PI if it waits for budget and the unclaimed
++ *			 budget of its power domain is enough
++ * @pi: a pointer to the PSE PI
++ * @prio: only if the PI has this priority
++ *
++ * The budget is requested and given back without the PSE lock: the regulator
++ * core holds the lock of the supply when it calls pse_pi_enable() and
++ * pse_pi_disable(), which take the PSE lock. Hence no PI is disabled to make
++ * room here, as that requests and frees budget with the PSE lock held.
++ */
++static void pse_pi_offer_budget(struct pse_pi *pi, int prio)
++{
++	struct pse_controller_dev *pcdev = rdev_get_drvdata(pi->rdev);
++	const struct pse_controller_ops *ops = pcdev->ops;
++	struct regulator *supply = pi->pw_d->supply;
++	int id = rdev_get_id(pi->rdev);
++	int pw_req = 0;
++
++	mutex_lock(&pcdev->lock);
++	if (pi->prio == prio)
++		pw_req = pse_pi_get_waiting_pw_req(pcdev, id);
++	mutex_unlock(&pcdev->lock);
++
++	/* Compared first, as the regulator core warns about a request that is
++	 * over budget
++	 */
++	if (pw_req <= 0 ||
++	    regulator_get_unclaimed_power_budget(supply) < pw_req ||
++	    regulator_request_power_budget(supply, pw_req))
++		return;
++
++	/* Give the budget back if the PI changed meanwhile, and also if other
++	 * budget was freed or refused: the worker is queued again then, and
++	 * starts from the highest priority.
++	 */
++	mutex_lock(&pcdev->lock);
++	if (!READ_ONCE(pi->pw_d->offer_budget) &&
++	    pse_pi_get_waiting_pw_req(pcdev, id) == pw_req) {
++		bool keep = true;
++
++		/* Not _pse_pi_disable(), which frees the budget with the PSE
++		 * lock held. A PI that fails to disable too is in an unknown
++		 * state and keeps the budget. One that fails to enable is not
++		 * tried again, as the worker could go on forever.
++		 */
++		if (ops->pi_enable(pcdev, id))
++			keep = !ops->pi_disable || ops->pi_disable(pcdev, id);
++		if (keep) {
++			pi->pw_allocated_mW = pw_req;
++			pw_req = 0;
++		}
++	}
++	mutex_unlock(&pcdev->lock);
++
++	if (pw_req)
++		regulator_free_power_budget(supply, pw_req);
++}
++
++/**
++ * pse_offer_budget_worker - Offer the unclaimed budget of the power domains to
++ *			     the PIs that wait for it
++ * @work: unused
++ *
++ * A PSE controller that frees budget retries its own PIs, under its lock. This
++ * offers what is left to the PIs of all controllers in each power domain marked
++ * with offer_budget, from the highest priority. No PI is disabled to make room.
++ */
++static void pse_offer_budget_worker(struct work_struct *work)
++{
++	struct pse_power_domain *pw_d;
++	unsigned long index;
++
++	/* Keeps the PIs, and so their PSE controllers, in the power domains */
++	mutex_lock(&pse_pw_d_mutex);
++	xa_for_each(&pse_pw_d_map, index, pw_d) {
++		int prio, nr_prios = 0;
++		struct pse_pi *pi;
++
++		if (!xchg(&pw_d->offer_budget, 0) ||
++		    pw_d->budget_eval_strategy != PSE_BUDGET_EVAL_STRAT_STATIC)
++			continue;
++
++		list_for_each_entry(pi, &pw_d->pis, pw_d_node) {
++			struct pse_controller_dev *pcdev;
++
++			pcdev = rdev_get_drvdata(pi->rdev);
++			nr_prios = max_t(int, nr_prios, pcdev->nr_lines);
++		}
++
++		for (prio = 0; prio < nr_prios; prio++) {
++			list_for_each_entry(pi, &pw_d->pis, pw_d_node)
++				pse_pi_offer_budget(pi, prio);
++		}
++	}
++	mutex_unlock(&pse_pw_d_mutex);
++}
++
+ #if IS_ENABLED(CONFIG_LEDS_TRIGGERS)
+ /**
+  * pse_pi_get_states - Fetch current delivering/enabled/fault state for a PI
+@@ -1459,6 +1627,9 @@ static void pse_flush_pw_ds(struct pse_c
+ 		if (!pw_d)
+ 			continue;
+ 
++		mutex_lock(&pse_pw_d_mutex);
++		list_del(&pcdev->pi[i].pw_d_node);
++		mutex_unlock(&pse_pw_d_mutex);
+ 		kref_put_mutex(&pw_d->refcnt, __pse_pw_d_release,
+ 			       &pse_pw_d_mutex);
+ 	}
+@@ -1525,6 +1696,7 @@ static int pse_register_pw_ds(struct pse
+ 		}
+ 		if (present) {
+ 			kref_get(&pw_d->refcnt);
++			list_add_tail(&pcdev->pi[i].pw_d_node, &pw_d->pis);
+ 			continue;
+ 		}
+ 
+@@ -1547,11 +1719,16 @@ static int pse_register_pw_ds(struct pse
+ 		else
+ 			pw_d->budget_eval_strategy = PSE_BUDGET_EVAL_STRAT_DISABLED;
+ 		kref_init(&pw_d->refcnt);
++		INIT_LIST_HEAD(&pw_d->pis);
++		list_add_tail(&pcdev->pi[i].pw_d_node, &pw_d->pis);
+ 		pcdev->pi[i].pw_d = pw_d;
+ 	}
+ 
+ out:
+ 	mutex_unlock(&pse_pw_d_mutex);
++	/* Nothing else takes the PIs out of their power domains then */
++	if (ret)
++		pse_flush_pw_ds(pcdev);
+ 	return ret;
+ }
+ 
+--- a/include/linux/pse-pd/pse.h
++++ b/include/linux/pse-pd/pse.h
+@@ -249,6 +249,7 @@ struct pse_pi_pairset {
+  * @rdev: regulator represented by the PSE PI
+  * @admin_state_enabled: PI enabled state
+  * @pw_d: Power domain of the PSE PI
++ * @pw_d_node: entry in the list of PIs that use @pw_d
+  * @prio: Priority of the PSE PI. Used in static budget evaluation strategy
+  * @isr_pd_detected: PSE PI detection status managed by the interruption
+  *		     handler. This variable is relevant when the power enabled
+@@ -263,6 +264,7 @@ struct pse_pi {
+ 	struct regulator_dev *rdev;
+ 	bool admin_state_enabled;
+ 	struct pse_power_domain *pw_d;
++	struct list_head pw_d_node;
+ 	int prio;
+ 	bool isr_pd_detected;
+ 	int pw_allocated_mW;
