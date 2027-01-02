@@ -1338,7 +1338,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 
 		if (unlikely(len > RTETH_SKB_FRAG_SIZE)) {
 			netdev_err(dev, "invalid fragment with %d bytes received\n", len);
-			rx_errors += rteth_free_skb(&skb);
+			rx_errors += rteth_free_skb(&skb) || is_head;
 			goto recycle;
 		}
 
@@ -1359,7 +1359,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 		new_page = page_pool_dev_alloc_frag(pool, &new_offset, RTETH_PPOOL_FRAG_SIZE);
 		if (unlikely(!new_page)) {
 			netdev_err(dev, "fragment allocation failed\n");
-			rx_dropped += rteth_free_skb(&skb);
+			rx_dropped += rteth_free_skb(&skb) || is_head;
 			goto recycle;
 		}
 
