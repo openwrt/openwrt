@@ -1,0 +1,223 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 13 Oct 2026 12:00:15 +0200
+Subject: [PATCH] wifi: mac80211: keep learned MSCS entries of offloaded flows
+
+A learned entry expires when no uplink frame of the flow reached
+mac80211 for the stream timeout. Once the uplink is offloaded, its
+frames no longer reach the CPU, so an active flow looks idle and its
+entry is dropped, while the hardware keeps forwarding the downlink
+with the learned priority. 11.25.3 of IEEE 802.11-2024 allows an AP to
+keep a variable past the stream timeout.
+
+Add a driver op that reports when the hardware last forwarded a frame
+of a flow. The value is like the lastused value of a flow_cls_offload
+stats request. When an entry expires, ask the driver and refresh the
+entry from the answer, so that it lives as long as the hardware
+forwards the flow. An entry that does expire carries the learned
+priority, so its flow is dropped from the hardware as well.
+
+An MSCS mirrors the user priority that the station uses, and the
+station can change it for a flow at any time. While the uplink stays
+offloaded, mac80211 does not see the change, and the downlink keeps the
+old priority. When the hardware keeps an entry alive, also drop the
+flow from the hardware, so that its next uplink frames reach mac80211.
+A changed priority is thus learned within one stream timeout.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -5176,6 +5176,20 @@ struct ieee80211_ops {
+ 				   struct ieee80211_vif *vif,
+ 				   struct ieee80211_sta *sta,
+ 				   const struct ieee80211_flow_match *match);
++	/**
++	 * @flow_offload_stats:
++	 * Report the activity of the hardware flow entries that @match
++	 * selects, in @stats. With more than one matching entry, report the
++	 * most recent use. Return 0, or -ENOENT when no entry matches.
++	 * Optional, only needed by drivers that use ieee80211_sta_flow_prio().
++	 *
++	 * Called with the wiphy mutex held. This callback may sleep.
++	 */
++	int (*flow_offload_stats)(struct ieee80211_hw *hw,
++				  struct ieee80211_vif *vif,
++				  struct ieee80211_sta *sta,
++				  const struct ieee80211_flow_match *match,
++				  struct ieee80211_flow_stats *stats);
+ 	int (*set_tid_config)(struct ieee80211_hw *hw,
+ 			      struct ieee80211_vif *vif,
+ 			      struct ieee80211_sta *sta,
+--- a/net/mac80211/driver-ops.h
++++ b/net/mac80211/driver-ops.h
+@@ -1598,6 +1598,35 @@ drv_flow_offload_flush(struct ieee80211_
+ 	trace_drv_return_void(local);
+ }
+ 
++static inline int
++drv_flow_offload_stats(struct ieee80211_local *local,
++		       struct ieee80211_sub_if_data *sdata, struct sta_info *sta,
++		       const struct ieee80211_flow_match *match,
++		       struct ieee80211_flow_stats *stats)
++{
++	int ret;
++
++	might_sleep();
++	lockdep_assert_wiphy(local->hw.wiphy);
++
++	if (!local->ops->flow_offload_stats)
++		return -EOPNOTSUPP;
++
++	if (!sta->uploaded)
++		return -ENOENT;
++
++	sdata = get_bss_sdata(sdata);
++	if (!check_sdata_in_driver(sdata))
++		return -EIO;
++
++	trace_drv_flow_offload_stats(local, sdata, &sta->sta);
++	ret = local->ops->flow_offload_stats(&local->hw, &sdata->vif, &sta->sta,
++					     match, stats);
++	trace_drv_return_int(local, ret);
++
++	return ret;
++}
++
+ static inline int drv_set_tid_config(struct ieee80211_local *local,
+ 				     struct ieee80211_sub_if_data *sdata,
+ 				     struct ieee80211_sta *sta,
+--- a/net/mac80211/scs.c
++++ b/net/mac80211/scs.c
+@@ -245,32 +245,96 @@ static void ieee80211_flow_purge(struct
+ 	mscs->n_entries = 0;
+ }
+ 
++static struct ieee80211_flow_entry *
++ieee80211_flow_expired_find(struct ieee80211_mscs_sta *mscs)
++{
++	struct ieee80211_flow_entry *entry;
++
++	lockdep_assert_held(&mscs->lock);
++
++	list_for_each_entry(entry, &mscs->entries, list)
++		if (time_after_eq(jiffies, READ_ONCE(entry->last_update) +
++					   mscs->timeout))
++			return entry;
++
++	return NULL;
++}
++
++/*
++ * An expired entry survives while the hardware still forwards its flow. The
++ * offloaded uplink frames do not reach the learn path, so the flow is dropped
++ * from the hardware, and a changed priority is learned from its next frames.
++ * An entry that does expire is dropped as well, since it carries the learned
++ * priority.
++ */
++static bool ieee80211_flow_entry_refresh(struct ieee80211_sub_if_data *sdata,
++					 struct sta_info *sta,
++					 struct ieee80211_mscs_sta *mscs,
++					 struct ieee80211_flow_entry *entry)
++{
++	struct ieee80211_flow_match match = {
++		.key = &entry->hkey.key,
++		.fields = mscs->layout,
++	};
++	struct ieee80211_flow_stats stats = {};
++	int err;
++
++	err = drv_flow_offload_stats(sdata->local, sta->sdata, sta, &match,
++				     &stats);
++	if (err != -ENOENT)
++		drv_flow_offload_flush(sdata->local, sta->sdata, sta, &match);
++
++	if (err || time_after_eq(jiffies, stats.lastused + mscs->timeout))
++		return false;
++
++	WRITE_ONCE(entry->last_update, stats.lastused);
++
++	return true;
++}
++
+ /* Return the time until the next entry expires, zero when none is left */
+-static unsigned long ieee80211_flow_gc_sta(struct ieee80211_if_ap *ap,
++static unsigned long ieee80211_flow_gc_sta(struct ieee80211_sub_if_data *sdata,
+ 					   struct sta_info *sta)
+ {
+-	struct ieee80211_flow_entry *entry, *tmp;
++	struct ieee80211_flow_entry *entry;
+ 	struct ieee80211_mscs_sta *mscs;
+ 	unsigned long delay = 0;
++	unsigned long now;
+ 
+ 	mscs = wiphy_dereference(sta->local->hw.wiphy, sta->mscs);
+ 	if (!mscs)
+ 		return 0;
+ 
++	/*
++	 * Entries are freed only by this work and by an MSCS change, both under
++	 * the wiphy lock, so @entry stays valid outside the spinlock.
++	 */
++	while (true) {
++		spin_lock_bh(&mscs->lock);
++		entry = ieee80211_flow_expired_find(mscs);
++		spin_unlock_bh(&mscs->lock);
++		if (!entry)
++			break;
++
++		if (ieee80211_flow_entry_refresh(sdata, sta, mscs, entry))
++			continue;
++
++		spin_lock_bh(&mscs->lock);
++		ieee80211_flow_entry_free(&sdata->u.ap, entry);
++		mscs->n_entries--;
++		spin_unlock_bh(&mscs->lock);
++	}
++
+ 	spin_lock_bh(&mscs->lock);
+ 
+-	list_for_each_entry_safe(entry, tmp, &mscs->entries, list) {
++	now = jiffies;
++	list_for_each_entry(entry, &mscs->entries, list) {
+ 		unsigned long dead = READ_ONCE(entry->last_update) +
+ 				     mscs->timeout;
++		unsigned long left = time_after(dead, now) ? dead - now : 1;
+ 
+-		if (time_after_eq(jiffies, dead)) {
+-			ieee80211_flow_entry_free(ap, entry);
+-			mscs->n_entries--;
+-			continue;
+-		}
+-
+-		if (!delay || time_before(dead, jiffies + delay))
+-			delay = dead - jiffies;
++		if (!delay || left < delay)
++			delay = left;
+ 	}
+ 
+ 	spin_unlock_bh(&mscs->lock);
+@@ -306,7 +370,7 @@ static void ieee80211_flow_gc_work(struc
+ 		if (sta->sdata->bss != ap)
+ 			continue;
+ 
+-		sta_delay = ieee80211_flow_gc_sta(ap, sta);
++		sta_delay = ieee80211_flow_gc_sta(sdata, sta);
+ 		if (sta_delay && (!delay || sta_delay < delay))
+ 			delay = sta_delay;
+ 	}
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -1063,6 +1063,13 @@ DEFINE_EVENT(sta_event, drv_flow_offload
+ 	TP_ARGS(local, sdata, sta)
+ );
+ 
++DEFINE_EVENT(sta_event, drv_flow_offload_stats,
++	TP_PROTO(struct ieee80211_local *local,
++		 struct ieee80211_sub_if_data *sdata,
++		 struct ieee80211_sta *sta),
++	TP_ARGS(local, sdata, sta)
++);
++
+ DEFINE_EVENT(sta_event, drv_sta_statistics,
+ 	TP_PROTO(struct ieee80211_local *local,
+ 		 struct ieee80211_sub_if_data *sdata,

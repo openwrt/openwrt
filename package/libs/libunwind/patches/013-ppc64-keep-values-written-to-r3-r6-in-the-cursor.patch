@@ -1,0 +1,67 @@
+From 5e028cfd61599ba08276e85f9f0af553789c3f6e Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 14:05:49 +0100
+Subject: [PATCH] ppc64: keep values written to r3-r6 in the cursor
+
+tdep_access_reg() writes every GPR through its save location.  After
+the back-chain fallback in unw_step(), which is used for code without
+unwind info, all save locations are unknown, so unw_set_reg() fails for
+any register in the frames beyond.  This makes libunwind's siglongjmp()
+from a signal handler abort with musl, whose kill() has no unwind info:
+the arguments for the continuation cannot be set in the frame of the
+caller of sigsetjmp().
+
+Other ports keep their exception-handling arguments in the cursor
+(dwarf.eh_args) instead, and unw_resume() installs them from there.  Do
+the same for r3-r6, which the continuations take their arguments in,
+and clear eh_valid_mask when the cursor is initialized.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ppc64/Gregs.c | 22 ++++++++++++++++++++++
+ src/ppc64/init.h  |  1 +
+ 2 files changed, 23 insertions(+)
+
+--- a/src/ppc64/Gregs.c
++++ b/src/ppc64/Gregs.c
+@@ -33,6 +33,28 @@ tdep_access_reg (struct cursor *c, unw_r
+ {
+   struct dwarf_loc loc;
+ 
++  /* Keep values written to r3-r6 in the cursor, as other ports do for
++     their exception-handling arguments: libunwind's longjmp() and
++     siglongjmp() pass the arguments of their continuations there, and
++     after the back-chain fallback in unw_step() the save locations of
++     the registers are unknown.  */
++  if ((unsigned) (reg - UNW_PPC64_R3) < UNW_TDEP_NUM_EH_REGS)
++    {
++      unsigned int mask = 1 << (reg - UNW_PPC64_R3);
++
++      if (write)
++        {
++          c->dwarf.eh_args[reg - UNW_PPC64_R3] = *valp;
++          c->dwarf.eh_valid_mask |= mask;
++          return 0;
++        }
++      if (c->dwarf.eh_valid_mask & mask)
++        {
++          *valp = c->dwarf.eh_args[reg - UNW_PPC64_R3];
++          return 0;
++        }
++    }
++
+   switch (reg)
+     {
+     case UNW_PPC64_R0:
+--- a/src/ppc64/init.h
++++ b/src/ppc64/init.h
+@@ -71,6 +71,7 @@ common_init_ppc64 (struct cursor *c, uns
+   c->sigcontext_addr = 0;
+ 
+   c->dwarf.args_size = 0;
++  c->dwarf.eh_valid_mask = 0;
+   c->dwarf.stash_frames = 0;
+   c->dwarf.use_prev_instr = use_prev_instr;
+   c->dwarf.pi_valid = 0;

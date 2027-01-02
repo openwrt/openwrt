@@ -46,6 +46,10 @@ unexport C_INCLUDE_PATH CROSS_COMPILE ARCH
 # prevent distro default LPATH from interfering
 unexport LPATH
 
+# prevent user settings for cargo, rustc and sccache from interfering
+unexport $(foreach v,$(filter CARGO CARGO_% RUST% SCCACHE_%,$(.VARIABLES)), \
+	$(if $(filter environment,$(origin $(v))),$(v)))
+
 # make sure that a predefined CFLAGS variable does not disturb packages
 export CFLAGS=
 export LDFLAGS=
@@ -80,9 +84,11 @@ endif
 
 _ignore = $(foreach p,$(IGNORE_PACKAGES),--ignore $(p))
 
-# package/kernel/linux names these files in SCAN_DEPS, so the package scan
-# reads them although they sit in the target tree.
-SCAN_DEPS_packageinfo:=target/linux/*/modules.mk target/linux/feeds/*/modules.mk
+# package/kernel/linux names these files in SCAN_DEPS, including the
+# modules/*.mk files a modules.mk includes, so the package scan reads
+# them although they sit in the target tree.
+SCAN_DEPS_packageinfo:=target/linux/*/modules.mk target/linux/feeds/*/modules.mk \
+	target/linux/*/modules/*.mk target/linux/feeds/*/modules/*.mk
 
 # $(1): scan target, $(2): scan directory, $(3): scan depth
 SCAN_STAMP=tmp/info/.scan-$(1).stamp
@@ -302,7 +308,7 @@ help:
 	cat README.md
 
 distclean:
-	rm -rf bin build_dir .ccache .config* dl feeds key-build* logs package/feeds target/linux/feeds staging_dir tmp
+	rm -rf bin build_dir .ccache .sccache .config* dl feeds key-build* logs package/feeds target/linux/feeds staging_dir tmp
 	@$(_SINGLE)$(SUBMAKE) -C scripts/config clean
 
 ifeq ($(findstring v,$(DEBUG)),)

@@ -3,6 +3,7 @@
 
 #include "rtl930x.dtsi"
 #include "rtl93xx_linksys_lgs3xxc_nand_common.dtsi"
+#include "rtl930x_linksys_lgs328c_sfp.dtsi"
 
 / {
 	memory@0 {
@@ -29,8 +30,11 @@
 
 &sfp3 { i2c-bus = <&i2c5>; };
 
-&mdio_aux {
+&mdio_aux_ctrl {
 	status = "okay";
+};
+
+&mdio_aux_bus0 {
 	gpio1: expander@0 {
 		compatible = "realtek,rtl8231";
 		reg = <0>;

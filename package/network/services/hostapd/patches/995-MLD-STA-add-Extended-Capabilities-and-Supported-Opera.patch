@@ -1,0 +1,192 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 12:00:00 +0100
+Subject: [PATCH] MLD STA: add Extended Capabilities and Supported Operating
+ Classes to an added link
+
+The STA profile of a link that a Link Reconfiguration Request frame
+adds holds no Extended Capabilities element and no Supported Operating
+Classes element. The Association Request frame carries both outside the
+Basic Multi-Link element, and the profiles there inherit them, but IEEE
+Std 802.11be-2024, 35.3.6.4 applies no inheritance to the profile of an
+added link. The AP MLD thus gets neither element for the new link.
+
+Build both elements for each added link from the BSS entry of that
+link, so that the Current Operating Class names the operating class of
+that link, and give each link its own elements. Refuse the request where
+an added link has no BSS entry. RSNE and RSNXE stay out of the profile,
+since an ML setup has one of each (35.3.3.4, NOTE 6).
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -3239,18 +3239,18 @@ struct wpa_mlo_signal_info {
+  * @add_links: Bitmask of links to be added
+  * @add_link_bssid: Array of BSSIDs for the links to be added
+  * @add_link_freq: Array of frequencies for the links to be added
+- * @add_link_ies: Elements for the STA Profile of each link to be added, in
+- *	addition to the ones the driver builds; no inheritance applies there
+- *	(IEEE Std 802.11be-2024, 35.3.6.4)
+- * @add_link_ies_len: Length of add_link_ies in octets
++ * @add_link_ies: Array of elements for the STA Profile of each link to be
++ *	added, in addition to the ones the driver builds; no inheritance
++ *	applies there (IEEE Std 802.11be-2024, 35.3.6.4)
++ * @add_link_ies_len: Array of lengths of add_link_ies in octets
+  * @delete_links: Bitmask of links to be removed
+  */
+ struct wpa_mlo_reconfig_info {
+ 	u16 add_links;
+ 	u8 add_link_bssid[MAX_NUM_MLD_LINKS][ETH_ALEN];
+ 	int add_link_freq[MAX_NUM_MLD_LINKS];
+-	const u8 *add_link_ies;
+-	size_t add_link_ies_len;
++	const u8 *add_link_ies[MAX_NUM_MLD_LINKS];
++	size_t add_link_ies_len[MAX_NUM_MLD_LINKS];
+ 	u16 delete_links;
+ };
+ 
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -16757,9 +16757,10 @@ nl80211_send_link_reconfig_request(void
+ 			    info->add_link_bssid[link_id]) ||
+ 		    nla_put_u32(msg, NL80211_ATTR_WIPHY_FREQ,
+ 				info->add_link_freq[link_id]) ||
+-		    (info->add_link_ies_len &&
+-		     nla_put(msg, NL80211_ATTR_IE, info->add_link_ies_len,
+-			     info->add_link_ies)))
++		    (info->add_link_ies_len[link_id] &&
++		     nla_put(msg, NL80211_ATTR_IE,
++			     info->add_link_ies_len[link_id],
++			     info->add_link_ies[link_id])))
+ 			goto error;
+ 
+ 		nla_nest_end(msg, attr);
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -12964,6 +12964,51 @@ static int wpas_ctrl_iface_mlo_signal_po
+ }
+ 
+ 
++/* The STA profile of an added link inherits no element, and the Current
++ * Operating Class names the channel of that link (IEEE Std 802.11be-2024,
++ * 35.3.6.4) */
++static struct wpabuf * wpas_link_reconfig_add_ies(struct wpa_supplicant *wpa_s,
++						  struct wpa_ssid *ssid,
++						  struct wpa_bss *bss)
++{
++	struct wpabuf *buf;
++	int ext_capab_len;
++	size_t len;
++
++	buf = wpabuf_alloc(4 * (2 + 255));
++	if (!buf)
++		return NULL;
++
++#ifndef CONFIG_NO_RRM
++	if (wpa_s->rrm.rrm_used)
++		wpabuf_put(buf, wpas_rrm_build_capab_ie(
++				   wpa_s, wpabuf_put(buf, 0),
++				   wpabuf_tailroom(buf)));
++
++	wpabuf_put(buf, wpas_supp_op_class_ie(wpa_s, ssid, bss,
++					      wpabuf_put(buf, 0),
++					      wpabuf_tailroom(buf)));
++#endif /* CONFIG_NO_RRM */
++
++	ext_capab_len = wpas_build_ext_capab(wpa_s, wpabuf_put(buf, 0),
++					     wpabuf_tailroom(buf), bss);
++	if (ext_capab_len > 0)
++		wpabuf_put(buf, ext_capab_len);
++
++	if (ssid->multi_ap_backhaul_sta) {
++		len = wpas_build_multi_ap_ie(ssid, wpabuf_put(buf, 0),
++					     wpabuf_tailroom(buf));
++		if (!len) {
++			wpabuf_free(buf);
++			return NULL;
++		}
++		wpabuf_put(buf, len);
++	}
++
++	return buf;
++}
++
++
+ static int
+ wpa_supplicant_ctrl_iface_setup_link_reconfig(struct wpa_supplicant *wpa_s,
+ 					      const char *cmd)
+@@ -12971,9 +13016,9 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 	const char *pos, *add_pos, *dlt_pos;
+ 	struct wpa_mlo_reconfig_info info;
+ 	struct wpa_ssid *ssid = wpa_s->current_ssid;
+-	u8 add_link_ies[2 + 5 + 2 + 4 + 3 + 3];
+-	size_t len = 0, multi_ap_ie_len;
+-	int link_id;
++	struct wpabuf *add_ies[MAX_NUM_MLD_LINKS] = { NULL };
++	struct wpa_bss *bss;
++	int link_id, ret = -1;
+ 
+ 	add_pos = os_strstr(cmd, "add=");
+ 	dlt_pos = os_strstr(cmd, "delete=");
+@@ -12983,7 +13028,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 		return -1;
+ 	}
+ 
+-	if (!wpa_s->current_bss) {
++	if (!wpa_s->current_bss || !ssid) {
+ 		wpa_printf(MSG_INFO, "%s: Not connected", __func__);
+ 		return -1;
+ 	}
+@@ -13041,32 +13086,32 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 		} while (pos && pos != add_pos);
+ 	}
+ 
+-#ifndef CONFIG_NO_RRM
+-	/* The STA profile of an added link inherits no element (IEEE Std
+-	 * 802.11be-2024, 35.3.6.4) */
+-	if (info.add_links && wpa_s->rrm.rrm_used)
+-		len += wpas_rrm_build_capab_ie(wpa_s, add_link_ies,
+-					       sizeof(add_link_ies));
+-#endif /* CONFIG_NO_RRM */
++	for_each_link(info.add_links, link_id) {
++		bss = wpa_bss_get_bssid_latest(wpa_s,
++					       info.add_link_bssid[link_id]);
++		if (!bss) {
++			wpa_printf(MSG_INFO, "%s: no BSS entry for link %d",
++				   __func__, link_id);
++			goto out;
++		}
++
++		add_ies[link_id] = wpas_link_reconfig_add_ies(wpa_s, ssid, bss);
++		if (!add_ies[link_id])
++			goto out;
+ 
+-	if (info.add_links && ssid && ssid->multi_ap_backhaul_sta) {
+-		multi_ap_ie_len = wpas_build_multi_ap_ie(
+-			ssid, add_link_ies + len, sizeof(add_link_ies) - len);
+-		if (!multi_ap_ie_len)
+-			return -1;
+-		len += multi_ap_ie_len;
+-	}
+-
+-	if (len) {
+-		info.add_link_ies = add_link_ies;
+-		info.add_link_ies_len = len;
++		info.add_link_ies[link_id] = wpabuf_head(add_ies[link_id]);
++		info.add_link_ies_len[link_id] = wpabuf_len(add_ies[link_id]);
+ 	}
+ 
+ 	if (wpa_drv_setup_link_reconfig(wpa_s, &info))
+-		return -1;
++		goto out;
+ 
+ 	wpa_s->requested_link_deletes |= info.delete_links;
+-	return 0;
++	ret = 0;
++out:
++	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++)
++		wpabuf_free(add_ies[link_id]);
++	return ret;
+ }
+ 
+ 

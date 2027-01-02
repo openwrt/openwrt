@@ -1,0 +1,56 @@
+From 9ad218175fb055006c34093ad6b3ed525a7189d2 Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Fri, 6 Nov 2026 12:08:55 +0100
+Subject: [PATCH] aarch64: keep VG in the frame-record fallback
+
+When unw_step() steps through a function without unwind info by its
+frame record, it marks every register but X29, X30, SP and PC as
+unknown.  That includes VG, the vector length, which a call does not
+change and which the CFI of SVE functions needs: GCC describes their
+stack frames in multiples of it.  So if the caller of such a function
+uses SVE, its dwarf_step() fails.
+
+With musl, which has no unwind info, Garm64-test-sve-signal and
+Larm64-test-sve-signal fail that way: the signal interrupts kill(),
+which is stepped through by its frame record, and the step out of the
+SVE function that called it then fails with -UNW_EUNSPEC.  With glibc,
+kill() has unwind info.
+
+Keep the location of VG.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/aarch64/Gstep.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+--- a/src/aarch64/Gstep.c
++++ b/src/aarch64/Gstep.c
+@@ -1068,6 +1068,10 @@ aarch64_step (unw_cursor_t *cursor)
+ 
+       frame_state_t fs = get_frame_state(cursor);
+ 
++      /* The vector length is the same in the caller, whose CFI may need
++         it, e.g. to find SVE registers saved on the stack.  */
++      dwarf_loc_t vg_loc = c->dwarf.loc[UNW_AARCH64_VG];
++
+       /* Without the start of the function, e.g. in a stripped library,
+          it is not known whether it has created a frame record.  A frame
+          that is suspended at a call, rather than interrupted by a signal,
+@@ -1105,6 +1109,7 @@ aarch64_step (unw_cursor_t *cursor)
+ 
+               for (int i = 0; i < DWARF_NUM_PRESERVED_REGS; ++i)
+                 c->dwarf.loc[i] = DWARF_NULL_LOC;
++              c->dwarf.loc[UNW_AARCH64_VG] = vg_loc;
+ 
+               /* Frame record holds X29 and X30 values.  */
+               c->dwarf.loc[UNW_AARCH64_X29] = DWARF_MEM_LOC (c->dwarf, fp);
+@@ -1119,6 +1124,7 @@ aarch64_step (unw_cursor_t *cursor)
+ 
+               for (int i = 0; i < DWARF_NUM_PRESERVED_REGS; ++i)
+                 c->dwarf.loc[i] = DWARF_NULL_LOC;
++              c->dwarf.loc[UNW_AARCH64_VG] = vg_loc;
+ 
+               c->frame_info.cfa_reg_offset = fs.offset;
+               c->frame_info.cfa_reg_sp = 1;

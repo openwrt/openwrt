@@ -120,7 +120,7 @@ $(shell ( \
 	echo '$(subst ','\'',$(1))'; \
 	echo $(SOURCE_DATE_EPOCH); \
 	cat $(PACKAGE_DIR_ALL)/packages.adb $(TOPDIR)/.config $(STAGING_DIR_HOST)/bin/apk \
-		$(STAGING_DIR_HOST)/bin/tar $(STAGING_DIR_HOST)/bin/gzip \
+		$(STAGING_DIR_HOST)/bin/tar $(STAGING_DIR_HOST)/bin/libdeflate-gzip \
 		$(if $(CONFIG_USE_MKLIBS),$(SCRIPT_DIR)/rstrip.sh) \
 		$(INCLUDE_DIR)/rootfs.mk $(TOPDIR)/package/Makefile; \
 	[ ! -d $(TOPDIR)/files ] || ( cd $(TOPDIR)/files && \
@@ -187,7 +187,7 @@ ifneq ($(CONFIG_USE_APK),)
 		mkdir -p $$d; \
 		cd $$d || continue; \
 		ls *.apk >/dev/null 2>&1 || continue; \
-		if [ -f packages.adb ] && [ -f index.json ] && \
+		if [ -f packages.adb ] && [ -f index.json ] && [ -f Packages.manifest ] && \
 		   [ -z "$$(find . -maxdepth 1 \( -name '*.apk' -o -type d \) \
 				-newer index.json -print -quit 2>/dev/null)" ]; then \
 			continue; \
@@ -201,6 +201,8 @@ ifneq ($(CONFIG_USE_APK),)
 			*.apk; \
 		$(STAGING_DIR_HOST)/bin/apk adbdump --format json packages.adb | \
 			$(SCRIPT_DIR)/make-index-json.py -f apk -a "$(ARCH_PACKAGES)" - > index.json; \
+		$(STAGING_DIR_HOST)/bin/apk adbdump --format json packages.adb | \
+			$(SCRIPT_DIR)/make-index-json.py -f apk -a "$(ARCH_PACKAGES)" -p - > Packages.manifest; \
 	done
 ifdef CONFIG_JSON_CYCLONEDX_SBOM
 	@echo Creating CycloneDX package SBOMs...
@@ -223,7 +225,7 @@ else
 			{ echo ""; echo ""; } >> Packages;; \
 		esac; \
 		$(SCRIPT_DIR)/make-index-json.py -f opkg -a "$(ARCH_PACKAGES)" Packages > index.json; \
-		gzip -9nc Packages > Packages.gz; \
+		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz; \
 	); done
 ifdef CONFIG_SIGNED_PACKAGES
 	@echo Signing package index...

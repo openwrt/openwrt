@@ -1,0 +1,46 @@
+From 8c7e618d4d75b4af42bf8d10cc39befa3f480c0b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:23:08 -0800
+Subject: [PATCH] crypto: amcc - make the CTR stream helpers static
+
+crypto4xx_encrypt_iv_stream() and crypto4xx_decrypt_iv_stream() are
+only called from crypto4xx_ctr_crypt() in the same file. Make them
+static and drop their prototypes.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_alg.c  | 4 ++--
+ drivers/crypto/amcc/crypto4xx_core.h | 2 --
+ 2 files changed, 2 insertions(+), 4 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_alg.c
++++ b/drivers/crypto/amcc/crypto4xx_alg.c
+@@ -88,7 +88,7 @@ int crypto4xx_encrypt_noiv_block(struct
+ 	return crypto4xx_crypt(req, 0, false, true);
+ }
+ 
+-int crypto4xx_encrypt_iv_stream(struct skcipher_request *req)
++static int crypto4xx_encrypt_iv_stream(struct skcipher_request *req)
+ {
+ 	return crypto4xx_crypt(req, AES_IV_SIZE, false, false);
+ }
+@@ -98,7 +98,7 @@ int crypto4xx_decrypt_noiv_block(struct
+ 	return crypto4xx_crypt(req, 0, true, true);
+ }
+ 
+-int crypto4xx_decrypt_iv_stream(struct skcipher_request *req)
++static int crypto4xx_decrypt_iv_stream(struct skcipher_request *req)
+ {
+ 	return crypto4xx_crypt(req, AES_IV_SIZE, true, false);
+ }
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -184,8 +184,6 @@ int crypto4xx_setkey_rfc3686(struct cryp
+ 			     const u8 *key, unsigned int keylen);
+ int crypto4xx_encrypt_ctr(struct skcipher_request *req);
+ int crypto4xx_decrypt_ctr(struct skcipher_request *req);
+-int crypto4xx_encrypt_iv_stream(struct skcipher_request *req);
+-int crypto4xx_decrypt_iv_stream(struct skcipher_request *req);
+ int crypto4xx_encrypt_iv_block(struct skcipher_request *req);
+ int crypto4xx_decrypt_iv_block(struct skcipher_request *req);
+ int crypto4xx_encrypt_noiv_block(struct skcipher_request *req);

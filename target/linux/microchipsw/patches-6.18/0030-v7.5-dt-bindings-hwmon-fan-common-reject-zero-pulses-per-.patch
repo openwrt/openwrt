@@ -1,0 +1,28 @@
+From 79b07935c4b9479f8506a9ac8f05f4a8f7fd2e5d Mon Sep 17 00:00:00 2001
+From: Robert Marko <robert.marko@sartura.hr>
+Date: Wed, 11 Nov 2026 17:12:45 +0100
+Subject: [PATCH 30/32] dt-bindings: hwmon: fan-common: reject zero pulses per
+ revolution
+
+A fan sensor cannot produce zero tachometer pulses per revolution.
+Add a minimum of one to the shared fan schema so every user rejects
+this invalid value.
+
+Signed-off-by: Robert Marko <robert.marko@sartura.hr>
+Reviewed-by: Rob Herring (Arm) <robh@kernel.org>
+Link: https://patch.msgid.link/20261111161619.232141-1-robert.marko@sartura.hr
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ Documentation/devicetree/bindings/hwmon/fan-common.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/hwmon/fan-common.yaml
++++ b/Documentation/devicetree/bindings/hwmon/fan-common.yaml
+@@ -27,6 +27,7 @@ properties:
+     description:
+       The number of pulse from fan sensor per revolution.
+     $ref: /schemas/types.yaml#/definitions/uint32
++    minimum: 1
+     maximum: 4
+ 
+   tach-div:

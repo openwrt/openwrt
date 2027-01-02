@@ -27,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  # sysroots and flags or to avoid the GCC call in pure Clang builds.
 --- a/tools/include/linux/types.h
 +++ b/tools/include/linux/types.h
-@@ -58,6 +58,7 @@ typedef unsigned long long	ullong;
+@@ -63,6 +63,7 @@ typedef unsigned long long	ullong;
  #define __user
  #endif
  #define __must_check
@@ -82,37 +82,6 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  
  /**
   * skip_spaces - Removes leading whitespace from @str.
---- a/tools/arch/x86/include/asm/insn.h
-+++ b/tools/arch/x86/include/asm/insn.h
-@@ -7,7 +7,7 @@
-  * Copyright (C) IBM Corporation, 2009
-  */
- 
--#include <asm/byteorder.h>
-+#include <linux/kernel.h>
- /* insn_attr_t is defined in inat.h */
- #include "inat.h" /* __ignore_sync_check__ */
- 
---- a/tools/arch/x86/include/asm/orc_types.h
-+++ b/tools/arch/x86/include/asm/orc_types.h
-@@ -46,7 +46,17 @@
- #define ORC_TYPE_REGS_PARTIAL		4
- 
- #ifndef __ASSEMBLER__
-+#ifdef __APPLE__
-+#include <endian.h>
-+
-+#if __BYTE_ORDER == __LITTLE_ENDIAN
-+#define __LITTLE_ENDIAN_BITFIELD
-+#elif __BYTE_ORDER == __BIG_ENDIAN
-+#define __BIG_ENDIAN_BITFIELD
-+#endif
-+#else
- #include <asm/byteorder.h>
-+#endif
- 
- /*
-  * This struct is more or less a vastly simplified version of the DWARF Call
 --- a/tools/include/linux/rbtree.h
 +++ b/tools/include/linux/rbtree.h
 @@ -18,7 +18,6 @@

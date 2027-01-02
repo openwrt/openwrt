@@ -9,12 +9,16 @@ board_config_update
 board=$(board_name)
 
 case "$board" in
-aerohive,br200-wp)
+aerohive,br200-wp|\
+watchguard,firebox-t30)
 	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "wan"
 	;;
 aerohive,hiveap-330|\
 enterasys,ws-ap3715i)
 	ucidef_set_interfaces_lan_wan "eth1" "eth0"
+	;;
+cznic,turris1x)
+	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4 lan5" "eth2"
 	;;
 enterasys,ws-ap3710i)
 	ucidef_set_interface_lan "eth0"

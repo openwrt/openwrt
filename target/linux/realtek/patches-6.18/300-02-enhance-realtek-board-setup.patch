@@ -1,13 +1,29 @@
 From 5899b3e8af412d5ad6edd3c7fb7bdf4800cf52d1 Mon Sep 17 00:00:00 2001
 From: Markus Stockhausen <markus.stockhausen@gmx.de>
 Date: Mon, 18 May 2026 18:07:21 +0200
-Subject: [PATCH] realtek: enhance board setup
+Subject: [PATCH] MIPS: generic: consolidate Realtek board setup
 
-The Realtek targets need more than the upstream available code
-for proper initialization. Add what is needed.
+Set up Realtek boards, reserve 32 KiB for FDT fixups and configure
+SWIOTLB for high memory.
+Initialize the RTL931x L2 cache before DMA cache maintenance can
+write back lines with uninitialized tags.
 
+Original patches in application order:
+  300-02-enhance-realtek-board-setup.patch
+    Markus Stockhausen, Rustam Adilov and Jonas Jelonek
+  300-03-realtek-board-increase-fixup_fdt-buffer-to-32-KiB.patch
+    Jonas Jelonek
+  301-mips-generic-realtek-swiotlb-setup.patch
+    Carlo Szelinsky
+
+RTL931x L2 cache initialization by Markus Stockhausen.
+
+Suggested-by: ehb beh <github@couchlock.de>
+Assisted-by: Claude:claude-sonnet-5
+Signed-off-by: Rustam Adilov <adilov@tutamail.com>
+Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
 Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
----
 
 --- a/arch/mips/generic/Platform
 +++ b/arch/mips/generic/Platform
@@ -21,10 +37,23 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -11,6 +11,312 @@
- #include <asm/fw/fw.h>
- #include <asm/machine.h>
+@@ -5,11 +5,384 @@
  
+ #include <linux/errno.h>
+ #include <linux/libfdt.h>
++#include <linux/memblock.h>
+ #include <linux/printk.h>
++#include <linux/sizes.h>
++#include <linux/swiotlb.h>
+ #include <linux/types.h>
+ 
+ #include <asm/fw/fw.h>
++#include <asm/hazards.h>
+ #include <asm/machine.h>
++#include <asm/mips-cps.h>
++#include <asm/mipsregs.h>
++#include <asm/r4kcache.h>
++
 +#include <mach-rtl-otto.h>
 +
 +#define RTL_SOC_BASE			((volatile void *) 0xB8000000)
@@ -44,6 +73,13 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +
 +#define RTL931X_DRAM_CONFIG		0x14304c
 +
++/* CP0 Config2 */
++#define RTL931X_L2_BYPASS_MODE		BIT(12)
++
++/* GCR_BASE override for the cache coherency attribute (CCA) */
++#define RTL931X_CCA_OVERRIDE		GENMASK(7, 4)
++#define RTL931X_CCA_OVERRIDE_UC		0x50
++
 +#define soc_r32(reg)			__raw_readl(RTL_SOC_BASE + reg)
 +#define soc_w32(val, reg)		__raw_writel(val, RTL_SOC_BASE + reg)
 +
@@ -52,7 +88,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	u32 family;
 +	int cpu_port;
 +	void (*read_details)(u32 model);
-+	void (*apply_quirks)(void);
++	void (*apply_quirks)(const void *fdt);
 +	void (*get_memory)(void);
 +	void (*prepare_highmem)(void);
 +};
@@ -78,26 +114,61 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	return freq / 2;
 +}
 +
-+static int __init realtek_apply_dts_quirks(void)
++/*
++ * The boot loader keeps the L2 cache out of use by forcing all requests to uncached
++ * and leaves its tags as they were at power-on. Linux finds the cache nevertheless and
++ * writes it back for DMA. A tag that happens to match then puts a line of garbage into
++ * the buffer. Clear the tags and end the uncached mode, as the vendor kernel does.
++ */
++static void __init rtl931x_init_l2_cache(void)
 +{
-+	struct device_node *node;
++	unsigned int config2 = read_c0_config2();
++	unsigned int sets = (config2 >> 8) & 0xf;
++	unsigned int line = (config2 >> 4) & 0xf;
++	unsigned int ways = config2 & 0xf;
++	unsigned long addr, size;
 +
-+	node = of_find_compatible_node(NULL, NULL, "diodes,pt7a75xx-wdt");
-+	if (node) {
-+		if (soc_info.family == RTL9310_FAMILY_ID) {
-+			pr_info("apply quirk for diodes pt7a75xx watchdog\n");
-+			sw_w32_mask(GENMASK(13, 12), BIT(12), RTL931X_LED_GLB_CTRL);
-+			sw_w32_mask(0x0, BIT(8), RTL931X_MAC_L2_GLOBAL_CTRL2);
-+		};
-+		of_node_put(node);
-+	}
++	/* Only enable caches that mips_sc_probe() can maintain. */
++	if ((config2 & RTL931X_L2_BYPASS_MODE) ||
++	    !line || line > 7 || sets > 7 || ways > 7)
++		return;
 +
-+	return 0;
++	if (!mips_cm_present() ||
++	    (read_gcr_base() & RTL931X_CCA_OVERRIDE) != RTL931X_CCA_OVERRIDE_UC)
++		return;
++
++	line = 2 << line;
++	size = line * (64 << sets) * (ways + 1);
++
++	__sync();
++	write_c0_staglo(0);
++	__write_32bit_c0_register($28, 5, 0);	/* L23DataLo */
++	__write_32bit_c0_register($29, 5, 0);	/* L23DataHi */
++	back_to_back_c0_hazard();
++
++	for (addr = CKSEG0; addr < CKSEG0 + size; addr += line)
++		cache_op(Index_Store_Tag_SD, addr);
++	__sync();
++
++	change_gcr_base(RTL931X_CCA_OVERRIDE, 0);
++	__sync();
++
++	pr_info("RTL931x L2 cache with %lu kB initialized\n", size >> 10);
 +}
 +
-+arch_initcall(realtek_apply_dts_quirks);
++static void __init rtl931x_apply_early_quirks(const void *fdt)
++{
++	rtl931x_init_l2_cache();
 +
-+static void __init rtl838x_apply_early_quirks(void)
++	if (fdt_node_offset_by_compatible(fdt, -1, "diodes,pt7a75xx-wdt") < 0)
++		return;
++
++	pr_info("apply quirk for diodes pt7a75xx watchdog\n");
++	sw_w32_mask(GENMASK(13, 12), BIT(12), RTL931X_LED_GLB_CTRL);
++	sw_w32_mask(0x0, BIT(8), RTL931X_MAC_L2_GLOBAL_CTRL2);
++}
++
++static void __init rtl838x_apply_early_quirks(const void *fdt)
 +{
 +	/*
 +	 * Open up write protected registers. SDK opens/closes this whenever needed. For
@@ -294,7 +365,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	__sync();
 +}
 +
-+static void __init realtek_prom_init(const void *match_data)
++static void __init realtek_prom_init(const void *fdt, const void *match_data)
 +{
 +	const struct realtek_soc_data *cfg = match_data;
 +	u32 model;
@@ -309,7 +380,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	soc_info.cpu_port = cfg->cpu_port;
 +
 +	if (cfg->apply_quirks)
-+		cfg->apply_quirks();
++		cfg->apply_quirks(fdt);
 +
 +	cfg->read_details(model);
 +	realtek_parse_model(model);
@@ -331,11 +402,32 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +}
 +
 +
++#ifdef CONFIG_SWIOTLB
++/*
++ * The on-chip DMA masters cannot reach the second RAM bank at 0x90000000
++ * (HIGHMEM); writes into it are silently lost. dma-ranges on the soc bus
++ * caps device DMA to lowmem and SWIOTLB bounces anything above it. Boards
++ * without that bank need no pool. 1 MB covers the observed peak; swiotlb=
++ * on the command line still overrides it.
++ */
++void __init plat_swiotlb_setup(void)
++{
++	if (max_pfn <= max_low_pfn)
++		return;
++
++	swiotlb_adjust_size(SZ_1M);
++	swiotlb_init(true, SWIOTLB_VERBOSE);
++}
++#endif
+ 
  static __init int realtek_add_initrd(void *fdt)
  {
- 	int node, err;
-@@ -55,6 +361,19 @@ static __init const void *realtek_fixup_
- 	static unsigned char fdt_buf[16 << 10] __initdata;
+@@ -52,12 +425,25 @@ static const struct mips_fdt_fixup realt
+ 
+ static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
+ {
+-	static unsigned char fdt_buf[16 << 10] __initdata;
++	static unsigned char fdt_buf[32 << 10] __initdata;
  	int err;
  
 +	/*
@@ -349,12 +441,15 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	 */
 +	set_io_port_base(KSEG1);
 +
-+	realtek_prom_init(match_data);
-+
  	if (fdt_check_header(fdt))
  		panic("Corrupt DT");
  
-@@ -68,12 +387,77 @@ static __init const void *realtek_fixup_
++	realtek_prom_init(fdt, match_data);
++
+ 	fw_init_cmdline();
+ 
+ 	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
+@@ -68,12 +454,78 @@ static __init const void *realtek_fixup_
  
  }
  
@@ -389,6 +484,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	.family = RTL9310_FAMILY_ID,
 +	.cpu_port = RTL931X_CPU_PORT,
 +	.read_details = rtl93xx_read_details,
++	.apply_quirks = rtl931x_apply_early_quirks,
 +	.get_memory = rtl931x_get_system_memory,
 +};
 +

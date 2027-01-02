@@ -1,0 +1,154 @@
+From da6e63bdec8a656fa841b6d2d64f586a30421e3a Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 14:05:49 +0100
+Subject: [PATCH] setjmp: let ports choose the continuation registers and the
+ musl slot
+
+longjmp() and siglongjmp() pass the arguments of _UI_longjmp_cont and
+_UI_siglongjmp_cont in UNW_REG_EH + 0, 1 and 2, and the musl case of
+siglongjmp() takes the register that musl's sigsetjmp() needs from
+jmp_buf slot 0.  Neither holds on ppc64: its exception-handling
+registers start at r12, so the second argument would go to r13, the
+thread pointer, which is not restored on resume, and musl's ppc64
+sigsetjmp() uses r16, which setjmp() stores in slot 6.
+
+Add JB_CONT_ARG(n), which defaults to UNW_REG_EH + n, and replace
+JB_MUSL_SIGSETJMP with JB_MUSL_SIGSETJMP_SLOT, which is 0 on x86_64,
+aarch64 and riscv.  No functional change.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/tdep-aarch64/jmpbuf.h |  7 ++++---
+ include/tdep-riscv/jmpbuf.h   |  7 ++++---
+ include/tdep-x86_64/jmpbuf.h  |  7 ++++---
+ src/setjmp/longjmp.c          |  4 ++--
+ src/setjmp/setjmp_i.h         |  7 +++++++
+ src/setjmp/siglongjmp.c       | 21 +++++++++++----------
+ 6 files changed, 32 insertions(+), 21 deletions(-)
+
+--- a/include/tdep-aarch64/jmpbuf.h
++++ b/include/tdep-aarch64/jmpbuf.h
+@@ -40,9 +40,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ # else /* assume MUSL */
+ #  define JB_RP           11
+ /* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
+-   while it calls setjmp(), and setjmp() stores that register in slot 0;
+-   siglongjmp() has _UI_siglongjmp_cont restore it.  */
+-#  define JB_MUSL_SIGSETJMP       1
++   while it calls setjmp(), and setjmp() stores that register in slot
++   JB_MUSL_SIGSETJMP_SLOT; siglongjmp() has _UI_siglongjmp_cont restore
++   it.  */
++#  define JB_MUSL_SIGSETJMP_SLOT  0       /* x19 */
+ # endif
+ #define JB_MASK_SAVED   15
+ #define JB_MASK         16
+--- a/include/tdep-riscv/jmpbuf.h
++++ b/include/tdep-riscv/jmpbuf.h
+@@ -44,9 +44,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #endif
+ 
+ /* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
+-   while it calls setjmp(), and setjmp() stores that register in slot 0;
+-   siglongjmp() has _UI_siglongjmp_cont restore it.  */
+-#define JB_MUSL_SIGSETJMP       1
++   while it calls setjmp(), and setjmp() stores that register in slot
++   JB_MUSL_SIGSETJMP_SLOT; siglongjmp() has _UI_siglongjmp_cont restore
++   it.  */
++#define JB_MUSL_SIGSETJMP_SLOT  0       /* s0 */
+ 
+ #else
+ /* https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/riscv/setjmp.S;h=0b92016b311b11aa9eeb62b38c670a262f1924c9;hb=HEAD */
+--- a/include/tdep-x86_64/jmpbuf.h
++++ b/include/tdep-x86_64/jmpbuf.h
+@@ -35,9 +35,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #if defined __linux__ && !defined __GLIBC__
+ 
+ /* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
+-   while it calls setjmp(), and setjmp() stores that register in slot 0;
+-   siglongjmp() has _UI_siglongjmp_cont restore it.  */
+-#define JB_MUSL_SIGSETJMP       1
++   while it calls setjmp(), and setjmp() stores that register in slot
++   JB_MUSL_SIGSETJMP_SLOT; siglongjmp() has _UI_siglongjmp_cont restore
++   it.  */
++#define JB_MUSL_SIGSETJMP_SLOT  0       /* %rbx */
+ #endif
+ 
+ #elif defined __FreeBSD__
+--- a/src/setjmp/longjmp.c
++++ b/src/setjmp/longjmp.c
+@@ -85,8 +85,8 @@ _longjmp (jmp_buf env, int val)
+ 
+       assert (UNW_NUM_EH_REGS >= 2);
+ 
+-      if (unw_set_reg (&c, UNW_REG_EH + 0, wp[JB_RP]) < 0
+-          || unw_set_reg (&c, UNW_REG_EH + 1, val) < 0
++      if (unw_set_reg (&c, JB_CONT_ARG (0), wp[JB_RP]) < 0
++          || unw_set_reg (&c, JB_CONT_ARG (1), val) < 0
+           || unw_set_reg (&c, UNW_REG_IP,
+                           (unw_word_t) (uintptr_t) &_UI_longjmp_cont))
+         abort ();
+--- a/src/setjmp/setjmp_i.h
++++ b/src/setjmp/setjmp_i.h
+@@ -28,6 +28,13 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ 
+ #include "libunwind_i.h"
+ 
++/* The registers that pass the arguments of _UI_longjmp_cont and
++   _UI_siglongjmp_cont: the target address, the return value and, for
++   musl's sigsetjmp(), a register value.  */
++#ifndef JB_CONT_ARG
++# define JB_CONT_ARG(n) (UNW_REG_EH + (n))
++#endif
++
+ #if UNW_TARGET_IA64
+ # include "tdep-ia64/rse.h"
+ 
+--- a/src/setjmp/siglongjmp.c
++++ b/src/setjmp/siglongjmp.c
+@@ -91,25 +91,26 @@ siglongjmp (sigjmp_buf env, int val)
+       /* default to resuming without restoring signal-mask */
+       cont = &_UI_longjmp_cont;
+ 
+-#if defined(JB_MUSL_SIGSETJMP)
++#if defined(JB_MUSL_SIGSETJMP_SLOT)
+       /* musl's sigsetjmp() tail-calls setjmp() when SAVEMASK is zero, so
+          wp[JB_RP] is its caller.  Otherwise it calls setjmp() with the
+          jmp_buf pointer in a callee-saved register, so wp[JB_RP] returns
+          into sigsetjmp(), which then restores the signal mask itself and
+-         returns to its caller.  setjmp() stored that register in wp[0].
+-         _UI_siglongjmp_cont restores it from the third EH argument: the
++         returns to its caller.  setjmp() stored that register in
++         wp[JB_MUSL_SIGSETJMP_SLOT].
++         _UI_siglongjmp_cont restores it from its third argument: the
+          register's save slot is not necessarily known after unwinding
+-         through code without unwind info.  Without a saved mask, wp[0]
+-         is the caller's value of that register at setjmp() time, which
++         through code without unwind info.  Without a saved mask, that slot
++         holds the caller's value of that register at setjmp() time, which
+          is what longjmp() restores too.  Either way the signal mask is
+          left to sigsetjmp().  */
+-      if (unw_set_reg (&c, UNW_REG_EH + 0, wp[JB_RP]) < 0
+-          || unw_set_reg (&c, UNW_REG_EH + 1, val) < 0
+-          || unw_set_reg (&c, UNW_REG_EH + 2, wp[0]) < 0
++      if (unw_set_reg (&c, JB_CONT_ARG (0), wp[JB_RP]) < 0
++          || unw_set_reg (&c, JB_CONT_ARG (1), val) < 0
++          || unw_set_reg (&c, JB_CONT_ARG (2), wp[JB_MUSL_SIGSETJMP_SLOT]) < 0
+           || unw_set_reg (&c, UNW_REG_IP,
+                           (unw_word_t) (uintptr_t) &_UI_siglongjmp_cont))
+         abort ();
+-#else /* !defined(JB_MUSL_SIGSETJMP) */
++#else /* !defined(JB_MUSL_SIGSETJMP_SLOT) */
+       /* Order of evaluation is important here: if unw_resume()
+          restores signal mask, we must set it up appropriately, even
+          if wp[JB_MASK_SAVED] is FALSE.  */
+@@ -144,7 +145,7 @@ siglongjmp (sigjmp_buf env, int val)
+           || unw_set_reg (&c, UNW_REG_EH + 1, val) < 0
+           || unw_set_reg (&c, UNW_REG_IP, (unw_word_t) (uintptr_t) cont))
+         abort ();
+-#endif /* !defined(JB_MUSL_SIGSETJMP) */
++#endif /* !defined(JB_MUSL_SIGSETJMP_SLOT) */
+ 
+       /* siglongjmp() restores the saved mask itself, and leaves the mask
+          alone when sigsetjmp() did not save one.  */

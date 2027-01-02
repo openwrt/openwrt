@@ -1,0 +1,207 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 19:00:00 +0100
+Subject: [PATCH] MLD STA: request and tear down a TID-to-link mapping
+
+A non-AP MLD can negotiate a TID-to-link mapping with its AP MLD.
+NL80211_CMD_SET_TID_TO_LINK_MAPPING on a station interface starts that
+negotiation in the kernel, but wpa_supplicant has no way to send it.
+
+Add the driver operation set_ttlm and the control interface commands
+TTLM_REQUEST and TTLM_TEARDOWN. TTLM_REQUEST takes one link bitmap for
+every TID, or eight comma-separated bitmaps for TIDs 0 to 7. One list
+applies to both directions, and dl=<links> ul=<links> gives one list
+for each direction. TTLM_TEARDOWN sends the command without maps,
+which a kernel with station teardown support takes as a teardown of
+the negotiated mapping and of a pending request. Both commands report
+FAIL where the kernel refuses them.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -5943,6 +5943,15 @@ struct wpa_driver_ops {
+ 				u32 duration, u64 *cookie);
+ 
+ 	/**
++	 * set_ttlm - Negotiate a TID-to-link mapping with the AP MLD
++	 * @priv: Private driver interface data
++	 * @ttlm: Mapping to request, or %NULL to tear down the negotiated
++	 *	mapping and a request that waits for its response
++	 * Returns: 0 on success, negative errno on failure
++	 */
++	int (*set_ttlm)(void *priv, const struct eht_neg_ttlm *ttlm);
++
++	/**
+ 	 * set_sta_ttlm - Set the TID-to-link mapping of a non-AP MLD
+ 	 * @priv: Private driver interface data
+ 	 * @addr: MLD address of the associated non-AP MLD
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -12213,7 +12213,7 @@ static int nl80211_set_sta_ttlm(void *pr
+ 	int ret;
+ 
+ 	msg = nl80211_bss_msg(bss, 0, NL80211_CMD_SET_TID_TO_LINK_MAPPING);
+-	if (!msg || nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, addr) ||
++	if (!msg || (addr && nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, addr)) ||
+ 	    (ttlm &&
+ 	     (nla_put(msg, NL80211_ATTR_MLO_TTLM_DLINK, sizeof(ttlm->dlink),
+ 		      ttlm->dlink) ||
+@@ -12228,12 +12228,19 @@ static int nl80211_set_sta_ttlm(void *pr
+ 		wpa_printf(MSG_DEBUG,
+ 			   "nl80211: Setting the TTLM of " MACSTR
+ 			   " failed: ret=%d (%s)",
+-			   MAC2STR(addr), ret, strerror(-ret));
++			   MAC2STR(addr ? addr : bss->addr), ret,
++			   strerror(-ret));
+ 
+ 	return ret;
+ }
+ 
+ 
++static int nl80211_set_ttlm(void *priv, const struct eht_neg_ttlm *ttlm)
++{
++	return nl80211_set_sta_ttlm(priv, NULL, ttlm);
++}
++
++
+ static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
+ 				      const char *ifname, u8 link_id)
+ {
+@@ -17695,6 +17702,7 @@ const struct wpa_driver_ops wpa_driver_n
+ 	.can_share_drv = wpa_driver_nl80211_can_share_drv,
+ 	.link_remove_keep_bss = driver_nl80211_link_remove_keep_bss,
+ 	.setup_link_reconfig = nl80211_send_link_reconfig_request,
++	.set_ttlm = nl80211_set_ttlm,
+ #endif /* CONFIG_IEEE80211BE */
+ #ifdef CONFIG_TESTING_OPTIONS
+ 	.register_frame = testing_nl80211_register_frame,
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -12955,6 +12955,60 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ }
+ 
+ 
++static const char * wpas_ctrl_iface_ttlm_links(const char *pos, u16 *links)
++{
++	unsigned long val;
++	char *end;
++	int n = 0;
++
++	for (;;) {
++		val = strtoul(pos, &end, 0);
++		if (end == pos || !val || val > 0xffff ||
++		    n == EHT_TTLM_NUM_TIDS)
++			return NULL;
++		links[n++] = val;
++		if (*end != ',')
++			break;
++		pos = end + 1;
++	}
++
++	if (n == 1) {
++		while (n < EHT_TTLM_NUM_TIDS)
++			links[n++] = links[0];
++	}
++
++	return n == EHT_TTLM_NUM_TIDS ? end : NULL;
++}
++
++
++/* <links> for both directions, or dl=<links> ul=<links>; <links> is one link
++ * bitmap for every TID or the comma-separated bitmaps of TIDs 0 to 7 */
++static int wpas_ctrl_iface_ttlm_request(struct wpa_supplicant *wpa_s,
++					const char *cmd)
++{
++	struct eht_neg_ttlm ttlm;
++	const char *pos;
++
++	if (os_strncmp(cmd, "dl=", 3) != 0) {
++		pos = wpas_ctrl_iface_ttlm_links(cmd, ttlm.dlink);
++		if (!pos || *pos)
++			return -1;
++		os_memcpy(ttlm.ulink, ttlm.dlink, sizeof(ttlm.ulink));
++		return wpa_drv_set_ttlm(wpa_s, &ttlm);
++	}
++
++	pos = wpas_ctrl_iface_ttlm_links(cmd + 3, ttlm.dlink);
++	if (!pos || os_strncmp(pos, " ul=", 4) != 0)
++		return -1;
++
++	pos = wpas_ctrl_iface_ttlm_links(pos + 4, ttlm.ulink);
++	if (!pos || *pos)
++		return -1;
++
++	return wpa_drv_set_ttlm(wpa_s, &ttlm);
++}
++
++
+ static int wpas_ctrl_iface_mlo_status(struct wpa_supplicant *wpa_s,
+ 				      char *buf, size_t buflen)
+ {
+@@ -15351,6 +15405,12 @@ char * wpa_supplicant_ctrl_iface_process
+ 		if (wpa_supplicant_ctrl_iface_setup_link_reconfig(wpa_s,
+ 								  buf + 19) < 0)
+ 			reply_len = -1;
++	} else if (os_strncmp(buf, "TTLM_REQUEST ", 13) == 0) {
++		if (wpas_ctrl_iface_ttlm_request(wpa_s, buf + 13))
++			reply_len = -1;
++	} else if (os_strcmp(buf, "TTLM_TEARDOWN") == 0) {
++		if (wpa_drv_set_ttlm(wpa_s, NULL))
++			reply_len = -1;
+ 	} else if (os_strcmp(buf, "MLO_STATUS") == 0) {
+ 		reply_len = wpas_ctrl_iface_mlo_status(wpa_s, reply,
+ 						       reply_size);
+--- a/wpa_supplicant/driver_i.h
++++ b/wpa_supplicant/driver_i.h
+@@ -535,6 +535,14 @@ static inline int wpa_drv_mlo_signal_pol
+ 	return -1;
+ }
+ 
++static inline int wpa_drv_set_ttlm(struct wpa_supplicant *wpa_s,
++				   const struct eht_neg_ttlm *ttlm)
++{
++	if (!wpa_s->driver->set_ttlm)
++		return -1;
++	return wpa_s->driver->set_ttlm(wpa_s->drv_priv, ttlm);
++}
++
+ static inline int
+ wpa_drv_setup_link_reconfig(struct wpa_supplicant *wpa_s,
+ 			    struct wpa_mlo_reconfig_info *info)
+--- a/wpa_supplicant/wpa_cli.c
++++ b/wpa_supplicant/wpa_cli.c
+@@ -434,6 +434,20 @@ static int wpa_cli_cmd_mlo_signal_poll(s
+ }
+ 
+ 
++static int wpa_cli_cmd_ttlm_request(struct wpa_ctrl *ctrl, int argc,
++				    char *argv[])
++{
++	return wpa_cli_cmd(ctrl, "TTLM_REQUEST", 1, argc, argv);
++}
++
++
++static int wpa_cli_cmd_ttlm_teardown(struct wpa_ctrl *ctrl, int argc,
++				     char *argv[])
++{
++	return wpa_ctrl_command(ctrl, "TTLM_TEARDOWN");
++}
++
++
+ static int wpa_cli_cmd_setup_link_reconfig(struct wpa_ctrl *ctrl, int argc,
+ 					   char *argv[])
+ {
+@@ -4320,6 +4334,13 @@ static const struct wpa_cli_cmd wpa_cli_
+ 	{ "mlo_signal_poll", wpa_cli_cmd_mlo_signal_poll, NULL,
+ 	  cli_cmd_flag_none,
+ 	  "= get mlo signal parameters" },
++	{ "ttlm_request", wpa_cli_cmd_ttlm_request, NULL,
++	  cli_cmd_flag_none,
++	  "<links>|dl=<links> ul=<links> = request a TID-to-link mapping; "
++	  "<links> is one link bitmap or eight comma-separated for TIDs 0-7" },
++	{ "ttlm_teardown", wpa_cli_cmd_ttlm_teardown, NULL,
++	  cli_cmd_flag_none,
++	  "= tear down the negotiated TID-to-link mapping" },
+ #ifdef CONFIG_NAN_USD
+ 	{ "nan_publish", wpa_cli_cmd_nan_publish, NULL,
+ 	  cli_cmd_flag_none,

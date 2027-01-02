@@ -1,0 +1,489 @@
+From 9d0f9ef1da4ab7871c708f423c1ba146aa198aaf Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 19:30:37 +0100
+Subject: [PATCH] mips: resume with libunwind's own setcontext()
+
+unw_resume() calls setcontext() from the C library since commit
+1825987651f2 ("mips: Implement unw_resume()").  musl does not have that
+function, so nothing can be linked with libunwind there:
+
+  libunwind.so: undefined reference to `setcontext'
+
+It also does not fit _Umips_getcontext(), which saves neither the signal
+mask nor the FPU registers.  setcontext() from glibc loads both from the
+context, so after unw_resume() they contain whatever was in that memory
+before.
+
+Add _Umips_setcontext(), which restores only what _Umips_getcontext()
+saves.  A function that a signal interrupted needs all its registers, so
+when the last step went through a signal frame, write them back to that
+frame and return through the signal trampoline, like on arm and riscv.
+
+Add a test that checks the signal mask and an FPU register after
+unw_resume().
+---
+ include/tdep-mips/libunwind_i.h |   6 +-
+ src/Makefile.am                 |   7 +-
+ src/meson.build                 |   5 ++
+ src/mips/Gresume.c              |  32 +++++--
+ src/mips/Gstep.c                |  13 ++-
+ src/mips/init.h                 |   4 +
+ src/mips/setcontext.S           |  79 ++++++++++++++++++
+ src/mips/unwind_i.h             |   4 +
+ tests/Makefile.am               |   9 ++
+ tests/meson.build               |  11 +++
+ tests/mips-test-resume.c        | 142 ++++++++++++++++++++++++++++++++
+ 11 files changed, 301 insertions(+), 11 deletions(-)
+ create mode 100644 src/mips/setcontext.S
+ create mode 100644 tests/mips-test-resume.c
+
+--- a/include/tdep-mips/libunwind_i.h
++++ b/include/tdep-mips/libunwind_i.h
+@@ -70,7 +70,11 @@ struct unw_addr_space
+ struct MAY_ALIAS cursor
+   {
+     struct dwarf_cursor dwarf;          /* must be first */
+-    unw_word_t sigcontext_addr;
++
++    /* The signal frame that the last step went through.  */
++    unw_word_t sigcontext_addr;         /* 0 if it was a normal frame */
++    unw_word_t sigcontext_sp;
++    unw_word_t sigcontext_pc;
+   };
+ 
+ #define DWARF_GET_LOC(l)        ((l).val)
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -824,7 +824,8 @@ libunwind_local_la_SOURCES =
+ 	mips/Lregs.c                           \
+ 	mips/Lreg_states_iterate.c             \
+ 	mips/Lresume.c                         \
+-	mips/Lstep.c
++	mips/Lstep.c                           \
++	mips/setcontext.S
+ 
+ libunwind_setjmp_la_SOURCES += mips/siglongjmp.S
+ endif # ARCH_MIPS
+@@ -846,6 +847,10 @@ libunwind_mips_la_SOURCES =
+ 	mips/Greg_states_iterate.c             \
+ 	mips/Gresume.c                         \
+ 	mips/Gstep.c
++if !REMOTE_ONLY
++# setcontext() is internal to each library that resumes local cursors.
++libunwind_mips_la_SOURCES += mips/setcontext.S
++endif
+ libunwind_mips_la_LDFLAGS =                    \
+ 	$(COMMON_SO_LDFLAGS)                   \
+ 	-version-info $(SOVERSION)
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -567,6 +567,7 @@ elif target_machine.cpu_family() in ['mi
+             'mips/Lresume.c',
+             'mips/Lstep.c',
+             'mips/getcontext.S',
++            'mips/setcontext.S',
+         ),
+     ]
+     _libunwind_generic_srcs = [
+@@ -589,6 +590,10 @@ elif target_machine.cpu_family() in ['mi
+             'mips/Gstep.c',
+         ),
+     ]
++    if not unw_remote_only
++        # setcontext() is internal to each library that resumes local cursors.
++        _libunwind_generic_srcs += files('mips/setcontext.S')
++    endif
+     _libunwind_setjmp_srcs += files('mips/siglongjmp.S')
+ elif target_machine.cpu_family() in ['ppc', 'ppc64']
+     _libunwind_srcs_ppc = files(
+--- a/src/mips/Gresume.c
++++ b/src/mips/Gresume.c
+@@ -23,8 +23,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING
+ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
+ 
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "unwind_i.h"
++#include "offsets.h"
+ 
+ #ifndef UNW_REMOTE_ONLY
+ 
+@@ -34,11 +36,31 @@ mips_local_resume (unw_addr_space_t as U
+   struct cursor *c = (struct cursor *) cursor;
+   ucontext_t *uc = (ucontext_t *) c->dwarf.as_arg;
+ 
+-  Debug (8, "resuming at ip=%llx via setcontext()\n",
+-         (unsigned long long) c->dwarf.ip);
+-  /* _Umips_getcontext doesn't save the FP CSR (fpc_csr); stale cause+enable
+-     bits would make setcontext's ctc1 raise SIGFPE immediately. */
+-  uc->uc_mcontext.fpc_csr = 0;
++  if (c->sigcontext_addr)
++    {
++      /* The cursor is at the function that the signal interrupted.  Write
++         the registers back to the signal frame and continue at the signal
++         trampoline.  The kernel restores them then, together with the
++         signal mask, HI, LO and the FPU registers.  */
++      char *sc = (char *) (intptr_t) c->sigcontext_addr;
++
++      Debug (8, "resuming at ip=%llx via sigreturn (trampoline @ %llx, sp @ %llx)\n",
++             (unsigned long long) c->dwarf.ip,
++             (unsigned long long) c->sigcontext_pc,
++             (unsigned long long) c->sigcontext_sp);
++
++      memcpy (sc + LINUX_SC_R0_OFF, uc->uc_mcontext.gregs,
++              sizeof (uc->uc_mcontext.gregs));
++      memcpy (sc + LINUX_SC_PC_OFF, &uc->uc_mcontext.pc,
++              sizeof (uc->uc_mcontext.pc));
++
++      uc->uc_mcontext.gregs[29] = (mips_reg_t) c->sigcontext_sp;
++      uc->uc_mcontext.pc = (mips_reg_t) c->sigcontext_pc;
++    }
++  else
++    Debug (8, "resuming at ip=%llx via setcontext()\n",
++           (unsigned long long) c->dwarf.ip);
++
+   setcontext (uc);
+   return -UNW_EINVAL;
+ }
+--- a/src/mips/Gstep.c
++++ b/src/mips/Gstep.c
+@@ -46,6 +46,10 @@ mips_handle_signal_frame (unw_cursor_t *
+     return -UNW_EUNSPEC;
+   }
+ 
++  c->sigcontext_addr = sc_addr;
++  c->sigcontext_sp = sp_addr;
++  c->sigcontext_pc = c->dwarf.ip;
++
+   /* On O32 big-endian, 32-bit register values are sign-extended to 64 bits and
+      stored in the upper half of each 8-byte slot.  Add 4 to reach the actual
+      32-bit value.  On N32/N64, registers are natively 64-bit, so no offset
+@@ -53,8 +57,6 @@ mips_handle_signal_frame (unw_cursor_t *
+   if (tdep_big_endian(c->dwarf.as) && c->dwarf.as->abi == UNW_MIPS_ABI_O32)
+     sc_addr += 4;
+ 
+-  c->sigcontext_addr = sc_addr;
+-
+   for (i = 0; i < DWARF_NUM_PRESERVED_REGS; ++i)
+     c->dwarf.loc[i] = DWARF_NULL_LOC;
+ 
+@@ -271,8 +273,11 @@ unw_step (unw_cursor_t *cursor)
+ 
+   ret = mips_handle_signal_frame (cursor);
+   if (ret < 0)
+-    /* Not a signal frame, try DWARF-based unwinding. */
+-    ret = dwarf_step (&c->dwarf);
++    {
++      /* Not a signal frame, try DWARF-based unwinding. */
++      c->sigcontext_addr = 0;
++      ret = dwarf_step (&c->dwarf);
++    }
+ 
+   if (unlikely (ret == -UNW_ESTOPUNWIND))
+     return ret;
+--- a/src/mips/init.h
++++ b/src/mips/init.h
+@@ -47,6 +47,10 @@ common_init (struct cursor *c, unsigned
+ 
+   /* FIXME: Initialisation for other registers.  */
+ 
++  c->sigcontext_addr = 0;
++  c->sigcontext_sp = 0;
++  c->sigcontext_pc = 0;
++
+   c->dwarf.args_size = 0;
+   c->dwarf.eh_valid_mask = 0;
+   c->dwarf.stash_frames = 0;
+--- /dev/null
++++ b/src/mips/setcontext.S
+@@ -0,0 +1,79 @@
++/* libunwind - a platform-independent unwind library
++   Copyright (C) 2026 libunwind contributors
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++#include "offsets.h"
++
++	.text
++	.set nomips16
++
++#if _MIPS_SIM == _ABIO32
++# if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#  define OFFSET 4
++# else
++#  define OFFSET 0
++# endif
++# define LREG(X) lw $X, (LINUX_UC_MCONTEXT_GREGS + 8 * X + OFFSET) ($1)
++# define LPC lw $25, (LINUX_UC_MCONTEXT_PC + OFFSET) ($1)
++#else
++# define LREG(X) ld $X, (LINUX_UC_MCONTEXT_GREGS + 8 * X) ($1)
++# define LPC ld $25, (LINUX_UC_MCONTEXT_PC) ($1)
++#endif
++
++	.global _Umips_setcontext
++	.hidden _Umips_setcontext
++	.type	_Umips_setcontext, %function
++	# Counterpart of _Umips_getcontext().  Restores the registers that a
++	# function call preserves and the argument registers, which pass the
++	# exception data to a landing pad.  _Umips_getcontext() does not save
++	# the signal mask and the FPU registers, so leave them alone.
++_Umips_setcontext:
++	.set noat
++	.set noreorder
++	move	$1, $4
++	LREG (4)
++	LREG (5)
++	LREG (6)
++	LREG (7)
++	LREG (16)
++	LREG (17)
++	LREG (18)
++	LREG (19)
++	LREG (20)
++	LREG (21)
++	LREG (22)
++	LREG (23)
++	LREG (28)
++	LREG (30)
++	LREG (31)
++	LPC
++	# Restore SP last.  The context can be below the new SP, where a signal
++	# handler may overwrite it.
++	LREG (29)
++	jr	$25
++	li	$2, 0
++
++	.size	_Umips_setcontext, .-_Umips_setcontext
++
++	/* We do not need executable stack.  */
++	.section	.note.GNU-stack,"",%progbits
+--- a/src/mips/unwind_i.h
++++ b/src/mips/unwind_i.h
+@@ -35,6 +35,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #define mips_local_resume               UNW_OBJ(local_resume)
+ #define mips_local_addr_space_init      UNW_OBJ(local_addr_space_init)
+ 
++/* Resume with libunwind's own setcontext(), see setcontext.S.  */
++#define setcontext                      UNW_ARCH_OBJ(setcontext)
++extern HIDDEN int setcontext (const ucontext_t *ucp);
++
+ extern int mips_local_resume (unw_addr_space_t as, unw_cursor_t *cursor,
+                              void *arg);
+ 
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -110,6 +110,10 @@ if ARCH_AARCH64
+                          aarch64-test-lr-fallback
+ endif
+ 
++if ARCH_MIPS
++  check_PROGRAMS_arch += mips-test-resume
++endif
++
+  check_PROGRAMS_cdep +=	Gtest-bt Ltest-bt				 \
+ 			Gtest-init Ltest-init				 \
+ 			Gtest-concurrent Ltest-concurrent		 \
+@@ -321,6 +325,9 @@ aarch64_test_lr_fallback_CFLAGS = $(AM_C
+ aarch64_test_lr_fallback_SOURCES = aarch64-test-lr-fallback.c \
+                                    aarch64-test-lr-fallback-asm.S
+ 
++mips_test_resume_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++mips_test_resume_SOURCES = mips-test-resume.c
++
+ if COMPILER_SUPPORTS_MARCH_ARMV8_A_SVE
+  Garm64_test_sve_signal_CFLAGS = $(AM_CFLAGS) -fno-inline -march=armv8-a+sve $(UNW_EXTRA_SVE_FLAGS)
+  Larm64_test_sve_signal_CFLAGS = $(AM_CFLAGS) -fno-inline -march=armv8-a+sve $(UNW_EXTRA_SVE_FLAGS)
+@@ -485,6 +492,8 @@ Laarch64_test_signal_frame_LDADD = $(LIB
+ Gaarch64_test_signal_frame_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ aarch64_test_lr_fallback_LDADD = $(LIBUNWIND_local) $(PTHREADS_LIB)
+ 
++mips_test_resume_LDADD = $(LIBUNWIND_local)
++
+ # Also copy scripts with .sh extension (for other scripts)
+ # Using explicit absolute path and .PHONY to avoid VPATH issues
+ .PHONY: %.sh
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -886,6 +886,17 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++    elif target_machine.cpu_family() in ['mips', 'mips64']
++        _exe = executable(
++            'mips-test-resume',
++            'mips-test-resume.c',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     elif target_machine.cpu_family() == 'arm'
+         _exe = executable(
+             'Garm-test-debug-frame-bt',
+--- /dev/null
++++ b/tests/mips-test-resume.c
+@@ -0,0 +1,142 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Check that unw_resume() does not change the signal mask and the FPU
++   registers.  On MIPS, unw_getcontext() saves neither of them, so fill the
++   context with garbage first.  Nothing may be loaded from there.  */
++
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "compiler.h"
++#include "unw_test.h"
++
++#include <libunwind.h>
++
++/* All MIPS ABIs preserve $f24 across a function call.  */
++#if defined (__mips_hard_float) && !defined (__mips16)
++# define SET_F24(val) \
++  __asm__ volatile ("mov.d $f24, %0" : : "f" (val) : "$f24", "$f25")
++# define GET_F24(val) \
++  __asm__ volatile ("mov.d %0, $f24" : "=f" (val))
++#else
++static double f24;
++# define SET_F24(val) (void) (f24 = (val))
++# define GET_F24(val) (void) ((val) = f24)
++#endif
++
++static int nerrors;
++
++/* Go up by STEPS frames and continue there.  */
++static void NOINLINE
++resume (int steps)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++
++  memset (&uc, 0x55, sizeof (uc));
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0)
++    exit (UNW_TEST_EXIT_HARD_ERROR);
++
++  while (steps-- > 0)
++    if (unw_step (&c) <= 0)
++      {
++        fprintf (stderr, "FAILURE: unw_step() failed\n");
++        exit (UNW_TEST_EXIT_FAIL);
++      }
++
++  unw_resume (&c);
++  fprintf (stderr, "FAILURE: unw_resume() returned\n");
++  exit (UNW_TEST_EXIT_FAIL);
++}
++
++static void NOINLINE
++call (void)
++{
++  resume (2);                   /* call(), check() */
++}
++
++static void
++handler (int sig UNUSED)
++{
++  /* The end of this function would restore the register, but it is skipped.  */
++#if defined (__mips_hard_float) && !defined (__mips16)
++  SET_F24 (-1.0);
++#endif
++  resume (3);                   /* handler(), signal trampoline, kill() */
++}
++
++static void NOINLINE
++send_signal (void)
++{
++  kill (getpid (), SIGUSR1);
++}
++
++static void NOINLINE
++check (const char *name, void (*func) (void))
++{
++  double val;
++  sigset_t mask;
++  int i;
++
++  sigemptyset (&mask);
++  sigaddset (&mask, SIGUSR2);
++  sigprocmask (SIG_SETMASK, &mask, NULL);
++
++  SET_F24 (1.5);
++  func ();
++  GET_F24 (val);
++
++  if (val != 1.5)
++    {
++      fprintf (stderr, "FAILURE: %s: $f24 is %g, expected 1.5\n", name, val);
++      nerrors++;
++    }
++
++  sigprocmask (SIG_BLOCK, NULL, &mask);
++  for (i = 1; i < 32; ++i)
++    if (sigismember (&mask, i) != (i == SIGUSR2))
++      {
++        fprintf (stderr, "FAILURE: %s: signal %d is %sblocked\n", name, i,
++                 i == SIGUSR2 ? "not " : "");
++        nerrors++;
++      }
++}
++
++int
++main (void)
++{
++  struct sigaction sa;
++
++  memset (&sa, 0, sizeof (sa));
++  sa.sa_handler = handler;
++  if (sigaction (SIGUSR1, &sa, NULL) != 0)
++    return UNW_TEST_EXIT_HARD_ERROR;
++
++  check ("function call", call);
++  check ("signal handler", send_signal);
++
++  return nerrors ? UNW_TEST_EXIT_FAIL : UNW_TEST_EXIT_PASS;
++}

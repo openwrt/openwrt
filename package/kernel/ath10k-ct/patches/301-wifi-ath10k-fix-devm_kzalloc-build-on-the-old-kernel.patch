@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shiji Yang <yangshiji66@outlook.com>
+Date: Sat, 12 Dec 2026 18:07:54 +0800
+Subject: [PATCH] wifi: ath10k: fix devm_kzalloc() build on the old kernel
+
+devm_kzalloc() was replaced by devm_kzalloc_obj since 7.4 kernel.
+
+Signed-off-by: Shiji Yang <yangshiji66@outlook.com>
+---
+ ath10k-7.4/sdio.c | 11 +++++++++++
+ ath10k-7.4/snoc.c | 11 +++++++++++
+ ath10k-7.4/swap.c |  5 +++++
+ 3 files changed, 27 insertions(+)
+
+--- a/ath10k-7.4/sdio.c
++++ b/ath10k-7.4/sdio.c
+@@ -15,6 +15,7 @@
+ #include <linux/mmc/sdio.h>
+ #include <linux/mmc/sd.h>
+ #include <linux/bitfield.h>
++#include <linux/version.h>
+ #include "core.h"
+ #include "bmi.h"
+ #include "debug.h"
+@@ -2549,7 +2550,12 @@ static int ath10k_sdio_probe(struct sdio
+ 	ar_sdio = ath10k_sdio_priv(ar);
+ 
+ 	ar_sdio->irq_data.irq_proc_reg =
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7,4,0))
+ 		devm_kzalloc_obj(ar->dev, struct ath10k_sdio_irq_proc_regs);
++#else
++		devm_kzalloc(ar->dev, sizeof(struct ath10k_sdio_irq_proc_regs),
++			     GFP_KERNEL);
++#endif
+ 	if (!ar_sdio->irq_data.irq_proc_reg) {
+ 		ret = -ENOMEM;
+ 		goto err_core_destroy;
+@@ -2562,7 +2568,12 @@ static int ath10k_sdio_probe(struct sdio
+ 	}
+ 
+ 	ar_sdio->irq_data.irq_en_reg =
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7,4,0))
+ 		devm_kzalloc_obj(ar->dev, struct ath10k_sdio_irq_enable_regs);
++#else
++		devm_kzalloc(ar->dev, sizeof(struct ath10k_sdio_irq_enable_regs),
++			     GFP_KERNEL);
++#endif
+ 	if (!ar_sdio->irq_data.irq_en_reg) {
+ 		ret = -ENOMEM;
+ 		goto err_core_destroy;
+--- a/ath10k-7.4/snoc.c
++++ b/ath10k-7.4/snoc.c
+@@ -18,6 +18,7 @@
+ #include <linux/remoteproc/qcom_rproc.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/iommu.h>
++#include <linux/version.h>
+ 
+ #include "ce.h"
+ #include "coredump.h"
+@@ -1816,8 +1817,13 @@ static int ath10k_snoc_probe(struct plat
+ 		ar_snoc->num_vregs = 1;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7,4,0))
+ 	ar_snoc->vregs = devm_kzalloc_objs(&pdev->dev, *ar_snoc->vregs,
+ 					   ar_snoc->num_vregs);
++#else
++	ar_snoc->vregs = devm_kcalloc(&pdev->dev, ar_snoc->num_vregs,
++				      sizeof(*ar_snoc->vregs), GFP_KERNEL);
++#endif
+ 	if (!ar_snoc->vregs) {
+ 		ret = -ENOMEM;
+ 		goto err_free_irq;
+@@ -1831,8 +1837,13 @@ static int ath10k_snoc_probe(struct plat
+ 		goto err_free_irq;
+ 
+ 	ar_snoc->num_clks = ARRAY_SIZE(ath10k_clocks);
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7,4,0))
+ 	ar_snoc->clks = devm_kzalloc_objs(&pdev->dev, *ar_snoc->clks,
+ 					  ar_snoc->num_clks);
++#else
++	ar_snoc->clks = devm_kcalloc(&pdev->dev, ar_snoc->num_clks,
++				     sizeof(*ar_snoc->clks), GFP_KERNEL);
++#endif
+ 	if (!ar_snoc->clks) {
+ 		ret = -ENOMEM;
+ 		goto err_free_irq;
+--- a/ath10k-7.4/swap.c
++++ b/ath10k-7.4/swap.c
+@@ -8,6 +8,7 @@
+  * memory to store some of the code segments.
+  */
+ 
++#include <linux/version.h>
+ #include "core.h"
+ #include "bmi.h"
+ #include "debug.h"
+@@ -100,7 +101,11 @@ ath10k_swap_code_seg_alloc(struct ath10k
+ 		return NULL;
+ 	}
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7,4,0))
+ 	seg_info = devm_kzalloc_obj(ar->dev, *seg_info);
++#else
++	seg_info = devm_kzalloc(ar->dev, sizeof(*seg_info), GFP_KERNEL);
++#endif
+ 	if (!seg_info)
+ 		return NULL;
+ 

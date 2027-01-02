@@ -157,7 +157,7 @@ define KernelPackage/rtc-pcf8563
   SUBMENU:=$(RTC_MENU)
   TITLE:=Philips PCF8563/Epson RTC8564 RTC support
   DEFAULT:=m if ALL_KMODS && RTC_SUPPORT
-  DEPENDS:=+kmod-i2c-core +!LINUX_6_12:kmod-regmap-i2c
+  DEPENDS:=+kmod-i2c-core +kmod-regmap-i2c
   KCONFIG:=CONFIG_RTC_DRV_PCF8563 \
 	CONFIG_RTC_CLASS=y
   FILES:=$(LINUX_DIR)/drivers/rtc/rtc-pcf8563.ko
@@ -205,6 +205,23 @@ define KernelPackage/rtc-pcf2127/description
 endef
 
 $(eval $(call KernelPackage,rtc-pcf2127))
+
+define KernelPackage/rtc-pcf85363
+  SUBMENU:=$(RTC_MENU)
+  TITLE:=NXP PCF85263/PCF85363 RTC support
+  DEFAULT:=m if ALL_KMODS && RTC_SUPPORT
+  DEPENDS:=+kmod-regmap-i2c
+  KCONFIG:=CONFIG_RTC_DRV_PCF85363 \
+	CONFIG_RTC_CLASS=y
+  FILES:=$(LINUX_DIR)/drivers/rtc/rtc-pcf85363.ko
+  AUTOLOAD:=$(call AutoProbe,rtc-pcf85363)
+endef
+
+define KernelPackage/rtc-pcf85363/description
+ Kernel module for the NXP PCF85263 and PCF85363 RTC chips.
+endef
+
+$(eval $(call KernelPackage,rtc-pcf85363))
 
 define KernelPackage/rtc-r7301
   SUBMENU:=$(RTC_MENU)

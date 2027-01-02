@@ -1,7 +1,7 @@
 let libubus = require("ubus");
 import * as uloop from "uloop";
 import { open, readfile, access } from "fs";
-import { wdev_remove, is_equal, vlist_new, phy_is_fullmac, phy_open, wdev_set_radio_mask, wdev_set_up, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, mld_prev_match } from "common";
+import { wdev_remove, is_equal, vlist_new, phy_is_fullmac, phy_open, wdev_set_radio_mask, wdev_set_up, macaddr_keep, macaddr_sync, macaddr_sync_defer, macaddr_sync_entry, macaddr_release_defer, macaddr_mbssid, mld_prev_match } from "common";
 
 let ubus = libubus.connect(null, 60);
 
@@ -17,6 +17,9 @@ libubus.guard(ex_handler);
 hostapd.data.config = {};
 hostapd.data.pending_config = {};
 hostapd.data.apsta_freq = {};
+hostapd.data.apsta_stopped = {};
+hostapd.data.link_reload = {};
+hostapd.data.link_remove_wait = [];
 
 hostapd.data.file_fields = {
 	vlan_file: true,
@@ -33,6 +36,7 @@ hostapd.data.file_fields = {
 	private_key2: true,
 	dh_file: true,
 	eap_sim_db: true,
+	epcs_sta_file: true,
 };
 
 hostapd.data.iface_fields = {
@@ -84,7 +88,8 @@ channel=${config.radio.channel}
 	for (let i = 0; i < length(config.bss); i++) {
 		let bss = config.bss[i];
 		let type = i > 0 ? "bss" : "interface";
-		let nasid = bss.nasid ?? replace(bss.bssid, ":", "");
+		let nasid = bss.nasid ??
+			replace(bss.mld_ap ? bss.mld_bssid : bss.bssid, ":", "");
 		let bssid = bss.bssid;
 		if (bss.mld_ap)
 			bssid += "\nmld_addr=" + bss.mld_bssid;
@@ -103,34 +108,75 @@ start_disabled=1
 	return str;
 }
 
+// The width argument of hostapd.freq_info() for an oper_chwidth value and for
+// an operating class. freq_info() has no width for 80+80 MHz.
+const CHWIDTH_FREQ_INFO_WIDTH = { "0": 0, "1": 1, "2": 2, "9": 3 };
+const OP_CLASS_FREQ_INFO_WIDTH = { "128": 1, "129": 2, "133": 1, "134": 2, "137": 3 };
+const OP_CLASS_80P80 = [ "130", "135" ];
+// The width argument of hostapd.freq_info() for the width in MHz of a station
+// link
+const LINK_FREQ_INFO_WIDTH = { "20": 0, "40": 0, "80": 1, "160": 2, "320": 3 };
+
+const radio_op_class_re = /^op_class=([0-9]+)$/;
+const radio_oper_chwidth_re = /^(vht|he|eht)_oper_chwidth=([0-9]+)$/;
+
+// hostapd takes the width from op_class where the config has one and ignores
+// the oper_chwidth fields then (op_class_to_ch_width()).
+function radio_freq_info_width(radio)
+{
+	for (let line in radio.data) {
+		let m = match(line, radio_op_class_re);
+		if (!m)
+			continue;
+		if (index(OP_CLASS_80P80, m[1]) >= 0)
+			return null;
+		return OP_CLASS_FREQ_INFO_WIDTH[m[1]] ?? 0;
+	}
+
+	let width = 0;
+	for (let line in radio.data) {
+		let m = match(line, radio_oper_chwidth_re);
+		if (!m)
+			continue;
+
+		let val = CHWIDTH_FREQ_INFO_WIDTH[m[2]];
+		if (val == null)
+			return null;
+		if (val > width)
+			width = val;
+	}
+
+	return width;
+}
+
 function iface_freq_info(iface, config, params)
 {
 	let freq = params.frequency;
 	if (!freq)
 		return null;
 
+	let width = freq < 4000 ? 0 : radio_freq_info_width(config.radio);
+	if (width == null)
+		return null;
+
+	// mac80211 takes no station link chandef that holds a channel disabled on
+	// this wiphy, so an AP channel within it holds none either.
+	let link_width = LINK_FREQ_INFO_WIDTH[params.ch_width];
+	if (link_width != null && link_width < width)
+		width = link_width;
+
 	let sec_offset = params.sec_chan_offset;
 	if (sec_offset != -1 && sec_offset != 1)
 		sec_offset = 0;
 
-	let width = 0;
 	for (let line in config.radio.data) {
+		if (params.ch_width == 20)
+			break;
 		if (!sec_offset && match(line, /^ht_capab=.*HT40/)) {
 			sec_offset = null; // auto-detect
-			continue;
+			break;
 		}
-
-		let val = match(line, /^(vht_oper_chwidth|he_oper_chwidth)=(\d+)/);
-		if (!val)
-			continue;
-
-		val = int(val[2]);
-		if (val > width)
-			width = val;
 	}
-
-	if (freq < 4000)
-		width = 0;
 
 	/*
 	 * 6 GHz has no HT Operation IE, so the secondary channel offset cannot
@@ -171,32 +217,60 @@ function bss_macaddr_name(group, bss)
 }
 
 // A link carries the MLD address where the configuration names it as its
-// BSSID. A generated MLD address comes from radio 0 (mld_add_bss()).
-function bss_mld_share(phydev, bss)
+// BSSID. A generated MLD address comes from radio 0 (mld_add_bss()), outside
+// the address plan of a multiple BSSID set.
+function bss_mld_share(phydev, config, bss)
 {
 	if (!bss.mld_ap)
 		return null;
 	if (bss.bssid && bss.bssid == bss.mld_bssid)
 		return bss.ifname;
-	if (!phydev.radio && bss.default_macaddr &&
+	if (!phydev.radio && !config.mbssid && bss.default_macaddr &&
 	    hostapd.data.mld[bss.ifname]?.default_macaddr)
 		return bss.ifname;
 
 	return null;
 }
 
-function bss_macaddr_args(phydev, config, bss)
+// netifd's address table gives each set one block of 16 addresses
+const MBSSID_MAX_BSS = 16;
+
+// n of the Max BSSID Indicator, as hostapd_max_bssid_indicator() counts it
+function iface_mbssid_bits(config)
 {
+	let bits = 0;
+
+	for (let num = length(config.bss) - 1; num > 0; num >>= 1)
+		bits++;
+
+	return max(bits, 1);
+}
+
+function bss_mbssid_macaddr(config, idx)
+{
+	if (!config.mbssid || !idx || !config.bss[0].bssid)
+		return null;
+
+	return macaddr_mbssid(lc(config.bss[0].bssid), idx, iface_mbssid_bits(config));
+}
+
+function bss_macaddr_args(phydev, config, idx)
+{
+	let bss = config.bss[idx];
 	let data = {
 		group: phydev.name,
 		ifname: bss.ifname,
-		share: bss_mld_share(phydev, bss),
+		share: bss_mld_share(phydev, config, bss),
 		num_global: config.num_global_macaddr,
 		macaddr_base: config.macaddr_base,
 		mbssid: config.mbssid,
 	};
+	let derived = bss_mbssid_macaddr(config, idx);
 
-	if (!bss.default_macaddr) {
+	if (derived) {
+		data.macaddr = derived;
+		data.exact = true;
+	} else if (!bss.default_macaddr) {
 		data.macaddr = bss.bssid;
 		data.static = true;
 	} else if (data.share) {
@@ -206,23 +280,26 @@ function bss_macaddr_args(phydev, config, bss)
 	return data;
 }
 
-function bss_macaddr_get(phydev, config, bss, prev)
+function bss_macaddr_get(phydev, config, idx, prev)
 {
-	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss),
-				     bss_macaddr_args(phydev, config, bss));
+	let bss = config.bss[idx];
+	let args = bss_macaddr_args(phydev, config, idx);
+	let ret = phydev.macaddr_get(ubus, "hostapd", bss_macaddr_name(phydev.name, bss), args);
 	if (ret.macaddr)
 		return ret.macaddr;
 
-	let addr = ret.transport ? (bss.default_macaddr ? prev : bss.bssid) : null;
-	hostapd.printf(`No MAC address from netifd for ${bss.ifname} on phy ${phydev.name}: ${ret.error}${addr ? ", using " + addr : ""}`);
+	let addr;
+	if (ret.transport)
+		addr = args.exact ? args.macaddr : (bss.default_macaddr ? prev : bss.bssid);
+	hostapd.printf(`No MAC address from netifd for ${bss.ifname} on phy ${phydev.name}: ${ret.error}${ret.holder ? ", held by " + ret.holder : ""}${addr ? ", using " + addr : ""}`);
 
 	return addr;
 }
 
-function bss_macaddr_entry(phydev, bss, from)
+function bss_macaddr_entry(phydev, config, bss, from)
 {
 	return phydev.macaddr_sync_entry(bss.bssid, {
-		share: bss_mld_share(phydev, bss),
+		share: bss_mld_share(phydev, config, bss),
 		static: !bss.default_macaddr,
 		from,
 	});
@@ -250,7 +327,7 @@ function iface_macaddr_sync(phydev, config)
 	let list = {};
 
 	for (let bss in config.bss)
-		list[bss_macaddr_name(phydev.name, bss)] = bss_macaddr_entry(phydev, bss);
+		list[bss_macaddr_name(phydev.name, bss)] = bss_macaddr_entry(phydev, config, bss);
 
 	macaddr_sync_defer(ubus, "hostapd", phydev.name, list,
 			   iface_macaddr_options(config));
@@ -263,6 +340,46 @@ function iface_supplicant_start(phydev)
 		radio: phydev.radio ?? -1,
 		stop: false,
 	});
+}
+
+const PHY_WAIT_MS = 100;
+const PHY_WAIT_MAX = 300;
+
+function phy_busy(phy, self)
+{
+	for (let name, config in hostapd.data.config) {
+		let iface = hostapd.interfaces[name];
+		if (name == self || config.phy != phy || !iface)
+			continue;
+
+		if (iface.csa_in_progress())
+			return "channel switch";
+
+		let state = iface.state();
+		if (state == "ACS" || state == "HT_SCAN")
+			return "scan";
+	}
+
+	return null;
+}
+
+// The radios of a multi-radio wiphy share its limits: mac80211 brings up no
+// interface during a channel switch (ieee80211_check_concurrent_iface()), and
+// cfg80211 runs one scan at a time. hostapd retries a refused 20/40 MHz
+// coexistence scan for 15 s only, which an ACS on another radio can exceed.
+function iface_pending_phy_wait(pending)
+{
+	let busy = phy_busy(pending.phydev.phy, pending.phy);
+	if (!busy)
+		return false;
+
+	if (++pending.phy_wait > PHY_WAIT_MAX) {
+		hostapd.printf(`The ${busy} on phy ${pending.phydev.phy} did not end, starting ${pending.phy} anyway`);
+		return false;
+	}
+
+	pending.wait(PHY_WAIT_MS);
+	return true;
 }
 
 function __iface_pending_next(pending, state, ret, data)
@@ -295,6 +412,11 @@ function __iface_pending_next(pending, state, ret, data)
 			}
 		}
 
+		return "phy_check";
+	case "phy_check":
+		if (iface_pending_phy_wait(pending))
+			return "phy_check";
+
 		pending.call("wpa_supplicant", "phy_status", {
 			phy: phydev.phy,
 			radio: phydev.radio ?? -1,
@@ -315,6 +437,9 @@ function __iface_pending_next(pending, state, ret, data)
 		});
 		return "wpas_stopped";
 	case "wpas_stopped":
+		if (iface_pending_phy_wait(pending))
+			return "wpas_stopped";
+
 		if (!iface_add(phy, config))
 			hostapd.printf(`hostapd.add_iface failed for phy ${phy} ifname=${bss.ifname}`);
 		pending.call("wpa_supplicant", "phy_set_state", {
@@ -344,9 +469,11 @@ function iface_pending_next(ret, data)
 			}
 		} catch(e) {
 			hostapd.printf(`Exception: ${e}\n${e.stacktrace[0].context}`);
+			iface_supplicant_start(cfg.phydev);
+			__iface_pending_next(cfg, "done");
 			return;
 		}
-		pending = !this.defer;
+		pending = !this.defer && !this.timer;
 	}
 }
 
@@ -372,10 +499,21 @@ function iface_pending_ubus_call(obj, method, arg)
 	});
 }
 
+function iface_pending_wait(ms)
+{
+	let pending = this;
+
+	this.timer = uloop.timer(ms, () => {
+		delete pending.timer;
+		pending.next();
+	});
+}
+
 const iface_pending_proto = {
 	next: iface_pending_next,
 	call: iface_pending_ubus_call,
 	abort: iface_pending_abort,
+	wait: iface_pending_wait,
 };
 
 function iface_pending_init(phydev, config)
@@ -384,6 +522,7 @@ function iface_pending_init(phydev, config)
 
 	let pending = proto({
 		next_state: "init",
+		phy_wait: 0,
 		phydev: phydev,
 		phy: phy,
 		config: config,
@@ -403,16 +542,24 @@ function csa_timer_cancel(name)
 	}
 }
 
+function iface_link_reload_cancel(name)
+{
+	hostapd.data.link_reload[name]?.timer.cancel();
+	delete hostapd.data.link_reload[name];
+}
+
 function iface_restart(phydev, config, old_config)
 {
 	let phy = phydev.name;
 	let pending = hostapd.data.pending_config[phy];
 
 	csa_timer_cancel(phy);
+	iface_link_reload_cancel(phy);
 
 	if (pending)
 		pending.abort();
 
+	delete hostapd.data.apsta_stopped[phy];
 	hostapd.remove_iface(phy);
 
 	let prev_bssid = {};
@@ -432,8 +579,9 @@ function iface_restart(phydev, config, old_config)
 	}
 
 	iface_macaddr_prune(phydev.name, config);
-	for (let bss in config.bss) {
-		let addr = bss_macaddr_get(phydev, config, bss, prev_bssid[bss.ifname]);
+	for (let i = 0; i < length(config.bss); i++) {
+		let bss = config.bss[i];
+		let addr = bss_macaddr_get(phydev, config, i, prev_bssid[bss.ifname]);
 		if (addr) {
 			bss.bssid = addr;
 			continue;
@@ -569,6 +717,7 @@ function bss_remove_file_fields(config)
 	delete new_cfg.hash.wpa_psk_file;
 	delete new_cfg.hash.sae_password_file;
 	delete new_cfg.hash.vlan_file;
+	delete new_cfg.hash.epcs_sta_file;
 
 	return new_cfg;
 }
@@ -614,6 +763,186 @@ function bss_find_existing(config, prev_config, prev_hash)
 	return -1;
 }
 
+function bss_ctrl_ok(bss, ifname, cmd)
+{
+	let ret = bss.ctrl(cmd);
+	if (ret == "OK")
+		return true;
+
+	hostapd.printf(`Could not run ${split(cmd, " ")[0]} on bss ${ifname}: ${ret}`);
+	return false;
+}
+
+let qos_map_ctrl;
+
+// SET_QOS_MAP_SET and SEND_QOS_MAP_CONF exist only with CONFIG_INTERWORKING.
+// SEND_QOS_MAP_CONF without an address fails and sends no frame.
+function bss_qos_map_ctrl(bss)
+{
+	qos_map_ctrl ??= bss.ctrl("SEND_QOS_MAP_CONF ") == "FAIL";
+
+	return qos_map_ctrl;
+}
+
+const STA_ADDR_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+const STA_ASSOC_RE = /^flags=.*\[ASSOC\]/;
+const STA_EXT_CAPAB_RE = /^ext_capab=([0-9a-f]+)/;
+
+// hostapd sends a QoS Map Configure frame only to a station that set the QoS
+// Map bit (bit 32) of its Extended Capabilities.
+function sta_qos_map_capable(reply)
+{
+	let capab = match(reply, STA_EXT_CAPAB_RE)?.[1];
+
+	return !!match(reply, STA_ASSOC_RE) && length(capab) >= 10 &&
+	       !!(hex(substr(capab, 8, 2)) & 1);
+}
+
+function bss_qos_map_stations(bss)
+{
+	let list = [];
+	let reply = bss.ctrl("STA-FIRST");
+
+	while (reply) {
+		let addr = split(reply, "\n")[0];
+		if (!match(addr, STA_ADDR_RE))
+			break;
+
+		if (sta_qos_map_capable(reply))
+			push(list, addr);
+		reply = bss.ctrl(`STA-NEXT ${addr}`);
+	}
+
+	return list;
+}
+
+// An empty SET_QOS_MAP_SET clears the map (patch 781). No frame removes a map
+// from a station, so it keeps the old one until it associates again.
+function bss_qos_map_apply(bss, ifname, value)
+{
+	if (!bss_ctrl_ok(bss, ifname, `SET_QOS_MAP_SET ${value ?? ""}`))
+		return false;
+
+	if (!value)
+		return true;
+
+	for (let addr in bss_qos_map_stations(bss)) {
+		let ret = bss.ctrl(`SEND_QOS_MAP_CONF ${addr}`);
+		if (ret != "OK")
+			hostapd.printf(`Could not send the QoS Map of bss ${ifname} to ${addr}: ${ret}`);
+	}
+
+	return true;
+}
+
+// hostapd reads multi_ap_vlanid only when it builds a (Re)Association
+// Response, so an associated station keeps the old value until it associates
+// again.
+const BSS_INPLACE_FIELDS = {
+	multi_ap_vlanid: {
+		apply: (bss, ifname, value) =>
+			bss_ctrl_ok(bss, ifname, `SET multi_ap_vlanid ${value ?? "0"}`),
+	},
+	qos_map_set: {
+		supported: bss_qos_map_ctrl,
+		apply: bss_qos_map_apply,
+	},
+	// One line per broadcast TWT schedule, so the apply takes all lines of
+	// the key; hostapd keeps an unchanged schedule and its members.
+	btwt: {
+		lines: true,
+		apply: (bss, ifname, value) =>
+			bss_ctrl_ok(bss, ifname, `BTWT_CONFIG ${join(";", value)}`),
+	},
+};
+
+function bss_inplace_field(bss, key)
+{
+	let field = BSS_INPLACE_FIELDS[key];
+
+	return !!field && (!field.supported || field.supported(bss));
+}
+
+function bss_inplace_changes(config, prev, bss, changed)
+{
+	let data = remove_file_fields(config.data);
+	let prev_data = remove_file_fields(prev.data);
+	let changes = {};
+	let inplace = true;
+
+	for (let line in prev_data) {
+		if (index(data, line) >= 0)
+			continue;
+
+		let val = split(line, "=", 2);
+		push(changed, val[0]);
+		if (!bss_inplace_field(bss, val[0]))
+			inplace = false;
+		changes[val[0]] = { value: null };
+	}
+
+	for (let line in data) {
+		if (index(prev_data, line) >= 0)
+			continue;
+
+		let val = split(line, "=", 2);
+		push(changed, val[0]);
+		if (!bss_inplace_field(bss, val[0]))
+			inplace = false;
+		changes[val[0]] = { value: val[1] };
+	}
+
+	for (let key, change in changes) {
+		if (!BSS_INPLACE_FIELDS[key]?.lines)
+			continue;
+
+		change.value = [];
+		for (let line in data) {
+			let val = split(line, "=", 2);
+			if (val[0] == key)
+				push(change.value, val[1]);
+		}
+	}
+
+	return (inplace && length(changes)) ? changes : null;
+}
+
+// A new BSS drops its stations, so the log names what keeps a bss from an
+// update in place. Any bss of the hostapd process answers for `supported`.
+function bss_find_inplace(config, prev_config, prev_hash, bss)
+{
+	for (let i = 0; i < length(prev_config.bss); i++) {
+		let prev = prev_config.bss[i];
+
+		if (!prev_hash[i] || prev.ifname != config.ifname)
+			continue;
+
+		let changed = [];
+		let changes = bss_inplace_changes(config, prev, bss, changed);
+		if (!changes) {
+			let reason = length(changed) ? join(", ", uniq(changed)) :
+				"line order or ifindex of a named interface";
+			hostapd.printf(`bss ${config.ifname} changed in ${reason}, replacing it`);
+			continue;
+		}
+
+		prev_hash[i] = null;
+		return { index: i, changes };
+	}
+
+	return null;
+}
+
+function bss_inplace_apply(bss, ifname, changes)
+{
+	for (let key, change in changes)
+		if (!BSS_INPLACE_FIELDS[key].apply(bss, ifname, change.value))
+			return false;
+
+	hostapd.printf(`Updated ${join(", ", keys(changes))} of bss ${ifname} in place`);
+	return true;
+}
+
 function get_config_bss(name, config, idx)
 {
 	if (!config.bss[idx]) {
@@ -639,9 +968,13 @@ function get_config_bss(name, config, idx)
 function bss_remove(name, bss, config)
 {
 	hostapd.printf(`Remove bss '${config.ifname}' on phy '${name}'`);
-	bss.delete();
+	if (bss.delete() < 0) {
+		hostapd.printf(`Could not remove bss '${config.ifname}' on phy '${name}'`);
+		return false;
+	}
 	if (!config.mld_ap)
 		wdev_remove(config.ifname);
+	return true;
 }
 
 const radio_chan_fields = [
@@ -656,16 +989,103 @@ function radio_line_is_chan(line)
 	return index(radio_chan_fields, split(line, "=", 2)[0]) >= 0;
 }
 
+// The capabilities in vht_capab that wifi-scripts sets at 160 MHz only, with
+// their bits. A channel switch hands them to hostapd, which applies them at the
+// end of the switch.
+const radio_vht_width_capab = {
+	"[SHORT-GI-160]": 0x40,
+	"[VHT160]": 0x4,
+	"[VHT160-80PLUS80]": 0x8,
+};
+
 // The HT40+/- direction in ht_capab is channel-derived and re-applied through
-// the CSA secondary-channel offset, so strip it when comparing the base config;
-// the remaining ht_capab bits are device capabilities that require a restart.
+// the CSA secondary-channel offset, so strip it and the 160 MHz capabilities
+// when comparing the base config; the remaining ht_capab and vht_capab bits are
+// device capabilities that require a restart.
+function radio_line_base(line)
+{
+	let key = split(line, "=", 2)[0];
+
+	if (key == "ht_capab")
+		return replace(replace(line, "[HT40+]", "[HT40]"), "[HT40-]", "[HT40]");
+
+	if (key == "vht_capab")
+		for (let capab in radio_vht_width_capab)
+			line = replace(line, capab, "");
+
+	return line;
+}
+
 function radio_base(radio)
 {
-	return map(filter(radio.data, (line) => !radio_line_is_chan(line)), (line) => {
-		if (substr(line, 0, 9) != "ht_capab=")
-			return line;
-		return replace(replace(line, "[HT40+]", ""), "[HT40-]", "");
-	});
+	return map(filter(radio.data, (line) => !radio_line_is_chan(line)), radio_line_base);
+}
+
+function radio_lines(radio, key)
+{
+	return filter(radio.data, (line) => split(line, "=", 2)[0] == key);
+}
+
+function radio_vht_capab_160(radio)
+{
+	let bits = 0;
+
+	for (let line in radio_lines(radio, "vht_capab"))
+		for (let capab, bit in radio_vht_width_capab)
+			if (index(line, capab) >= 0)
+				bits |= bit;
+
+	return bits;
+}
+
+// On the same channel at the same width no channel switch applies the 160 MHz capabilities.
+function radio_vht_capab_change(old_radio, new_radio)
+{
+	let lines_equal = (key) => is_equal(radio_lines(old_radio, key), radio_lines(new_radio, key));
+
+	return old_radio.channel == new_radio.channel &&
+	       lines_equal("vht_oper_chwidth") && !lines_equal("vht_capab");
+}
+
+// The Spatial Reuse Parameter Set of the radio. A running AP takes it with SET
+// and a Beacon update, and its BSS color through a color change announcement.
+const radio_sr_fields = [
+	"he_spr_sr_control", "he_spr_non_srg_obss_pd_max_offset",
+	"he_spr_srg_obss_pd_min_offset", "he_spr_srg_obss_pd_max_offset",
+	"he_spr_srg_bss_colors", "he_spr_srg_partial_bssid",
+];
+
+function radio_line_is_sr(line)
+{
+	let key = split(line, "=", 2)[0];
+
+	return key == "he_bss_color" || index(radio_sr_fields, key) >= 0;
+}
+
+function radio_sr_values(radio)
+{
+	let values = {};
+
+	for (let line in filter(radio.data, radio_line_is_sr)) {
+		let kv = split(line, "=", 2);
+		values[kv[0]] = kv[1];
+	}
+
+	return values;
+}
+
+// A change of the BSS color and the spatial reuse fields alone, on the same
+// channel, of a radio whose BSS color is enabled before and after.
+function radio_sr_change(old_radio, new_radio)
+{
+	let rest = (radio) => filter(radio_base(radio), (line) => !radio_line_is_sr(line));
+
+	return is_equal(rest(old_radio), rest(new_radio)) &&
+	       radio_sr_values(old_radio).he_bss_color != null &&
+	       radio_sr_values(new_radio).he_bss_color != null &&
+	       old_radio.channel == new_radio.channel &&
+	       is_equal(filter(old_radio.data, radio_line_is_chan),
+	                filter(new_radio.data, radio_line_is_chan));
 }
 
 function radio_reload_class(old_radio, new_radio)
@@ -673,10 +1093,17 @@ function radio_reload_class(old_radio, new_radio)
 	if (is_equal(old_radio, new_radio))
 		return "same";
 
-	// anything beyond channel/width, or the channel-follow flag flipping,
-	// needs a full restart
-	if (!is_equal(radio_base(old_radio), radio_base(new_radio)) ||
-	    (!old_radio.channel_follow) != (!new_radio.channel_follow))
+	if ((!old_radio.channel_follow) != (!new_radio.channel_follow))
+		return "restart";
+
+	if (radio_vht_capab_change(old_radio, new_radio))
+		return "restart";
+
+	if (radio_sr_change(old_radio, new_radio))
+		return "spatial_reuse";
+
+	// anything beyond channel/width needs a full restart
+	if (!is_equal(radio_base(old_radio), radio_base(new_radio)))
 		return "restart";
 
 	// base identical and apsta flag unchanged: only treat this as a channel
@@ -709,10 +1136,24 @@ function iface_csa_check(name)
 	if (!config || !iface || !iface.csa_in_progress())
 		return;
 
+	// A switch to a DFS channel ends with the CAC that runs after it
+	let cac = iface.cac();
+	if (cac) {
+		hostapd.data.csa_timer ??= {};
+		hostapd.data.csa_timer[name] = uloop.timer(max(cac.cac_seconds - cac.cac_elapsed, 0) * 1000 + 2000,
+			() => iface_csa_check(name));
+		return;
+	}
+
 	hostapd.printf(`Config channel switch on phy ${name} did not complete, restarting`);
 	let phydev = phy_open(config.phy, config.radio_idx);
 	if (phydev)
 		iface_restart(phydev, config, config);
+}
+
+function iface_follows_station(name, radio)
+{
+	return !!(radio.channel_follow && hostapd.data.apsta_freq[name]);
 }
 
 function iface_channel_switch(name, config)
@@ -730,23 +1171,18 @@ function iface_channel_switch(name, config)
 	 * without a link have no channel to follow, so let them apply their own
 	 * configuration instead of deferring to a station that never reports one.
 	 */
-	if (radio.channel_follow && hostapd.data.apsta_freq[name])
+	if (iface_follows_station(name, radio))
 		return true;
 
-	/*
-	 * A single iface-level CSA cannot coordinate the links of an MLD AP
-	 * that span multiple radios, and DFS targets need CAC before use.
-	 * Fall back to a full restart for both.
-	 */
-	for (let bss in config.bss)
-		if (bss.mld_ap)
-			return false;
-
-	if (!radio.frequency || iface_channel_is_dfs(radio))
+	if (!radio.frequency)
 		return false;
 
 	let iface = hostapd.interfaces[name];
 	if (!iface || iface.state() != "ENABLED")
+		return false;
+
+	// A DFS target needs a CAC before use, which only some drivers run after a switch
+	if (iface_channel_is_dfs(radio) && !iface.dfs_cac_after_csa())
 		return false;
 
 	let freq_info = iface_freq_info(iface, config, { frequency: radio.frequency });
@@ -754,6 +1190,7 @@ function iface_channel_switch(name, config)
 		return false;
 
 	freq_info.csa_count = 10;
+	freq_info.vht_capab_160 = radio_vht_capab_160(radio);
 	if (!iface.switch_channel(freq_info))
 		return false;
 
@@ -780,6 +1217,17 @@ function iface_channel_switch(name, config)
 		() => iface_csa_check(name));
 
 	return true;
+}
+
+// hostapd cannot change the address of a running BSS
+function iface_mbssid_moved(config, bss_list_cfg)
+{
+	for (let i = 1; i < length(config.bss); i++)
+		if (bss_list_cfg[i] &&
+		    lc(config.bss[i].bssid ?? "") != bss_mbssid_macaddr(config, i))
+			return true;
+
+	return false;
 }
 
 function bss_list_prev_macaddr(bss_list, old_bss_list)
@@ -824,7 +1272,7 @@ function iface_macaddr_move(phydev, config, old_config, bss_list_cfg)
 				continue;
 			}
 
-			list[name] = bss_macaddr_entry(phydev, bss,
+			list[name] = bss_macaddr_entry(phydev, config, bss,
 				prev ? bss_macaddr_name(phydev.name, prev) : null);
 		}
 	}
@@ -844,6 +1292,86 @@ function iface_macaddr_move(phydev, config, old_config, bss_list_cfg)
 	return true;
 }
 
+// A failed start leaves the interface DISABLED until a restart. apsta_state
+// can also leave it DISABLED, while it waits for its station.
+function iface_start_failed(name)
+{
+	let iface = hostapd.interfaces[name];
+
+	return !!iface && iface.state() == "DISABLED" &&
+	       !hostapd.data.apsta_stopped[name];
+}
+
+// Whether the interface runs the channel `config` names already. A channel
+// switch hostapd makes by itself, after a radar, leaves the stored config on
+// the channel it left, so a config that names the channel it moved to is no
+// change of channel. A running channel switch ends on its target channel.
+function iface_runs_channel(name, config)
+{
+	let iface = hostapd.interfaces[name];
+	if (!iface || iface.state() != "ENABLED" || !config.radio.frequency)
+		return false;
+
+	let running = iface.csa_in_progress() ? iface.freq_switching() : iface.freq_running();
+	let wanted = iface_freq_info(iface, config, { frequency: config.radio.frequency });
+	if (!running || !wanted)
+		return false;
+
+	return running.frequency == wanted.frequency &&
+	       running.sec_channel == wanted.sec_channel &&
+	       (!wanted.sec_channel || running.center_seg0_idx == wanted.center_seg0_idx);
+}
+
+const status_bss_color_re = /^he_bss_color=([0-9]+)$/;
+
+// hostapd leaves the configured color by itself after a color collision, so
+// the color it runs comes from STATUS. STATUS names no color while BSS Color
+// Disabled is set; the configured color stands in for it then.
+function iface_bss_color_running(bss, old)
+{
+	let m = match(bss.ctrl("STATUS") ?? "", status_bss_color_re);
+
+	return int(m ? m[1] : old.he_bss_color);
+}
+
+// The spatial reuse fields first and the color after: mac80211 refuses a
+// beacon update while a color change runs.
+function iface_spatial_reuse_apply(name, config, old_config)
+{
+	let iface = hostapd.interfaces[name];
+	let bss_list = values(hostapd.bss[name] ?? {});
+	if (!iface || iface.state() != "ENABLED" || !length(bss_list))
+		return false;
+
+	let old = radio_sr_values(old_config.radio);
+	let want = radio_sr_values(config.radio);
+	for (let key in radio_sr_fields) {
+		if (old[key] == want[key])
+			continue;
+
+		// An absent bitmap is empty, and an absent offset is one the SR
+		// Control field marks as not present.
+		let value = want[key] ?? (index(key, "_srg_bss_colors") > 0 ||
+		                          index(key, "_srg_partial_bssid") > 0 ? "" : "0");
+		if (bss_list[0].ctrl(`SET ${key} ${value}`) != "OK")
+			return false;
+	}
+
+	for (let bss in bss_list)
+		if (!bss.update_beacon())
+			return false;
+
+	// A requested colour above 63 asks for a random colour, which the running colour is.
+	let color = int(want.he_bss_color);
+	if (color <= 63 &&
+	    iface_bss_color_running(bss_list[0], old) != color &&
+	    bss_list[0].ctrl(`COLOR_CHANGE ${color}`) != "OK")
+		return false;
+
+	hostapd.printf(`Spatial reuse update on phy ${name}, BSS color ${want.he_bss_color}`);
+	return true;
+}
+
 function iface_reload_config(name, phydev, config, old_config)
 {
 	let phy = phydev.name;
@@ -851,23 +1379,47 @@ function iface_reload_config(name, phydev, config, old_config)
 	if (!old_config)
 		return false;
 
+	let prev_macaddr_bss = bss_list_prev_macaddr(config.bss, old_config.bss);
+	let bss_same = is_equal(old_config.bss, prev_macaddr_bss);
+
 	switch (radio_reload_class(old_config.radio, config.radio)) {
 	case "restart":
 		return false;
+	case "spatial_reuse":
+		if (!iface_spatial_reuse_apply(name, config, old_config))
+			return false;
+		break;
 	case "channel":
-		if (!iface_channel_switch(name, config))
+		// Only a channel switch hands hostapd new 160 MHz capabilities.
+		let vht_capab_160_same = radio_vht_capab_160(old_config.radio) == radio_vht_capab_160(config.radio);
+		if (iface_runs_channel(name, config)) {
+			if (!vht_capab_160_same)
+				return false;
+			break;
+		}
+		if (iface_follows_station(name, config.radio) && !vht_capab_160_same)
+			return false;
+		// A BSS reload stops and starts the BSS, which ends its part of the
+		// channel switch in mac80211 while hostapd still holds it in a CSA.
+		if (!bss_same || !iface_channel_switch(name, config))
 			return false;
 		break;
 	}
 
-	// A configuration whose restart failed has no interface. Only a
-	// running or pending one is up to date.
-	let prev_macaddr_bss = bss_list_prev_macaddr(config.bss, old_config.bss);
-	if (is_equal(old_config.bss, prev_macaddr_bss) &&
-	    (hostapd.interfaces[name] || hostapd.data.pending_config[name])) {
-		for (let i = 0; i < length(config.bss); i++)
-			config.bss[i].bssid = prev_macaddr_bss[i].bssid;
-		return true;
+	// A configuration whose restart failed has no interface, and one whose
+	// start failed has a disabled one. Only a running or pending one is up
+	// to date.
+	if (bss_same) {
+		if (!hostapd.data.pending_config[name] && iface_start_failed(name)) {
+			hostapd.printf(`Interface for phy ${name} failed to start`);
+			return false;
+		}
+
+		if (hostapd.interfaces[name] || hostapd.data.pending_config[name]) {
+			for (let i = 0; i < length(config.bss); i++)
+				config.bss[i].bssid = prev_macaddr_bss[i].bssid;
+			return true;
+		}
 	}
 
 	if (hostapd.data.pending_config[name])
@@ -904,13 +1456,27 @@ function iface_reload_config(name, phydev, config, old_config)
 	}
 
 	// Step 1: find (possibly renamed) interfaces with the same config
-	// and store them in the new order (with gaps)
+	// and store them in the new order (with gaps), then interfaces of the
+	// same name whose changes apply in place (bss_find_inplace())
+	let inplace = [];
+	for (let pass = 0; pass < 2; pass++)
 	for (let i = 0; i < length(config.bss); i++) {
-		let prev;
+		let prev = -1;
+
+		if (bss_list[i])
+			continue;
 
 		// For fullmac devices, the first interface needs to be preserved,
 		// since it's treated as the master
-		if (!i && phy_is_fullmac(phydev.phy)) {
+		let fullmac_first = !i && phy_is_fullmac(phydev.phy);
+		if (pass) {
+			let found = !fullmac_first &&
+				bss_find_inplace(config.bss[i], old_config, prev_bss_hash, first_bss);
+			if (found) {
+				prev = found.index;
+				inplace[i] = found.changes;
+			}
+		} else if (fullmac_first) {
 			prev = 0;
 			prev_bss_hash[0] = null;
 		} else {
@@ -942,8 +1508,14 @@ function iface_reload_config(name, phydev, config, old_config)
 		bss_list_cfg[i] = old_config.bss[prev];
 	}
 
-	if (config.mbssid && !bss_list_cfg[0]) {
+	// The kernel keeps the transmitted BSS of a running set
+	if (config.mbssid && bss_list_cfg[0] != old_config.bss[0]) {
 		hostapd.printf("First BSS changed with MBSSID enabled");
+		return false;
+	}
+
+	if (config.mbssid && iface_mbssid_moved(config, bss_list_cfg)) {
+		hostapd.printf("BSSID Index of a BSS changed with MBSSID enabled");
 		return false;
 	}
 
@@ -964,7 +1536,7 @@ function iface_reload_config(name, phydev, config, old_config)
 	if (length(bss_list) == 0 && !first_bss_converts) {
 		// can't change the bssid of the first bss
 		let mld_addr = config.bss[0].default_macaddr &&
-			bss_mld_share(phydev, config.bss[0]) &&
+			bss_mld_share(phydev, config, config.bss[0]) &&
 			config.bss[0].mld_bssid;
 		if (mld_addr && old_config.bss[0].bssid != mld_addr) {
 			hostapd.printf(`MLD address of first interface changed: ${lc(old_config.bss[0].bssid)} -> ${lc(mld_addr)}`);
@@ -1007,7 +1579,8 @@ function iface_reload_config(name, phydev, config, old_config)
 			continue;
 		}
 
-		bss_remove(name, prev_bss, old_config.bss[i]);
+		if (!bss_remove(name, prev_bss, old_config.bss[i]))
+			return false;
 	}
 
 	// Step 4: rename preserved interfaces, use temporary name on duplicates
@@ -1021,8 +1594,9 @@ function iface_reload_config(name, phydev, config, old_config)
 		if (old_ifname == new_ifname)
 			continue;
 
+		// Short enough that "<tmp>.sta<aid>" of a WDS station fits IFNAMSIZ
 		if (hostapd.bss[name][new_ifname]) {
-			new_ifname = "tmp_" + substr(hostapd.sha1(new_ifname), 0, 8);
+			new_ifname = sprintf("tmp%d", i);
 			push(rename_list, i);
 		}
 
@@ -1051,7 +1625,7 @@ function iface_reload_config(name, phydev, config, old_config)
 		if (bsscfg.bssid)
 			continue;
 
-		let addr = bss_macaddr_get(phydev, config, bsscfg);
+		let addr = bss_macaddr_get(phydev, config, i);
 		if (!addr) {
 			hostapd.printf(`Failed to get a MAC address for phy ${name}`);
 			return false;
@@ -1077,7 +1651,8 @@ function iface_reload_config(name, phydev, config, old_config)
 		}
 
 		if (deferred_bss) {
-			bss_remove(name, deferred_bss, deferred_cfg);
+			if (!bss_remove(name, deferred_bss, deferred_cfg))
+				return false;
 			deferred_bss = null;
 		}
 	}
@@ -1095,12 +1670,20 @@ function iface_reload_config(name, phydev, config, old_config)
 
 		let ifname = config.bss[i].ifname;
 		let bss = bss_list[i];
+		let prev_cfg = bss_list_cfg[i];
 
-		if (is_equal(config.bss[i], bss_list_cfg[i]))
+		if (inplace[i]) {
+			if (!bss_inplace_apply(bss, ifname, inplace[i]))
+				return false;
+
+			prev_cfg = { ...prev_cfg, data: config.bss[i].data };
+		}
+
+		if (is_equal(config.bss[i], prev_cfg))
 			continue;
 
 		if (is_equal(bss_remove_file_fields(config.bss[i]),
-		             bss_remove_file_fields(bss_list_cfg[i]))) {
+		             bss_remove_file_fields(prev_cfg))) {
 			hostapd.printf(`Update config data files for bss ${ifname}`);
 			if (bss.set_config(config_inline, i, true) < 0) {
 				hostapd.printf(`Could not update config data files for bss ${ifname}`);
@@ -1111,9 +1694,9 @@ function iface_reload_config(name, phydev, config, old_config)
 			}
 		}
 
-		bss_reload_psk(bss, config.bss[i], bss_list_cfg[i]);
-		bss_reload_rxkhs(bss, config.bss[i], bss_list_cfg[i]);
-		if (is_equal(config.bss[i], bss_list_cfg[i]))
+		bss_reload_psk(bss, config.bss[i], prev_cfg);
+		bss_reload_rxkhs(bss, config.bss[i], prev_cfg);
+		if (is_equal(config.bss[i], prev_cfg))
 			continue;
 
 		hostapd.printf(`Reload config for bss '${config.bss[0].ifname}' on phy '${name}'`);
@@ -1203,19 +1786,24 @@ function iface_config_remove(name, old_config)
 {
 	let pending = hostapd.data.pending_config[name];
 
-	if (pending)
+	// an aborted setup can have stopped wpa_supplicant
+	if (pending) {
 		pending.abort();
+		iface_supplicant_start(pending.phydev);
+	}
 
 	delete hostapd.data.apsta_freq[name];
+	delete hostapd.data.apsta_stopped[name];
 	hostapd.remove_iface(name);
 	return iface_remove(old_config);
 }
 
 // No fallback to a PHY restart, which would take the other BSSes down.
-function mld_link_bss_remove(phy, name)
+// bss is the object of the hook: hostapd freed the BSS data before the hook,
+// and hostapd.bss still holds the object it released then.
+function mld_link_bss_remove(phy, name, bss)
 {
 	let config = hostapd.data.config[phy];
-	let bss = hostapd.bss[phy]?.[name];
 	if (!config || !bss)
 		return;
 
@@ -1228,11 +1816,8 @@ function mld_link_bss_remove(phy, name)
 	let mld_data = hostapd.data.mld[name];
 	if (mld_data?.iface)
 		delete mld_data.iface[phy];
-	if (mld_data?.config?.radios)
-		mld_data.config = {
-			...mld_data.config,
-			radios: filter(mld_data.config.radios, (r) => r != config.radio_idx),
-		};
+	if (mld_data)
+		push(mld_data.removed_radios ??= [], config.radio_idx);
 
 	config.orig_bss = filter(config.orig_bss ?? config.bss, (b) => b.ifname != name);
 
@@ -1249,11 +1834,159 @@ function mld_link_bss_remove(phy, name)
 	iface_macaddr_prune(phy, config);
 }
 
+const LINK_RELOAD_COUNT = 10;
+const LINK_RELOAD_MARGIN_MS = 1000;
+
+// The links of AP MLDs that a restart of the radio stops while their own BSS
+// stays the same. A non-AP MLD that is not told keeps sending on such a link
+// once it beacons again; an AP removal of the link tells it (IEEE
+// 802.11be-2024 35.3.6.3).
+function iface_reload_links(name, config, old_config)
+{
+	let links = {};
+
+	if (hostapd.interfaces[name]?.state() != "ENABLED")
+		return links;
+
+	for (let prev in old_config?.bss ?? []) {
+		if (!prev.mld_ap)
+			continue;
+
+		let cur = filter(config.bss, (b) => b.ifname == prev.ifname)[0];
+		let bss = hostapd.bss[name]?.[prev.ifname];
+		if (!cur || !bss ||
+		    bss_config_hash(cur.data) != bss_config_hash(prev.data))
+			continue;
+
+		links[prev.ifname] = bss;
+	}
+
+	return links;
+}
+
+function iface_link_reload_restart(name)
+{
+	let reload = hostapd.data.link_reload[name];
+	if (!reload)
+		return;
+
+	hostapd.printf(`Restart interface for phy ${name}`);
+	iface_restart(reload.phydev, reload.config, reload.old_config);
+}
+
+// The restart waits for the expiry of each removal, or for its latest time,
+// where hostapd keeps the link.
+function iface_link_reload_start(name, phydev, config, old_config)
+{
+	let reload = { phydev, config, old_config, links: {} };
+	let wait_ms = 0;
+
+	for (let ifname, bss in iface_reload_links(name, config, old_config)) {
+		let removal = bss.link_remove?.(LINK_RELOAD_COUNT);
+		if (!removal)
+			continue;
+
+		reload.links[ifname] = true;
+		wait_ms = max(wait_ms, removal.removal_ms);
+	}
+
+	if (!length(reload.links))
+		return false;
+
+	hostapd.printf(`Announce the removal of ${join(", ", keys(reload.links))} on phy ${name} before its restart`);
+	reload.timer = uloop.timer(wait_ms + LINK_RELOAD_MARGIN_MS,
+				   () => iface_link_reload_restart(name));
+	hostapd.data.link_reload[name] = reload;
+
+	return true;
+}
+
+function iface_link_reload_expired(phy, name)
+{
+	let reload = hostapd.data.link_reload[phy];
+	if (!reload?.links[name])
+		return false;
+
+	delete reload.links[name];
+	if (!length(reload.links))
+		reload.timer.set(0);
+
+	return true;
+}
+
+const LINK_REMOVE_REPLY_MARGIN_MS = 1000;
+
+function mld_link_remove_times(times)
+{
+	return {
+		removal_ms: times?.removal_ms ?? 0,
+		expiry_ms: times?.expiry_ms ?? 0,
+	};
+}
+
+function time_ms()
+{
+	let t = clock(true);
+
+	return t[0] * 1000 + t[1] / 1000000;
+}
+
+function mld_link_remove_reply(wait, bss)
+{
+	let times = mld_link_remove_times(bss.link_remove_times?.());
+
+	hostapd.data.link_remove_wait = filter(hostapd.data.link_remove_wait,
+					       (w) => w != wait);
+	wait.timer.cancel();
+
+	// The caller counts the expiry from its request and the stop from the reply
+	if (times.expiry_ms)
+		times.expiry_ms += time_ms() - wait.start_ms;
+	wait.req.reply(times);
+}
+
+function mld_link_remove_defer(req, phy, name, bss, removal_ms)
+{
+	let wait = { req, phy, name, bss, start_ms: time_ms() };
+
+	wait.timer = uloop.timer(removal_ms + LINK_REMOVE_REPLY_MARGIN_MS,
+				 () => mld_link_remove_reply(wait, wait.bss));
+	push(hostapd.data.link_remove_wait, wait);
+	req.defer();
+}
+
+function mld_link_remove_answer(phy, name, bss)
+{
+	let waits = filter(hostapd.data.link_remove_wait,
+			   (w) => w.phy == phy && w.name == name);
+
+	for (let wait in waits)
+		mld_link_remove_reply(wait, bss);
+}
+
+function iface_link_reload_timed(phy, name, bss)
+{
+	let reload = hostapd.data.link_reload[phy];
+	if (!reload?.links[name])
+		return;
+
+	let wait_ms = mld_link_remove_times(bss.link_remove_times?.()).removal_ms +
+		      LINK_RELOAD_MARGIN_MS;
+	if (wait_ms > reload.timer.remaining())
+		reload.timer.set(wait_ms);
+}
+
 function iface_set_config(name, config)
 {
 	let old_config = hostapd.data.config[name];
+	let reload = hostapd.data.link_reload[name];
+
+	// The radio runs the configuration from before the announced restart
+	if (reload)
+		old_config = reload.old_config;
 
 	if (!config) {
+		iface_link_reload_cancel(name);
 		delete hostapd.data.config[name];
 		return iface_config_remove(name, old_config);
 	}
@@ -1270,8 +2003,15 @@ function iface_set_config(name, config)
 	config.orig_bss = [ ...config.bss ];
 	iface_check_mld(phydev, name, config);
 	if (!length(config.bss)) {
+		iface_link_reload_cancel(name);
 		iface_macaddr_prune(name, config);
 		return iface_config_remove(name, old_config);
+	}
+
+	if (reload) {
+		reload.phydev = phydev;
+		reload.config = config;
+		return 0;
 	}
 
 	try {
@@ -1283,6 +2023,9 @@ function iface_set_config(name, config)
 	} catch (e) {
 		hostapd.printf(`Error reloading config: ${e}\n${e.stacktrace[0].context}`);
 	}
+
+	if (iface_link_reload_start(name, phydev, config, old_config))
+		return 0;
 
 	hostapd.printf(`Restart interface for phy ${name}`);
 	let ret = iface_restart(phydev, config, old_config);
@@ -1407,6 +2150,25 @@ function iface_load_config(phy, radio, filename)
 		if (!bss.bssid)
 			bss.default_macaddr = true;
 
+	if (config.mbssid && length(config.bss) > MBSSID_MAX_BSS) {
+		let name = radio != null ? `${phy}.${radio}` : phy;
+
+		for (let bss in slice(config.bss, MBSSID_MAX_BSS))
+			hostapd.printf(`No MAC address for ${bss.ifname} on phy ${name}: exhausted, no BSSID Index above ${MBSSID_MAX_BSS - 1}`);
+		config.bss = slice(config.bss, 0, MBSSID_MAX_BSS);
+	}
+
+	// A station finds a nontransmitted BSSID only by its BSSID Index.
+	for (let i = 1; config.mbssid && i < length(config.bss); i++) {
+		let bss = config.bss[i];
+		if (bss.default_macaddr)
+			continue;
+
+		hostapd.printf(`BSSID ${bss.bssid} of ${bss.ifname} ignored with MBSSID enabled`);
+		delete bss.bssid;
+		bss.default_macaddr = true;
+	}
+
 	return config;
 }
 
@@ -1493,9 +2255,10 @@ function mld_add_bss(name, data, phy_list, prev)
 // config file, so a change to them must not destroy the netdev and all BSSes
 // attached to it.
 //
-// A radio that leaves the MLD removes only its own link. A radio that joins
-// gets a new netdev, as mt7996 keeps the state of a removed link until the
-// netdev goes.
+// A radio that leaves the MLD removes only its own link, and a radio within the
+// radio mask of the running netdev adds its link to it. cfg80211 cannot change
+// that mask while the netdev is up, so any other radio that joins gets a new
+// netdev.
 function mld_config_matches(data, config)
 {
 	if (!data.ifname || !data.config)
@@ -1504,7 +2267,8 @@ function mld_config_matches(data, config)
 	if (data.config.phy != config.phy)
 		return false;
 
-	if (mld_radio_mask(config.radios) & ~mld_radio_mask(data.config.radios))
+	let mask = data.has_wdev ? data.radio_mask : mld_radio_mask(data.config.radios);
+	if (mld_radio_mask(config.radios) & ~mask)
 		return false;
 
 	// cfg80211 refuses a link with another SSID while a link beacons
@@ -1604,19 +2368,20 @@ function mld_macaddr_list(new_mld, prev_mld)
 	return list;
 }
 
-function mld_set_config(config)
+function mld_set_config(config, recreate)
 {
 	let prev_mld = { ...hostapd.data.mld };
 	let new_mld = {};
 	let phy_list = {};
 	let new_config = !length(prev_mld) && length(config);
 
-	hostapd.printf(`Set MLD config: ${keys(config)}`);
+	if (!recreate)
+		hostapd.printf(`Set MLD config: ${keys(config)}`);
 
 	// find kept/new interfaces
 	for (let name, data in config) {
 		let prev = prev_mld[name];
-		if (prev && mld_config_matches(prev, data)) {
+		if (prev && !recreate?.[name] && mld_config_matches(prev, data)) {
 			let mask = mld_radio_mask(data.radios);
 			if (mask != mld_radio_mask(prev.config.radios))
 				hostapd.printf(`Keep MLD interface ${name}, radios ${mask} of mask ${prev.radio_mask}`);
@@ -1673,6 +2438,44 @@ function mld_set_config(config)
 	hostapd.printf(`Reload all interfaces`);
 	for (let name in hostapd.data.config)
 		mld_reload_interface(name);
+}
+
+// netifd's MLD config still names the radio of a link removed at its expiry, so
+// the link returns with the config of its radio, on the netdev as a radio that
+// joins does (mld_config_matches()).
+function mld_links_return(name, config)
+{
+	let recreate = {};
+
+	for (let bss in config.bss) {
+		let data = hostapd.data.mld[bss.ifname];
+		if (!bss.mld_ap || index(data?.removed_radios ?? [], config.radio_idx) < 0)
+			continue;
+
+		if (data.has_wdev && (data.radio_mask & (1 << config.radio_idx)))
+			data.removed_radios = filter(data.removed_radios, (r) => r != config.radio_idx);
+		else
+			recreate[bss.ifname] = true;
+	}
+
+	if (!length(recreate))
+		return;
+
+	let reload_iface = {};
+	for (let iface, bss_list in hostapd.bss)
+		for (let mld_name in recreate)
+			if (bss_list[mld_name])
+				reload_iface[iface] = true;
+
+	let mld_config = {};
+	for (let mld_name, data in hostapd.data.mld)
+		mld_config[mld_name] = data.config;
+
+	hostapd.printf(`Create MLD interface ${join(", ", keys(recreate))} again for its link on phy ${name}`);
+	mld_set_config(mld_config, recreate);
+
+	for (let iface in reload_iface)
+		mld_reload_interface(iface);
 }
 
 function dpp_find_bss(ifname)
@@ -1732,12 +2535,23 @@ function dpp_channel_handle_request(channel, req)
 			return libubus.STATUS_NOT_FOUND;
 		let val = data.enable ? "dd04506f9a1e" : "";
 		bss.ctrl("SET vendor_elements " + val);
-		bss.ctrl("UPDATE_BEACON");
+		bss.update_beacon();
 		return 0;
 
 	default:
 		return libubus.STATUS_METHOD_NOT_FOUND;
 	}
+}
+
+// The links of an AP MLD share one name, one ubus object and one hook. A restart
+// of one link publishes no object event, so nothing registers the hook again.
+function dpp_name_held_elsewhere(phy, name)
+{
+	for (let other, bss_list in hostapd.bss)
+		if (other != phy && bss_list[name])
+			return true;
+
+	return false;
 }
 
 function dpp_channel_handle_disconnect(channel)
@@ -1779,10 +2593,15 @@ let main_obj = {
 			radio: 0,
 		},
 		call: function(req) {
-			let phy_list = req.args.phy ? [ phy_name(req.args.phy, req.args.radio) ] : keys(hostapd.data.config);
+			let name = phy_name(req.args.phy, req.args.radio);
+			if (name && !hostapd.data.config[name])
+				return libubus.STATUS_NOT_FOUND;
+
+			let phy_list = name ? [ name ] : keys(hostapd.data.config);
 			for (let phy_name in phy_list) {
 				let phy = hostapd.data.config[phy_name];
 				let config = iface_load_config(phy.phy, phy.radio_idx, phy.orig_file);
+				mld_links_return(phy_name, config);
 				iface_set_config(phy_name, config);
 			}
 
@@ -1796,6 +2615,7 @@ let main_obj = {
 			up: true,
 			frequency: 0,
 			sec_chan_offset: 0,
+			ch_width: 0,
 			csa: true,
 			csa_count: 0,
 			no_link: true,
@@ -1815,6 +2635,7 @@ let main_obj = {
 
 			if (!req.args.up) {
 				delete hostapd.data.apsta_freq[phy];
+				hostapd.data.apsta_stopped[phy] = true;
 				iface.stop();
 				return 0;
 			}
@@ -1830,8 +2651,10 @@ let main_obj = {
 				 */
 				delete hostapd.data.apsta_freq[phy];
 
-				if (iface_channel_switch(phy, config))
+				if (iface_channel_switch(phy, config)) {
+					delete hostapd.data.apsta_stopped[phy];
 					return 0;
+				}
 
 				let phydev = phy_open(config.phy, config.radio_idx);
 				if (phydev)
@@ -1851,6 +2674,8 @@ let main_obj = {
 					let ret = iface.switch_channel(freq_info);
 					if (!ret)
 						return libubus.STATUS_UNKNOWN_ERROR;
+
+					delete hostapd.data.apsta_stopped[phy];
 					return 0;
 				}
 			}
@@ -1859,6 +2684,7 @@ let main_obj = {
 			if (!ret)
 				return libubus.STATUS_UNKNOWN_ERROR;
 
+			delete hostapd.data.apsta_stopped[phy];
 			return 0;
 		}
 	},
@@ -1942,6 +2768,7 @@ let main_obj = {
 			let config = iface_load_config(phy, radio, file);
 
 			hostapd.printf(`Set new config for phy ${name}: ${file}`);
+			mld_links_return(name, config);
 			iface_set_config(name, config);
 
 			if (hostapd.data.auth_obj)
@@ -2053,7 +2880,13 @@ let main_obj = {
 			if (removal == null)
 				return libubus.STATUS_NOT_SUPPORTED;
 
-			return removal;
+			if (removal.timed)
+				return mld_link_remove_times(removal);
+
+			// The caller reads the times once, and the driver can apply
+			// a larger count than the request named.
+			mld_link_remove_defer(req, phy, req.args.iface, bss,
+					      removal.removal_ms);
 		}
 	},
 	status: {
@@ -2068,6 +2901,7 @@ let main_obj = {
 				let is_pending = !!hostapd.data.pending_config[phy_name];
 				let iface = hostapd.interfaces[phy_name];
 				let state = iface?.state();
+				let cac = iface?.cac();
 				let is_running = iface && state == "ENABLED" && !is_pending;
 
 				for (let bss in config.bss) {
@@ -2089,6 +2923,7 @@ let main_obj = {
 							running: is_running,
 							pending: is_pending,
 							state,
+							cac,
 						};
 					} else {
 						entry = {
@@ -2097,6 +2932,7 @@ let main_obj = {
 							running: is_running,
 							pending: is_pending,
 							state,
+							cac,
 						};
 						if (config.radio_idx != null && config.radio_idx >= 0)
 							entry.radio = config.radio_idx;
@@ -2137,12 +2973,23 @@ function bss_event(type, name, data) {
 
 	data ??= {};
 	data.name = name;
-	hostapd.data.obj.notify(`bss.${type}`, data, null, null, null, -1);
+	hostapd.data.obj?.notify(`bss.${type}`, data, null, null, null, -1);
 	ubus.call("service", "event", { type: `hostapd.${name}.${type}`, data: {} });
 }
 
 return {
 	shutdown: function() {
+		// ubusd drops a reply to an object that is gone
+		for (let wait in hostapd.data.link_remove_wait)
+			mld_link_remove_reply(wait, wait.bss);
+
+		// Nothing serves the connection from here on, so a caller that
+		// still resolves an object waits for its own timeout.
+		hostapd.data.obj?.remove();
+		hostapd.data.auth_obj?.remove();
+		delete hostapd.data.obj;
+		delete hostapd.data.auth_obj;
+
 		for (let phy in hostapd.data.config)
 			iface_set_config(phy);
 		hostapd.udebug_set(null);
@@ -2163,11 +3010,27 @@ return {
 		bss_event("reload", name, { reconf: reconf != 0 });
 	},
 	bss_remove: function(phy, name, obj) {
-		delete hostapd.data.dpp_hooks[name];
+		mld_link_remove_answer(phy, name, obj);
+		if (!dpp_name_held_elsewhere(phy, name))
+			delete hostapd.data.dpp_hooks[name];
 		bss_event("remove", name);
 	},
+	// The AP MLD keeps its name on its other links, so the event names the
+	// radio of the link that stopped.
 	bss_link_removed: function(phy, name, obj) {
-		mld_link_bss_remove(phy, name);
+		mld_link_remove_answer(phy, name, obj);
+		if (!iface_link_reload_expired(phy, name))
+			mld_link_bss_remove(phy, name, obj);
+		bss_event("link_removed", name, { phy });
+	},
+	bss_link_remove_timed: function(phy, name, obj) {
+		iface_link_reload_timed(phy, name, obj);
+		mld_link_remove_answer(phy, name, obj);
+	},
+	cac_start: function(phy, cac) {
+		hostapd.data.obj?.notify("cac_start",
+			{ wiphy: hostapd.data.config[phy]?.phy, ...cac },
+			null, null, null, -1);
 	},
 	sta_auth: function(iface, sta) {
 		let msg = { iface, sta };
@@ -2203,6 +3066,8 @@ return {
 		});
 		if (response && response.response)
 			return response.response;
+		if (response && response.pending)
+			return true;
 		return null;
 	},
 	wps_m7_rx: function(ifname, addr, data) {

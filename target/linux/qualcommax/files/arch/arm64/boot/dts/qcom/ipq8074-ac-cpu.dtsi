@@ -1,26 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <dt-bindings/thermal/thermal.h>
-#include "ipq8074-cpr-regulator.dtsi"
 
-&cpu0 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
-};
+&apc_cpr {
+	vdd-supply = <&s3>;
 
-&cpu1 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
-};
-
-&cpu2 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
-};
-
-&cpu3 {
-	cpu-supply = <&apc_vreg>;
-	voltage-tolerance = <1>;
+	status = "okay";
 };
 
 &cpu0_thermal {
@@ -121,4 +106,10 @@
 					 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 		};
 	};
+};
+
+&npu_cpr {
+	vdd-supply = <&s4>;
+
+	status = "okay";
 };

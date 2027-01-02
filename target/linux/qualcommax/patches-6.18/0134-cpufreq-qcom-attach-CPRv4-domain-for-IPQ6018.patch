@@ -1,0 +1,52 @@
+From 2868d98f75b26355914636b053f6881a2fa818b3 Mon Sep 17 00:00:00 2001
+From: Robert Marko <robimarko@gmail.com>
+Date: Tue, 1 Dec 2026 15:53:57 +0100
+Subject: [PATCH] cpufreq: qcom: attach CPRv4 domain for IPQ6018
+
+Attach the CPU devices to the CPR power domain so their required OPPs
+request the matching CPR performance state during frequency changes.
+
+Make the domain optional for IPQ6018 so boards without a Linux-controlled
+CPU supply can still use the common CPU OPP table. If the CPU node names
+the domain, link the cpufreq device to the CPR provider before attaching
+the CPUs.
+
+Co-developed-by: Julius Bairaktaris <julius@bairaktaris.de>
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -56,6 +56,7 @@ struct qcom_cpufreq_match_data {
+ 			   struct qcom_cpufreq_drv *drv);
+ 	const char **pd_names;
+ 	unsigned int num_pd_names;
++	bool optional_pd;
+ 	bool link_cpr;
+ };
+ 
+@@ -424,6 +425,10 @@ static const struct qcom_cpufreq_match_d
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq6018 = {
+ 	.get_version = qcom_cpufreq_ipq6018_name_version,
++	.optional_pd = true,
++	.link_cpr = true,
++	.pd_names = (const char *[]) { "cpr" },
++	.num_pd_names = 1,
+ };
+ 
+ static const struct qcom_cpufreq_match_data match_data_ipq8064 = {
+@@ -572,7 +577,9 @@ static int qcom_cpufreq_probe(struct pla
+ 			}
+ 		}
+ 
+-		if (drv->data->pd_names) {
++		if (drv->data->pd_names &&
++		    (!drv->data->optional_pd ||
++		     of_property_present(cpu_dev->of_node, "power-domain-names"))) {
+ 			struct dev_pm_domain_attach_data attach_data = {
+ 				.pd_names = drv->data->pd_names,
+ 				.num_pd_names = drv->data->num_pd_names,

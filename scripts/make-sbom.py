@@ -11,6 +11,7 @@ import datetime
 import email.parser
 import json
 import os
+import re
 import sys
 import uuid
 
@@ -48,6 +49,13 @@ def parse_args():
     # fmt: on
     args = parser.parse_args()
     return args
+
+
+def get_licenses(field: str) -> list:
+    if re.search(r"\s(AND|OR|WITH)\s", field):
+        return [{"expression": field}]
+
+    return [{"license": {"name": name}} for name in field.split()]
 
 
 def get_apk_sbom(text: str, installed: set) -> list:
@@ -93,10 +101,7 @@ def get_apk_sbom(text: str, installed: set) -> list:
             element.update({"type": "application"})
 
         if 'license' in package:
-            licenses: list = []
-            for license in package["license"].split():
-                licenses.append({"license": {"name": license}})
-            element.update({"licenses": licenses})
+            element.update({"licenses": get_licenses(package["license"])})
 
         components.append(element)
 
@@ -143,10 +148,7 @@ def get_opkg_sbom(text: str, installed: set) -> list:
                 element.update({"type": "application"})
 
         if 'license' in package:
-            licenses: list = []
-            for license in package["license"].split():
-                licenses.append({"license": {"name": license}})
-            element.update({"licenses": licenses})
+            element.update({"licenses": get_licenses(package["license"])})
 
         if element:
             components.append(element)

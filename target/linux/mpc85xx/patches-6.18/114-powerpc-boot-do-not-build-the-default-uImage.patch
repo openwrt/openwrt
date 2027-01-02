@@ -1,0 +1,23 @@
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 22 Dec 2026 19:00:00 +0100
+Subject: [PATCH] powerpc/boot: do not build the default uImage
+
+With CONFIG_KERNEL_XZ the wrapper asks mkimage for xz compression, which
+mkimage does not support, and the build fails. OpenWrt creates the image
+of each board itself, so leave the default uImage out.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/boot/Makefile | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/arch/powerpc/boot/Makefile
++++ b/arch/powerpc/boot/Makefile
+@@ -288,7 +288,6 @@ image-$(CONFIG_PPC_CHRP)		+= zImage.chrp
+ image-$(CONFIG_PPC_EFIKA)		+= zImage.chrp
+ image-$(CONFIG_PPC_PMAC)		+= zImage.pmac
+ image-$(CONFIG_PPC_HOLLY)		+= dtbImage.holly
+-image-$(CONFIG_DEFAULT_UIMAGE)		+= uImage
+ image-$(CONFIG_EPAPR_BOOT)		+= zImage.epapr
+ 
+ #

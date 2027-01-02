@@ -248,7 +248,7 @@
 			};
 		};
 
-		mdio_aux: mdio-aux {
+		mdio_aux_ctrl: mdio-aux {
 			compatible = "realtek,rtl9300-aux-mdio";
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -256,6 +256,12 @@
 			pinctrl-names = "default";
 
 			status = "disabled";
+
+			mdio_aux_bus0: mdio@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
 		};
 
 		mdio_serdes: mdio-serdes {
@@ -307,14 +313,6 @@
 			};
 			serdes9: serdes@9 {
 				reg = <9>;
-				#pcs-cells = <1>;
-			};
-			serdes10: serdes@10 {
-				reg = <10>;
-				#pcs-cells = <1>;
-			};
-			serdes11: serdes@11 {
-				reg = <11>;
 				#pcs-cells = <1>;
 			};
 		};

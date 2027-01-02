@@ -1,0 +1,189 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 24 Nov 2026 12:00:00 +0100
+Subject: [PATCH] AP MLD: end a non-MLD STA with the MLD address of an MLO
+ Authentication
+
+A non-MLO STA that leaves an AP MLD without a Deauthentication that the
+AP MLD hears can come back as a non-AP MLD on another link, with its
+MAC address as the MLD MAC address. The non-MLD STA entry on the first
+link is the same device (IEEE Std 802.11be-2024, 4.5.3.3). With full AP
+client state, ap_sta_re_add() of the new STA entry frees it with the
+link STAs of the address, also an authorised entry with management
+frame protection, which then ends without the SA Query procedure.
+
+At transaction 1 of an MLO Authentication, check the non-MLD STA
+entries of the MLD MAC address on the other links of the AP MLD. End
+such an entry without management frame protection, or before it is
+authorised, with its driver station before the STA entry of the non-AP
+MLD is added, also where the driver keeps no full AP client state. With
+management frame protection, an authorised entry keeps its association
+until the SA Query procedure ends it (IEEE Std 802.11-2024, 11.3.5.3
+e)): start the SA Query procedure for the entry and refuse the
+Authentication frame until the procedure times out. After the timeout,
+the non-AP MLD authenticates with Open System or SAE authentication
+only, without a driver station, as a non-MLO STA with the address of a
+non-AP MLD on another link does, and the non-MLD entry with its driver
+station and keys stays until the (Re)Association of the non-AP MLD
+succeeds.
+
+A non-MLD STA can change from one affiliated AP of an AP MLD to another,
+as between the APs of an ESS, so a non-MLD STA entry of the address
+associated on another link is the same device too. At an Authentication
+frame on the new link, ap_sta_re_add() deleted the driver station that
+both links share, also that of an association with management frame
+protection, and after the new association the prune of the old entry
+cleared the authorised flag of that station and its disassociation
+callback removed it. Authenticate such a STA beside its association on
+the other link, without the driver station, as the STA of the other
+kind, with Open System and SAE authentication only. With management
+frame protection, refuse the (Re)Association Request temporarily, with
+the association comeback time, and start the SA Query procedure of the
+association on the other link, as for an association on the same link
+(IEEE Std 802.11-2024, 11.3.5.3 e)). The association on the other link,
+with its driver station, ends when the (Re)Association of the STA
+succeeds.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -5778,6 +5778,44 @@ static int other_link_sta_check(struct h
+ }
+ 
+ 
++/* A non-MLD STA on another link of the AP MLD is the same device as a non-MLD
++ * STA of the address on this link, which can change links as between the APs
++ * of an ESS */
++static struct sta_info * other_link_non_mld_sta_get(struct hostapd_data *hapd,
++						    struct hostapd_data *link,
++						    const u8 *addr)
++{
++	struct sta_info *sta;
++
++	if (link == hapd)
++		return NULL;
++
++	sta = ap_get_sta(link, addr);
++	if (!sta || ap_sta_is_mld(link, sta))
++		return NULL;
++	return sta;
++}
++
++
++bool hostapd_non_mld_assoc_other_link(struct hostapd_data *hapd,
++				      const u8 *addr)
++{
++	struct hostapd_data *link;
++	struct sta_info *sta;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return false;
++
++	for_each_mld_link(link, hapd) {
++		sta = other_link_non_mld_sta_get(hapd, link, addr);
++		if (sta && (sta->flags & WLAN_STA_ASSOC))
++			return true;
++	}
++
++	return false;
++}
++
++
+ static void other_link_sta_free(struct hostapd_data *hapd, const u8 *addr,
+ 				bool mld)
+ {
+@@ -5786,6 +5824,8 @@ static void other_link_sta_free(struct h
+ 
+ 	for_each_mld_link(link, hapd) {
+ 		sta = other_link_sta_get(hapd, link, addr, mld);
++		if (!sta && !mld)
++			sta = other_link_non_mld_sta_get(hapd, link, addr);
+ 		if (sta)
+ 			ap_free_sta_all_links(link, sta);
+ 	}
+@@ -6176,7 +6216,11 @@ static void handle_auth(struct hostapd_d
+ 		if (resp != WLAN_STATUS_SUCCESS)
+ 			goto fail;
+ 		other_link = other_link_sta_check(hapd, sa, false);
++		if (!other_link && hostapd_non_mld_assoc_other_link(hapd, sa))
++			other_link = 1;
+ 	}
++	if (mld_sta && auth_transaction == 1 && auth_alg != WLAN_AUTH_PASN)
++		other_link = other_link_sta_check(hapd, sa, true);
+ 	/* The STA entry authenticates beside the association of the other
+ 	 * link, without the driver station of the address. As in handle_assoc()
+ 	 * for the same STA, only Open System and SAE authentication are
+@@ -7234,6 +7278,36 @@ static bool check_sa_query(struct hostap
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* A non-MLD STA that authenticated beside its association on another link of
++ * the AP MLD: the SA Query procedure of that association runs at the
++ * (Re)Association of the STA, as for an association on this link (IEEE Std
++ * 802.11-2024, 11.3.5.3 e)). */
++static bool other_link_sa_query_check(struct hostapd_data *hapd,
++				      struct sta_info *sta,
++				      const u8 *ies, size_t ies_len,
++				      bool enc_assoc)
++{
++	struct hostapd_data *link;
++	struct sta_info *other;
++
++	if (ap_sta_is_mld(hapd, sta))
++		return false;
++
++	for_each_mld_link(link, hapd) {
++		other = other_link_non_mld_sta_get(hapd, link, sta->addr);
++		/* The authentication algorithm of the other entry is not the
++		 * one of this request */
++		if (other &&
++		    check_sa_query(link, other, 0, ies, ies_len, enc_assoc))
++			return true;
++	}
++
++	return false;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static int __check_assoc_ies(struct hostapd_data *hapd, struct sta_info *sta,
+ 			     const u8 *ies, size_t ies_len,
+ 			     struct ieee802_11_elems *elems,
+@@ -9673,8 +9747,10 @@ static void handle_assoc(struct hostapd_
+ 	}
+ 
+ 	if (sta->other_link_assoc &&
+-	    other_link_sta_check(hapd, sta->addr,
+-				 ap_sta_is_mld(hapd, sta)) < 0) {
++	    (other_link_sta_check(hapd, sta->addr,
++				  ap_sta_is_mld(hapd, sta)) < 0 ||
++	     other_link_sa_query_check(hapd, sta, pos, left,
++				       fc & WLAN_FC_PROTECTED))) {
+ 		resp = WLAN_STATUS_ASSOC_REJECTED_TEMPORARILY;
+ 		goto fail;
+ 	}
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -311,6 +311,8 @@ const char * sae_get_password(struct hos
+ struct sta_info * hostapd_ml_get_assoc_sta(struct hostapd_data *hapd,
+ 					   struct sta_info *sta,
+ 					   struct hostapd_data **assoc_hapd);
++bool hostapd_non_mld_assoc_other_link(struct hostapd_data *hapd,
++				      const u8 *addr);
+ int hostapd_process_assoc_ml_info(struct hostapd_data *hapd,
+ 				  struct sta_info *sta,
+ 				  const u8 *ies, size_t ies_len,
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -376,8 +376,8 @@ struct sta_info {
+ 	 * which keeps its association until the SA Query procedure ends it */
+ 	bool non_mld_peer;
+ 	/* The driver station of the address belongs to an entry on another
+-	 * link, the association of this device as the other kind of STA, which
+-	 * ends at the (Re)Association of this entry */
++	 * link, the association of this device as the other kind of STA or as
++	 * a non-MLD STA, which ends at the (Re)Association of this entry */
+ 	bool other_link_assoc;
+ 
+ 	/* Negotiated TID-to-link mapping, on the station of the association

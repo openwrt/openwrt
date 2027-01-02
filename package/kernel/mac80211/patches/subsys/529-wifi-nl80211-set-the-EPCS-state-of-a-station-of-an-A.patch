@@ -1,0 +1,289 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: nl80211: set the EPCS state of a station of an AP MLD
+
+An AP MLD with EPCS priority access enabled for an associated non-AP
+MLD can give the frames of that station priority on each link, with an
+EDCA parameter set of its own. User space runs the EPCS frame exchange,
+but NL80211_CMD_EPCS_CFG configures only a non-AP MLD interface, so the
+driver of an AP MLD never learns the state.
+
+Accept the command on an AP interface as well, with the MLD address of
+the station in NL80211_ATTR_MAC. NL80211_ATTR_EPCS enables EPCS priority
+access, and the entries of NL80211_ATTR_MLO_LINKS give the EDCA
+parameter set of each link in the form of NL80211_CMD_SET_WIPHY. A
+command replaces the whole state of the station, since one EPCS
+Priority Access Enable Response frame carries the sets of all links.
+Add an extended feature with which the driver declares that it applies
+the state.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -2937,6 +2937,25 @@ struct ieee80211_txq_params {
+ };
+ 
+ /**
++ * struct cfg80211_sta_epcs_params - EPCS priority access of a station
++ *
++ * Used with %NL80211_CMD_EPCS_CFG on an AP MLD interface.
++ *
++ * @mac: MLD address of the non-AP MLD
++ * @enable: EPCS priority access is in the enabled state
++ * @edca_links: links with an EDCA parameter set in @edca
++ * @edca: EDCA parameter set of each link in @edca_links, indexed by link
++ *	ID and &enum nl80211_ac
++ */
++struct cfg80211_sta_epcs_params {
++	const u8 *mac;
++	bool enable;
++	u16 edca_links;
++	struct ieee80211_txq_params edca[IEEE80211_MLD_MAX_NUM_LINKS]
++					[NL80211_NUM_ACS];
++};
++
++/**
+  * DOC: Scanning and BSS list handling
+  *
+  * The scanning process itself is fairly simple, but cfg80211 offers quite
+@@ -5665,6 +5684,9 @@ struct mgmt_frame_regs {
+  *	request. The driver ignores the cookie of a mapping that ended already.
+  *	(invoked with the wiphy mutex held)
+  * @set_epcs: Enable/Disable EPCS for station mode.
++ * @set_sta_epcs: for an AP MLD, set the EPCS priority access state of an
++ *	associated non-AP MLD, see %NL80211_CMD_EPCS_CFG.
++ *	(invoked with the wiphy mutex held)
+  * @get_radio_mask: get bitmask of radios in use.
+  *	(invoked with the wiphy mutex held)
+  * @assoc_ml_reconf: Request a non-AP MLO connection to perform ML
+@@ -6069,6 +6091,8 @@ struct cfg80211_ops {
+ 				   struct cfg80211_ml_reconf_req *req);
+ 	int	(*set_epcs)(struct wiphy *wiphy, struct net_device *dev,
+ 			    bool val);
++	int	(*set_sta_epcs)(struct wiphy *wiphy, struct net_device *dev,
++				struct cfg80211_sta_epcs_params *params);
+ 	int	(*start_pd)(struct wiphy *wiphy, struct wireless_dev *wdev);
+ 	void	(*stop_pd)(struct wiphy *wiphy, struct wireless_dev *wdev);
+ };
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1424,6 +1424,17 @@
+  * @NL80211_CMD_EPCS_CFG: EPCS configuration for a station. Used by userland to
+  *	control EPCS configuration. Used to notify userland on the current state
+  *	of EPCS.
++ *	On an AP MLD interface, set the EPCS priority access state of the
++ *	associated non-AP MLD whose MLD address %NL80211_ATTR_MAC holds:
++ *	enabled with %NL80211_ATTR_EPCS, torn down without it. While enabled,
++ *	each entry of %NL80211_ATTR_MLO_LINKS gives the EDCA parameter set of
++ *	one link in %NL80211_ATTR_MLO_LINK_ID and
++ *	%NL80211_ATTR_WIPHY_TXQ_PARAMS, with an entry for each AC. A command
++ *	replaces the whole state of the station. If the driver fails to set
++ *	the state of a link, the command fails and leaves EPCS priority
++ *	access torn down for the station on all links; user space then sends
++ *	the EPCS Priority Access Teardown frame. See
++ *	%NL80211_EXT_FEATURE_AP_EPCS.
+  *
+  * @NL80211_CMD_NAN_NEXT_DW_NOTIFICATION: This command is used to notify
+  *	user space about the next NAN Discovery Window (DW). User space may use
+@@ -3232,7 +3243,7 @@ enum nl80211_commands {
+  *      to be removed from the MLO association.
+  *
+  * @NL80211_ATTR_EPCS: Flag attribute indicating that EPCS is enabled for a
+- *	station interface.
++ *	station interface, or for a station of an AP MLD interface.
+  *
+  * @NL80211_ATTR_EXT_MLD_CAPA_AND_OPS: Extended MLD capabilities and operations.
+  *	For association and link reconfiguration, indicates extra capabilities
+@@ -7621,6 +7632,9 @@ enum nl80211_feature_flags {
+  *	%NL80211_ATTR_MBSSID_CRIT_UPDATE in the beacon of the transmitted
+  *	BSSID. The driver clears the Nontransmitted BSSIDs Critical Update flag
+  *	(9.4.1.4) in a Beacon frame in which no profile keeps its flag.
++ * @NL80211_EXT_FEATURE_AP_EPCS: The driver applies the EPCS priority access
++ *	state of an associated non-AP MLD, set with %NL80211_CMD_EPCS_CFG on
++ *	the AP MLD interface.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7714,6 +7728,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_AP_NEG_TTLM,
+ 	NL80211_EXT_FEATURE_STA_PROF_CNTDWN,
+ 	NL80211_EXT_FEATURE_MBSSID_CRIT_UPDATE,
++	NL80211_EXT_FEATURE_AP_EPCS,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -20118,6 +20118,106 @@ out:
+ 	return err;
+ }
+ 
++static int nl80211_parse_sta_epcs_link(struct wireless_dev *wdev,
++				       struct nlattr **tb,
++				       struct cfg80211_sta_epcs_params *params,
++				       struct netlink_ext_ack *extack)
++{
++	struct nlattr *qtb[NL80211_TXQ_ATTR_MAX + 1];
++	struct ieee80211_txq_params txq;
++	struct nlattr *nl_txq;
++	unsigned int acs = 0;
++	int rem, err;
++	u8 link_id;
++
++	if (!tb[NL80211_ATTR_MLO_LINK_ID] ||
++	    !tb[NL80211_ATTR_WIPHY_TXQ_PARAMS])
++		return -EINVAL;
++
++	link_id = nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
++	if (!(wdev->valid_links & BIT(link_id)))
++		return -ENOLINK;
++
++	if (params->edca_links & BIT(link_id))
++		return -EINVAL;
++
++	nla_for_each_nested(nl_txq, tb[NL80211_ATTR_WIPHY_TXQ_PARAMS], rem) {
++		err = nla_parse_nested_deprecated(qtb, NL80211_TXQ_ATTR_MAX,
++						  nl_txq, txq_params_policy,
++						  extack);
++		if (err)
++			return err;
++
++		err = parse_txq_params(qtb, &txq);
++		if (err)
++			return err;
++
++		if (acs & BIT(txq.ac))
++			return -EINVAL;
++
++		acs |= BIT(txq.ac);
++		txq.link_id = link_id;
++		params->edca[link_id][txq.ac] = txq;
++	}
++
++	if (acs != GENMASK(NL80211_NUM_ACS - 1, 0))
++		return -EINVAL;
++
++	params->edca_links |= BIT(link_id);
++
++	return 0;
++}
++
++static int nl80211_set_sta_epcs(struct cfg80211_registered_device *rdev,
++				struct net_device *dev, struct genl_info *info)
++{
++	struct cfg80211_sta_epcs_params *params __free(kfree) = NULL;
++	struct wireless_dev *wdev = dev->ieee80211_ptr;
++	struct nlattr **tb __free(kfree) = NULL;
++	struct nlattr *link;
++	int rem, err;
++
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_AP_EPCS))
++		return -EOPNOTSUPP;
++
++	if (!wdev->valid_links || !info->attrs[NL80211_ATTR_MAC])
++		return -EINVAL;
++
++	params = kzalloc_obj(*params);
++	if (!params)
++		return -ENOMEM;
++
++	params->mac = nla_data(info->attrs[NL80211_ATTR_MAC]);
++	params->enable = nla_get_flag(info->attrs[NL80211_ATTR_EPCS]);
++
++	if (!info->attrs[NL80211_ATTR_MLO_LINKS])
++		return rdev_set_sta_epcs(rdev, dev, params);
++
++	if (!params->enable)
++		return -EINVAL;
++
++	tb = kcalloc(NL80211_ATTR_MAX + 1, sizeof(*tb), GFP_KERNEL);
++	if (!tb)
++		return -ENOMEM;
++
++	nla_for_each_nested(link, info->attrs[NL80211_ATTR_MLO_LINKS], rem) {
++		err = nla_parse_nested(tb, NL80211_ATTR_MAX, link, NULL,
++				       info->extack);
++		if (err)
++			return err;
++
++		err = nl80211_parse_sta_epcs_link(wdev, tb, params,
++						  info->extack);
++		if (err) {
++			NL_SET_BAD_ATTR(info->extack, link);
++			return err;
++		}
++	}
++
++	return rdev_set_sta_epcs(rdev, dev, params);
++}
++
+ static int
+ nl80211_epcs_cfg(struct sk_buff *skb, struct genl_info *info)
+ {
+@@ -20126,6 +20226,9 @@ nl80211_epcs_cfg(struct sk_buff *skb, st
+ 	struct wireless_dev *wdev = dev->ieee80211_ptr;
+ 	bool val;
+ 
++	if (wdev->iftype == NL80211_IFTYPE_AP)
++		return nl80211_set_sta_epcs(rdev, dev, info);
++
+ 	if (wdev->iftype != NL80211_IFTYPE_STATION &&
+ 	    wdev->iftype != NL80211_IFTYPE_P2P_CLIENT)
+ 		return -EOPNOTSUPP;
+--- a/net/wireless/rdev-ops.h
++++ b/net/wireless/rdev-ops.h
+@@ -1712,4 +1712,20 @@ rdev_set_epcs(struct cfg80211_registered
+ 	return ret;
+ }
+ 
++static inline int
++rdev_set_sta_epcs(struct cfg80211_registered_device *rdev,
++		  struct net_device *dev,
++		  struct cfg80211_sta_epcs_params *params)
++{
++	struct wiphy *wiphy = &rdev->wiphy;
++	int ret = -EOPNOTSUPP;
++
++	trace_rdev_set_sta_epcs(wiphy, dev, params);
++	if (rdev->ops->set_sta_epcs)
++		ret = rdev->ops->set_sta_epcs(wiphy, dev, params);
++	trace_rdev_return_int(wiphy, ret);
++
++	return ret;
++}
++
+ #endif /* __CFG80211_RDEV_OPS */
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -3339,6 +3339,29 @@ TRACE_EVENT(rdev_set_epcs,
+ 		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->val)
+ );
+ 
++TRACE_EVENT(rdev_set_sta_epcs,
++	TP_PROTO(struct wiphy *wiphy, struct net_device *netdev,
++		 struct cfg80211_sta_epcs_params *params),
++	TP_ARGS(wiphy, netdev, params),
++	TP_STRUCT__entry(
++		WIPHY_ENTRY
++		NETDEV_ENTRY
++		MAC_ENTRY(mac)
++		__field(bool, enable)
++		__field(u16, edca_links)
++	),
++	TP_fast_assign(
++		WIPHY_ASSIGN;
++		NETDEV_ASSIGN;
++		MAC_ASSIGN(mac, params->mac);
++		__entry->enable = params->enable;
++		__entry->edca_links = params->edca_links;
++	),
++	TP_printk(WIPHY_PR_FMT ", " NETDEV_PR_FMT ", sta: %pM, enable: %d, edca links: 0x%x",
++		  WIPHY_PR_ARG, NETDEV_PR_ARG, __entry->mac, __entry->enable,
++		  __entry->edca_links)
++);
++
+ /*************************************************************
+  *	     cfg80211 exported functions traces		     *
+  *************************************************************/

@@ -29,6 +29,7 @@ Initiate an 802.11v transition request.
 | neighbors | array | no | BSS Transition Candidate List |
 | abridged | bool | no | prefer APs in the BSS Transition Candidate List |
 | dialog_token | int32 | no | identifier for the request/report transaction |
+| link_removal_imminent | bool | no | set Link Removal Imminent bit; sent as 0 unless the BSS is a link of an AP MLD of two or more links (IEEE 802.11be-2024 9.6.13.9); with the bit sent, a client MLD of two or more links is not disassociated at the end of disassociation_timer |
 | mbo_reason | int32 | no | MBO Transition Reason Code Attribute |
 | cell_pref | int32 | no | MBO Cellular Data Connection Preference Attribute |
 | reassoc_delay | int32 | no | MBO Re-association retry delay |
@@ -57,15 +58,19 @@ Dynamically remove a BSS configuration.
 
 
 ## del_client
-Kick a client off the network.
+Kick a client off the network, or with `ban_only` change its ban alone.
 
 ### arguments
 | Name | Type | Required | Description |
 |---|---|---|---|
 | addr | string | yes | client MAC address |
 | reason | int32 | no | 802.11 reason code |
-| deauth | bool | no | deauthenticates client instead of disassociating |
-| ban_time | int32 | no | ban client for N milliseconds |
+| deauth | bool | no | deauthenticates the client: a client that hostapd holds as associated gets a Disassociation with the reason at once and a Deauthentication with the same reason 2 s later; where the client does not acknowledge the Disassociation, hostapd keeps it in the driver until the Deauthentication, so that a client with MFP gets that frame protected; a call for an address whose Deauthentication an earlier call still holds back sends nothing, and that Deauthentication keeps its time and reason; any other address gets the Deauthentication at once |
+| deauth_now | bool | no | with deauth: the client gets the Deauthentication alone, at once, also where hostapd holds it as associated; a Deauthentication that an earlier call still holds back for the address is cancelled, and the new one carries the reason of this call |
+| ban_time | int32 | no | ban client for N milliseconds; a ban of the MLD address of a client MLD refuses it on each link, and a ban of a link address refuses that link address |
+| ban_status | int32 | no | Status Code the ban answers the client's authentication and association with, 1 to 65535 (default 17) |
+| ban_only | bool | no | sends no frame and leaves an associated client connected; only ban_time and ban_status apply, and a ban_time of 0 ends a ban |
+| silent | bool | no | removes the client from hostapd and the driver with no frame, on every link of a client MLD; reason, deauth and deauth_now do not apply, and ban_only takes precedence; the address ff:ff:ff:ff:ff:ff removes every client of the BSS and every non-AP MLD that has a link on it, as the path without silent does |
 
 ### example
 `ubus call hostapd.wl5-fb del_client '{ "addr": "68:2f:67:8b:98:ed", "reason": 5, "deauth": true, "ban_time": 10000 }'`
@@ -246,7 +251,7 @@ List banned clients.
 
 
 ## notify_response
-When enabled, hostapd will send a ubus notification and wait for a response before responding to various requests. This is used by e.g. usteer to make it possible to ignore probe requests.
+When enabled, hostapd will send a ubus notification and wait for a response before responding to various requests. This is used by e.g. usteer to make it possible to ignore probe requests. The `address` of an `auth` or `assoc` notification is the MLD address of a client MLD.
 
 :warning: enabling this will cause hostapd to stop responding to probe requests unless a ubus subscriber responds to the ubus notifications.
 
@@ -286,6 +291,7 @@ Send a Beacon Measurement Request to a client.
 | mode | int32 | yes | mode to be used for measurement (0: passive, 1: active, 2: beacon table) |
 | bssid | string | no | filter BSSes in Beacon Measurement Report by BSSID |
 | ssid | string | no | filter BSSes in Beacon Measurement Report by SSID|
+| last_indication | bool | no | ask the client to mark the reports in the last frame of its response (Last Beacon Report Indication Request subelement). One frame can give several `beacon-report` events with the same `token`, and an event without `report` carries no indication |
 
 
 ## rrm_nr_get_own
@@ -367,10 +373,10 @@ Initiate a channel switch.
 | vht | bool | no | enable 802.11ac |
 | he | bool | no | enable 802.11ax |
 | block_tx | bool | no | block transmission during CSA period |
-| csa_force | bool | no | restart the interface in case the CSA fails |
+| force | bool | no | restart the interface in case the CSA fails |
 
 ## example
-`ubus call hostapd.wl5-fb switch_chan '{ "freq": 5180, "bcn_count": 10, "center_freq1": 5210, "bandwidth": 80, "he": 1, "block_tx": 1, "csa_force": 0 }'`
+`ubus call hostapd.wl5-fb switch_chan '{ "freq": 5180, "bcn_count": 10, "center_freq1": 5210, "bandwidth": 80, "he": 1, "block_tx": 1, "force": 0 }'`
 
 
 ## update_airtime

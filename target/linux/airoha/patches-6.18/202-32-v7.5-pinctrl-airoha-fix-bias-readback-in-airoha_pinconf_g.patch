@@ -1,0 +1,31 @@
+From e76e2a74778732a4aafa479cef20ee7aa1121707 Mon Sep 17 00:00:00 2001
+From: Vikrant Yadav <vikrantyadav4802@gmail.com>
+Date: Fri, 23 Oct 2026 23:27:10 +0530
+Subject: [PATCH] pinctrl: airoha: fix bias readback in airoha_pinconf_get()
+
+In airoha_pinconf_get(), the last branch of bias check
+"else if (pull_up || pull_down)", has no check on the requested
+parameter. It was meant to reject PIN_CONFIG_BIAS_DISABLE when a pull
+is enabled, but it also runs for PIN_CONFIG_BIAS_PULL_UP and
+PIN_CONFIG_BIAS_PULL_DOWN. When the pin really has that pull set, the
+earlier PULL_UP/PULL_DOWN checks do not reject it, so the execution
+reaches this branch, which returns -EINVAL. Reading back a pull-up or
+pull-down therefore always fails.
+
+Signed-off-by: Vikrant Yadav <vikrantyadav4802@gmail.com>
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/pinctrl/airoha/pinctrl-airoha.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/pinctrl/airoha/pinctrl-airoha.c
++++ b/drivers/pinctrl/airoha/pinctrl-airoha.c
+@@ -578,7 +578,7 @@ static int airoha_pinconf_get(struct pin
+ 		else if (param == PIN_CONFIG_BIAS_PULL_DOWN &&
+ 			 !(pull_down && !pull_up))
+ 			return -EINVAL;
+-		else if (pull_up || pull_down)
++		else if (param == PIN_CONFIG_BIAS_DISABLE && (pull_up || pull_down))
+ 			return -EINVAL;
+ 
+ 		arg = 1;

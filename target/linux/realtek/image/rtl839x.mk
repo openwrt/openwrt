@@ -37,8 +37,8 @@ define Device/edgecore_ecs4100-12ph
 	kmod-eeprom-at24 \
 	kmod-hwmon-adt7470 \
 	kmod-hwmon-lm75 \
-	kmod-thermal \
-	realtek-poe
+	kmod-thermal
+  FEED_DEVICE_PACKAGES := realtek-poe
 endef
 TARGET_DEVICES += edgecore_ecs4100-12ph
 
@@ -54,7 +54,8 @@ define Device/hpe_1920-48g-poe
   $(Device/hpe_1920)
   SOC := rtl8393
   DEVICE_MODEL := 1920-48G-PoE (JG928A)
-  DEVICE_PACKAGES += realtek-poe kmod-hwmon-gpiofan
+  DEVICE_PACKAGES += kmod-hwmon-gpiofan
+  FEED_DEVICE_PACKAGES += realtek-poe
   H3C_DEVICE_ID := 0x0001002b
 endef
 TARGET_DEVICES += hpe_1920-48g-poe
@@ -122,7 +123,7 @@ define Device/zyxel_gs1900-48hp-a1
   DEVICE_MODEL := GS1900-48HP
   DEVICE_VARIANT := A1
   ZYXEL_VERS := AAHO
-  DEVICE_PACKAGES += realtek-poe
+  FEED_DEVICE_PACKAGES += realtek-poe
 endef
 TARGET_DEVICES += zyxel_gs1900-48hp-a1
 
@@ -148,14 +149,10 @@ define Device/zyxel_gs1920-24-v1
 endef
 TARGET_DEVICES += zyxel_gs1920-24-v1
 
-define Device/zyxel_gs1920-24hp
+define Device/zyxel_gs1920-24hp-v1
   $(Device/zyxel_gs1920)
   DEVICE_MODEL := GS1920-24HP
   DEVICE_PACKAGES += kmod-pse-realtek-mcu-i2c
-endef
-
-define Device/zyxel_gs1920-24hp-v1
-  $(Device/zyxel_gs1920-24hp)
   SOC := rtl8392
   FLASH_ADDR := 0xb40c0000
   IMAGE_SIZE := 12144k
@@ -164,10 +161,19 @@ endef
 TARGET_DEVICES += zyxel_gs1920-24hp-v1
 
 define Device/zyxel_gs1920-24hp-v2
-  $(Device/zyxel_gs1920-24hp)
+  DEVICE_VENDOR := Zyxel
+  DEVICE_MODEL := GS1920-24HP
   SOC := rtl8391
   FLASH_ADDR := 0xb4210000
   IMAGE_SIZE := 30720k
   DEVICE_VARIANT := v2
+  DEVICE_COMPAT_VERSION := 2.0
+  DEVICE_COMPAT_MESSAGE := Upgrade target partition has changed from 'firmware' \
+	to 'factory' (includes the loader now). Do not force this upgrade; \
+	manually add the device compatible to /lib/upgrade/platform.sh to the \
+	case where other Zyxel devices use 'factory' as upgrade target.
+  DEVICE_PACKAGES += kmod-hwmon-lm85 kmod-pse-realtek-mcu-i2c
+  ZYNFW_ALIGN := 0x10000
+  $(Device/zyxel_zynos)
 endef
 TARGET_DEVICES += zyxel_gs1920-24hp-v2

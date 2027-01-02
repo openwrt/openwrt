@@ -74,6 +74,23 @@ endef
 $(eval $(call KernelPackage,gpio-it87))
 
 
+define KernelPackage/gpio-latch
+  SUBMENU:=$(GPIO_MENU)
+  TITLE:=GPIO latch driver
+  KCONFIG:=CONFIG_GPIO_LATCH
+  DEPENDS:=@GPIO_SUPPORT
+  FILES:=$(LINUX_DIR)/drivers/gpio/gpio-latch.ko
+  AUTOLOAD:=$(call AutoProbe,gpio-latch)
+endef
+
+define KernelPackage/gpio-latch/description
+  Kernel module for GPIO multiplexers based on latches connected to
+  other GPIOs
+endef
+
+$(eval $(call KernelPackage,gpio-latch))
+
+
 define KernelPackage/gpio-line-mux
   SUBMENU:=$(GPIO_MENU)
   TITLE:=Virtual GPIO line multiplexer

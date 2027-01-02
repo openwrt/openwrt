@@ -43,7 +43,7 @@ define Build/at91-sdcard
 	$(AT91_SD_BOOT_PARTSIZE) \
 	$(CONFIG_TARGET_ROOTFS_PARTSIZE)
 
-  gzip -nc9 $@.img > $@
+  libdeflate-gzip -12 -n -c $@.img > $@
 
   rm -f $@.img $@.boot $@-uboot.env $@-uboot-env.txt)
 endef
@@ -122,7 +122,7 @@ ifeq ($(strip $(CONFIG_EXTERNAL_KERNEL_TREE)),"")
     DEVICE_MODEL := WB50N
     DEVICE_DTS := at91-wb50n
     DEVICE_PACKAGES := \
-	  kmod-mmc-at91 kmod-ath6kl-sdio ath6k-firmware \
+	  kmod-ath6kl-sdio ath6k-firmware \
 	  kmod-usb-storage kmod-fs-vfat kmod-fs-msdos \
 	  kmod-leds-gpio
     BLOCKSIZE := 128k

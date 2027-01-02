@@ -1,0 +1,29 @@
+From ba6be62b1a31600eabe2103fac8ddd64813634d9 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:23:08 -0800
+Subject: [PATCH] crypto: amcc - don't log a short source scatterlist
+
+crypto4xx_build_pd() logs an error when the source scatterlist is
+shorter than the request. That is a bad request from the caller, not
+a device problem, and it is on the data path, so any user of the
+algorithms can fill the log with it. Just return the error.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -556,10 +556,8 @@ int crypto4xx_build_pd(struct crypto_asy
+ 
+ 	/* figure how many gd are needed */
+ 	src_nents = sg_nents_for_len(src, assoclen + datalen);
+-	if (src_nents < 0) {
+-		dev_err(dev->core_dev->device, "Invalid number of src SG.\n");
++	if (src_nents < 0)
+ 		return src_nents;
+-	}
+ 
+ 	if (assoclen) {
+ 		nbytes += assoclen;

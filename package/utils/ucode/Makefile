@@ -8,17 +8,17 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ucode
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL=https://github.com/jow-/ucode.git
-PKG_SOURCE_DATE:=2026-07-09
-PKG_SOURCE_VERSION:=b885dd0fe1e974551fb1233ca5f3aa74d80b74d9
-PKG_MIRROR_HASH:=654ba9dc8714aa8caf75ef422962fb465c2b21c8fbe4518a47f9de391cce6e71
-PKG_MAINTAINER:=Jo-Philipp Wich <jo@mein.io>
+PKG_SOURCE_URL=https://github.com/ucode-lang/ucode.git
+PKG_SOURCE_DATE:=2026-12-13
+PKG_SOURCE_VERSION:=fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe
+PKG_MIRROR_HASH:=2364d0ef01f119365e003e84b8cf4ee92aef4cd97a4951fc2fdba7f9074b2712
+PKG_MAINTAINER:=
 PKG_LICENSE:=ISC
 
-PKG_ABI_VERSION:=20230711
+PKG_ABI_VERSION:=20261009
 PKG_BUILD_DEPENDS:=libmd
 HOST_BUILD_DEPENDS:=libjson-c/host
 
@@ -54,7 +54,10 @@ CMAKE_HOST_OPTIONS += \
 	-DDEBUG_SUPPORT=ON \
 	-DLOG_SUPPORT=OFF \
 	-DZLIB_SUPPORT=ON \
-	-DDIGEST_SUPPORT=OFF
+	-DDIGEST_SUPPORT=OFF \
+	-DFFI_SUPPORT=OFF \
+	-DNETADDR_SUPPORT=OFF \
+	-DSERIAL_SUPPORT=OFF
 
 
 define Package/ucode/default
@@ -74,6 +77,15 @@ define Package/ucode/description
  script language and Jinja-inspired templating.
 endef
 
+define Package/udbg
+  $(Package/ucode/default)
+  TITLE:=ucode interactive debugger client
+  DEPENDS:=+libucode
+endef
+
+define Package/udbg/description
+ Interactive command-line debugger client for ucode scripts and processes.
+endef
 
 define Package/libucode
   $(Package/ucode/default)
@@ -124,7 +136,14 @@ endef
 
 define Package/ucode/install
 	$(INSTALL_DIR) $(1)/usr/bin
-	$(CP) $(PKG_INSTALL_DIR)/usr/bin/u* $(1)/usr/bin/
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/ucode $(1)/usr/bin/
+	$(CP) $(PKG_INSTALL_DIR)/usr/bin/utpl $(1)/usr/bin/
+	$(CP) $(PKG_INSTALL_DIR)/usr/bin/ucc $(1)/usr/bin/
+endef
+
+define Package/udbg/install
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/udbg $(1)/usr/bin/
 endef
 
 define Package/libucode/install
@@ -134,8 +153,12 @@ endef
 
 
 $(eval $(call UcodeModule, \
-	debug, DEBUG_SUPPORT, +libubox +libucode, \
+	debug, DEBUG_SUPPORT, +libubox +libucode +udbg, \
 	The debug plugin module provides runtime debugging and introspection facilities.))
+
+$(eval $(call UcodeModule, \
+	ffi, FFI_SUPPORT, +libffi, \
+	The ffi plugin module allows ucode scripts to call C functions in shared libraries through libffi.))
 
 $(eval $(call UcodeModule, \
 	fs, FS_SUPPORT, , \
@@ -150,6 +173,10 @@ $(eval $(call UcodeModule, \
 	The math plugin provides access to various <math.h> procedures.))
 
 $(eval $(call UcodeModule, \
+	netaddr, NETADDR_SUPPORT, , \
+	The netaddr plugin provides IPv4, IPv6 and MAC address parsing and calculation.))
+
+$(eval $(call UcodeModule, \
 	nl80211, NL80211_SUPPORT, +libnl-tiny +libubox, \
 	The nl80211 plugin provides access to the Linux wireless 802.11 netlink API.))
 
@@ -160,6 +187,10 @@ $(eval $(call UcodeModule, \
 $(eval $(call UcodeModule, \
 	rtnl, RTNL_SUPPORT, +libnl-tiny +libubox, \
 	The rtnl plugin provides access to the Linux routing netlink API.))
+
+$(eval $(call UcodeModule, \
+	serial, SERIAL_SUPPORT, , \
+	The serial plugin provides termios, modem control line and serial port configuration access.))
 
 $(eval $(call UcodeModule, \
 	socket, SOCKET_SUPPORT, , \
@@ -195,6 +226,7 @@ $(eval $(call UcodeModule, \
 
 $(eval $(call BuildPackage,libucode))
 $(eval $(call BuildPackage,ucode))
+$(eval $(call BuildPackage,udbg))
 
 $(foreach mod,$(UCODE_MODULES), \
 	$(eval $(call BuildPackage,$(mod))))

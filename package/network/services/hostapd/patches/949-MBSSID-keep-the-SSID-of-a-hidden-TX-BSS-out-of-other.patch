@@ -1,0 +1,106 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 11:53:23 +0100
+Subject: [PATCH] MBSSID: keep the SSID of a hidden TX BSS out of other responses
+
+The body of each Probe Response frame of a multiple BSSID set carries
+the SSID of the transmitted BSS, also where the frame answers a request
+for a nontransmitted BSS. Where the transmitted BSS hides its SSID
+(ignore_broadcast_ssid), such a request does not name it, and the frame
+gives the SSID to the requester.
+
+Write the SSID element of the body as the Beacon frame does where the
+frame answers for another BSS than the transmitted BSS. One helper now
+writes the SSID element of the Beacon frame and of the Probe Response
+frame.
+
+hostapd_config_check_bss() refuses a hidden BSS in a set, so no
+configuration reaches this today; the change keeps the SSID hidden once
+that check goes.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -868,6 +868,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 					  u8 *pos, size_t len)
+ {
+ 	struct hostapd_data *hapd_probed;
++	bool hide_ssid = hapd != hostapd_mbssid_get_tx_bss(hapd);
+ 	u8 *csa_pos;
+ 	u8 *epos;
+ 
+@@ -875,11 +876,7 @@ static u8 * hostapd_probe_resp_fill_elem
+ 	hapd_probed = params->mld_ap ? params->mld_ap : hapd;
+ 	epos = pos + len;
+ 
+-	*pos++ = WLAN_EID_SSID;
+-	*pos++ = hapd->conf->ssid.ssid_len;
+-	os_memcpy(pos, hapd->conf->ssid.ssid,
+-		  hapd->conf->ssid.ssid_len);
+-	pos += hapd->conf->ssid.ssid_len;
++	pos = hostapd_eid_ssid(hapd, pos, hide_ssid);
+ 
+ 	/* Supported rates */
+ 	pos = hostapd_eid_supp_rates(hapd, pos);
+@@ -2435,21 +2432,7 @@ int ieee802_11_build_ap_params(struct ho
+ 	head->u.beacon.capab_info = host_to_le16(capab_info);
+ 	pos = &head->u.beacon.variable[0];
+ 
+-	/* SSID */
+-	*pos++ = WLAN_EID_SSID;
+-	if (hapd->conf->ignore_broadcast_ssid == 2) {
+-		/* clear the data, but keep the correct length of the SSID */
+-		*pos++ = hapd->conf->ssid.ssid_len;
+-		os_memset(pos, 0, hapd->conf->ssid.ssid_len);
+-		pos += hapd->conf->ssid.ssid_len;
+-	} else if (hapd->conf->ignore_broadcast_ssid) {
+-		*pos++ = 0; /* empty SSID */
+-	} else {
+-		*pos++ = hapd->conf->ssid.ssid_len;
+-		os_memcpy(pos, hapd->conf->ssid.ssid,
+-			  hapd->conf->ssid.ssid_len);
+-		pos += hapd->conf->ssid.ssid_len;
+-	}
++	pos = hostapd_eid_ssid(hapd, pos, true);
+ 
+ 	/* Supported rates */
+ 	pos = hostapd_eid_supp_rates(hapd, pos);
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -536,6 +536,26 @@ static u16 validate_security_profile(
+ }
+ 
+ 
++u8 * hostapd_eid_ssid(struct hostapd_data *hapd, u8 *eid, bool hide)
++{
++	const struct hostapd_ssid *ssid = &hapd->conf->ssid;
++
++	*eid++ = WLAN_EID_SSID;
++	if (hide && hapd->conf->ignore_broadcast_ssid == 2) {
++		*eid++ = ssid->ssid_len;
++		os_memset(eid, 0, ssid->ssid_len);
++		return eid + ssid->ssid_len;
++	}
++	if (hide && hapd->conf->ignore_broadcast_ssid) {
++		*eid++ = 0;
++		return eid;
++	}
++	*eid++ = ssid->ssid_len;
++	os_memcpy(eid, ssid->ssid, ssid->ssid_len);
++	return eid + ssid->ssid_len;
++}
++
++
+ u8 * hostapd_eid_supp_rates(struct hostapd_data *hapd, u8 *eid)
+ {
+ 	u8 *pos = eid;
+--- a/src/ap/ieee802_11.h
++++ b/src/ap/ieee802_11.h
+@@ -86,6 +86,7 @@ void ap_ht2040_timeout(void *eloop_data,
+ u8 * hostapd_eid_ext_capab(struct hostapd_data *hapd, u8 *eid, size_t max_len,
+ 			   bool mbssid_complete);
+ u8 * hostapd_eid_qos_map_set(struct hostapd_data *hapd, u8 *eid);
++u8 * hostapd_eid_ssid(struct hostapd_data *hapd, u8 *eid, bool hide);
+ u8 * hostapd_eid_supp_rates(struct hostapd_data *hapd, u8 *eid);
+ u8 * hostapd_eid_ext_supp_rates(struct hostapd_data *hapd, u8 *eid);
+ u8 * hostapd_eid_rm_enabled_capab(struct hostapd_data *hapd, u8 *eid,

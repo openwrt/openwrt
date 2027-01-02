@@ -88,7 +88,7 @@
 			"type": "string"
 		},
 		"cell_density": {
-			"description": "Configures data rates based on the coverage cell density. Normal configures basic rates to 6, 12, 24 Mbps if legacy_rates is 0, else to 5.5, 11 Mbps. High configures basic rates to 12, 24 Mbps if legacy_rates is 0, else to the 11 Mbps rate. Very High configures 24 Mbps as the basic rate. Supported rates lower than the minimum basic rate are not offered. The basic_rate and supported_rates options overrides this option. 0 = Disabled, 1 = Normal, 2 = High, 3 = Very High",
+			"description": "Configures data rates based on the coverage cell density. Normal configures basic rates to 6, 12, 24 Mbps if legacy_rates is 0, else to 5.5, 11 Mbps. High configures basic rates to 12, 24 Mbps if legacy_rates is 0, else to the 11 Mbps rate. Very High configures 24 Mbps as the basic rate if legacy_rates is 0, else the 11 Mbps rate. Supported rates lower than the minimum basic rate are not offered. The basic_rate and supported_rates options overrides this option. 0 = Disabled, 1 = Normal, 2 = High, 3 = Very High",
 			"type": "number",
 			"default": 0,
 			"minimum": 0,
@@ -593,6 +593,12 @@
 			"description": "Name of the phy, as described in board.json",
 			"type": "string"
 		},
+		"punct_bitmap": {
+			"description": "EHT disabled subchannel bitmap: bit n punctures the nth 20 MHz subchannel from the lowest frequency",
+			"type": "number",
+			"minimum": 0,
+			"maximum": 65535
+		},
 		"radio": {
 			"description": "Index of the phy radio (for multi-radio PHYs)",
 			"type": "number",
@@ -747,6 +753,12 @@
 		"txpower": {
 			"description": "Specifies the maximum desired transmission power in dBm. The actual txpower used depends on regulatory requirements",
 			"type": "number"
+		},
+		"txq_memory_limit": {
+			"description": "Memory limit of the TX queues of the wiphy in bytes. Unset or 0 derives it from the PHY modes of the radios and the system RAM, and never lowers the limit that the driver set. On a wiphy with several radios, the highest value of its radios applies",
+			"type": "number",
+			"minimum": 0,
+			"maximum": 4294967295
 		},
 		"type": {
 			"description": "Device type (only mac80211 supported)",

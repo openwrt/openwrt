@@ -18,7 +18,7 @@ define Package/6to4
   CATEGORY:=Network
   DEPENDS:=@IPV6 +kmod-sit
   TITLE:=IPv6-to-IPv4 configuration support
-  MAINTAINER:=Jo-Philipp Wich <xm@subsignal.org>
+  MAINTAINER:=
   PKGARCH:=all
 endef
 

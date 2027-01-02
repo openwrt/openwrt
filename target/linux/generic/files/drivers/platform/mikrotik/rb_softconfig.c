@@ -45,7 +45,6 @@
 #include <linux/string.h>
 #include <linux/mtd/mtd.h>
 #include <linux/sysfs.h>
-#include <linux/version.h>
 #include <linux/capability.h>
 #include <linux/spinlock.h>
 #include <linux/crc32.h>

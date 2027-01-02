@@ -1,0 +1,82 @@
+From 974751d4fd466b91892826908866050baa62dc3c Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 25 Nov 2026 10:19:04 +0100
+Subject: [PATCH] iw: scan: fix crash and over-reads when printing EHT
+ capabilities
+
+print_eht_capability() takes the HE PHY capabilities from the HE
+Capabilities element of the same scan result. Without one, he_cap is
+NULL and iw crashes. The MCS fields are read straight from the element,
+so a short EHT element is read past its end.
+
+Copy the fields into zeroed buffers, as print_eht_info() does, and
+treat missing HE capabilities as zero.
+
+init_context() also reads the extension ID of an empty extension
+element and keeps an HE element of any length. Skip empty extension
+elements and keep only an HE element long enough to be printed.
+
+Fixes: a6ad3f11ead1 ("iw: scan: add eht capability parsing")
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Link: https://patch.msgid.link/20261125124731.97143-1-pepe.schlehofer@gmail.com
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ scan.c |  5 ++++-
+ util.c | 24 +++++++++++++-----------
+ 2 files changed, 17 insertions(+), 12 deletions(-)
+
+--- a/scan.c
++++ b/scan.c
+@@ -2505,9 +2505,12 @@ static void init_context(struct ie_conte
+ 			ctx->is_vht_cap = true;
+ 			break;
+ 		case EID_EXTENSION:
++			if (pos[1] < 1)
++				break;
+ 			switch (pos[2]) {
+ 			case EID_EXT_HE_CAPABILITY:
+-				ctx->he_cap = pos + 3;
++				if (pos[1] - 1 >= ext_printers[EID_EXT_HE_CAPABILITY].minlen)
++					ctx->he_cap = pos + 3;
+ 				break;
+ 			}
+ 			break;
+--- a/util.c
++++ b/util.c
+@@ -1794,23 +1794,25 @@ void print_eht_info(struct nlattr *nl_if
+ void print_eht_capability(const uint8_t *ie, int len, const uint8_t *he_cap,
+ 			  bool from_ap)
+ {
+-	const void *mac_cap, *phy_cap, *mcs_set, *he_phy_cap;
++	__u8 mac_cap[2] = { 0 };
++	__u32 phy_cap[3] = { 0 };
++	__u8 mcs_set[19] = { 0 };	/* up to 30 bytes minus the 11 fixed ones */
++	__u16 he_phy_cap[6] = { 0 };
+ 	int mcs_len;
+-	int i = 0;
+ 
+-	mac_cap = &ie[i];
+-	i += 2;
++	memcpy(mac_cap, ie, sizeof(mac_cap));
++	memcpy(phy_cap, &ie[2], 9);
+ 
+-	phy_cap = &ie[i];
+-	i += 9;
++	mcs_len = len - 11;
++	if (mcs_len > (int)sizeof(mcs_set))
++		mcs_len = sizeof(mcs_set);
++	memcpy(mcs_set, &ie[11], mcs_len);
+ 
+-	mcs_set = &ie[i];
+-	mcs_len = len - i;
+-
+-	he_phy_cap = &he_cap[6];
++	if (he_cap)
++		memcpy(&((__u8 *)he_phy_cap)[1], &he_cap[6], 11);
+ 
+ 	__print_eht_capa(NL80211_BAND_6GHZ, mac_cap, phy_cap, mcs_set, mcs_len,
+-			 NULL, 0, he_phy_cap - 1, from_ap, false);
++			 NULL, 0, he_phy_cap, from_ap, false);
+ }
+ 
+ void print_he_capability(const uint8_t *ie, int len)

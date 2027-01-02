@@ -199,7 +199,7 @@ GEMINI_NAS_PACKAGES := $(DEFAULT_PACKAGES.nas) \
 		kmod-md-mod kmod-md-linear \
 		kmod-md-raid0 kmod-md-raid1 kmod-md-raid10 kmod-md-raid456 \
 		kmod-fs-btrfs kmod-fs-cifs kmod-fs-nfs \
-		kmod-fs-nfsd kmod-fs-ntfs3 kmod-fs-reiserfs kmod-fs-vfat \
+		kmod-fs-nfsd kmod-fs-ntfs3 kmod-fs-vfat \
 		kmod-nls-utf8 kmod-usb-storage-extras kmod-hwmon-drivetemp \
 		cfdisk e2fsprogs badblocks \
 		partx-utils
@@ -236,7 +236,7 @@ define Device/dlink_dns-313
 	BLOCKSIZE := 1k
 	FILESYSTEMS := ext4
 	IMAGES := factory.bin.gz
-	IMAGE/factory.bin.gz := dns313-images | gzip
+	IMAGE/factory.bin.gz := dns313-images | libdeflate-gzip
 endef
 TARGET_DEVICES += dlink_dns-313
 

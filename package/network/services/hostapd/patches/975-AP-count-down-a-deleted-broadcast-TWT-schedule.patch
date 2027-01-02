@@ -1,0 +1,506 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 12:00:00 +0100
+Subject: [PATCH] AP: count down a deleted broadcast TWT schedule
+
+A deleted broadcast TWT schedule left the Beacon frames at once. IEEE
+Std 802.11-2024 requires the AP to announce the end with Reject TWT and
+a Broadcast TWT Persistence that counts the TBTTs that remain. The
+kernel counts it down after NL80211_CMD_DEL_BROADCAST_TWT and sends the
+same command as an event after the Beacon frame with 0.
+
+Each schedule has the Broadcast TWT Persistence 3; the persist= option
+is removed. DEL_BROADCAST_TWT, on the control interface and on ubus,
+keeps the set in the Beacon frames with Reject TWT until the event. The
+event removes the set with a critical update and sends the ubus "del"
+notification. A delete of a schedule in its countdown fails, and so
+does an add of its ID. GET_BROADCAST_TWT shows terminating (btwt_list
+of the package's src/ap/ubus.c shows it too).
+
+A changed configured schedule is added at the end of the countdown of
+the old one. A stop of the Beacon frames ends each countdown, since the
+kernel drops the schedules there; a changed configured schedule then
+takes the place of the old one at the stop, and the driver gets it at
+the next start.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/hostapd/ctrl_iface.c
++++ b/hostapd/ctrl_iface.c
+@@ -2934,13 +2934,13 @@ hostapd_ctrl_iface_get_broadcast_twt(str
+ 				  "wake_intv_mantissa=%hu wake_intv_exp=%hhu "
+ 				  "trigger=%hhu flow_type=%hhu "
+ 				  "recommendation=%hhu persist=%hhu in bssid=" MACSTR
+-				  " active=%d configured=%d\n",
++				  " active=%d configured=%d terminating=%d\n",
+ 				  param->id, param->min_wake_dur,
+ 				  param->wake_intv_mantissa, param->wake_intv_exp,
+ 				  param->trigger, param->flow_type,
+ 				  param->recommendation, param->persist,
+ 				  MAC2STR(hapd->own_addr), entry->active,
+-				  entry->configured);
++				  entry->configured, entry->ending);
+ 
+ 		if (os_snprintf_error(end - pos, ret))
+ 			return pos - buf;
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -3775,12 +3775,13 @@ own_ip_addr=127.0.0.1
+ # The recommendation 1 or 2 needs trigger=1.
+ # The Broadcast TWT ID is 0 to 31, the Nominal Minimum TWT Wake Duration in
+ # units of 256 us, the TWT Wake Interval in us the mantissa times 2 to the
+-# power of the exponent, a multiple of 1024 us. A schedule lasts until it is deleted (Broadcast TWT
+-# Persistence 255). It needs HE, he_btwt_disabled=0 and a driver that supports
+-# broadcast TWT schedules, and the Beacon frames announce it once the driver
+-# holds it. The control interface commands ADD_BROADCAST_TWT and
+-# DEL_BROADCAST_TWT add and delete further schedules; BTWT_CONFIG replaces the
+-# configured ones.
++# power of the exponent, a multiple of 1024 us. The Beacon frames announce a
++# schedule with the Broadcast TWT Persistence 3; a deleted schedule shows Reject
++# TWT and counts down from 3 to 0 before it ends. It needs HE,
++# he_btwt_disabled=0 and a driver that supports broadcast TWT schedules, and the
++# Beacon frames announce it once the driver holds it. The control interface
++# commands ADD_BROADCAST_TWT and DEL_BROADCAST_TWT add and delete further
++# schedules; BTWT_CONFIG replaces the configured ones.
+ #btwt=1 64 200 10 trigger=1
+ 
+ # Restricted TWT disable configuration
+--- a/hostapd/hostapd_cli.c
++++ b/hostapd/hostapd_cli.c
+@@ -1916,7 +1916,7 @@ static const struct hostapd_cli_cmd host
+ 	{ "add_btwt", hostapd_cli_cmd_add_broadcast_twt, NULL,
+ 	  "<id> <min_wake_dur> <wake_intv_manti> <wake_intv_exp>\n"
+ 	  "  [trigger=<0/1>] [flow_type=<0/1>]\n"
+-	  "  [recommendation=0~7] [persist=0~255]\n"
++	  "  [recommendation=0~7]\n"
+ 	  "  = Add Broadcast TWT" },
+ 	{ "del_btwt", hostapd_cli_cmd_del_broadcast_twt, NULL,
+ 		" <id> = Delete Broadcast TWT"},
+--- a/src/ap/ap_config.c
++++ b/src/ap/ap_config.c
+@@ -2234,11 +2234,11 @@ static int hostapd_btwt_parse_opt(const
+ 
+ 
+ /* <id> <min_wake_dur> <wake_intv_mantissa> <wake_intv_exp> [trigger=<0|1>]
+- * [flow_type=<0|1>] [recommendation=<0..7>] [persist=<0..255>] */
++ * [flow_type=<0|1>] [recommendation=<0..7>] */
+ int hostapd_btwt_parse(const char *cmd, struct broadcast_twt_param *param)
+ {
+ 	long id, dur, mantissa, exp, trigger = 0, flow_type = 0;
+-	long recommendation = 0, persist = 255;
++	long recommendation = 0;
+ 	const char *pos = cmd;
+ 
+ 	if (hostapd_btwt_parse_num(&pos, 255, &id) ||
+@@ -2248,8 +2248,7 @@ int hostapd_btwt_parse(const char *cmd,
+ 	    hostapd_btwt_parse_opt(cmd, "trigger=", 1, &trigger) ||
+ 	    hostapd_btwt_parse_opt(cmd, "flow_type=", 1, &flow_type) ||
+ 	    hostapd_btwt_parse_opt(cmd, "recommendation=", 7,
+-				   &recommendation) ||
+-	    hostapd_btwt_parse_opt(cmd, "persist=", 255, &persist))
++				   &recommendation))
+ 		return -1;
+ 
+ 	os_memset(param, 0, sizeof(*param));
+@@ -2260,7 +2259,7 @@ int hostapd_btwt_parse(const char *cmd,
+ 	param->trigger = trigger;
+ 	param->flow_type = flow_type;
+ 	param->recommendation = recommendation;
+-	param->persist = persist;
++	param->persist = HOSTAPD_BTWT_PERSISTENCE;
+ 
+ 	return 0;
+ }
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -1628,4 +1628,8 @@ bool hostapd_pqc_enabled(const struct ho
+ struct broadcast_twt_param;
+ int hostapd_btwt_parse(const char *cmd, struct broadcast_twt_param *param);
+ 
++/* The Broadcast TWT Persistence of each schedule and the start of the
++ * countdown at its delete (IEEE Std 802.11-2024, 26.8.3.2) */
++#define HOSTAPD_BTWT_PERSISTENCE 3
++
+ #endif /* HOSTAPD_CONFIG_H */
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -3200,6 +3200,12 @@ void hostapd_wpa_event(void *ctx, enum w
+ 			hapd, &data->ap_removal_timer_started);
+ 		break;
+ #endif /* CONFIG_IEEE80211BE */
++#ifdef CONFIG_IEEE80211AX
++	case EVENT_BTWT_ENDED:
++		hostapd_btwt_ended(hapd, data->btwt_ended.link_id,
++				   data->btwt_ended.id);
++		break;
++#endif /* CONFIG_IEEE80211AX */
+ 	default:
+ 		wpa_printf(MSG_DEBUG, "Unknown event %d", event);
+ 		break;
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -211,12 +211,18 @@ enum hostapd_btwt_source {
+  * @param: Parameters of the schedule
+  * @configured: The schedule comes from the btwt configuration lines
+  * @active: The driver holds the schedule, so the Beacon frames announce it
++ * @ending: The schedule is deleted and counts down to its end
++ * @replace: The configuration adds a schedule of the same ID at the end
++ * @del_source: The source of the delete of an ending schedule
+  */
+ struct hostapd_btwt {
+ 	struct dl_list list;
+ 	struct broadcast_twt_param param;
+ 	bool configured;
+ 	bool active;
++	bool ending;
++	bool replace;
++	enum hostapd_btwt_source del_source;
+ };
+ 
+ /**
+@@ -1146,6 +1152,7 @@ int hostapd_btwt_add(struct hostapd_data
+ 		     enum hostapd_btwt_source source);
+ int hostapd_btwt_del(struct hostapd_data *hapd, u8 id,
+ 		     enum hostapd_btwt_source source);
++void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id);
+ bool hostapd_btwt_supported(struct hostapd_data *hapd);
+ void hostapd_btwt_beacon_stop(struct hostapd_data *hapd);
+ void hostapd_btwt_beacon_started(struct hostapd_data *hapd);
+--- a/src/ap/ieee802_11_he.c
++++ b/src/ap/ieee802_11_he.c
+@@ -553,6 +553,21 @@ const char * hostapd_btwt_source_name(en
+ }
+ 
+ 
++/* A deleted schedule shows Reject TWT until its end. The kernel writes the
++ * Broadcast TWT Persistence of each Beacon frame of the countdown (IEEE Std
++ * 802.11-2024, 26.8.3.2); 0 is the value of a Beacon frame after it. */
++static u8 hostapd_btwt_setup_cmd(struct hostapd_btwt *entry)
++{
++	return entry->ending ? TWT_SETUP_CMD_REJECT : TWT_SETUP_CMD_ACCEPT;
++}
++
++
++static u8 hostapd_btwt_persistence(struct hostapd_btwt *entry)
++{
++	return entry->ending ? 0 : entry->param.persist;
++}
++
++
+ static unsigned int hostapd_btwt_active_count(struct hostapd_data *hapd)
+ {
+ 	struct hostapd_btwt *entry;
+@@ -603,7 +618,7 @@ u8 * hostapd_eid_twt(struct hostapd_data
+ 		if (!entry->active)
+ 			continue;
+ 
+-		req_type = TWT_SETUP_CMD_ACCEPT << 1;
++		req_type = hostapd_btwt_setup_cmd(entry) << 1;
+ 		req_type |= param->trigger << 4;
+ 		req_type |= param->flow_type << 6;
+ 		req_type |= param->recommendation << 7;
+@@ -616,7 +631,8 @@ u8 * hostapd_eid_twt(struct hostapd_data
+ 		set->min_wake_dur = param->min_wake_dur;
+ 		set->wake_intv_mantissa = host_to_le16(param->wake_intv_mantissa);
+ 		set->btwt_info = host_to_le16((param->id << 3) |
+-					      (param->persist << 8));
++					      (hostapd_btwt_persistence(entry) <<
++					       8));
+ 		pos += sizeof(*set);
+ 	}
+ 
+@@ -645,16 +661,16 @@ static bool hostapd_btwt_trigger_valid(c
+ }
+ 
+ 
+-/* A Recommendation of 4 is an R-TWT schedule, 5 to 7 are reserved; a
+- * schedule lasts until it is deleted. The Target Wake Time field holds TSF
+- * bits 10 to 25, so the service periods are whole TUs apart. */
++/* A Recommendation of 4 is an R-TWT schedule, 5 to 7 are reserved. The Target
++ * Wake Time field holds TSF bits 10 to 25, so the service periods are whole TUs
++ * apart. */
+ static bool hostapd_btwt_param_valid(const struct broadcast_twt_param *param)
+ {
+ 	return param->id <= 31 && param->min_wake_dur &&
+ 		param->wake_intv_mantissa && param->wake_intv_exp <= 31 &&
+ 		!(((u64) param->wake_intv_mantissa << param->wake_intv_exp) %
+ 		  1024) &&
+-		param->recommendation <= 3 && param->persist == 255 &&
++		param->recommendation <= 3 &&
+ 		hostapd_btwt_trigger_valid(param);
+ }
+ 
+@@ -693,8 +709,9 @@ int hostapd_btwt_add(struct hostapd_data
+ 	if (!hostapd_btwt_param_valid(param))
+ 		return -EINVAL;
+ 
+-	if (hostapd_btwt_get(hapd, param->id))
+-		return -EEXIST;
++	entry = hostapd_btwt_get(hapd, param->id);
++	if (entry)
++		return entry->ending ? -EBUSY : -EEXIST;
+ 
+ 	if (dl_list_len(&hapd->btwt_sp_list) >= HOSTAPD_BTWT_MAX_SETS)
+ 		return -ENOSPC;
+@@ -704,6 +721,7 @@ int hostapd_btwt_add(struct hostapd_data
+ 		return -ENOMEM;
+ 
+ 	entry->param = *param;
++	entry->param.persist = HOSTAPD_BTWT_PERSISTENCE;
+ 	entry->configured = source == HOSTAPD_BTWT_SOURCE_CONFIG;
+ 
+ 	if (hapd->beacon_set_done) {
+@@ -742,13 +760,27 @@ int hostapd_btwt_del(struct hostapd_data
+ 	if (!entry)
+ 		return -ENOENT;
+ 
++	if (entry->ending)
++		return -EALREADY;
++
+ 	active = entry->active;
+ 	if (active) {
+ 		ret = hostapd_drv_del_btwt(hapd, id);
+-		if (ret)
++		if (!ret) {
++			entry->ending = true;
++			entry->del_source = source;
+ 			wpa_printf(MSG_DEBUG,
+-				   "BTWT: The driver did not delete ID %u: %d",
+-				   id, ret);
++				   "BTWT: Delete ID %u on %s by %s, at the end of its countdown",
++				   id, hapd->conf->iface,
++				   hostapd_btwt_source_name(source));
++			/* Reject TWT and the Broadcast TWT Persistence are no
++			 * critical update (IEEE Std 802.11be-2024, 11.2.3.14) */
++			ieee802_11_set_beacon(hapd);
++			return 0;
++		}
++
++		wpa_printf(MSG_DEBUG,
++			   "BTWT: The driver did not delete ID %u: %d", id, ret);
+ 	}
+ 
+ 	dl_list_del(&entry->list);
+@@ -765,6 +797,48 @@ int hostapd_btwt_del(struct hostapd_data
+ }
+ 
+ 
++static void hostapd_btwt_free(struct hostapd_data *hapd,
++			      struct hostapd_btwt *entry)
++{
++	u8 id = entry->param.id;
++	enum hostapd_btwt_source source = entry->del_source;
++
++	dl_list_del(&entry->list);
++	os_free(entry);
++	hostapd_ubus_notify_btwt(hapd, id, false,
++				 hostapd_btwt_source_name(source));
++}
++
++
++/* The kernel reports the Beacon frame with the Broadcast TWT Persistence 0;
++ * the schedule ends with the first Beacon frame without its set */
++void hostapd_btwt_ended(struct hostapd_data *hapd, int link_id, u8 id)
++{
++	struct hostapd_btwt *entry;
++	bool replace;
++
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap && link_id >= 0) {
++		hapd = hostapd_mld_get_link_bss(hapd, link_id);
++		if (!hapd)
++			return;
++	}
++#endif /* CONFIG_IEEE80211BE */
++
++	entry = hostapd_btwt_get(hapd, id);
++	if (!entry || !entry->ending)
++		return;
++
++	wpa_printf(MSG_DEBUG, "BTWT: ID %u on %s ended", id, hapd->conf->iface);
++	replace = entry->replace;
++	hostapd_btwt_free(hapd, entry);
++	hostapd_btwt_beacon_update(hapd);
++
++	if (replace)
++		hostapd_btwt_config_apply(hapd);
++}
++
++
+ static void hostapd_btwt_start(void *eloop_ctx, void *timeout_ctx)
+ {
+ 	struct hostapd_data *hapd = eloop_ctx;
+@@ -797,15 +871,27 @@ static void hostapd_btwt_start(void *elo
+ }
+ 
+ 
+-/* cfg80211 drops the schedules of a link when its Beacon frames stop, so the
+- * next start of the Beacon frames begins without the element and adds the
+- * schedules to the driver after it */
++/* cfg80211 drops the schedules of a link when its Beacon frames stop, so a
++ * schedule in its countdown ends there, and the next start of the Beacon
++ * frames begins without the element and adds the schedules to the driver after
++ * it */
+ void hostapd_btwt_beacon_stop(struct hostapd_data *hapd)
+ {
+-	struct hostapd_btwt *entry;
++	struct hostapd_btwt *entry, *tmp;
++	bool replace = false;
+ 
+-	dl_list_for_each(entry, &hapd->btwt_sp_list, struct hostapd_btwt, list)
+-		entry->active = false;
++	dl_list_for_each_safe(entry, tmp, &hapd->btwt_sp_list,
++			      struct hostapd_btwt, list) {
++		if (entry->ending) {
++			replace |= entry->replace;
++			hostapd_btwt_free(hapd, entry);
++		} else {
++			entry->active = false;
++		}
++	}
++
++	if (replace)
++		hostapd_btwt_config_apply(hapd);
+ }
+ 
+ 
+@@ -836,8 +922,7 @@ static bool hostapd_btwt_param_equal(con
+ 		a->wake_intv_mantissa == b->wake_intv_mantissa &&
+ 		a->wake_intv_exp == b->wake_intv_exp &&
+ 		a->trigger == b->trigger && a->flow_type == b->flow_type &&
+-		a->recommendation == b->recommendation &&
+-		a->persist == b->persist;
++		a->recommendation == b->recommendation;
+ }
+ 
+ 
+@@ -865,7 +950,7 @@ void hostapd_btwt_config_apply(struct ho
+ 
+ 	dl_list_for_each_safe(entry, tmp, &hapd->btwt_sp_list,
+ 			      struct hostapd_btwt, list) {
+-		if (entry->configured &&
++		if (entry->configured && !entry->ending &&
+ 		    !hostapd_btwt_configured(conf, &entry->param))
+ 			hostapd_btwt_del(hapd, entry->param.id,
+ 					 HOSTAPD_BTWT_SOURCE_CONFIG);
+@@ -875,10 +960,10 @@ void hostapd_btwt_config_apply(struct ho
+ 		struct broadcast_twt_param *param = &conf->btwt[i];
+ 
+ 		entry = hostapd_btwt_get(hapd, param->id);
+-		if (entry && entry->configured)
++		if (entry && entry->configured && !entry->ending)
+ 			continue;
+ 
+-		if (entry) {
++		if (entry && !entry->ending) {
+ 			wpa_printf(MSG_INFO,
+ 				   "BTWT: The configuration replaces ID %u on %s",
+ 				   param->id, conf->iface);
+@@ -886,6 +971,13 @@ void hostapd_btwt_config_apply(struct ho
+ 					 HOSTAPD_BTWT_SOURCE_CONFIG);
+ 		}
+ 
++		/* the end of the countdown adds the configured schedule */
++		entry = hostapd_btwt_get(hapd, param->id);
++		if (entry) {
++			entry->replace = true;
++			continue;
++		}
++
+ 		ret = hostapd_btwt_add(hapd, param, HOSTAPD_BTWT_SOURCE_CONFIG);
+ 		if (ret)
+ 			wpa_printf(MSG_INFO,
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -7106,6 +7106,14 @@ enum wpa_event_type {
+ 	 * Described in wpa_event_data.ap_removal_timer_started.
+ 	 */
+ 	EVENT_AP_REMOVAL_TIMER_STARTED,
++
++	/**
++	 * EVENT_BTWT_ENDED - The countdown of a deleted broadcast TWT schedule
++	 * reached the Beacon frame with the Broadcast TWT Persistence 0
++	 *
++	 * Described in wpa_event_data.btwt_ended.
++	 */
++	EVENT_BTWT_ENDED,
+ };
+ 
+ 
+@@ -8173,6 +8181,16 @@ union wpa_event_data {
+ 	} ap_removal_timer_started;
+ 
+ 	/**
++	 * struct btwt_ended - Data for EVENT_BTWT_ENDED
++	 * @link_id: Link ID of the AP link, -1 if not an AP MLD
++	 * @id: Broadcast TWT ID of the schedule
++	 */
++	struct btwt_ended {
++		int link_id;
++		u8 id;
++	} btwt_ended;
++
++	/**
+ 	 * struct pasn_auth - Data for EVENT_PASN_AUTH
+ 	 */
+ 	struct pasn_auth pasn_auth;
+--- a/src/drivers/driver_common.c
++++ b/src/drivers/driver_common.c
+@@ -115,6 +115,7 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(ADV_TTLM);
+ 	E2S(AP_REMOVAL_TIMER_EXPIRED);
+ 	E2S(AP_REMOVAL_TIMER_STARTED);
++	E2S(BTWT_ENDED);
+ 	}
+ 
+ 	return "UNKNOWN";
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -5231,6 +5231,37 @@ nl80211_ap_removal_link_tbtts(struct nla
+ }
+ 
+ 
++static void nl80211_btwt_ended_event(struct i802_bss *bss,
++				     struct nlattr *tb[])
++{
++	struct nlattr *tb_btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	union wpa_event_data data;
++
++	if (!tb[NL80211_ATTR_BROADCAST_TWT_PARAMS] ||
++	    nla_parse_nested(tb_btwt, NL80211_BROADCAST_TWT_ATTR_MAX,
++			     tb[NL80211_ATTR_BROADCAST_TWT_PARAMS], NULL) ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID])
++		return;
++
++	os_memset(&data, 0, sizeof(data));
++	data.btwt_ended.link_id = NL80211_DRV_LINK_ID_NA;
++	if (tb[NL80211_ATTR_MLO_LINK_ID]) {
++		data.btwt_ended.link_id =
++			nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
++		if (!nl80211_link_valid(bss->valid_links,
++					data.btwt_ended.link_id))
++			return;
++	}
++	data.btwt_ended.id = nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID]);
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Broadcast TWT ended - Link ID %d ID %u",
++		   data.btwt_ended.link_id, data.btwt_ended.id);
++
++	wpa_supplicant_event(bss->ctx, EVENT_BTWT_ENDED, &data);
++}
++
++
+ static void nl80211_ap_removal_timer_started(struct i802_bss *bss,
+ 					     struct nlattr *tb[])
+ {
+@@ -5558,6 +5589,10 @@ static void do_process_drv_event(struct
+ 		if (is_ap_interface(drv->nlmode))
+ 			nl80211_ap_removal_timer_started(bss, tb);
+ 		break;
++	case NL80211_CMD_DEL_BROADCAST_TWT:
++		if (is_ap_interface(drv->nlmode))
++			nl80211_btwt_ended_event(bss, tb);
++		break;
+ 	case NL80211_CMD_ASSOC_MLO_RECONF:
+ 		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
+ 		break;

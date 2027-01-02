@@ -1,0 +1,28 @@
+From df214c1598d296a84f9e5c1af7a9a1e9c5e1562c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:23:08 -0800
+Subject: [PATCH] crypto: amcc - use crypto_aead_authsize()
+
+crypto4xx_aead_need_fallback() reads the authsize field of the AEAD
+transform directly. Use the crypto_aead_authsize() accessor, as the
+rest of the driver already does.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_alg.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_alg.c
++++ b/drivers/crypto/amcc/crypto4xx_alg.c
+@@ -289,10 +289,8 @@ static inline bool crypto4xx_aead_need_f
+ 						unsigned int len,
+ 						bool is_ccm, bool decrypt)
+ {
+-	struct crypto_aead *aead = crypto_aead_reqtfm(req);
+-
+ 	/* authsize has to be a multiple of 4 */
+-	if (aead->authsize & 3)
++	if (crypto_aead_authsize(crypto_aead_reqtfm(req)) & 3)
+ 		return true;
+ 
+ 	/*

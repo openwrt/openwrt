@@ -5,12 +5,11 @@ OTHER_MENU:=Other modules
 
 define KernelPackage/pwm-airoha
   SUBMENU:=$(OTHER_MENU)
-  TITLE:=Airoha AN7581 and AN7583 PWM
-  DEPENDS:=@TARGET_airoha_an7581||TARGET_airoha_an7583
+  TITLE:=Airoha AN7581, AN7583 and AN7589 PWM
+  DEPENDS:=@TARGET_airoha_an7581||TARGET_airoha_an7583||TARGET_airoha_an7589
   KCONFIG:= \
         CONFIG_PWM=y \
-        CONFIG_PWM_AIROHA=y \
-        CONFIG_PWM_SYSFS=y
+        CONFIG_PWM_AIROHA=y
   FILES:= \
         $(LINUX_DIR)/drivers/pwm/pwm-airoha.ko
   AUTOLOAD:=$(call AutoProbe,pwm-airoha)

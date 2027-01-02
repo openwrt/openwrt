@@ -18,28 +18,15 @@ https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/Document
 https://www.open-mesh.org/
 
 Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
----
- Makefile.in            |   2 +
- batadv_legacy_packet.h |  77 +++++++++++++++++++
- batadv_packet.h        |  78 ++++++++++++++++++++
- ethertype.h            |   3 +
- gencode.c              | 164 +++++++++++++++++++++++++++++++++++++++++
- gencode.h              |   3 +
- grammar.y.in           |  32 +++++++-
- nametoaddr.c           |  59 +++++++++++++++
- pcap-filter.manmisc.in |  35 ++++++++-
- pcap/namedb.h          |   2 +
- scanner.l              |   1 +
- 11 files changed, 453 insertions(+), 3 deletions(-)
- create mode 100644 batadv_legacy_packet.h
- create mode 100644 batadv_packet.h
+
+Upstream-Status: Pending [https://github.com/the-tcpdump-group/libpcap/pull/980]
 
 --- a/Makefile.in
 +++ b/Makefile.in
-@@ -130,6 +130,8 @@ PUBHDR = \
+@@ -121,6 +121,8 @@ PUBHDR = \
+ 	pcap/vlan.h
+ 
  HDR = $(PUBHDR) \
- 	arcnet.h \
- 	atmuni31.h \
 +	batadv_legacy_packet.h \
 +	batadv_packet.h \
  	diag-control.h \
@@ -208,9 +195,9 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +#endif /* _BATADV_PACKET_H_ */
 --- a/ethertype.h
 +++ b/ethertype.h
-@@ -49,6 +49,9 @@
- #ifndef ETHERTYPE_TRAIL
- #define ETHERTYPE_TRAIL		0x1000
+@@ -40,6 +40,9 @@
+ #ifndef ETHERTYPE_NS
+ #define ETHERTYPE_NS		0x0600
  #endif
 +#ifndef ETHERTYPE_BATMAN
 +#define ETHERTYPE_BATMAN	0x4305 /* B.A.T.M.A.N. Advanced */
@@ -220,17 +207,17 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
  #endif
 --- a/gencode.c
 +++ b/gencode.c
-@@ -51,6 +51,8 @@
- #include "sunatmpos.h"
+@@ -48,6 +48,8 @@
+ #include "ieee80211.h"
  #include "pflog.h"
  #include "ppp.h"
 +#include "batadv_packet.h"
 +#include "batadv_legacy_packet.h"
  #include "pcap/sll.h"
  #include "pcap/ipnet.h"
- #include "arcnet.h"
-@@ -9846,6 +9848,168 @@ gen_geneve(compiler_state_t *cstate, bpf
- 	return b1;
+ #include "diag-control.h"
+@@ -9727,6 +9729,165 @@ gen_vxlan(compiler_state_t *cstate, bpf_
+ 	return gen_and(gen_or(b0, b1), offsets);
  }
  
 +static struct block *
@@ -244,9 +231,7 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +			  version);
 +
 +	b1 = gen_cmp(cstate, OR_LINKPL, 1, BPF_B, version);
-+	gen_and(b0, b1);
-+
-+	return b1;
++	return gen_and(b0, b1);
 +}
 +
 +static struct block *
@@ -264,8 +249,7 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +				  type, version);
 +
 +		b1 = gen_cmp(cstate, OR_LINKPL, 0, BPF_B, type);
-+		gen_and(b0, b1);
-+		b0 = b1;
++		b0 = gen_and(b0, b1);
 +
 +		break;
 +	default:
@@ -400,39 +384,39 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
  static struct block *
 --- a/gencode.h
 +++ b/gencode.h
-@@ -358,6 +358,9 @@ struct block *gen_pppoes(compiler_state_
+@@ -417,6 +417,8 @@ struct block *gen_pppoes(compiler_state_
  
  struct block *gen_geneve(compiler_state_t *, bpf_u_int32, int);
- 
+ struct block *gen_vxlan(compiler_state_t *, bpf_u_int32, int);
 +struct block *gen_batadv(compiler_state_t *, bpf_u_int32, int,
 +			 bpf_u_int32, int);
-+
+ 
  struct block *gen_atmfield_code(compiler_state_t *, int, bpf_u_int32,
      int, int);
- struct block *gen_atmtype_abbrev(compiler_state_t *, int);
 --- a/grammar.y.in
 +++ b/grammar.y.in
-@@ -370,6 +370,7 @@ DIAG_OFF_BISON_BYACC
- %type	<i>	mtp2type
- %type	<blk>	mtp3field
- %type	<blk>	mtp3fieldvalue mtp3value mtp3listvalue
-+%type	<rblk>	pbatadv
- 
- 
- %token  DST SRC HOST GATEWAY
-@@ -388,7 +389,7 @@ DIAG_OFF_BISON_BYACC
+@@ -365,7 +365,7 @@ DIAG_OFF_BISON_BYACC
+ %type	<i>	byteop pname relop irelop
+ %type	<h>	pnum
+ %type	<blk>	and or paren not null prog
+-%type	<rblk>	other pfvar p80211 pllc
++%type	<rblk>	other pfvar p80211 pllc pbatadv
+ %type	<i>	atmtype atmmultitype
+ %type	<blk>	atmfield
+ %type	<blk>	atmfieldvalue atmvalue atmlistvalue
+@@ -390,7 +390,7 @@ DIAG_OFF_BISON_BYACC
  %token  LEN
  %token  IPV6 ICMPV6 AH ESP
  %token	VLAN MPLS
--%token	PPPOED PPPOES GENEVE
-+%token	PPPOED PPPOES GENEVE BATADV
+-%token	PPPOED PPPOES GENEVE VXLAN
++%token	PPPOED PPPOES GENEVE VXLAN BATADV
  %token  ISO ESIS CLNP ISIS L1 L2 IIH LSP SNP CSNP PSNP
  %token  STP
  %token  IPX
-@@ -686,11 +687,40 @@ other:	  pqual TK_BROADCAST	{ CHECK_PTR_
- 	| PPPOES		{ CHECK_PTR_VAL(($$ = gen_pppoes(cstate, 0, 0))); }
- 	| GENEVE pnum		{ CHECK_PTR_VAL(($$ = gen_geneve(cstate, $2, 1))); }
+@@ -678,11 +678,42 @@ other:	  pqual TK_BROADCAST	{ CHECK_PTR_
  	| GENEVE		{ CHECK_PTR_VAL(($$ = gen_geneve(cstate, 0, 0))); }
+ 	| VXLAN pnum		{ CHECK_PTR_VAL(($$ = gen_vxlan(cstate, $2, 1))); }
+ 	| VXLAN			{ CHECK_PTR_VAL(($$ = gen_vxlan(cstate, 0, 0))); }
 +	| BATADV pbatadv	{ $$ = $2; }
  	| pfvar			{ $$ = $1; }
  	| pqual p80211		{ $$ = $2; }
@@ -446,6 +430,7 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +		{
 +			int type;
 +
++			CHECK_PTR_VAL($2);
 +			switch ($1) {
 +			case 14:
 +				type = pcap_nametobatadvtype_v14($2);
@@ -467,12 +452,13 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +		}
 +	;
 +
++
  pfvar:	  PF_IFNAME ID		{ CHECK_PTR_VAL($2); CHECK_PTR_VAL(($$ = gen_pf_ifname(cstate, $2))); }
  	| PF_RSET ID		{ CHECK_PTR_VAL($2); CHECK_PTR_VAL(($$ = gen_pf_ruleset(cstate, $2))); }
  	| PF_RNR NUM		{ CHECK_PTR_VAL(($$ = gen_pf_rnr(cstate, $2))); }
 --- a/nametoaddr.c
 +++ b/nametoaddr.c
-@@ -109,8 +109,12 @@
+@@ -119,6 +119,9 @@
  
  #include "diag-control.h"
  
@@ -481,30 +467,21 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +
  #include "gencode.h"
  #include <pcap/namedb.h>
-+
  #include "nametoaddr.h"
- 
- #include "thread-local.h"
-@@ -572,6 +576,7 @@ PCAP_API_DEF struct eproto eproto_db[] =
- 	{ "moprc", ETHERTYPE_MOPRC },
- 	{ "rarp", ETHERTYPE_REVARP },
- 	{ "sca", ETHERTYPE_SCA },
+@@ -571,6 +574,7 @@ PCAP_API_DEF struct eproto eproto_db[] =
+ 	{ "aarp", ETHERTYPE_AARP },
+ 	{ "arp", ETHERTYPE_ARP },
+ 	{ "atalk", ETHERTYPE_ATALK },
 +	{ "batadv", ETHERTYPE_BATMAN },
- 	{ (char *)0, 0 }
- };
+ 	{ "decnet", ETHERTYPE_DN },
+ 	{ "ip", ETHERTYPE_IP },
+ 	{ "ip6", ETHERTYPE_IPV6 },
+@@ -619,6 +623,48 @@ pcap_nametollc(const char *s)
+ 	return proto_or_undef(llc_db, s);
+ }
  
-@@ -606,6 +611,60 @@ pcap_nametollc(const char *s)
- 
- 	while (p->s != 0) {
- 		if (strcmp(p->s, s) == 0)
-+			return p->p;
-+		p += 1;
-+	}
-+	return PROTO_UNDEF;
-+}
-+
 +/* Static data base of batman-adv v14 packet type values. */
-+static struct eproto batadv_type_db_v14[] = {
++static const struct eproto batadv_type_db_v14[] = {
 +	{ "iv_ogm",		BATADV_LEGACY_IV_OGM },
 +	{ "icmp",		BATADV_LEGACY_ICMP },
 +	{ "unicast",		BATADV_LEGACY_UNICAST },
@@ -515,23 +492,17 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +	{ "roam_adv",		BATADV_LEGACY_ROAM_ADV },
 +	{ "unicast_4addr",	BATADV_LEGACY_UNICAST_4ADDR },
 +	{ "coded",		BATADV_LEGACY_CODED },
-+	{ (char *)0, 0 }
++	{ NULL, 0 }
 +};
 +
-+int pcap_nametobatadvtype_v14(const char *s)
++int
++pcap_nametobatadvtype_v14(const char *s)
 +{
-+	struct eproto *p = batadv_type_db_v14;
-+
-+	while (p->s != 0) {
-+		if (strcmp(p->s, s) == 0)
-+			return p->p;
-+		p += 1;
-+	}
-+	return PROTO_UNDEF;
++	return proto_or_undef(batadv_type_db_v14, s);
 +}
 +
 +/* Static data base of batman-adv v15 packet type values. */
-+static struct eproto batadv_type_db_v15[] = {
++static const struct eproto batadv_type_db_v15[] = {
 +	{ "iv_ogm",		BATADV_IV_OGM },
 +	{ "bcast",		BATADV_BCAST },
 +	{ "coded",		BATADV_CODED },
@@ -542,51 +513,44 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +	{ "unicast_4addr",	BATADV_UNICAST_4ADDR },
 +	{ "icmp",		BATADV_ICMP },
 +	{ "unicast_tvlv",	BATADV_UNICAST_TVLV },
-+	{ (char *)0, 0 }
++	{ NULL, 0 }
 +};
 +
-+int pcap_nametobatadvtype_v15(const char *s)
++int
++pcap_nametobatadvtype_v15(const char *s)
 +{
-+	struct eproto *p = batadv_type_db_v15;
++	return proto_or_undef(batadv_type_db_v15, s);
++}
 +
-+	while (p->s != 0) {
-+		if (strcmp(p->s, s) == 0)
- 			return p->p;
- 		p += 1;
- 	}
+ /* Hex digit to 8-bit unsigned integer. */
+ u_char
+ pcapint_xdtoi(const u_char c)
 --- a/pcap-filter.manmisc.in
 +++ b/pcap-filter.manmisc.in
-@@ -98,6 +98,7 @@ protocols are:
- .BR arp ,
- .BR rarp ,
- .BR decnet ,
-+.BR batadv ,
- .BR sctp ,
- .B tcp
- and
-@@ -399,7 +400,7 @@ True if the packet is an IPv6 multicast
- .IP  "\fBether proto \fIprotocol\fR"
- True if the packet is of ether type \fIprotocol\fR.
- \fIProtocol\fP can be a number or one of the names
--\fBaarp\fP, \fBarp\fP, \fBatalk\fP, \fBdecnet\fP, \fBip\fP, \fBip6\fP,
-+\fBaarp\fP, \fBarp\fP, \fBatalk\fP, \fBbatadv\fP, \fBdecnet\fP, \fBip\fP, \fBip6\fP,
- \fBipx\fP, \fBiso\fP, \fBlat\fP, \fBloopback\fP, \fBmopdl\fP, \fBmoprc\fP, \fBnetbeui\fP,
- \fBrarp\fP, \fBsca\fP or \fBstp\fP.
- Note these identifiers (except \fBloopback\fP) are also keywords
-@@ -453,7 +454,7 @@ the filter checks for the IPX etype in a
+@@ -733,6 +733,9 @@ ARP
+ .B atalk
+ AppleTalk
+ .TP
++.B batadv
++B.A.T.M.A.N. Advanced
++.TP
+ .B decnet
+ DECNet
+ .TP
+@@ -830,7 +833,7 @@ the filter checks for the IPX EtherType
  DSAP in the LLC header, the 802.3-with-no-LLC-header encapsulation of
- IPX, and the IPX etype in a SNAP frame.
+ IPX, and the IPX EtherType in a SNAP frame.
  .RE
 -.IP "\fBip\fR, \fBip6\fR, \fBarp\fR, \fBrarp\fR, \fBatalk\fR, \fBaarp\fR, \fBdecnet\fR, \fBiso\fR, \fBstp\fR, \fBipx\fR, \fBnetbeui\fP"
 +.IP "\fBip\fR, \fBip6\fR, \fBarp\fR, \fBrarp\fR, \fBatalk\fR, \fBaarp\fR, \fBdecnet\fR, \fBiso\fR, \fBstp\fR, \fBipx\fR, \fBnetbeui\fP, \fBbatadv\fP"
  Abbreviations for:
  .in +.5i
  .nf
-@@ -794,6 +795,36 @@ For example:
- filters IPv4 protocol encapsulated in Geneve with VNI 0xb. This will
- match both IPv4 directly encapsulated in Geneve as well as IPv4 contained
- inside an Ethernet frame.
-+.IP "\fBbatadv \fI[version] \fI[type]\fR"
+@@ -1261,6 +1264,36 @@ For example:
+ .fi
+ .in -.5i
+ filters IPv6 protocol encapsulated in VXLAN with VNI 0x7.
++.IP "\fBbatadv \fI[version] [type]\fR"
 +True if the packet is a B.A.T.M.A.N. Advanced packet (Ethernet type 0x4305).
 +If the optional \fIversion\fR is specified, only true if the packet has the
 +specified batman-adv compatibility \fIversion\fR. If the optional \fIversion\fR
@@ -601,12 +565,12 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
 +\fItype\fR may be a number from 0 to 255 for compatibility \fIversion\fR 14 and 15.
 +.IP
 +The following packet \fItype\fR aliases are available for compat \fIversion\fR 14:
-+\fBiv_ogm\fP, \fBicmp\fP, \fBunicast\fP, \fBbcast\fP, \fBvis\fP, \fBunicast-frag\fP,
-+\fBtt_query\fP, \fBroam_adv\fP, \fBunicast_4addr\fP, \fPcoded\fP.
++\fBiv_ogm\fP, \fBicmp\fP, \fBunicast\fP, \fBbcast\fP, \fBvis\fP, \fBunicast_frag\fP,
++\fBtt_query\fP, \fBroam_adv\fP, \fBunicast_4addr\fP, \fBcoded\fP.
 +.IP
 +The following packet \fItype\fR aliases are available for compat \fIversion\fR 15:
 +\fBiv_ogm\fP, \fBbcast\fP, \fBcoded\fP, \fBelp\fP, \fBogm2\fP, \fBunicast\fP,
-+\fBunicast_frag\fP, \fBunicast_4addr\fP, \fBicmp\fP, \fPunicast_tvlv\fP.
++\fBunicast_frag\fP, \fBunicast_4addr\fP, \fBicmp\fP, \fBunicast_tvlv\fP.
 +.IP
 +Note that when the \fBbatadv\fR keyword is encountered in an expression and
 +a batman-adv packet \fItype\fR is provided which specifies an encapsulating
@@ -619,9 +583,17 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
  .IP "\fBiso proto \fIprotocol\fR"
  True if the packet is an OSI packet of protocol type \fIprotocol\fP.
  \fIProtocol\fP can be a number or one of the names
+@@ -1811,6 +1844,7 @@ aarp		yes	no	no	link proto \\aarp
+ ah		yes	no	no	[ip|ip6] proto \\ah
+ arp		yes	yes	yes	link proto \\arp
+ atalk		yes	yes	no	link proto \\atalk
++batadv		yes	no	no	link proto \\batadv
+ carp		yes	yes	no	ip proto \\carp
+ clnp		yes	no	no	iso proto \\clnp
+ csnp		yes	no	no
 --- a/pcap/namedb.h
 +++ b/pcap/namedb.h
-@@ -94,6 +94,8 @@ PCAP_API int	pcap_nametoeproto(const cha
+@@ -98,6 +98,8 @@ PCAP_API int	pcap_nametoeproto(const cha
  
  PCAP_AVAILABLE_0_9
  PCAP_API int	pcap_nametollc(const char *);
@@ -632,10 +604,10 @@ Signed-off-by: Linus Lüssing <linus.luessing@c0d3.blue>
   * If a protocol is unknown, PROTO_UNDEF is returned.
 --- a/scanner.l
 +++ b/scanner.l
-@@ -343,6 +343,7 @@ mpls		return MPLS;
- pppoed		return PPPOED;
+@@ -340,6 +340,7 @@ pppoed		return PPPOED;
  pppoes		return PPPOES;
  geneve		return GENEVE;
+ vxlan		return VXLAN;
 +batadv		return BATADV;
  
  lane		return LANE;

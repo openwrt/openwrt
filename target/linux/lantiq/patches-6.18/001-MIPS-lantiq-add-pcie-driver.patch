@@ -25,7 +25,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
  	select MFD_SYSCON
  	select MFD_CORE
  
-@@ -52,4 +53,13 @@ config PCI_LANTIQ
+@@ -52,4 +53,8 @@ config PCI_LANTIQ
  	bool "PCI Support"
  	depends on SOC_XWAY && PCI
  
@@ -33,20 +33,14 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +	bool "PCIE Support"
 +	depends on SOC_XWAY && PCI
 +
-+config PCIE_LANTIQ_MSI
-+	bool
-+	depends on PCIE_LANTIQ && PCI_MSI
-+	default y
-+
  endif
 --- a/arch/mips/pci/Makefile
 +++ b/arch/mips/pci/Makefile
-@@ -41,6 +41,8 @@ obj-$(CONFIG_PCI_LANTIQ)	+= pci-lantiq.o
+@@ -41,6 +41,7 @@ obj-$(CONFIG_PCI_LANTIQ)	+= pci-lantiq.o
  obj-$(CONFIG_SOC_MT7620)	+= pci-mt7620.o
  obj-$(CONFIG_SOC_RT288X)	+= pci-rt2880.o
  obj-$(CONFIG_SOC_RT3883)	+= pci-rt3883.o
 +obj-$(CONFIG_PCIE_LANTIQ)	+= ifxmips_pcie.o fixup-lantiq-pcie.o
-+obj-$(CONFIG_PCIE_LANTIQ_MSI)	+= pcie-lantiq-msi.o
  obj-$(CONFIG_SOC_TX4927)	+= pci-tx4927.o
  obj-$(CONFIG_SOC_TX4938)	+= pci-tx4938.o
  obj-$(CONFIG_TOSHIBA_RBTX4927)	+= fixup-rbtx4927.o
@@ -122,7 +116,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
  	  (transaction layer end-to-end CRC checking).
 --- a/include/linux/pci.h
 +++ b/include/linux/pci.h
-@@ -1667,6 +1667,8 @@ void pci_walk_bus(struct pci_bus *top, i
+@@ -1670,6 +1670,8 @@ void pci_walk_bus(struct pci_bus *top, i
  		  void *userdata);
  int pci_cfg_space_size(struct pci_dev *dev);
  unsigned char pci_bus_max_busnr(struct pci_bus *bus);

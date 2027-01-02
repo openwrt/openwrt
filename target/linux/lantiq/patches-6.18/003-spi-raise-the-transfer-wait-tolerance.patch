@@ -1,0 +1,29 @@
+From 12fd38456870eb1b0c170a6f0d56368bb5120c5e Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: spi: raise the transfer-wait tolerance to 2 seconds
+
+The lantiq-ssc controller services PIO transfers from an ordered
+workqueue. On the MIPS 34Kc SoCs that workqueue is starved for long
+enough under load (boot services starting, wifi scans) that large
+NOR reads miss the SPI core deadline of transfer-time plus 200 ms,
+and the resulting -ETIMEDOUT surfaces as mtdblock I/O errors and
+unrecoverable SquashFS failures (openwrt/openwrt#23673). A larger
+tolerance lets the late transfer complete instead.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+
+--- a/drivers/spi/spi.c
++++ b/drivers/spi/spi.c
+@@ -1459,10 +1459,10 @@ static int spi_transfer_wait(struct spi_
+ 		do_div(ms, speed_hz);
+ 
+ 		/*
+-		 * Increase it twice and add 200 ms tolerance, use
++		 * Increase it twice and add 2000 ms tolerance, use
+ 		 * predefined maximum in case of overflow.
+ 		 */
+-		ms += ms + 200;
++		ms += ms + 2000;
+ 		if (ms > UINT_MAX)
+ 			ms = UINT_MAX;
+ 

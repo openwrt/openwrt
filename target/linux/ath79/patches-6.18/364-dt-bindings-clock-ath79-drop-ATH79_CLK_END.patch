@@ -1,0 +1,22 @@
+From: Rosen Penev <rosenp@gmail.com>
+Subject: [PATCH] dt-bindings: clock: ath79: drop ATH79_CLK_END
+
+ATH79_CLK_END only counts the clocks for the driver. No device tree uses
+it and it is not part of the ABI, and it would have to change whenever
+a clock is added. Drop it.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+---
+ include/dt-bindings/clock/ath79-clk.h | 2 --
+ 1 file changed, 2 deletions(-)
+
+--- a/include/dt-bindings/clock/ath79-clk.h
++++ b/include/dt-bindings/clock/ath79-clk.h
+@@ -12,6 +12,4 @@
+ #define ATH79_CLK_REF		3
+ #define ATH79_CLK_MDIO		4
+ 
+-#define ATH79_CLK_END		5
+-
+ #endif /* __DT_BINDINGS_ATH79_CLK_H */

@@ -1,0 +1,137 @@
+From 504b76dc94224cd4e0a0dd3e2c88c6124ab74047 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 22:26:27 -0800
+Subject: [PATCH] crypto: amcc - select the SoC reset from the match data
+
+The probe function decides how to reset the crypto engine by
+searching the whole device tree for an "amcc,ppc460ex-crypto", then a
+"ppc405ex" and then a "ppc460sx" node, instead of looking at the node
+it was probed for, and fails with a bare printk() when none exists.
+
+Match those three compatibles directly and put the SDR0 reset
+register, the reset bit and the interrupt coalescing support in
+their match data. The generic "amcc,ppc4xx-crypto" entry goes away:
+every device that probes successfully today also carries one of the
+SoC compatibles, and the rest no longer bind only to fail probe.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 75 +++++++++++++++-------------
+ 1 file changed, 39 insertions(+), 36 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -19,9 +19,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+-#include <linux/of_address.h>
+-#include <linux/of_irq.h>
+-#include <linux/of_platform.h>
++#include <linux/of.h>
+ #include <linux/slab.h>
+ #include <asm/dcr.h>
+ #include <asm/dcr-regs.h>
+@@ -1212,6 +1210,30 @@ static struct crypto4xx_alg_common crypt
+ 	} },
+ };
+ 
++struct crypto4xx_soc_data {
++	u32 srst_reg;		/* SDR0 soft reset register */
++	u32 ce_reset;		/* crypto engine bit in it */
++	bool is_revb;
++};
++
++static const struct crypto4xx_soc_data ppc405ex_soc_data = {
++	.srst_reg = PPC405EX_SDR0_SRST,
++	.ce_reset = PPC405EX_CE_RESET,
++	.is_revb = false,
++};
++
++static const struct crypto4xx_soc_data ppc460ex_soc_data = {
++	.srst_reg = PPC460EX_SDR0_SRST,
++	.ce_reset = PPC460EX_CE_RESET,
++	.is_revb = true,
++};
++
++static const struct crypto4xx_soc_data ppc460sx_soc_data = {
++	.srst_reg = PPC460SX_SDR0_SRST,
++	.ce_reset = PPC460SX_CE_RESET,
++	.is_revb = true,
++};
++
+ /*
+  * Module Initialization Routine
+  */
+@@ -1219,12 +1241,16 @@ static int crypto4xx_probe(struct platfo
+ {
+ 	int rc;
+ 	struct device *dev = &ofdev->dev;
++	const struct crypto4xx_soc_data *soc;
+ 	struct crypto4xx_core_device *core_dev;
+-	struct device_node *np;
+ 	void __iomem *ce_base;
+ 	int irq;
+ 	u32 pvr;
+-	bool is_revb = true;
++	bool is_revb;
++
++	soc = of_device_get_match_data(dev);
++	if (!soc)
++		return -ENODEV;
+ 
+ 	irq = platform_get_irq(ofdev, 0);
+ 	if (irq < 0)
+@@ -1234,35 +1260,10 @@ static int crypto4xx_probe(struct platfo
+ 	if (IS_ERR(ce_base))
+ 		return PTR_ERR(ce_base);
+ 
+-	np = of_find_compatible_node(NULL, NULL, "amcc,ppc460ex-crypto");
+-	if (np) {
+-		mtdcri(SDR0, PPC460EX_SDR0_SRST,
+-		       mfdcri(SDR0, PPC460EX_SDR0_SRST) | PPC460EX_CE_RESET);
+-		mtdcri(SDR0, PPC460EX_SDR0_SRST,
+-		       mfdcri(SDR0, PPC460EX_SDR0_SRST) & ~PPC460EX_CE_RESET);
+-	} else {
+-		np = of_find_compatible_node(NULL, NULL, "amcc,ppc405ex-crypto");
+-		if (np) {
+-			mtdcri(SDR0, PPC405EX_SDR0_SRST,
+-				   mfdcri(SDR0, PPC405EX_SDR0_SRST) | PPC405EX_CE_RESET);
+-			mtdcri(SDR0, PPC405EX_SDR0_SRST,
+-				   mfdcri(SDR0, PPC405EX_SDR0_SRST) & ~PPC405EX_CE_RESET);
+-			is_revb = false;
+-		} else {
+-			np = of_find_compatible_node(NULL, NULL, "amcc,ppc460sx-crypto");
+-			if (np) {
+-				mtdcri(SDR0, PPC460SX_SDR0_SRST,
+-					mfdcri(SDR0, PPC460SX_SDR0_SRST) | PPC460SX_CE_RESET);
+-				mtdcri(SDR0, PPC460SX_SDR0_SRST,
+-					mfdcri(SDR0, PPC460SX_SDR0_SRST) & ~PPC460SX_CE_RESET);
+-			} else {
+-				printk(KERN_ERR "Crypto Function Not supported!\n");
+-				return -EINVAL;
+-			}
+-		}
+-	}
+-
+-	of_node_put(np);
++	/* Reset the crypto engine */
++	mtdcri(SDR0, soc->srst_reg, mfdcri(SDR0, soc->srst_reg) | soc->ce_reset);
++	mtdcri(SDR0, soc->srst_reg, mfdcri(SDR0, soc->srst_reg) & ~soc->ce_reset);
++	is_revb = soc->is_revb;
+ 
+ 	core_dev = devm_kzalloc(
+ 		&ofdev->dev, sizeof(struct crypto4xx_core_device), GFP_KERNEL);
+@@ -1360,8 +1361,10 @@ static void crypto4xx_remove(struct plat
+ }
+ 
+ static const struct of_device_id crypto4xx_match[] = {
+-	{ .compatible      = "amcc,ppc4xx-crypto",},
+-	{ },
++	{ .compatible = "amcc,ppc405ex-crypto", .data = &ppc405ex_soc_data },
++	{ .compatible = "amcc,ppc460ex-crypto", .data = &ppc460ex_soc_data },
++	{ .compatible = "amcc,ppc460sx-crypto", .data = &ppc460sx_soc_data },
++	{ }
+ };
+ MODULE_DEVICE_TABLE(of, crypto4xx_match);
+ 

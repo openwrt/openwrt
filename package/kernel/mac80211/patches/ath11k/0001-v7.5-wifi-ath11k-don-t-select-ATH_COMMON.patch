@@ -1,0 +1,28 @@
+From 70f43c2c73df0e769995990a7b330ee56f0e1fdd Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 23 Oct 2026 22:38:38 -0700
+Subject: [PATCH] wifi: ath11k: don't select ATH_COMMON
+
+ath11k only uses the header-only spectral_common.h and testmode_i.h
+from the shared ath directory and none of the symbols exported by
+ath.ko, the module does not depend on it. Selecting ATH_COMMON only
+builds ath.ko for nothing on systems without another Atheros driver,
+so drop it, like ath12k already does.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20261024053838.3569557-1-rosenp@gmail.com
+Signed-off-by: Jeff Johnson <jeff.johnson@oss.qualcomm.com>
+---
+ drivers/net/wireless/ath/ath11k/Kconfig | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath11k/Kconfig
++++ b/drivers/net/wireless/ath/ath11k/Kconfig
+@@ -4,7 +4,6 @@ config ATH11K
+ 	tristate "Qualcomm 802.11ax chipset support"
+ 	depends on m
+ 	depends on MAC80211 && HAS_DMA
+-	select ATH_COMMON
+ 	select QCOM_QMI_HELPERS
+ 	help
+ 	  This module adds support for Qualcomm Technologies 802.11ax family of

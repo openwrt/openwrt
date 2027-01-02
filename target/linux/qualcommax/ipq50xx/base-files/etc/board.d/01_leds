@@ -9,6 +9,10 @@ board_config_update
 board=$(board_name)
 
 case "$board" in
+avm,fritzbox-4050)
+	ucidef_set_led_netdev "wan" "WAN" "green:info" "wan"
+	ucidef_set_led_netdev "wlan" "WLAN" "green:wlan" "phy0-ap0" "link tx rx"
+	;;
 cmcc,pz-l8|\
 cmcc,rax3000q|\
 elecom,wrc-x3000gs2|\
@@ -20,6 +24,12 @@ glinet,gl-x2000)
 	ucidef_set_led_netdev "wan" "WAN" "green:wan" "wan"
 	ucidef_set_led_netdev "wlan2g" "WLAN2G" "green:wlan-2ghz" "phy0-ap0" "link tx rx"
 	ucidef_set_led_netdev "wlan5g" "WLAN5G" "green:wlan-5ghz" "phy1-ap0" "link tx rx"
+	;;
+iodata,wn-dax5400qr)
+	ucidef_set_led_netdev "lan1" "LAN1" "90000.mdio-1:00:green:lan" "lan1" "tx rx link_10 link_100 link_1000"
+	ucidef_set_led_netdev "lan2" "LAN2" "90000.mdio-1:01:green:lan" "lan2" "tx rx link_10 link_100 link_1000"
+	ucidef_set_led_netdev "lan3" "LAN3" "90000.mdio-1:02:green:lan" "lan3" "tx rx link_10 link_100 link_1000"
+	ucidef_set_led_netdev "lan4" "LAN4" "90000.mdio-1:03:green:lan" "lan4" "tx rx link_10 link_100 link_1000"
 	;;
 linksys,mr5500)
 	ucidef_set_led_netdev "lan1-port-link" "LAN1-PORT-LINK" "90000.mdio-1:00:green:lan" "lan1" "link_10 link_100 link_1000"
@@ -54,12 +64,15 @@ xiaomi,ax6000)
 	ucidef_set_led_netdev "lan2-port-link" "LAN2-PORT-LINK" "90000.mdio-1:01:green:lan" "lan2" "tx rx link_10 link_100 link_1000"
 	ucidef_set_led_netdev "lan3-port-link" "LAN3-PORT-LINK" "90000.mdio-1:02:green:lan" "lan3" "tx rx link_10 link_100 link_1000"
 	ucidef_set_led_netdev "wan-port-link" "WAN-PORT-LINK" "90000.mdio-1:08:green:wan" "wan" "tx rx link_10 link_100 link_1000 link_2500"
-	ucidef_set_led_netdev "wan-port-link-top-blue" "WAN-PORT-LINK-TOP-BLUE" "blue:wan" "wan" "link_1000 link_2500"
+	ucidef_set_led_netdev "wan-port-link-top-blue" "WAN-PORT-LINK-TOP-BLUE" "blue:wan-online" "wan" "link_1000 link_2500"
 	ucidef_set_led_netdev "wan-port-link-top-yellow" "WAN-PORT-LINK-TOP-YELLOW" "yellow:wan" "wan" "link_10 link_100"
 	;;
 xunison,exigo-hub-d50-5g)
 	ucidef_set_led_netdev "wan" "WAN" "green:wan" "wan" "link tx rx"
 	ucidef_set_led_netdev "internet" "Internet" "green:wan-online" "wwan0" "link"
+	;;
+zte,t5400)
+	ucidef_set_led_netdev "wan" "WAN" "white:status" "eth0" "link"
 	;;
 esac
 

@@ -1,0 +1,30 @@
+From 80556266840f67e0b09c6b789b1ffdd6bcee3dbd Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Fri, 6 Nov 2026 05:55:56 +0100
+Subject: [PATCH] x86_64: let dwarf_set_validate() turn validation off again
+
+dwarf_set_validate() packs the flag into the cursor's as_arg, but only
+ORs it in, so passing 0 never clears it.  unw_step() and the QNX
+unw_is_signal_frame() turn validation on around their memory reads and
+then restore the previous setting, so after the first fallback step, or
+query on QNX, a local cursor validates every memory access from then on.
+
+Clear the bit before setting it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/tdep-x86_64/libunwind_i.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/include/tdep-x86_64/libunwind_i.h
++++ b/include/tdep-x86_64/libunwind_i.h
+@@ -125,7 +125,8 @@ dwarf_set_validate(const struct dwarf_cu
+ {
+   assert(cursor->as == unw_local_addr_space);
+   uintptr_t *packed_args = (uintptr_t *) &cursor->as_arg;
+-  *packed_args |= (AS_ARG_VALIDATE_MASK & validate);
++  *packed_args = (*packed_args & ~AS_ARG_VALIDATE_MASK)
++                 | (AS_ARG_VALIDATE_MASK & validate);
+ }
+ 
+ static inline void *

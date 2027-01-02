@@ -1,0 +1,36 @@
+From a245707dd54c22a41684d6f44d13b4ac48a480d1 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Sat, 5 Dec 2026 11:33:01 +0100
+Subject: [PATCH] of: fdt: add chosen/bootargs-override
+
+Some bootloaders pass bootargs that cannot be changed and that do not
+fit OpenWrt, for example a root= pointing at the vendor partition. If
+the chosen node has a bootargs-override property, use it as the kernel
+command line instead. It replaces bootargs and bootargs-append.
+
+This was first added for mpc85xx by Chris Blake behind a new
+CONFIG_CMDLINE_OVERRIDE option and later copied to more targets. That
+symbol name already means something else on MIPS and x86, so this
+version has no option, the same as bootargs-append.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/of/fdt.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/of/fdt.c
++++ b/drivers/of/fdt.c
+@@ -1119,6 +1119,13 @@ int __init early_init_dt_scan_chosen(cha
+ 	p = of_get_flat_dt_prop(node, "bootargs-append", &l);
+ 	if (p != NULL && l > 0)
+ 		strlcat(cmdline, p, COMMAND_LINE_SIZE);
++	/*
++	 * bootargs-override replaces the command line built above. It is
++	 * meant for bootloaders that force bootargs which cannot be edited.
++	 */
++	p = of_get_flat_dt_prop(node, "bootargs-override", &l);
++	if (p != NULL && l > 0)
++		strscpy(cmdline, p, min(l, COMMAND_LINE_SIZE));
+ 
+ handle_cmdline:
+ 	/*

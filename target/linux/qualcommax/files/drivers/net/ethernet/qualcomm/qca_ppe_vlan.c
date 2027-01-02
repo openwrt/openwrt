@@ -5,7 +5,7 @@
 
 #include "qca_ppe.h"
 
-static int ppe_xlt_idx_alloc(struct qca_ppe_priv *priv)
+int ppe_xlt_idx_alloc(struct qca_ppe_priv *priv)
 {
 	int idx;
 
@@ -32,8 +32,11 @@ static void ppe_xlt_rule_set(struct qca_ppe_priv *priv, int idx,
 	     FIELD_PREP(PPE_XLT_SKEY_FMT, PPE_XLT_SKEY_UNTAGGED);
 	w1 = 0;
 
+	/* The bridge classifies a priority-tagged frame by the PVID too. */
 	if (untagged) {
 		w0 |= PPE_XLT_CKEY_FMT_0;
+		w1 |= FIELD_PREP(PPE_XLT_CKEY_FMT_1,
+				  PPE_XLT_CKEY_PRIO_TAGGED >> 1);
 	} else {
 		w1 |= FIELD_PREP(PPE_XLT_CKEY_FMT_1,
 				  PPE_XLT_CKEY_TAGGED >> 1);
@@ -49,11 +52,17 @@ static void ppe_xlt_rule_set(struct qca_ppe_priv *priv, int idx,
 /* Classify into the VLAN's VSI and leave the tag alone: the VSI carries the
  * domain from here on, while the tag still has to reach the CPU for the software
  * bridge and survive to a port that egresses this VLAN tagged. Which ports strip
- * it is EG_VSI_TAG's decision, not this rule's.
+ * it is EG_VSI_TAG's decision, not this rule's. A frame the PVID classifies has
+ * no tag to keep, so it is given the VLAN's: a port that egresses the VLAN
+ * tagged writes the frame's VID, which would otherwise be 0.
  */
-static void ppe_xlt_action_set(struct qca_ppe_priv *priv, int idx, u32 vsi)
+static void ppe_xlt_action_set(struct qca_ppe_priv *priv, int idx, u32 vsi,
+			       u16 pvid)
 {
-	regmap_write(priv->regmap, PPE_XLT_ACTION_TBL(idx), 0);
+	regmap_write(priv->regmap, PPE_XLT_ACTION_TBL(idx),
+		     pvid ? FIELD_PREP(PPE_XLT_CVID_CMD,
+				       PPE_XLT_CVID_ADDORREPLACE) |
+			    FIELD_PREP(PPE_XLT_CVID, pvid) : 0);
 	regmap_write(priv->regmap, PPE_XLT_ACTION_W1(idx),
 		     PPE_XLT_VSI_CMD | FIELD_PREP(PPE_XLT_VSI, vsi));
 }
@@ -67,13 +76,28 @@ static void ppe_xlt_clear(struct qca_ppe_priv *priv, int idx)
 	regmap_write(priv->regmap, PPE_XLT_ACTION_W1(idx), 0);
 }
 
-static void ppe_xlt_idx_free(struct qca_ppe_priv *priv, int *idx)
+void ppe_xlt_idx_free(struct qca_ppe_priv *priv, int *idx)
 {
 	lockdep_assert_held(&priv->vlan_lock);
 
 	ppe_xlt_clear(priv, *idx);
 	clear_bit(*idx, priv->xlt_bitmap);
 	*idx = -1;
+}
+
+/* The trap for link-local frames comes after the translation, so none may be
+ * dropped here. The lowest matching index wins: the last rule gets what no
+ * VLAN's rule takes, and only the trap lets a frame out of a VSI that has no
+ * members.
+ */
+static void ppe_xlt_no_vlan_set(struct qca_ppe_priv *priv, u32 ports)
+{
+	regmap_write(priv->regmap, PPE_XLT_RULE_TBL(PPE_XLT_NO_VLAN),
+		     PPE_XLT_VALID | FIELD_PREP(PPE_XLT_PORT_BMP, ports) |
+		     PPE_XLT_SKEY_FMT | PPE_XLT_CKEY_FMT_0);
+	regmap_write(priv->regmap, PPE_XLT_RULE_W1(PPE_XLT_NO_VLAN),
+		     PPE_XLT_CKEY_FMT_1);
+	regmap_write(priv->regmap, PPE_XLT_RULE_TBL(PPE_XLT_NO_VLAN) + 8, 0);
 }
 
 static void ppe_eg_vsi_tag_port_set(struct qca_ppe_priv *priv,
@@ -141,27 +165,31 @@ static void ppe_vlan_free(struct qca_ppe_priv *priv,
 		ppe_xlt_idx_free(priv, &entry->xlt_idx);
 	if (entry->xlt_pvid_idx >= 0)
 		ppe_xlt_idx_free(priv, &entry->xlt_pvid_idx);
+	ppe_flow_purge_vsi(priv, entry->vsi);
 	ppe_vsi_free(priv, entry->vsi);
 	entry->br_dev = NULL;
 }
 
-/* The ports a VLAN's rules and VSI name. A bridge that does not filter
- * classifies by its own VSI, so a VLAN it does not enforce names none of its
- * ports and none of the CPU port's injected frames; the entry stays, because
- * the bridge VLANs are not offered again when filtering comes back on.
+/* The ports a VLAN's rules name. A bridge that does not filter classifies by
+ * its own VSI, so a VLAN it does not enforce names none of its ports; the entry
+ * stays, because the bridge VLANs are not offered again when filtering comes
+ * back on. The CPU port is never a key: the host sends each frame formatted
+ * for the port it names, and a frame for a port outside the bridge that
+ * carried the VLAN's VID would be classified into a VSI that cannot reach it.
  */
 static u32 ppe_vlan_ports(struct qca_ppe_priv *priv,
 			  struct qca_ppe_vlan_entry *entry)
 {
-	u32 ports = entry->ports & priv->vlan_filtering;
-
-	return ports ? ports | BIT(QCA_PPE_CPU_PORT) : 0;
+	return entry->ports & priv->vlan_filtering;
 }
 
 static void ppe_vlan_members_update(struct qca_ppe_priv *priv,
 				    struct qca_ppe_vlan_entry *entry)
 {
-	ppe_vsi_member_set(priv, entry->vsi, ppe_vlan_ports(priv, entry));
+	u32 ports = ppe_vlan_ports(priv, entry);
+
+	ppe_vsi_member_set(priv, entry->vsi,
+			   ports ? ports | BIT(QCA_PPE_CPU_PORT) : 0);
 }
 
 static void ppe_vlan_pvid_update(struct qca_ppe_priv *priv,
@@ -187,9 +215,11 @@ int qca_ppe_vlan_setup(struct dsa_switch *ds)
 		u32 mode = dsa_is_user_port(ds, i) ?
 			   PPE_EG_UNMODIFIED : PPE_EG_UNTOUCHED;
 
+		/* VSI_TAG_EN resets set; only a filtering port takes it. */
 		regmap_update_bits(priv->regmap, PPE_PORT_EG_VLAN(i),
 				   PPE_PORT_EG_VLAN_CTAG_MODE |
-				   PPE_PORT_EG_VLAN_STAG_MODE,
+				   PPE_PORT_EG_VLAN_STAG_MODE |
+				   PPE_PORT_EG_VSI_TAG_EN,
 				   FIELD_PREP(PPE_PORT_EG_VLAN_CTAG_MODE, mode) |
 				   FIELD_PREP(PPE_PORT_EG_VLAN_STAG_MODE, mode));
 	}
@@ -201,6 +231,14 @@ int qca_ppe_vlan_setup(struct dsa_switch *ds)
 	regmap_update_bits(priv->regmap, PPE_EG_BRIDGE_CONFIG,
 			   PPE_EG_L2_EDIT_EN, PPE_EG_L2_EDIT_EN);
 
+	/* An entry nobody has written holds every port as a member. */
+	set_bit(PPE_VSI_NO_VLAN, priv->vsi_bitmap);
+	regmap_write(priv->regmap, PPE_VSI_TBL(PPE_VSI_NO_VLAN), 0);
+	regmap_write(priv->regmap, PPE_VSI_TBL(PPE_VSI_NO_VLAN) + 4, 0);
+
+	set_bit(PPE_XLT_NO_VLAN, priv->xlt_bitmap);
+	ppe_xlt_action_set(priv, PPE_XLT_NO_VLAN, PPE_VSI_NO_VLAN, 0);
+
 	return 0;
 }
 
@@ -211,21 +249,31 @@ int qca_ppe_port_vlan_filtering(struct dsa_switch *ds, int port,
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 	int i;
 
+	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
 
 	regmap_update_bits(priv->regmap, PPE_PORT_EG_VLAN(port),
 			   PPE_PORT_EG_VSI_TAG_EN,
 			   vlan_filtering ? PPE_PORT_EG_VSI_TAG_EN : 0);
 
+	/* A miss would take the bridge's own VSI, past the VLAN filter. */
 	regmap_update_bits(priv->regmap, PPE_PORT_VLAN_CFG(port),
 			   PPE_VLAN_XLT_MISS_FWD,
 			   vlan_filtering ?
-			   FIELD_PREP(PPE_VLAN_XLT_MISS_FWD, PPE_XLT_MISS_RDT_TO_CPU) : 0);
+			   FIELD_PREP(PPE_VLAN_XLT_MISS_FWD, PPE_XLT_MISS_DROP) : 0);
 
 	if (vlan_filtering)
 		priv->vlan_filtering |= BIT(port);
 	else
 		priv->vlan_filtering &= ~BIT(port);
+
+	ppe_xlt_no_vlan_set(priv, priv->vlan_filtering);
+
+	/* A virtual port classifies into the bridge's own VSI whatever the
+	 * VLANs, so its flows are only right while the bridge does not filter.
+	 */
+	if (priv->port_br_dev[port])
+		ppe_flow_drop_vp(priv, -1, priv->port_br_dev[port]);
 
 	ppe_port_def_cvid_set(priv, port, priv->port_pvid[port],
 			      vlan_filtering && priv->port_pvid[port]);
@@ -242,6 +290,8 @@ int qca_ppe_port_vlan_filtering(struct dsa_switch *ds, int port,
 		ppe_vlan_pvid_update(priv, entry);
 		ppe_vlan_members_update(priv, entry);
 	}
+
+	ppe_flow_port_untagged_sync(priv, port);
 
 	return 0;
 }
@@ -284,6 +334,7 @@ int qca_ppe_port_vlan_add(struct dsa_switch *ds, int port,
 	if (!br_dev)
 		return 0;
 
+	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
 
 	entry = ppe_vlan_find(priv, br_dev, vid);
@@ -313,7 +364,7 @@ int qca_ppe_port_vlan_add(struct dsa_switch *ds, int port,
 	 * first: a rule made live over the action of whichever VLAN held the
 	 * index before would bridge the frame in that VLAN's domain.
 	 */
-	ppe_xlt_action_set(priv, entry->xlt_idx, entry->vsi);
+	ppe_xlt_action_set(priv, entry->xlt_idx, entry->vsi, 0);
 	ppe_xlt_rule_set(priv, entry->xlt_idx, ppe_vlan_ports(priv, entry), vid,
 			 false);
 
@@ -341,7 +392,7 @@ int qca_ppe_port_vlan_add(struct dsa_switch *ds, int port,
 		priv->port_pvid[port] = vid;
 		entry->pvid_ports |= BIT(port);
 
-		ppe_xlt_action_set(priv, entry->xlt_pvid_idx, entry->vsi);
+		ppe_xlt_action_set(priv, entry->xlt_pvid_idx, entry->vsi, vid);
 		ppe_xlt_rule_set(priv, entry->xlt_pvid_idx,
 				 entry->pvid_ports & priv->vlan_filtering,
 				 0, true);
@@ -354,6 +405,7 @@ int qca_ppe_port_vlan_add(struct dsa_switch *ds, int port,
 	}
 
 	ppe_vlan_members_update(priv, entry);
+	ppe_flow_port_untagged_sync(priv, port);
 
 	return 0;
 
@@ -374,6 +426,7 @@ int qca_ppe_port_vlan_del(struct dsa_switch *ds, int port,
 	if (!br_dev)
 		return 0;
 
+	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
 
 	entry = ppe_vlan_find(priv, br_dev, vid);
@@ -381,6 +434,7 @@ int qca_ppe_port_vlan_del(struct dsa_switch *ds, int port,
 		return 0;
 
 	ppe_vlan_port_remove(priv, entry, port);
+	ppe_flow_port_untagged_sync(priv, port);
 
 	return 0;
 }

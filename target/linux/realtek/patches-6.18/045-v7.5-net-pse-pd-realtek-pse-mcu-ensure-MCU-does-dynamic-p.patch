@@ -1,0 +1,110 @@
+From 00a80dc48cd5463ce858148dd76433fe36f6f241 Mon Sep 17 00:00:00 2001
+From: Russell Senior <russell@personaltelco.net>
+Date: Sun, 29 Nov 2026 23:46:35 +0000
+Subject: [PATCH] net: pse-pd: realtek-pse-mcu: ensure MCU does dynamic power
+ management
+
+The MCU may have any power management mode configuration by default
+but the driver should ensure that the MCU performs dynamic power
+management with priorities as advertised. On certain devices, the
+default MCU configuration ships with another default, possibly
+preventing any power delivery.
+
+Both protocol generations define the mode-setting command, and no
+firmware lacking it is known. Fail probe if the command fails rather
+than register a controller advertising dynamic power management without
+having established that policy in the MCU.
+
+Select the mode before deasserting the hardware port gate, so a failure
+to establish the management policy does not ungate the ports.
+
+Fixes: 44566e614d84 ("net: pse-pd: add Realtek PSE MCU core")
+Signed-off-by: Russell Senior <russell@personaltelco.net>
+[jonas@jonasjelonek.de: adjust commit message, macro naming and comment;
+ shorten command and helper names to "mgmt"; change error handling; select
+ the mode before ungating ports; set dynamic mode with priorities directly
+ in the helper]
+Signed-off-by: Jonas Jelonek <jonas@jonasjelonek.de>
+Reviewed-by: Kory Maincent <kory.maincent@bootlin.com>
+Link: https://patch.msgid.link/20261129234635.3357243-1-jonas@jonasjelonek.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+
+--- a/drivers/net/pse-pd/realtek-pse-mcu-core.c
++++ b/drivers/net/pse-pd/realtek-pse-mcu-core.c
+@@ -68,10 +68,14 @@
+ /* Nominal PSE rail; 802.3at/bt operating range. */
+ #define RTPSE_MCU_PSE_VOLTAGE_UV		54000000
+ 
++/* RTPSE_MCU_CMD_SET_POWER_MGMT_MODE values */
++#define RTPSE_MCU_POWER_MGMT_DYNAMIC_PRIO	0x02	/* dynamic, with port priority */
++
+ enum rtpse_mcu_cmd {
+ 	RTPSE_MCU_CMD_SET_GLOBAL_STATE,
+ 	RTPSE_MCU_CMD_GET_SYSTEM_INFO,
+ 	RTPSE_MCU_CMD_GET_EXT_CONFIG,
++	RTPSE_MCU_CMD_SET_POWER_MGMT_MODE,
+ 
+ 	RTPSE_MCU_CMD_PORT_ENABLE,
+ 	RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE,
+@@ -369,6 +373,26 @@ static int rtpse_mcu_set_global_state(st
+ 	return (resp.payload[0] == 0x0) ? 0 : -EIO;
+ }
+ 
++static int rtpse_mcu_set_power_mgmt_mode(struct rtpse_mcu_ctrl *pse)
++{
++	struct rtpse_mcu_msg req, resp;
++	const struct rtpse_mcu_opcode *opc;
++	int ret;
++
++	opc = &pse->dialect->opcode[RTPSE_MCU_CMD_SET_POWER_MGMT_MODE];
++	if (!opc->valid)
++		return -EOPNOTSUPP;
++
++	rtpse_mcu_msg_init(&req, opc->op);
++	req.payload[0] = RTPSE_MCU_POWER_MGMT_DYNAMIC_PRIO;
++
++	ret = rtpse_mcu_do_xfer(pse, &req, &resp);
++	if (ret)
++		return ret;
++
++	return (resp.payload[0] == 0x0) ? 0 : -EIO;
++}
++
+ /* Port operations */
+ 
+ static int rtpse_mcu_port_get_status(struct rtpse_mcu_ctrl *pse, unsigned int port,
+@@ -826,10 +850,16 @@ int rtpse_mcu_register(struct rtpse_mcu_
+ 	if (ret)
+ 		return ret;
+ 
++	/* ensure the MCU does dynamic power management with priorities */
++	ret = rtpse_mcu_set_power_mgmt_mode(pse);
++	if (ret)
++		return dev_err_probe(pse->dev, ret,
++				     "failed to set power management mode\n");
++
+ 	/*
+ 	 * Some boards gate all ports through a hardware line; deassert it only
+-	 * after the MCU is confirmed, so a discover failure never ungates the
+-	 * ports. It is then left to the MCU - not re-gated on unbind or a later
++	 * after discovery and management-mode selection succeed.
++	 * It is then left to the MCU - not re-gated on unbind or a later
+ 	 * probe error - so a driver reload doesn't black out PoE.
+ 	 */
+ 	gpiod = devm_gpiod_get_optional(pse->dev, "disable-ports", GPIOD_OUT_LOW);
+@@ -944,6 +974,7 @@ static const struct rtpse_mcu_dialect rt
+ 		[RTPSE_MCU_CMD_SET_GLOBAL_STATE]	= RTPSE_MCU_OP(0x00),
+ 		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x40),
+ 		[RTPSE_MCU_CMD_GET_EXT_CONFIG]		= RTPSE_MCU_OP(0x4a),
++		[RTPSE_MCU_CMD_SET_POWER_MGMT_MODE]	= RTPSE_MCU_OP(0x10),
+ 
+ 		[RTPSE_MCU_CMD_PORT_ENABLE]		= RTPSE_MCU_OP(0x01),
+ 		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE] = RTPSE_MCU_OP(0x12),
+@@ -964,6 +995,7 @@ static const struct rtpse_mcu_dialect rt
+ 	.opcode = {
+ 		[RTPSE_MCU_CMD_GET_SYSTEM_INFO]		= RTPSE_MCU_OP(0x20),
+ 		[RTPSE_MCU_CMD_GET_EXT_CONFIG]		= RTPSE_MCU_OP(0x2b),
++		[RTPSE_MCU_CMD_SET_POWER_MGMT_MODE]	= RTPSE_MCU_OP(0x17),
+ 
+ 		[RTPSE_MCU_CMD_PORT_ENABLE]		= RTPSE_MCU_OP(0x00),
+ 		[RTPSE_MCU_CMD_PORT_SET_POWER_LIMIT_TYPE] = RTPSE_MCU_OP(0x15),

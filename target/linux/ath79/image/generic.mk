@@ -130,8 +130,9 @@ define Build/pisen_wmb001n-factory
   cp "bin/pisen_wmb001n_factory-header.bin" "$@" && \
   $(TAR) -cp --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
     $(if $(SOURCE_DATE_EPOCH),--mtime="@$(SOURCE_DATE_EPOCH)") \
-    -C "$@.tmp" . | gzip -9n >> "$@" && \
-  rm -rf "$@.tmp"
+    -C "$@.tmp" -f "$@.tar" . && \
+  libdeflate-gzip -12 -n -c "$@.tar" >> "$@" && \
+  rm -rf "$@.tmp" "$@.tar"
 endef
 
 define Build/teltonika-fw-fake-checksum
@@ -536,6 +537,32 @@ define Device/asus_zenwifi-cd6r
   IMAGE_SIZE := 32384k
 endef
 TARGET_DEVICES += asus_zenwifi-cd6r
+
+define Device/atheros_ap83
+  SOC := ar9132
+  DEVICE_VENDOR := Atheros
+  DEVICE_MODEL := AP83
+  DEVICE_PACKAGES := kmod-dsa-vsc73xx-spi kmod-usb2 -swconfig
+  IMAGE_SIZE := 7744k
+  # The parallel NOR flash has 4 KiB erase sectors
+  BLOCKSIZE := 4k
+  LOADER_TYPE := bin
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+endef
+
+define Device/atheros_ap83-040
+  $(Device/atheros_ap83)
+  DEVICE_VARIANT := 040
+  DEVICE_PACKAGES += kmod-spi-ap83
+endef
+TARGET_DEVICES += atheros_ap83-040
+
+define Device/atheros_ap83-050
+  $(Device/atheros_ap83)
+  DEVICE_VARIANT := 050
+endef
+TARGET_DEVICES += atheros_ap83-050
 
 define Device/atheros_db120
   $(Device/loader-okli-uimage)
@@ -1233,6 +1260,7 @@ define Device/dlink_dir-825-b1
   DEVICE_VARIANT := B1
   DEVICE_PACKAGES := kmod-usb-ohci kmod-usb2 kmod-usb-ledtrig-usbport \
 	kmod-owl-loader kmod-switch-rtl8366s
+  SUPPORTED_DEVICES += dir-825-b1
   IMAGE_SIZE := 7808k
   FACTORY_SIZE := 6144k
 # IMAGES += factory.bin
@@ -1317,6 +1345,15 @@ define Device/dlink_dir-842-c3
   DEVICE_PACKAGES := kmod-ath10k-ct ath10k-firmware-qca9888-ct
 endef
 TARGET_DEVICES += dlink_dir-842-c3
+
+define Device/doodlelabs_smartradio
+  SOC := qca9533
+  DEVICE_VENDOR := Doodle Labs
+  DEVICE_MODEL := Smart Radio
+  SUPPORTED_DEVICES += smartradio
+  IMAGE_SIZE := 32000k
+endef
+TARGET_DEVICES += doodlelabs_smartradio
 
 define Device/dragino2_common
   SOC := ar9330
@@ -1697,6 +1734,23 @@ define Device/fortinet_fap-221-c
         gzip-filename $$$$(FACTORY_IMG_NAME)
 endef
 TARGET_DEVICES += fortinet_fap-221-c
+
+define Device/fortinet_fap-321-c
+  $(Device/senao_loader_okli)
+  SOC := qca9558
+  DEVICE_VENDOR := Fortinet
+  DEVICE_MODEL := FAP-321-C
+  FACTORY_IMG_NAME := FP321C-9.99-AP-build999-999999-patch99
+  DEVICE_PACKAGES := ath10k-firmware-qca988x-ct kmod-ath10k-ct
+  IMAGE_SIZE := 20480k
+  LOADER_FLASH_OFFS := 0x040000
+  IMAGE/factory.bin := append-kernel | pad-to $$$$(BLOCKSIZE) | \
+	append-rootfs | pad-rootfs | \
+	check-size | pad-to $$$$(IMAGE_SIZE) | \
+	append-loader-okli-uimage $(1) | pad-to 24576k | \
+	gzip-filename $$$$(FACTORY_IMG_NAME)
+endef
+TARGET_DEVICES += fortinet_fap-321-c
 
 define Device/glinet_6408
   $(Device/tplink-8mlzma)

@@ -1,0 +1,171 @@
+From 44c4cb96d128279a2431e8f61911d7246dd640ff Mon Sep 17 00:00:00 2001
+From: Jacopo Mondi <jacopo.mondi@ideasonboard.com>
+Date: Fri, 27 Nov 2026 09:19:33 +0100
+Subject: [PATCH] dtoverlays: Add an overlay for AMS-OSRAM Mira016 image sensor
+
+Add overlays for AMS-OSRAM Mira016 image sensor.
+
+Signed-off-by: Jacopo Mondi <jacopo.mondi@ideasonboard.com>
+---
+ arch/arm/boot/dts/overlays/Makefile           |  1 +
+ arch/arm/boot/dts/overlays/README             | 15 +++
+ .../arm/boot/dts/overlays/mira016-overlay.dts | 94 +++++++++++++++++++
+ arch/arm/boot/dts/overlays/mira016.dtsi       | 20 ++++
+ 4 files changed, 130 insertions(+)
+ create mode 100644 arch/arm/boot/dts/overlays/mira016-overlay.dts
+ create mode 100644 arch/arm/boot/dts/overlays/mira016.dtsi
+
+--- a/arch/arm/boot/dts/overlays/Makefile
++++ b/arch/arm/boot/dts/overlays/Makefile
+@@ -201,6 +201,7 @@ dtbo-$(CONFIG_ARCH_BCM2835) += \
+ 	minipitft13.dtbo \
+ 	miniuart-bt.dtbo \
+ 	mipi-dbi-spi.dtbo \
++	mira016.dtbo \
+ 	mira220.dtbo \
+ 	mlx90640.dtbo \
+ 	mmc.dtbo \
+--- a/arch/arm/boot/dts/overlays/README
++++ b/arch/arm/boot/dts/overlays/README
+@@ -3879,6 +3879,21 @@ Params:
+                                 (default 16).
+ 
+ 
++Name:   mira016
++Info:   ams mira016 camera module.
++        Uses Unicam 1, which is the standard camera connector on most Pi
++        variants.
++Load:   dtoverlay=mira016,<param>=<val>
++Params: rotation                Mounting rotation of the camera sensor (0 or
++                                180, default 0)
++        orientation             Sensor orientation (0 = front, 1 = rear,
++                                2 = external, default external)
++        media-controller        Configure use of Media Controller API for
++                                configuring the sensor (default on)
++        cam0                    Adopt the default configuration for CAM0 on a
++                                Compute Module (CSI0, i2c_vc, and cam0_reg).
++
++
+ Name:   mira220
+ Info:   ams mira220 camera module.
+         Uses Unicam 1, which is the standard camera connector on most Pi
+--- /dev/null
++++ b/arch/arm/boot/dts/overlays/mira016-overlay.dts
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// Definitions for MIRA016 camera module on VC I2C bus
++/dts-v1/;
++/plugin/;
++
++/{
++	compatible = "brcm,bcm2835";
++
++	fragment@0 {
++		target = <&i2c0if>;
++		__overlay__ {
++			status = "okay";
++		};
++	};
++
++	clk_frag: fragment@1 {
++		target = <&cam1_clk>;
++		__overlay__ {
++			status = "okay";
++			clock-frequency = <24000000>;
++		};
++	};
++
++	fragment@2 {
++		target = <&i2c0mux>;
++		__overlay__ {
++			status = "okay";
++		};
++	};
++
++	reg_frag: fragment@3 {
++		target = <&cam1_reg>;
++		cam_reg: __overlay__ {
++			startup-delay-us = <120000>;
++			off-on-delay-us = <40000>;
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++		};
++	};
++
++	i2c_frag: fragment@100 {
++		target = <&i2c_csi_dsi>;
++		__overlay__ {
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "okay";
++
++			#include "mira016.dtsi"
++		};
++	};
++
++	csi_frag: fragment@101 {
++		target = <&csi1>;
++		csi: __overlay__ {
++			status = "okay";
++
++			port {
++				csi_ep: endpoint {
++					remote-endpoint = <&cam_endpoint>;
++					clock-lanes = <0>;
++					data-lanes = <1>;
++					clock-noncontinuous;
++				};
++			};
++		};
++	};
++
++	fragment@102 {
++		target = <&csi1>;
++		__dormant__ {
++			compatible = "brcm,bcm2835-unicam-legacy";
++		};
++	};
++
++	__overrides__ {
++		rotation = <&cam_node>,"rotation:0";
++		orientation = <&cam_node>,"orientation:0";
++		media-controller = <0>,"!102";
++		cam0 = <&i2c_frag>, "target:0=",<&i2c_csi_dsi0>,
++		       <&csi_frag>, "target:0=",<&csi0>,
++		       <&clk_frag>, "target:0=",<&cam0_clk>,
++		       <&reg_frag>, "target:0=",<&cam0_reg>,
++		       <&cam_node>, "clocks:0=",<&cam0_clk>,
++		       <&cam_node>, "vdd28-supply:0=",<&cam0_reg>;
++	};
++};
++
++&cam_node {
++	status = "okay";
++};
++
++&cam_endpoint {
++	remote-endpoint = <&csi_ep>;
++};
+--- /dev/null
++++ b/arch/arm/boot/dts/overlays/mira016.dtsi
+@@ -0,0 +1,20 @@
++// Fragment that configures an mira016
++
++cam_node: mira016@36 {
++	compatible = "ams,mira016";
++	reg = <0x36>;
++	status = "disabled";
++	clocks = <&cam1_clk>;
++	vdd28-supply = <&cam1_reg>;		/* 1.8v */
++	vdd11-supply = <&cam_dummy_reg>;	/* 1.2v */
++
++	port {
++		cam_endpoint: endpoint {
++			clock-lanes = <0>;
++			data-lanes = <1>;
++			clock-noncontinuous;
++			link-frequencies =
++				/bits/ 64 <750000000>;
++		};
++	};
++};

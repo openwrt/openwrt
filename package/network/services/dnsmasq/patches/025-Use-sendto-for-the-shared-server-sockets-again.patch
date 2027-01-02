@@ -1,0 +1,103 @@
+From d1bf2bfaaafda259948c7a74821f8a0d0043b67e Mon Sep 17 00:00:00 2001
+From: DL6ER <dl6er@dl6er.de>
+Date: Sun, 6 Dec 2026 07:29:36 +0100
+Subject: [PATCH] Use sendto() for the shared server sockets again.
+
+cc32bce replaced sendto() with send() for queries to upstream
+servers, as random_sock() now connect()s its sockets. The shared
+sockets for --query-port or a source port in --server (serv->sfd)
+are not connected, so send() fails with EDESTADDRREQ, and every query
+to such a server is answered with
+
+  status: REFUSED
+  EDE: 23 (Network Error)
+
+and logged as "config error is REFUSED (EDE: network error)".
+
+Keep sendto() for these sockets. Random sockets are still connected
+to their server.
+
+Tested with a local upstream: with --query-port and
+--server=...@<address>#<port>, master answers REFUSED and this change
+answers. --min-port/--max-port and --server=...@<address>, which
+6aee2a4 fixed, answer either way.
+
+Signed-off-by: DL6ER <dl6er@dl6er.de>
+---
+ src/dnsmasq.h |  2 ++
+ src/forward.c | 20 ++++++++++++++++----
+ src/loop.c    |  2 +-
+ 3 files changed, 19 insertions(+), 5 deletions(-)
+
+--- a/src/dnsmasq.h
++++ b/src/dnsmasq.h
+@@ -1592,6 +1592,8 @@ int send_from(int fd, int nowild, char *
+ 	       union mysockaddr *to, union all_addr *source,
+ 	       unsigned int iface);
+ void resend_query(void);
++ssize_t server_send(struct server *server, int fd,
++		    const void *header, size_t plen);
+ int allocate_rfd(struct randfd_list **fdlp, struct server *serv);
+ void free_rfds(struct randfd_list **fdlp);
+ int fast_retry(time_t now);
+--- a/src/forward.c
++++ b/src/forward.c
+@@ -134,6 +134,18 @@ static void log_query_mysockaddr(unsigne
+     }
+ }
+ 
++/* Random sockets are connect()ed by random_sock(), the
++   shared sockets for a fixed source address or port are not. */
++ssize_t server_send(struct server *server, int fd,
++		    const void *header, size_t plen)
++{
++  if (server->sfd)
++    return sendto(fd, header, plen, 0,
++		  &server->addr.sa, sa_len(&server->addr));
++
++  return send(fd, header, plen, 0);
++}
++
+ static int domain_no_rebind(char *domain)
+ {
+   struct rebind_domain *rbd;
+@@ -525,8 +537,7 @@ static void forward_query(int udpfd, uni
+ 	  if (option_bool(OPT_CONNTRACK))
+ 	    set_outgoing_mark(forward, fd);
+ #endif
+-	  /* fd is connect()ed by random_sock) */
+-	  if (retry_send(send(fd, (char *)header, plen, 0)))
++	  if (retry_send(server_send(srv, fd, header, plen)))
+ 	    continue;
+ 	  
+ 	  if (errno == 0)
+@@ -1083,7 +1094,7 @@ static void dnssec_validate(struct frec
+ 		    set_outgoing_mark(orig, fd);
+ #endif
+ 
+-		  while(retry_send(send(fd, (char *)header, nn, 0)));
++		  while(retry_send(server_send(server, fd, header, nn)));
+ 		  server->queries++;
+ #ifdef HAVE_DUMPFILE
+ 		  dump_packet_udp(DUMP_SEC_QUERY, (void *)header, (size_t)nn, NULL, &server->addr, fd);
+@@ -3317,7 +3328,8 @@ static struct frec *lookup_frec(time_t n
+ void resend_query(void)
+ {
+   if (daemon->srv_save)
+-    while(retry_send(send(daemon->fd_save, (char *)daemon->packet, daemon->packet_len, 0)));
++    while(retry_send(server_send(daemon->srv_save, daemon->fd_save,
++				 daemon->packet, daemon->packet_len)));
+ }
+ 
+ /* A server record is going away, remove references to it */
+--- a/src/loop.c
++++ b/src/loop.c
+@@ -41,7 +41,7 @@ void loop_send_probes(void)
+ 	 if ((fd = allocate_rfd(&rfds, serv)) == -1)
+ 	   continue;
+ 	 
+-	 while (retry_send(send(fd, daemon->packet, len, 0)));
++	 while (retry_send(server_send(serv, fd, daemon->packet, len)));
+        }
+ 
+    free_rfds(&rfds);

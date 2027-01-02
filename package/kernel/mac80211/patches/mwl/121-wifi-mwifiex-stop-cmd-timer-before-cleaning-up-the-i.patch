@@ -1,0 +1,42 @@
+From ddc8d6fe3f8f8f9e07718b27c012357fa7d97684 Mon Sep 17 00:00:00 2001
+From: Georgi Valkov <gvalkov@gmail.com>
+Date: Wed, 16 Dec 2026 11:50:35 +0200
+Subject: [PATCH 2/2] wifi: mwifiex: stop cmd timer before cleaning up the
+ interface
+
+mwifiex_unregister() calls cleanup_if() before timer_shutdown_sync() on
+cmd_timer. For SDIO, cleanup_if() cancels the interface work with
+cancel_work_sync(), but the command timeout handler can still fire
+afterwards and queue the same work again through the device_dump and
+card_reset callbacks. The work item would then run after the card
+buffers were freed and the adapter was released.
+
+Shut down the timer first, so that no new work can be queued once
+cleanup_if() has cancelled the pending one.
+
+Signed-off-by: Georgi Valkov <gvalkov@gmail.com>
+---
+ drivers/net/wireless/marvell/mwifiex/main.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/marvell/mwifiex/main.c
++++ b/drivers/net/wireless/marvell/mwifiex/main.c
+@@ -121,11 +121,16 @@ static int mwifiex_unregister(struct mwi
+ {
+ 	s32 i;
+ 
++	/*
++	 * Stop the command timeout timer first. Its handler can schedule
++	 * interface work (device dump, card reset), which cleanup_if() must
++	 * be able to cancel and wait for before the adapter is freed.
++	 */
++	timer_shutdown_sync(&adapter->cmd_timer);
++
+ 	if (adapter->if_ops.cleanup_if)
+ 		adapter->if_ops.cleanup_if(adapter);
+ 
+-	timer_shutdown_sync(&adapter->cmd_timer);
+-
+ 	/* Free private structures */
+ 	for (i = 0; i < adapter->priv_num; i++) {
+ 		mwifiex_free_curr_bcn(adapter->priv[i]);

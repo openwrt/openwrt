@@ -133,6 +133,8 @@
 
 	i2c11: i2c@b {
 		reg = <0xb>;
+		#address-cells = <1>;
+		#size-cells = <0>;
 
 		gpio2: pca9555@20 {
 			compatible = "nxp,pca9555";
@@ -181,9 +183,11 @@
 		     RTL93XX_LED_SET_ACT)>;
 };
 
-&mdio_aux {
+&mdio_aux_ctrl {
 	status = "okay";
+};
 
+&mdio_aux_bus0 {
 	gpio1: gpio@1f {
 		compatible = "realtek,rtl8231";
 		reg = <0x1f>;

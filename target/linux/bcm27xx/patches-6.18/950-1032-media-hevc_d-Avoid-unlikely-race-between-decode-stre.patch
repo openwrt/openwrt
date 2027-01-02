@@ -1,0 +1,38 @@
+From a362bd9037ec14a1dd1b5ca53e0b92afdd92c728 Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Tue, 17 Nov 2026 16:57:08 +0000
+Subject: [PATCH] media/hevc_d: Avoid unlikely race between decode &
+ streamoff
+
+If there is a concurrent decode and streamoff request there is a
+theoretical window in which the streamoff can complete before the
+decode. Close it.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../media/platform/raspberrypi/hevc_dec/hevc_d_h265.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -2392,11 +2392,18 @@ void hevc_d_h265_trigger(struct hevc_d_c
+ 	de->frame_buf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+ 	de->request = req;
+ 
++	/*
++	 * Once job_finish is called it is possible to get a streamoff. By
++	 * that point the irq must have been claimed or sync will not give
++	 * the correct ordering.
++	 * This means p1out may go -ve it if the irq runs before we inc it
++	 * but that is OK
++	 */
++	hevc_d_hw_irq_active1_claim(dev, &de->irq_ent, p1_cb, de);
++
+ 	/* Enable the next setup if our Q isn't too big */
+ 	if (atomic_add_return(1, &ctx->p1out) < HEVC_D_P1BUF_COUNT)
+ 		v4l2_m2m_job_finish(dev->m2m_dev, ctx->fh.m2m_ctx);
+-
+-	hevc_d_hw_irq_active1_claim(dev, &de->irq_ent, p1_cb, de);
+ }
+ 
+ static int try_ctrl_sps(struct v4l2_ctrl *ctrl)

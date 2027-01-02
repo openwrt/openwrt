@@ -123,7 +123,7 @@
 
 				interrupts = <4>;
 
-				clocks = <&pll ATH79_CLK_AHB>;
+				clocks = <&pll ATH79_CLK_REF>;
 				clock-names = "wdt";
 			};
 
@@ -156,6 +156,8 @@
 		wmac: wmac@18100000 {
 			compatible = "qca,ar9340-wifi";
 			reg = <0x18100000 0x20000>;
+
+			clocks = <&pll ATH79_CLK_REF>;
 
 			status = "disabled";
 		};

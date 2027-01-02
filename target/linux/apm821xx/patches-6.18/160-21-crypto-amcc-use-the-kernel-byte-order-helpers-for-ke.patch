@@ -1,0 +1,135 @@
+From 391b23d51c8c612298a1d834b5b01a1668dc4b64 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:30:03 -0800
+Subject: [PATCH] crypto: amcc - use the kernel byte order helpers for key and
+ IV copies
+
+The engine takes keys, IVs and digests as little-endian words. The
+driver converts them with crypto4xx_memcpy_swab32(), an open-coded
+copy that unconditionally byte-swaps each word and builds a partial
+last word by hand, behind crypto4xx_memcpy_to_le32() and
+crypto4xx_memcpy_from_le32() wrappers.
+
+Implement crypto4xx_memcpy_to_le32() as memcpy() followed by
+cpu_to_le32_array(), zero-padding a partial last word first as the
+old code did for the 12- and 14-byte CCM counter blocks. None of its
+destinations are in the coherent pools, so memcpy() is safe there.
+crypto4xx_memcpy_from_le32() reads from the state record, which is,
+so make it a le32_to_cpu() loop over a __le32 source and pass it the
+__le32 view of the saved digest. Both are now correct for either CPU
+byte order rather than just for big-endian ones.
+
+The AEAD decrypt path also called crypto4xx_memcpy_from_le32() with
+the same buffer as source and destination to put the received tag
+into the engine's word order. Use cpu_to_le32_array() on it instead.
+
+Drop crypto4xx_memcpy_swab32().
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c |  6 ++-
+ drivers/crypto/amcc/crypto4xx_core.h | 60 +++++++++++-----------------
+ 2 files changed, 27 insertions(+), 39 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -413,7 +413,8 @@ static void crypto4xx_aead_done(struct c
+ 
+ 	if (pd_uinfo->sa_va->sa_command_0.bf.dir == DIR_OUTBOUND) {
+ 		/* append icv at the end */
+-		crypto4xx_memcpy_from_le32(icv, pd_uinfo->sr_va->save_digest,
++		crypto4xx_memcpy_from_le32(icv,
++					   pd_uinfo->sr_va->save_digest_le32,
+ 					   sizeof(icv));
+ 
+ 		scatterwalk_map_and_copy(icv, dst, aead_req->cryptlen,
+@@ -424,7 +425,8 @@ static void crypto4xx_aead_done(struct c
+ 			aead_req->assoclen + aead_req->cryptlen -
+ 			cp_len, cp_len, 0);
+ 
+-		crypto4xx_memcpy_from_le32(icv, icv, sizeof(icv));
++		/* Into the engine's word order, to compare with its digest. */
++		cpu_to_le32_array(icv, ARRAY_SIZE(icv));
+ 
+ 		if (crypto_memneq(icv, pd_uinfo->sr_va->save_digest, cp_len))
+ 			err = -EBADMSG;
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -186,37 +186,6 @@ int crypto4xx_decrypt_noiv_block(struct
+ int crypto4xx_rfc3686_crypt(struct skcipher_request *req);
+ 
+ /*
+- * Note: Only use this function to copy items that is word aligned.
+- */
+-static inline void crypto4xx_memcpy_swab32(u32 *dst, const void *buf,
+-					   size_t len)
+-{
+-	for (; len >= 4; buf += 4, len -= 4)
+-		*dst++ = __swab32p((u32 *) buf);
+-
+-	if (len) {
+-		const u8 *tmp = (u8 *)buf;
+-
+-		switch (len) {
+-		case 3:
+-			*dst = (tmp[2] << 16) |
+-			       (tmp[1] << 8) |
+-			       tmp[0];
+-			break;
+-		case 2:
+-			*dst = (tmp[1] << 8) |
+-			       tmp[0];
+-			break;
+-		case 1:
+-			*dst = tmp[0];
+-			break;
+-		default:
+-			break;
+-		}
+-	}
+-}
+-
+-/*
+  * The shadow SA and state record pools come from dma_alloc_coherent(),
+  * which is cache-inhibited on the non-coherent 4xx cores. memcpy() zeroes
+  * whole destination cache lines with dcbz, and dcbz on cache-inhibited
+@@ -234,16 +203,33 @@ static inline void crypto4xx_memcpy_to_c
+ 		WRITE_ONCE(*d++, *s++);
+ }
+ 
+-static inline void crypto4xx_memcpy_from_le32(u32 *dst, const void *buf,
+-					      size_t len)
++/*
++ * The engine takes keys, IVs and digests as little-endian 32-bit words.
++ * Copy len bytes into whole words, zero-padding a partial last one, and
++ * convert them to that layout. dst must not be in the coherent pools.
++ */
++static inline void crypto4xx_memcpy_to_le32(__le32 *dst, const void *src,
++					    size_t len)
+ {
+-	crypto4xx_memcpy_swab32(dst, buf, len);
++	unsigned int words = DIV_ROUND_UP(len, sizeof(u32));
++
++	if (len % sizeof(u32))
++		dst[words - 1] = 0;
++	memcpy(dst, src, len);
++	cpu_to_le32_array((u32 *)dst, words);
+ }
+ 
+-static inline void crypto4xx_memcpy_to_le32(__le32 *dst, const void *buf,
+-					    size_t len)
++/*
++ * Read len bytes of little-endian words back from the engine, word by
++ * word, so src may be in the coherent pools. len must be a multiple of 4.
++ */
++static inline void crypto4xx_memcpy_from_le32(u32 *dst, const __le32 *src,
++					      size_t len)
+ {
+-	crypto4xx_memcpy_swab32((u32 *)dst, buf, len);
++	size_t i;
++
++	for (i = 0; i < len / sizeof(u32); i++)
++		dst[i] = le32_to_cpu(src[i]);
+ }
+ 
+ int crypto4xx_setauthsize_aead(struct crypto_aead *ciper,

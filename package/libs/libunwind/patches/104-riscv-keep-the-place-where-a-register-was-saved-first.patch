@@ -1,0 +1,371 @@
+From a3e7bb8d1e05229f9f29df3f6404032fa41d8701 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 30 Dec 2026 00:42:52 +0100
+Subject: [PATCH] riscv: keep the place where a register was saved first
+
+A function without unwind info can store a callee-saved register more than
+once, for example strtol() in musl. Only the first store saves the value
+of the caller, but scan_prologue() used the last one. It also forgot the
+place after a load of the register from any other place on the stack.
+
+In both cases unw_step() finds a wrong value of the register.
+---
+ src/riscv/Gstep.c                        |  44 ++++++---
+ tests/Makefile.am                        |   9 ++
+ tests/meson.build                        |  12 +++
+ tests/riscv-test-prologue-fallback-asm.S | 108 +++++++++++++++++++++++
+ tests/riscv-test-prologue-fallback.c     | 108 +++++++++++++++++++++++
+ 5 files changed, 269 insertions(+), 12 deletions(-)
+ create mode 100644 tests/riscv-test-prologue-fallback-asm.S
+ create mode 100644 tests/riscv-test-prologue-fallback.c
+
+--- a/src/riscv/Gstep.c
++++ b/src/riscv/Gstep.c
+@@ -119,6 +119,27 @@ sign_extend (uint32_t val, int bits)
+ /* RA and the callee-saved GPRs: s0/fp, s1 and s2-s11.  */
+ #define TRACKED_REGS    ((1u << 1) | (1u << 8) | (1u << 9) | (0x3ffu << 18))
+ 
++/* Register R is stored at CFA + OFF.  Only the first store saves the caller's
++   value.  Later ones store a value of the function itself.  */
++static void
++track_store (uint32_t r, int32_t off, uint32_t *mask, int32_t offset[32])
++{
++  if (TRACKED_REGS & ~*mask & (1u << r))
++    {
++      *mask |= 1u << r;
++      offset[r] = off;
++    }
++}
++
++/* Register R is loaded from CFA + OFF.  This restores the caller's value only
++   when it was saved there.  */
++static void
++track_load (uint32_t r, int32_t off, uint32_t *mask, const int32_t offset[32])
++{
++  if ((*mask & (1u << r)) && offset[r] == off)
++    *mask &= ~(1u << r);
++}
++
+ /* For a function without unwind info, follow the straight-line code from
+    its start to the IP, tracking how much stack it allocated and where it
+    saved RA and the callee-saved registers, so the caller's SP and
+@@ -189,18 +210,21 @@ scan_prologue (unw_cursor_t *cursor, int
+ #else
+               imm = (((h >> 9) & 0xf) << 2) | (((h >> 7) & 3) << 6);
+ #endif
+-              if (TRACKED_REGS & (1u << r))
+-                {
+-                  mask |= 1u << r;
+-                  offset[r] = imm - size;
+-                }
++              track_store (r, imm - size, &mask, offset);
+             }
+           else if ((h & 0xe003) == CINSN_L_SP)
+             {
+               r = (h >> 7) & 0x1f;
+               if (r == 2)
+                 return 0;                       /* load into sp */
+-              mask &= ~(1u << r);
++#if __riscv_xlen == 64
++              imm = (((h >> 12) & 1) << 5) | (((h >> 5) & 3) << 3)
++                    | (((h >> 2) & 7) << 6);
++#else
++              imm = (((h >> 12) & 1) << 5) | (((h >> 4) & 7) << 2)
++                    | (((h >> 2) & 3) << 6);
++#endif
++              track_load (r, imm - size, &mask, offset);
+             }
+           else if ((h & 0xe003) == 0xa001       /* c.j */
+                    || (h & 0xc003) == 0xc001)   /* c.beqz, c.bnez */
+@@ -226,14 +250,10 @@ scan_prologue (unw_cursor_t *cursor, int
+         {
+           r = (insn >> 20) & 0x1f;
+           imm = (((int32_t) insn >> 25) << 5) | ((insn >> 7) & 0x1f);
+-          if (TRACKED_REGS & (1u << r))
+-            {
+-              mask |= 1u << r;
+-              offset[r] = imm - size;
+-            }
++          track_store (r, imm - size, &mask, offset);
+         }
+       else if ((insn & 0x000ff07f) == INSN_L_SP && rd != 2)
+-        mask &= ~(1u << rd);
++        track_load (rd, ((int32_t) insn >> 20) - size, &mask, offset);
+       else if (opcode == 0x6f || opcode == 0x67)  /* jal, jalr */
+         {
+           if (rd != 1)                          /* not a call */
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -94,6 +94,9 @@ if ARCH_X86_64
+  check_PROGRAMS_arch +=	Gx64-test-dwarf-expressions Lx64-test-dwarf-expressions x64-unwind-badjmp-signal-frame \
+ 			x64-test-rbp-fallback
+ endif #ARCH X86_64
++if ARCH_RISCV
++ check_PROGRAMS_arch += riscv-test-prologue-fallback
++endif #ARCH_RISCV
+ endif #!ARCH_PPC64
+ endif #!ARCH_IA64
+ 
+@@ -321,6 +324,10 @@ x86_test_ebp_fallback_SOURCES = x86-test
+ Garm_test_debug_frame_bt_SOURCES = Garm-test-debug-frame-bt.c ident.c
+ Larm_test_debug_frame_bt_SOURCES = Larm-test-debug-frame-bt.c ident.c
+ 
++riscv_test_prologue_fallback_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++riscv_test_prologue_fallback_SOURCES = riscv-test-prologue-fallback.c \
++                                       riscv-test-prologue-fallback-asm.S
++
+ Garm64_test_sve_signal_SOURCES = Garm64-test-sve-signal.c
+ Larm64_test_sve_signal_SOURCES = Larm64-test-sve-signal.c
+ aarch64_test_plt_SOURCES = aarch64-test-plt.c
+@@ -492,6 +499,8 @@ Lx64_test_dwarf_expressions_LDADD = $(LI
+ Garm_test_debug_frame_bt_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ Larm_test_debug_frame_bt_LDADD = $(LIBUNWIND_local)
+ 
++riscv_test_prologue_fallback_LDADD = $(LIBUNWIND_local)
++
+ Garm64_test_sve_signal_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ Larm64_test_sve_signal_LDADD = $(LIBUNWIND_local)
+ aarch64_test_plt_LDADD = $(LIBUNWIND)
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -954,6 +954,18 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++    elif target_machine.cpu_family() in ['riscv32', 'riscv64']
++        _exe = executable(
++            'riscv-test-prologue-fallback',
++            'riscv-test-prologue-fallback.c',
++            'riscv-test-prologue-fallback-asm.S',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     endif
+ 
+     if enable_unw_resume_tests
+--- /dev/null
++++ b/tests/riscv-test-prologue-fallback-asm.S
+@@ -0,0 +1,108 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++#if __riscv_xlen == 64
++# define REG_S	sd
++# define REG_L	ld
++# define SZREG	8
++#else
++# define REG_S	sw
++# define REG_L	lw
++# define SZREG	4
++#endif
++
++	.text
++
++/* void prologue_fallback_caller (void (*func) (check_fn), check_fn check)
++
++   Set s0, s1 and s2 and call FUNC (CHECK).  */
++	.globl	prologue_fallback_caller
++	.type	prologue_fallback_caller, @function
++prologue_fallback_caller:
++	.cfi_startproc
++	addi	sp, sp, -4*SZREG
++	.cfi_def_cfa_offset 4*SZREG
++	REG_S	ra, 3*SZREG(sp)
++	.cfi_offset ra, -1*SZREG
++	REG_S	s0, 2*SZREG(sp)
++	.cfi_offset s0, -2*SZREG
++	REG_S	s1, 1*SZREG(sp)
++	.cfi_offset s1, -3*SZREG
++	REG_S	s2, 0(sp)
++	.cfi_offset s2, -4*SZREG
++	mv	t0, a0
++	mv	a0, a1
++	li	s0, 0x50
++	li	s1, 0x51
++	li	s2, 0x52
++	jalr	t0
++	REG_L	s2, 0(sp)
++	.cfi_restore s2
++	REG_L	s1, 1*SZREG(sp)
++	.cfi_restore s1
++	REG_L	s0, 2*SZREG(sp)
++	.cfi_restore s0
++	REG_L	ra, 3*SZREG(sp)
++	.cfi_restore ra
++	addi	sp, sp, 4*SZREG
++	.cfi_def_cfa_offset 0
++	ret
++	.cfi_endproc
++	.size	prologue_fallback_caller, .-prologue_fallback_caller
++
++/* void NAME (check_fn check)
++
++   A function without unwind info (no .cfi directives).  After it has saved
++   the registers, it stores a new value of s0, loads s1 from another place,
++   and restores s2 and uses its place for something else.  */
++	.macro	FUNC name
++	.globl	\name
++	.type	\name, @function
++\name:
++	addi	sp, sp, -8*SZREG
++	REG_S	ra, 7*SZREG(sp)
++	REG_S	s0, 6*SZREG(sp)
++	REG_S	s1, 5*SZREG(sp)
++	REG_S	s2, 4*SZREG(sp)
++	li	s0, 1
++	REG_S	s0, 0(sp)
++	REG_L	s1, 0(sp)
++	REG_L	s2, 4*SZREG(sp)
++	REG_S	s0, 4*SZREG(sp)
++	jalr	a0
++	REG_L	s1, 5*SZREG(sp)
++	REG_L	s0, 6*SZREG(sp)
++	REG_L	ra, 7*SZREG(sp)
++	addi	sp, sp, 8*SZREG
++	ret
++	.size	\name, .-\name
++	.endm
++
++	FUNC	prologue_fallback
++
++	.option	push
++	.option	norvc
++	FUNC	prologue_fallback_norvc
++	.option	pop
++
++	.section .note.GNU-stack,"",@progbits
+--- /dev/null
++++ b/tests/riscv-test-prologue-fallback.c
+@@ -0,0 +1,108 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Test unwinding through functions without DWARF unwind info.
++
++   unw_step() follows the start of such a function to find the registers that
++   it saved there.  The functions in riscv-test-prologue-fallback-asm.S also
++   use the stack for values of their own, which are not the ones of the
++   caller.  */
++
++#include <stdio.h>
++#include <string.h>
++
++#include "compiler.h"
++#include "unw_test.h"
++
++#include <libunwind.h>
++
++typedef void (*check_fn) (void);
++
++void prologue_fallback_caller (void (*func) (check_fn), check_fn check);
++void prologue_fallback (check_fn check);
++void prologue_fallback_norvc (check_fn check);
++
++/* prologue_fallback_caller() sets these registers.  */
++static const struct
++{
++  const char *name;
++  unw_regnum_t reg;
++  unw_word_t val;
++} expected[] = {
++  { "s0", UNW_RISCV_X8, 0x50 },
++  { "s1", UNW_RISCV_X9, 0x51 },
++  { "s2", UNW_RISCV_X18, 0x52 },
++};
++
++static const char *test_name;
++static int nchecks;
++static int nerrors;
++
++static void NOINLINE
++check_caller (void)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++  unw_word_t val;
++  char name[64];
++  size_t i;
++
++  ++nchecks;
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0
++      || unw_step (&c) <= 0 || unw_step (&c) <= 0)
++    {
++      fprintf (stderr, "FAILURE: %s: could not unwind\n", test_name);
++      ++nerrors;
++      return;
++    }
++
++  if (unw_get_proc_name (&c, name, sizeof (name), &val) != 0
++      || strcmp (name, "prologue_fallback_caller") != 0)
++    {
++      fprintf (stderr, "FAILURE: %s: wrong caller\n", test_name);
++      ++nerrors;
++      return;
++    }
++
++  for (i = 0; i < sizeof (expected) / sizeof (expected[0]); ++i)
++    if (unw_get_reg (&c, expected[i].reg, &val) != 0 || val != expected[i].val)
++      {
++        fprintf (stderr, "FAILURE: %s: %s is %#lx, expected %#lx\n", test_name,
++                 expected[i].name, (unsigned long) val,
++                 (unsigned long) expected[i].val);
++        ++nerrors;
++      }
++}
++
++int
++main (void)
++{
++  test_name = "prologue_fallback";
++  prologue_fallback_caller (prologue_fallback, check_caller);
++
++  test_name = "prologue_fallback_norvc";
++  prologue_fallback_caller (prologue_fallback_norvc, check_caller);
++
++  return nchecks == 2 && nerrors == 0 ? UNW_TEST_EXIT_PASS
++                                      : UNW_TEST_EXIT_FAIL;
++}

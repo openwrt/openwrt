@@ -1,0 +1,31 @@
+From e243c6a6a33a5b1697a767967a807340b3c0b655 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Wed, 9 Dec 2026 22:39:07 +0000
+Subject: [PATCH] Fix heap OOB write in relay_upstream4()
+
+With two --dhcp-split-relay=<iface-ip>,<server>,<uplink>
+entries sharing the local address, if the code fails to
+add the relay agent option whilst processing the first relay
+because the bugger is too small, it goes onto to write
+the relay agent option anyway whilst processing the second
+relay, thus overwriting the oacket buffer.
+
+Thanks to Copperfault LLC for finding this.
+---
+ src/rfc2131.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/src/rfc2131.c
++++ b/src/rfc2131.c
+@@ -3152,7 +3152,10 @@ void relay_upstream4(struct in_addr ifac
+ 		  
+ 		  if (!(endopt = option_find1((&mess->options[0] + sizeof(u32)), ((unsigned char *)mess) + sz, OPTION_END, 0)) ||
+ 		      (endopt + 24 > (unsigned char *)(mess + 1)))
+-		    continue;
++		    {
++		      endopt = NULL;
++		      continue;
++		    }
+ 		  
+ 		  endopt[1] = 21; /* length */
+ 		  endopt[2] = SUBOPT_SUBNET_SELECT;

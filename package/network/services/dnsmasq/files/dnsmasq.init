@@ -16,10 +16,11 @@ EXTRACONFFILE="extraconfig.conf"
 BASEHOSTFILE="/tmp/hosts/dhcp"
 TRUSTANCHORSFILE="/usr/share/dnsmasq/trust-anchors.conf"
 TIMEVALIDFILE="/var/state/dnsmasqsec"
-BASEDHCPSTAMPFILE="/var/run/dnsmasq"
+DHCPPROBEDIR="/var/run/dnsmasq.dhcp-probe"
 DHCPBOGUSHOSTNAMEFILE="/usr/share/dnsmasq/dhcpbogushostname.conf"
 RFC6761FILE="/usr/share/dnsmasq/rfc6761.conf"
 DHCPSCRIPT="/usr/lib/dnsmasq/dhcp-script.sh"
+RESOLVCONF="/tmp/resolv.conf.d/resolv.conf"
 DHCPSCRIPT_DEPENDS="/usr/share/libubox/jshn.sh /usr/bin/jshn /bin/ubus /usr/bin/env"
 
 DNSMASQ_DHCP_VER=4
@@ -105,23 +106,248 @@ dhcp_calc() {
 	echo "$res"
 }
 
+# Whether another DHCP server answers on a device is probed in the
+# background, once per device and for all instances, as udhcpc can take up
+# to three seconds. The result brings a reload, which writes the DHCP range
+# of the device or logs that there is another server. In $DHCPPROBEDIR:
+#   <device>.probing	the device is being probed: since when, in seconds
+#			since boot, by which process, and the token of
+#			that probe
+#   <device>.res.<token>	what that probe found, until a run takes it
+#   <device>.dhcp	the result
+#   <device>.new	there until a run has written the configurations
+#			of all instances with the result
+#   boot		there from boot until the service is first
+#			configured as a whole: when its first reload came
+
+# A probe which has been out for twice as long as udhcpc takes will not
+# come back
+DHCPPROBEMAX=6
+# After boot netifd brings the interfaces up, and each has its device
+# probed. The first configuration waits for those, so that the instances
+# start once and with their DHCP ranges. This is only the limit for an
+# interface which netifd does not get up, a probe which was killed or a
+# state which is misread here: seconds from the first reload after boot.
+DHCPBOOTMAX=15
+
+dhcp_probe_now() {
+	local up
+
+	read -r up _ < /proc/uptime
+	echo "${up%.*}"
+}
+
+dhcp_probe_running() {
+	local start pid
+
+	[ -e "$DHCPPROBEDIR/$1.probing" ] || return 1
+	read -r start pid _ < "$DHCPPROBEDIR/$1.probing" || return 1
+	# No process is named until the probe has been started
+	[ "$pid" = "-" ] || [ -d "/proc/$pid" ] || return 1
+	[ "$(($(dhcp_probe_now) - start))" -le "$DHCPPROBEMAX" ]
+}
+
+# For a process which outlives this run. It is started in the cgroup of the
+# caller, and when that is an instance of another service, procd kills what
+# is left in it when the process of the instance exits. So it goes to the
+# root cgroup, where procd runs the triggers. The run which starts it moves
+# it, as the caller may exit before it is scheduled. And it moves itself
+# before it starts anything, as that may be before the run has moved it.
+dnsmasq_leave_cgroup() {
+	[ -w /sys/fs/cgroup/cgroup.procs ] || return 0
+	echo "${1:-0}" > /sys/fs/cgroup/cgroup.procs
+} 2>/dev/null
+
+# The probe itself runs without the lock of the service, and writes nothing
+# but the file of its own token. Its result is taken here, by a run which
+# has the lock, and only for the probe which the marker names. So a probe
+# which comes back during or after a stop does not start the service
+# again, and one from before a stop is not taken for the one after it.
+dhcp_probe_take() {
+	local stamp="$DHCPPROBEDIR/$1"
+	local start pid token
+
+	[ -e "$stamp.probing" ] || return 1
+	read -r start pid token < "$stamp.probing" || return 1
+	[ -n "$token" ] && [ -s "$stamp.res.$token" ] || return 1
+
+	# In this order: a run which takes the second away has seen
+	# the first
+	mv -f "$stamp.res.$token" "$stamp.dhcp"
+	: > "$stamp.new"
+	rm -f "$stamp.probing"
+}
+
+# The reload which a probe brings, with the device and the token
+dhcp_probe_end() {
+	dhcp_probe_take "$1"
+	# Not taken: the service was stopped, or the device probed again
+	rm -f "$DHCPPROBEDIR/$1.res.$2"
+}
+
+dhcp_probe_start() {
+	local ifname="$1"
+	local stamp="$DHCPPROBEDIR/$ifname"
+	local now="$(dhcp_probe_now)"
+	local up token
+
+	mkdir -p "$DHCPPROBEDIR"
+
+	# No other probe has this: the process which starts it, and when
+	read -r up _ < /proc/uptime
+	token="$$-${up%.*}-${up#*.}"
+
+	# Before the probe is started
+	echo "$now - $token" > "$stamp.probing"
+
+	# Not with the lock of the service, which is file descriptor 1000
+	(
+		dnsmasq_leave_cgroup
+		udhcpc -n -q -s /bin/true -t 1 -i "$ifname" && rv=1 || rv=0
+		echo "$rv" > "$stamp.res.$token"
+
+		# Not with what this run knew of the interfaces
+		network_flush_cache
+		export DNSMASQ_RELOAD_IF="$stamp.new"
+		export DNSMASQ_PROBE="$ifname $token"
+		exec /etc/init.d/dnsmasq reload
+	) </dev/null >/dev/null 2>&1 1000>&- &
+	dnsmasq_leave_cgroup "$!"
+
+	echo "$now $! $token" > "$stamp.probing"
+}
+
+# Called before the configurations are written, with the instance when the
+# run is for one only
+dhcp_probe_begin() {
+	local f ifname
+
+	# This run uses the results which are back
+	for f in "$DHCPPROBEDIR"/*.probing; do
+		[ -e "$f" ] || continue
+		ifname="${f##*/}"
+		dhcp_probe_take "${ifname%.probing}"
+	done
+	# So the reloads of their probes have nothing left to do, unless
+	# this run is for one instance: they still write the others
+	[ -n "$1" ] || rm -f "$DHCPPROBEDIR"/*.new
+
+	# Probe again when a device which was down is back
+	for f in "$DHCPPROBEDIR"/*.dhcp; do
+		[ -e "$f" ] || continue
+		ifname="${f##*/}"
+		case "$(devstatus "${ifname%.dhcp}" | jsonfilter -e @.up)" in
+			false) rm -f "$f";;
+		esac
+	done
+}
+
+# 0: no other server, 1: there is one, 2: not known yet
 dhcp_check() {
 	local ifname="$1"
-	local stamp="${BASEDHCPSTAMPFILE_CFG}.${ifname}.dhcp"
-	local rv=0
+	local stamp="$DHCPPROBEDIR/$ifname.dhcp"
 
 	[ -s "$stamp" ] && return $(cat "$stamp")
+
+	# A probe which came back while this run has the lock
+	dhcp_probe_take "$ifname" && return $(cat "$stamp")
+
+	dhcp_probe_running "$ifname" && return 2
 
 	# If interface is down, skip it.
 	# The init script will be called again once the link is up
 	case "$(devstatus "$ifname" | jsonfilter -e @.up)" in
-		false) return 1;;
+		false) return 2;;
 	esac
 
-	udhcpc -n -q -s /bin/true -t 1 -i "$ifname" >&- && rv=1 || rv=0
+	dhcp_probe_start "$ifname"
+	return 2
+}
 
-	echo $rv > "$stamp"
-	return $rv
+# A section which gets a DHCPv4 range once its interface is up, as
+# dhcp_add() decides it: is the interface still coming up, or the result
+# for its device still out?
+dnsmasq_boot_need() {
+	local cfg="$1"
+	local net ifname proto ignore force dhcpv4 inst type disabled
+
+	config_get net "$cfg" interface
+	[ -n "$net" ] || return 0
+
+	# A section for one instance is only waited for, and its device only
+	# probed, when that instance is started
+	config_get inst "$cfg" instance
+	[ -z "$inst" ] || {
+		config_get type "$inst" TYPE
+		[ "$type" = dnsmasq ] || return 0
+		config_get_bool disabled "$inst" disabled 0
+		[ "$disabled" -eq 0 ] || return 0
+	}
+
+	config_get_bool ignore "$cfg" ignore 0
+	[ "$ignore" -eq 0 ] || return 0
+	config_get dhcpv4 "$cfg" dhcpv4 disabled
+	[ "$dhcpv4" != "disabled" ] || return 0
+	network_get_protocol proto "$net" || return 0
+	[ static = "$proto" ] || return 0
+
+	network_is_up "$net" && network_get_device ifname "$net" || {
+		# Only one which netifd is bringing up now is waited for. One
+		# whose device is not there, or which is not started at boot,
+		# comes later, and its range is added then.
+		network_is_available "$net" && network_is_autostart "$net" &&
+			boot_wait=1
+		return 0
+	}
+
+	config_get_bool force "$cfg" force 0
+	[ "$force" -eq 0 ] || return 0
+
+	dhcp_check "$ifname"
+	[ "$?" -ne 2 ] || boot_wait=1
+}
+
+# After boot, does the configuration of the service still wait for the
+# interfaces which netifd is bringing up, and for the results for their
+# devices?
+dnsmasq_boot_hold() {
+	local first now boot_wait=""
+
+	. /lib/functions/network.sh
+	network_flush_cache
+
+	read -r first < "$DHCPPROBEDIR/boot"
+	now="$(dhcp_probe_now)"
+	[ -n "$first" ] || {
+		first="$now"
+		echo "$first" > "$DHCPPROBEDIR/boot"
+
+		# An interface which comes up brings a reload, and so does
+		# a result. Nothing else does when a probe was killed, or
+		# when the time is up. Not with the lock of the service.
+		(
+			dnsmasq_leave_cgroup
+			network_flush_cache
+			n=0
+			while [ "$n" -lt "$DHCPBOOTMAX" ]; do
+				sleep 5
+				n=$((n + 5))
+				[ -e "$DHCPPROBEDIR/boot" ] || exit 0
+				# Nothing to do when that time ends while it
+				# waits for the lock
+				DNSMASQ_RELOAD_IF="$DHCPPROBEDIR/boot" \
+					/etc/init.d/dnsmasq reload
+			done
+		) </dev/null >/dev/null 2>&1 1000>&- &
+		dnsmasq_leave_cgroup "$!"
+	}
+
+	[ "$((now - first))" -lt "$DHCPBOOTMAX" ] || return 1
+
+	config_load dhcp
+	config_foreach dnsmasq_boot_need dhcp
+
+	[ -n "$boot_wait" ]
 }
 
 log_once() {
@@ -179,8 +405,16 @@ append_connmark_allowlist() {
 	xappend "--connmark-allowlist=$1"
 }
 
+# An interface that is not up has no layer 3 device. The device of its
+# configuration is the same one for most protocols, and with the name of the
+# interface in its place dnsmasq would not leave out a notinterface entry.
+listen_device() {
+	network_get_device "$1" "$2" || network_get_physdev "$1" "$2" ||
+		eval "$1=\$2"
+}
+
 append_interface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--interface=$ifname"
 }
 
@@ -189,7 +423,7 @@ append_listenaddress() {
 }
 
 append_notinterface() {
-	network_get_device ifname "$1" || ifname="$1"
+	listen_device ifname "$1"
 	xappend "--except-interface=$ifname"
 }
 
@@ -214,6 +448,13 @@ append_extramount() {
 append_addnhosts() {
 	append_extramount "$1"
 	xappend "--addn-hosts=$1"
+}
+
+append_hostsdir() {
+	# must exist at start for the jail mount and for dnsmasq to watch it
+	mkdir -p "$1"
+	append_extramount "$1"
+	xappend "--hostsdir=$1"
 }
 
 append_bogusnxdomain() {
@@ -424,7 +665,7 @@ dhcp_this_host_add() {
 	local ifname="$2"
 	local mode="$3"
 	local routerstub routername ifdashname
-	local lanaddr lanaddr6 lanaddrs6 ulaprefix
+	local lanaddr lanaddr6 lanaddrs6
 
 	if [ "$mode" -gt 0 ] ; then
 		ifdashname="${ifname//./-}"
@@ -445,9 +686,9 @@ dhcp_this_host_add() {
 			append_interface_name "$routername" "$ifname"
 
 		else
-			# This uses a static host file entry for only limited addresses.
+			# This uses static host file entries for the first IPv4 address
+			# and all ULAs (fc00::/7) of the interface.
 			# Use dnsmasq option "--expandhosts" to enable FQDN on host files.
-			ulaprefix="$(uci_get network @globals[0] ula_prefix)"
 			network_get_ipaddr lanaddr "$net"
 			network_get_ipaddrs6 lanaddrs6 "$net"
 
@@ -455,17 +696,36 @@ dhcp_this_host_add() {
 				dhcp_domain_add "" "$routername" "$lanaddr"
 			fi
 
-			if [ -n "$ulaprefix" ] && [ -n "$lanaddrs6" ] ; then
-				for lanaddr6 in $lanaddrs6 ; do
-					case "$lanaddr6" in
-					"${ulaprefix%%:/*}"*)
-						dhcp_domain_add "" "$routername" "$lanaddr6"
-						;;
-					esac
-				done
-			fi
+			for lanaddr6 in $lanaddrs6 ; do
+				case "$lanaddr6" in
+				fc*|fd*) dhcp_domain_add "" "$routername" "$lanaddr6" ;;
+				esac
+			done
 		fi
 	fi
+}
+
+# The router host name for a dhcp section when dnsmasq doesn't serve DHCP
+# (e.g. odhcpd does), as dhcp_add() adds it but also without an IPv4 subnet
+dhcp_this_host_cfg() {
+	local cfg="$1"
+	local net ifname ignore proto
+
+	config_get net "$cfg" interface
+	[ -n "$net" ] || return 0
+
+	network_get_device ifname "$net" || return 0
+
+	config_get_bool ignore "$cfg" ignore 0
+	[ "$ignore" -gt 0 ] && {
+		dhcp_this_host_add "$net" "$ifname" "$ADD_WAN_FQDN"
+		return 0
+	}
+
+	network_get_protocol proto "$net" || return 0
+	[ static = "$proto" ] || return 0
+
+	dhcp_this_host_add "$net" "$ifname" "$ADD_LOCAL_FQDN"
 }
 
 dhcp_tag_add() {
@@ -532,7 +792,15 @@ dhcp_add() {
 	config_get networkid "$cfg" networkid
 	[ -n "$networkid" ] || networkid="$net"
 
-	network_get_device ifname "$net" || return 0
+	network_get_device ifname "$net" || {
+		# An interface which is not up yet. For most protocols its
+		# layer 3 device will be the device of its configuration,
+		# and then the instances are not restarted for this line
+		# when it comes up.
+		network_get_physdev ifname "$net" &&
+			append_bool "$cfg" ignore "--no-dhcp-interface=$ifname"
+		return 0
+	}
 
 	[ "$cachelocal" = "0" ] && network_get_dnsserver dnsserver "$net" && {
 		DNS_SERVERS="$DNS_SERVERS $dnsserver"
@@ -558,13 +826,25 @@ dhcp_add() {
 
 	[ -n "$netmask" ] && prefix_or_netmask="$netmask"
 
+	config_get dhcpv4 "$cfg" dhcpv4 disabled
+	config_get dhcpv6 "$cfg" dhcpv6 disabled
+
 	#check for an already active dhcp server on the interface, unless 'force' is set
+	#or the section gets no DHCPv4 range anyway
 	config_get_bool force "$cfg" force 0
-	[ $force -gt 0 ] || dhcp_check "$ifname" || {
-		logger -t dnsmasq \
-			"found already running DHCP-server on interface '$ifname'" \
-			"refusing to start, use 'option force 1' to override"
-		return 0
+	[ $force -gt 0 ] || [ "$dhcpv4" = "disabled" ] || {
+		dhcp_check "$ifname"
+		case "$?" in
+			0) ;;
+			# A reload follows the result
+			2) return 0;;
+			*)
+				logger -t dnsmasq \
+					"found already running DHCP-server on interface '$ifname'" \
+					"refusing to start, use 'option force 1' to override"
+				return 0
+			;;
+		esac
 	}
 
 	config_get start "$cfg" start 100
@@ -574,9 +854,6 @@ dhcp_add() {
 	config_get_bool dynamicdhcp "$cfg" dynamicdhcp 1
 	config_get_bool dynamicdhcpv4 "$cfg" dynamicdhcpv4 $dynamicdhcp
 	config_get_bool dynamicdhcpv6 "$cfg" dynamicdhcpv6 $dynamicdhcp
-
-	config_get dhcpv4 "$cfg" dhcpv4 disabled
-	config_get dhcpv6 "$cfg" dhcpv6 disabled
 
 	config_get ra "$cfg" ra
 	config_get ra_management "$cfg" ra_management
@@ -902,6 +1179,12 @@ dnsmasq_ipset_add() {
 	xappend "--nftset=$domains/$nftsets"
 }
 
+dnsmasq_resolvconf_link()
+{
+	[ "$(readlink /tmp/resolv.conf)" = "$RESOLVCONF" ] ||
+		ln -sf "$RESOLVCONF" /tmp/resolv.conf
+}
+
 dnsmasq_start()
 {
 	local cfg="$1"
@@ -911,11 +1194,7 @@ dnsmasq_start()
 	config_get_bool disabled "$cfg" disabled 0
 	[ "$disabled" -gt 0 ] && return 0
 
-	# The VRF and the interfaces of the instance are not known at boot, and
-	# without them it would collide with the other instances. The interface
-	# triggers start it later.
 	config_get vrf "$cfg" vrf
-	[ -n "$BOOT" ] && [ -n "$vrf" ] && return 0
 
 	# reset list of DOMAINS, DNS servers and EXTRA mounts (for each dnsmasq instance)
 	DNS_SERVERS=""
@@ -924,9 +1203,7 @@ dnsmasq_start()
 	CONFIGFILE="${BASECONFIGFILE}.${cfg}"
 	CONFIGFILE_TMP="${CONFIGFILE}.$$"
 	HOSTFILE="${BASEHOSTFILE}.${cfg}"
-	HOSTFILE_TMP="${HOSTFILE}.$$"
 	HOSTFILE_DIR="$(dirname "$HOSTFILE")"
-	BASEDHCPSTAMPFILE_CFG="${BASEDHCPSTAMPFILE}.${cfg}"
 
 	# before we can call xappend
 	umask u=rwx,g=rx,o=rx
@@ -934,7 +1211,15 @@ dnsmasq_start()
 	mkdir -p "$(dirname "$CONFIGFILE")"
 	mkdir -p "$HOSTFILE_DIR"
 	mkdir -p /var/lib/misc
-	chown dnsmasq:dnsmasq /var/run/dnsmasq
+	chown root:dnsmasq /var/run/dnsmasq
+	chmod 0775 /var/run/dnsmasq
+
+	# a dotfile, which is ignored by the dnsmasq instances watching
+	# HOSTFILE_DIR, under a name nobody else can create first: odhcpd
+	# writes its hosts files to the same directory
+	HOSTFILE_TMP="$(mktemp "${HOSTFILE_DIR}/.$(basename "$HOSTFILE").XXXXXX")" ||
+		return 1
+	chmod 0644 "$HOSTFILE_TMP"
 
 	echo "# auto-generated config file from /etc/config/dhcp" > "$CONFIGFILE_TMP"
 	echo "# auto-generated config file from /etc/config/dhcp" > "$HOSTFILE_TMP"
@@ -1011,7 +1296,13 @@ dnsmasq_start()
 	config_get tftp_root "$cfg" "tftp_root"
 	[ -n "$tftp_root" ] && mkdir -p "$tftp_root" && append_bool "$cfg" enable_tftp "--enable-tftp"
 	append_bool "$cfg" tftp_no_fail "--tftp-no-fail"
-	append_bool "$cfg" nonwildcard "--bind-dynamic" 1
+	if [ -n "$BOOT" ]; then
+		# The loopback device only, as soon as it has its addresses
+		xappend "--bind-dynamic"
+		xappend "--interface=lo"
+	else
+		append_bool "$cfg" nonwildcard "--bind-dynamic" 1
+	fi
 	append_bool "$cfg" fqdn "--dhcp-fqdn"
 	append_bool "$cfg" proxydnssec "--proxy-dnssec"
 	append_bool "$cfg" localservice "--local-service"
@@ -1041,7 +1332,7 @@ dnsmasq_start()
 	append_parm "$cfg" "maxport" "--max-port"
 	append_parm "$cfg" "domain" "--domain"
 	append_parm "$cfg" "local" "--local"
-	config_list_foreach "$cfg" "listen_address" append_listenaddress
+	[ -n "$BOOT" ] || config_list_foreach "$cfg" "listen_address" append_listenaddress
 	config_list_foreach "$cfg" "server" append_server
 	config_list_foreach "$cfg" "rev_server" append_rev_server
 
@@ -1063,12 +1354,15 @@ dnsmasq_start()
 	config_get_bool ignore_hosts_dir "$cfg" ignore_hosts_dir 0
 	if [ "$ignore_hosts_dir" = "1" ]; then
 		xappend "--addn-hosts=$HOSTFILE"
-		append EXTRA_MOUNT "$HOSTFILE"
 	else
-		xappend "--addn-hosts=$HOSTFILE_DIR"
-		append EXTRA_MOUNT "$HOSTFILE_DIR"
+		xappend "--hostsdir=$HOSTFILE_DIR"
 	fi
+	# Mount the directory even if only one file in it is read: files are
+	# replaced by renaming, and a file mounted on its own would keep the
+	# old version in the jail
+	append EXTRA_MOUNT "$HOSTFILE_DIR"
 	config_list_foreach "$cfg" "addnhosts" append_addnhosts
+	config_list_foreach "$cfg" "hostsdir" append_hostsdir
 	config_list_foreach "$cfg" "bogusnxdomain" append_bogusnxdomain
 	append_parm "$cfg" "leasefile" "--dhcp-leasefile" "/tmp/dhcp.leases"
 
@@ -1241,6 +1535,8 @@ dnsmasq_start()
 
 	elif [ "$DNSMASQ_DHCP_VER" -gt 0 ] ; then
 		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_add "$cfg"
+	else
+		[ -n "$BOOT" ] || config_foreach filter_dnsmasq dhcp dhcp_this_host_cfg "$cfg"
 	fi
 
 
@@ -1256,15 +1552,17 @@ dnsmasq_start()
 	mv -f "$HOSTFILE_TMP" "$HOSTFILE"
 
 	[ "$localuse" -gt 0 ] && {
-		rm -f /tmp/resolv.conf
+		rm -f "$RESOLVCONF.$cfg"
 		[ $ADD_LOCAL_DOMAIN -eq 1 ] && [ -n "$DOMAIN" ] && {
-			echo "search $DOMAIN" >> /tmp/resolv.conf
+			echo "search $DOMAIN" >> "$RESOLVCONF.$cfg"
 		}
 		DNS_SERVERS="$DNS_SERVERS 127.0.0.1"
 		[ -e /proc/sys/net/ipv6 ] && DNS_SERVERS="$DNS_SERVERS ::1"
 		for DNS_SERVER in $DNS_SERVERS ; do
-			echo "nameserver $DNS_SERVER" >> /tmp/resolv.conf
+			echo "nameserver $DNS_SERVER" >> "$RESOLVCONF.$cfg"
 		done
+		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
+		dnsmasq_resolvconf_link
 	}
 
 	config_list_foreach "$cfg" addnmount append_extramount
@@ -1283,6 +1581,7 @@ dnsmasq_start()
 		[ -n "$instance_netdev" ] && procd_set_param netdev $instance_netdev
 
 	procd_add_jail dnsmasq ubus log
+	procd_set_param capabilities /etc/capabilities/dnsmasq.json
 	procd_add_jail_mount $CONFIGFILE $DHCPBOGUSHOSTNAMEFILE $DHCPSCRIPT $DHCPSCRIPT_DEPENDS
 	procd_add_jail_mount $EXTRA_MOUNT $RFC6761FILE $TRUSTANCHORSFILE
 	procd_add_jail_mount $dnsmasqconffile $dnsmasqconfdir $resolvdir $user_dhcpscript
@@ -1297,19 +1596,70 @@ dnsmasq_start()
 	procd_close_instance
 }
 
+# The instance to start at boot is the first one that this host resolves
+# through: it writes resolv.conf, serves DNS on the standard port and
+# does not leave out the loopback device.
+dnsmasq_boot_candidate()
+{
+	local disabled vrf port notinterface
+
+	[ -z "$boot_instance" ] || return 0
+
+	config_get_bool disabled "$1" disabled 0
+	[ "$disabled" -eq 0 ] || return 0
+
+	# The VRF is not there yet.
+	config_get vrf "$1" vrf
+	[ -z "$vrf" ] || return 0
+
+	config_get port "$1" port 53
+	[ "$port" = 53 ] || return 0
+
+	config_get notinterface "$1" notinterface
+	case " $notinterface " in
+	*" loopback "*|*" lo "*) return 0;;
+	esac
+
+	dnsmasq_localuse "$1" && boot_instance="$1"
+}
+
+# Does this host resolve through the instance?
+dnsmasq_localuse()
+{
+	local noresolv resolvfile localuse=1
+
+	config_get_bool noresolv "$1" noresolv 0
+	config_get resolvfile "$1" resolvfile /tmp/resolv.conf.d/resolv.conf.auto
+
+	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
+	config_get_bool localuse "$1" localuse "$localuse"
+	[ "$localuse" -gt 0 ]
+}
+
 dnsmasq_stop()
 {
 	local cfg="$1"
-	local noresolv resolvfile localuse=1
+	local others="" noresolv
 
+	# When only one of several instances is stopped, another one that
+	# this host resolves through may still be running.
+	[ -n "$instance" ] && {
+		check_other() {
+			[ "$1" != "$cfg" ] && dnsmasq_localuse "$1" &&
+				service_running "$1" && others=1
+		}
+		config_foreach check_other dnsmasq
+	}
+
+	# With noresolv the instance does not use the servers of
+	# resolv.conf.auto, so this host does not use them either.
 	config_get_bool noresolv "$cfg" noresolv 0
-	config_get resolvfile "$cfg" "resolvfile"
 
-	[ "$noresolv" = 0 ] && [ "$resolvfile" != "/tmp/resolv.conf.d/resolv.conf.auto" ] && localuse=0
-	config_get_bool localuse "$cfg" localuse "$localuse"
-	[ "$localuse" -gt 0 ] && ln -sf "/tmp/resolv.conf.d/resolv.conf.auto" /tmp/resolv.conf
-
-	rm -f ${BASEDHCPSTAMPFILE}.${cfg}.*.dhcp
+	[ "$noresolv" = 0 ] && dnsmasq_localuse "$cfg" && [ -z "$others" ] && {
+		ln -sf resolv.conf.auto "$RESOLVCONF.$cfg"
+		mv -f "$RESOLVCONF.$cfg" "$RESOLVCONF"
+		dnsmasq_resolvconf_link
+	}
 }
 
 add_interface_trigger()
@@ -1323,6 +1673,20 @@ add_interface_trigger()
 	[ -n "$interface" ] && [ $ignore -eq 0 ] && trigger_interfaces="$trigger_interfaces $interface"
 }
 
+add_listen_trigger()
+{
+	local interface interfaces notinterfaces ifname
+
+	# The device of a listed interface is looked up when the configuration
+	# is written. Write it again once an interface that was not up is.
+	config_get interfaces "$1" interface
+	config_get notinterfaces "$1" notinterface
+	for interface in $interfaces $notinterfaces; do
+		network_get_device ifname "$interface" ||
+			trigger_interfaces="$trigger_interfaces $interface"
+	done
+}
+
 add_vrf_trigger()
 {
 	local vrf interface
@@ -1330,8 +1694,8 @@ add_vrf_trigger()
 	config_get vrf "$1" vrf
 	[ -n "$vrf" ] || return 0
 
-	# The instance is not started at boot. Its interfaces may have no
-	# dhcp section, and without interfaces any interface has to start it.
+	# The interfaces of the instance may have no dhcp section, and
+	# without interfaces any interface has to start it.
 	config_get interface "$1" interface
 	[ -n "$interface" ] || vrf_trigger=1
 	trigger_interfaces="$trigger_interfaces $interface"
@@ -1346,16 +1710,35 @@ service_triggers()
 	config_load dhcp
 	config_foreach add_interface_trigger dhcp
 	config_foreach add_interface_trigger relay
+	config_foreach add_listen_trigger dnsmasq
 	config_foreach add_vrf_trigger dnsmasq
 
 	for interface in $(printf '%s\n' $trigger_interfaces | sort -u); do
 		procd_add_interface_trigger "interface.*" "$interface" /etc/init.d/dnsmasq reload
 	done
 
-	[ -n "$vrf_trigger" ] &&
+	# At most one instance runs after boot, on the loopback device only.
+	# Each interface that comes up brings a reload, also when no section
+	# names it. Those have the devices probed for other DHCP servers, and
+	# the one which finds the interfaces up and the results there starts
+	# the service as it is configured. It sets the triggers again,
+	# without this one.
+	[ -n "$vrf_trigger$BOOT" ] &&
 		procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/dnsmasq reload
 }
 
+# The interfaces of the instances are not known before netifd runs, and
+# without them an instance would take the DNS port on every address that
+# appears, also on those that are meant for another server. The first
+# reload can take a while to get there, and this host should not be
+# without its resolver until then. So at boot start only the instance that
+# this host resolves through, on the loopback device only and without
+# DHCP. The reloads which the triggers bring first only have the devices
+# of the interfaces probed for other DHCP servers, as they come up. When
+# the interfaces which netifd is bringing up are up and the results are
+# there, one of them replaces it with the instance as it is configured,
+# with its DHCP ranges, and starts the others. So each instance starts
+# once. An interface which comes later has its range added then.
 boot()
 {
 	BOOT=1
@@ -1366,6 +1749,7 @@ start_service() {
 	local instance="$1"
 	local instance_found=0
 	local first_instance=""
+	local boot_instance=""
 
 	. /lib/functions/network.sh
 
@@ -1398,6 +1782,24 @@ start_service() {
 		DEFAULT_INSTANCE="$first_instance" # No unnamed config section was found.
 	fi
 
+	[ -n "$BOOT" ] && {
+		config_foreach dnsmasq_boot_candidate dnsmasq
+		# Without it nothing answers this host, and nothing is gained
+		# by a wait for the interfaces
+		[ -z "$boot_instance" ] || {
+			dnsmasq_start "$boot_instance"
+			mkdir -p "$DHCPPROBEDIR"
+			: > "$DHCPPROBEDIR/boot"
+		}
+		return 0
+	}
+
+	# The time after boot is over with the first configuration of the
+	# service as a whole
+	[ -n "$instance" ] || rm -f "$DHCPPROBEDIR/boot"
+
+	dhcp_probe_begin "$instance"
+
 	if [ -n "$instance" ]; then
 		[ "$instance_found" -gt 0 ] || return
 		dnsmasq_start "$instance"
@@ -1407,8 +1809,56 @@ start_service() {
 }
 
 reload_service() {
+	local instance="$1"
+	local cfg running=""
+
+	[ -n "$DNSMASQ_PROBE" ] && dhcp_probe_end $DNSMASQ_PROBE
+
+	# From a probe whose result another run has used in the meantime, or
+	# the service was stopped, or from the timer of the time after boot
+	# when that is over. And nothing which this run starts is from them.
+	[ -n "$DNSMASQ_RELOAD_IF" ] && [ ! -e "$DNSMASQ_RELOAD_IF" ] && return 0
+	unset DNSMASQ_RELOAD_IF DNSMASQ_PROBE
+
+	# After boot, only have the devices probed until the interfaces are
+	# up. Then configure the service once, with all the results.
+	[ -z "$instance" ] && [ -e "$DHCPPROBEDIR/boot" ] &&
+		dnsmasq_boot_hold && return 0
+
+	# The configuration file and what procd holds of the instance, less
+	# the state of its process
+	instance_sum() {
+		{
+			cat "${BASECONFIGFILE}.$1" 2>/dev/null
+			ubus call service list '{ "name": "dnsmasq", "verbose": true }' |
+				jsonfilter -e "@.dnsmasq.instances['$1']" |
+				sed -E 's/"(running|pid|exit_code)": *[^,}]*,? *//g'
+		} | md5sum | cut -d" " -f1
+	}
+
+	check_running() {
+		service_running "$1" && running="$running $1:$(instance_sum "$1")"
+	}
+
+	if [ -n "$instance" ]; then
+		check_running "$instance"
+	else
+		config_load dhcp
+		config_foreach check_running dnsmasq
+	fi
+
 	rc_procd start_service "$@"
-	procd_send_signal dnsmasq "$@"
+
+	# SIGHUP makes a running instance read its hosts files again. An
+	# instance that this reload starts, or that procd restarts because
+	# its configuration file or its parameters have changed, has just
+	# read them, and the signal would reach it before dnsmasq runs in
+	# its jail. That ends the instance or leaves it without a listener.
+	for cfg in $running; do
+		if [ "${cfg#*:}" = "$(instance_sum "${cfg%%:*}")" ]; then
+			procd_send_signal dnsmasq "${cfg%%:*}"
+		fi
+	done
 }
 
 stop_service() {
@@ -1432,5 +1882,8 @@ stop_service() {
 		dnsmasq_stop "$instance"
 	else
 		config_foreach dnsmasq_stop dnsmasq
+		# The devices are probed again at the next start. A stop of one
+		# instance leaves the results to the others.
+		rm -f "$DHCPPROBEDIR"/*
 	fi
 }

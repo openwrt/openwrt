@@ -1,0 +1,33 @@
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 22 Dec 2026 11:00:00 +0100
+Subject: [PATCH] powerpc/boot: shrink the xz dictionary of the zImage
+
+The wrapper allocates the xz dictionary from its heap. With the ePAPR
+entry the heap spans from the end of the zImage to the end of the
+memory mapped by the boot loader, 64 MiB on the CZ.NIC Turris 1.x. A
+zImage linked at 0x3000000 has 16 MiB there for itself and the heap, so
+an initramfs image above about 8 MiB leaves no room for the 8 MiB
+dictionary of xz -6:
+
+  XZ decompressor ran out of memory
+
+Use a 1 MiB dictionary. Take the PowerPC filter, the literal settings
+for 4-byte instructions and the single thread from scripts/xz_wrap.sh.
+They more than make up for the smaller dictionary.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/powerpc/boot/wrapper | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/arch/powerpc/boot/wrapper
++++ b/arch/powerpc/boot/wrapper
+@@ -398,7 +398,7 @@ if [ -z "$cacheit" -o ! -f "$vmz$compres
+     # recompress the image if we need to
+     case $compression in
+     .xz)
+-        xz --check=crc32 -f -6 "$vmz.$$"
++        xz --check=crc32 -f --threads=1 --powerpc --lzma2=preset=6,dict=1MiB,lp=2,lc=2 "$vmz.$$"
+         ;;
+     .gz)
+         gzip -n -f -9 "$vmz.$$"

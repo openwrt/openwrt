@@ -10,7 +10,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=linux-atm
 PKG_VERSION:=2.5.2
-PKG_RELEASE:=8
+PKG_RELEASE:=10
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=@SF/$(PKG_NAME)
@@ -22,6 +22,7 @@ PKG_LICENSE:=GPL-2.0+
 PKG_CPE_ID:=cpe:/a:linux-atm:linux-atm
 PKG_FIXUP:=autoreconf
 PKG_FLAGS:=nonshared
+PKG_CONFIG_DEPENDS:=CONFIG_LINUX_6_18
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -30,6 +31,12 @@ ATM_DEBUG_BINS:=aread awrite atmdiag atmdump atmswitch saaldump \
 ATM_DEBUG_SBINS:=atmaddr atmloop atmtcp esi atmsigd bus \
 		 ilmid ilmidiag lecs les mpcd zeppelin
 ATM_DEBUG_TOOLS:=$(ATM_DEBUG_BINS) $(ATM_DEBUG_SBINS)
+ATM_DIAG_TOOLS:=aread awrite atmdiag atmdump
+
+# Tools for SVC sockets, the local address registry, LANE, MPOA and
+# atmtcp, whose headers Linux 7.2 removed: built only on 6.18.
+ATM_DEBUG_OLD:=svc_recv svc_send atmaddr atmtcp atmsigd bus \
+	       ilmid ilmidiag lecs les mpcd zeppelin
 
 define Package/linux-atm
   SECTION:=libs
@@ -52,6 +59,7 @@ endef
 
 define Package/atm-tools
   $(call Package/linux-atm/Default)
+  DEPENDS+=@LINUX_6_18
   TITLE:=Linux ATM tools
 endef
 
@@ -62,6 +70,7 @@ endef
 define Package/atm-diagnostics
   $(call Package/linux-atm/Default)
   TITLE:=Linux ATM Diagnostics
+  DEPENDS+=$(foreach t,$(ATM_DIAG_TOOLS),+atm-$(t))
 endef
 
 define Package/atm-diagnostics/description
@@ -71,6 +80,7 @@ endef
 define Package/atm-debug-tools
   $(call Package/linux-atm/Default)
   TITLE:=Linux ATM debugging tools
+  DEPENDS+=$(foreach t,$(ATM_DEBUG_TOOLS),+$(if $(filter $(t),$(ATM_DEBUG_OLD)),LINUX_6_18:)atm-$(t))
 endef
 
 define Package/atm-debug-tools/description
@@ -89,6 +99,7 @@ endef
 define GenAtmPlugin
   define Package/$(1)
      $(call Package/linux-atm/Default)
+     $(if $(filter $(2),$(ATM_DEBUG_OLD)),DEPENDS+=@LINUX_6_18)
      TITLE:=Linux ATM tool $(2)
   endef
 
@@ -100,6 +111,15 @@ endef
 $(foreach t,$(ATM_DEBUG_TOOLS),$(eval $(call GenAtmPlugin,atm-$(t),$(t))))
 
 TARGET_CFLAGS += -I$(LINUX_DIR)/user_headers/include
+
+# The toolchain may still have the headers of an older kernel
+ifeq ($(CONFIG_LINUX_6_18),)
+CONFIGURE_VARS += \
+	ac_cv_header_linux_atmsvc_h=no \
+	ac_cv_header_linux_atmclip_h=no \
+	ac_cv_header_linux_atm_tcp_h=no \
+	ac_cv_header_linux_atm_eni_h=no
+endif
 
 define Build/Configure
 	$(call Build/Configure/Default)
@@ -146,38 +166,11 @@ define BuildAtmPlugin
 endef
 
 define Package/atm-debug-tools/install
-	$(INSTALL_DIR) $(1)/usr/bin/
-	$(INSTALL_DIR) $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/atmaddr $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/atmloop $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/atmtcp     $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/esi $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/aread $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/awrite $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/atmdiag $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/atmdump $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/atmsigd $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/bus $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/ilmid $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/ilmidiag $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/lecs $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/les $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/mpcd $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/zeppelin $(1)/usr/sbin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/atmswitch $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/saaldump $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/sonetdiag $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/svc_recv $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/svc_send $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/ttcp_atm $(1)/usr/bin/
+	true
 endef
 
 define Package/atm-diagnostics/install
-	$(INSTALL_DIR) $(1)/usr/bin
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/aread $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/awrite $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/atmdiag $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/bin/atmdump $(1)/usr/bin/
+	true
 endef
 
 define Package/br2684ctl/install

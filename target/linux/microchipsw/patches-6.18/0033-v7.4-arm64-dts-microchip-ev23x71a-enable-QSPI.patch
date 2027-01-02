@@ -1,0 +1,38 @@
+From 17483ea458ac0093982e8ce9fca3a8a30c4ee6be Mon Sep 17 00:00:00 2001
+From: Robert Marko <robert.marko@sartura.hr>
+Date: Mon, 7 Sep 2026 15:25:33 +0200
+Subject: [PATCH] arm64: dts: microchip: ev23x71a: enable QSPI
+
+Enable the QSPI controller and describe the onboard SPI NOR flash.
+
+Signed-off-by: Robert Marko <robert.marko@sartura.hr>
+Link: https://lore.kernel.org/r/20260907132617.1198548-6-robert.marko@sartura.hr
+[claudiu.beznea: dropped #address-cells, #size-cells properties,
+ fixed patch description]
+Signed-off-by: Claudiu Beznea <claudiu.beznea@tuxon.dev>
+---
+ arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+--- a/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
++++ b/arch/arm64/boot/dts/microchip/lan9696-ev23x71a.dts
+@@ -463,6 +463,19 @@
+ 	};
+ };
+ 
++&qspi0 {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <100000000>;
++		spi-tx-bus-width = <1>;
++		spi-rx-bus-width = <4>;
++		m25p,fast-read;
++	};
++};
++
+ &serdes {
+ 	status = "okay";
+ };

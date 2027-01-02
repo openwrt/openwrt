@@ -1,0 +1,77 @@
+From 4f4c6e234006363cb2b721ea5afd1916a6c9fabb Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=C3=96zg=C3=BCn=20K=C3=BCltekin?= <ozgun@wakefield.co>
+Date: Wed, 9 Dec 2026 21:42:16 +0000
+Subject: [PATCH] Fix dhcp-name-match lets a DHCP client named "wpad.x"
+ register wpad.
+
+This defeats the VU#598349 block.
+
+Any device that can get a DHCP lease from a dnsmasq server configured
+with dhcp-name-match=set:<tag>,wpad and dhcp-ignore-names=tag:<tag>
+can still register the DNS name wpad. It sends the hostname "wpad.x"
+(or "wpad.lan", "WPAD.x", any name that is "wpad" followed by a dot
+and a non-empty domain). dnsmasq leases it as "wpad", and
+wpad.<domain> resolves to the attacker for every client on the
+network. These two lines are the VU#598349 fix that
+dnsmasq.conf.example documents, and OpenWrt has shipped them on by
+default since 2018 (dhcpbogushostname.conf).
+
+Windows hosts look up wpad.<DHCP domain> at boot with the default
+"Automatically detect settings". We ran a default Windows 11 26H2
+machine behind a default OpenWrt 25.12.6 router: 21 seconds after it
+was started, the WinHTTP auto-proxy service fetched
+http://wpad.lan/wpad.dat from the attacker, and system components then
+sent their traffic to the attacker's proxy and answered its NTLM
+challenge. The attacker collected 37 NetNTLMv2 responses for the
+logged-on user in the first 2 minutes and 58 in total, all of which
+verify against the user's password. The user did nothing. These
+responses can be cracked offline or relayed, and the machine's
+proxy-aware web traffic, including every plain HTTP request, passes
+through the attacker. With the attacker asking for plain "wpad"
+instead (blocked as intended), the same Windows image got NXDOMAIN and
+never contacted the attacker.
+
+Requirements: the attacker can take a DHCP lease on the network (LAN
+port or Wi-Fi). dnsmasq serves DHCP and DNS for the domain it hands
+out, with the wpad dhcp-name-match block configured. Victims are
+Windows hosts with WPAD auto-detect on (the default) that can reach
+the attacker's address. One lease is enough, and the name stays
+registered for the lease time (12 h on OpenWrt) with no further
+packets from the attacker.
+---
+ src/rfc2131.c | 7 +++++--
+ src/rfc3315.c | 5 +++--
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+--- a/src/rfc2131.c
++++ b/src/rfc2131.c
+@@ -784,9 +784,12 @@ size_t dhcp_reply(struct dhcp_context *c
+ 	      save = client_hostname[ml];
+ 	      client_hostname[ml] = 0;
+ 	    }
+-	  
++
++	  /* The name is registered in the DNS after strip_hostname(), which drops
++	     everything from the first '.'. A name which matches up to a label
++	     boundary ("wpad.", "wpad.lan", "wpad.x") must therefore match too. */
+ 	  if (hostname_isequal(client_hostname, m->name) &&
+-	      (save == 0 || m->wildcard))
++	      (save == 0 || save == '.' || m->wildcard))
+ 	    {
+ 	      m->netid->next = netid;
+ 	      netid = m->netid;
+--- a/src/rfc3315.c
++++ b/src/rfc3315.c
+@@ -551,9 +551,10 @@ static int dhcp6_no_relay(struct state *
+ 		       save = state->client_hostname[ml];
+ 		       state->client_hostname[ml] = 0;
+ 		     }
+-		   
++
++		   /* Match up to a label boundary too: see rfc2131.c */
+ 		   if (hostname_isequal(state->client_hostname, m->name) &&
+-		       (save == 0 || m->wildcard))
++		       (save == 0 || save == '.' || m->wildcard))
+ 		     {
+ 		       m->netid->next = state->tags;
+ 		       state->tags = m->netid;

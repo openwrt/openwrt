@@ -2,6 +2,9 @@
 
 # The pcie-controller device was renamed to pcie in Linux kernel 4.14
 # commit 28fbb9c539e2 ("ARM: dts: marvell: fix PCI bus dtc warnings").
+# The sdhci controller node is renamed to mmc in kernel Linux 7.5.
+# commit c4ed2d016228 ("ARM: dts: armada-38x: rename sdhci@d8000 node
+# to mmc@d8000").
 # This script migrates the path in the UCI configuration from the old
 # name to the new name and also back, when am upgrade or downgrade is
 # done. It checks if the name exists before changing the configuration.
@@ -17,8 +20,8 @@ rename_wifi_path() {
 	local path_old=$(uci get wireless.${1}.path)
 	local path_new=$(echo ${path_old} | sed "${2}")
 
-	if [ -e "/sys/devices/platform/${path_new}" ] && [ ${path_old} != ${path_new} ]
-	then 
+	if [ -e "/sys/devices/${3}${path_new}" ] && [ ${path_old} != ${path_new} ]
+	then
 		uci set wireless.${1}.path=${path_new}
 		PATH_CHANGED=1
 	fi
@@ -26,9 +29,13 @@ rename_wifi_path() {
 
 rename_wifi_path_list() {
 	# migration from kernel 4.9 to 4.14
-	rename_wifi_path $1 "s/soc:pcie-controller/soc:pcie/"
+	rename_wifi_path $1 "s/soc:pcie-controller/soc:pcie/" "platform/"
 	# migration from kernel 4.14 to 4.9
-	rename_wifi_path $1 "s/soc:pcie/soc:pcie-controller/"
+	rename_wifi_path $1 "s/soc:pcie/soc:pcie-controller/" "platform/"
+	# migration to the backported mmc@d8000 node name (Linux 7.5)
+	rename_wifi_path $1 "s/d8000.sdhci/d8000.mmc/" ""
+	# migration back to the sdhci@d8000 node name
+	rename_wifi_path $1 "s/d8000.mmc/d8000.sdhci/" ""
 }
 
 [ "${ACTION}" = "add" ] && {

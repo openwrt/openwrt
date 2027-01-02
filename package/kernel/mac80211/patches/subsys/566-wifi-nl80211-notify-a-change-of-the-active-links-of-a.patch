@@ -1,0 +1,176 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 05 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: nl80211: notify a change of the active links of a non-AP MLD
+
+A link of a non-AP MLD that a TID-to-link mapping disables, or that the
+driver leaves inactive, has no channel, and its affiliated STA transmits
+nothing on it. User space learns of a channel switch of such a link,
+but not when the link becomes active again. It thus cannot start a
+procedure that has to wait for the link, such as the SA Query that
+verifies the new channel with operating channel validation.
+
+Add a notification that gives the active and the dormant links of an
+association after each change of either.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -11374,6 +11374,19 @@ void cfg80211_btwt_members(struct net_de
+ 			   u8 id, u32 members);
+ 
+ /**
++ * cfg80211_links_changed - notify that the links of a non-AP MLD changed
++ * @dev: network device of the station
++ * @active_links: bitmap of the active links
++ * @dormant_links: bitmap of the dormant links
++ *
++ * The driver calls this once after the association with its links, and
++ * at each change of the active or the dormant links during the
++ * association, but not at its end. The wiphy mutex must be held.
++ */
++void cfg80211_links_changed(struct net_device *dev, u16 active_links,
++			    u16 dormant_links);
++
++/**
+  * cfg80211_crit_update_done - notify that the Critical Update flag is clear
+  * @dev: network device of the AP
+  * @link_id: link ID of the AP link, 0 for an AP that is not an AP MLD
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -1689,6 +1689,16 @@
+  *	MLD. Not sent when the schedule is deleted; at a stop of the link, the
+  *	removal of the last member station sends it with 0 members.
+  *
++ * @NL80211_CMD_LINKS_CHANGED: Notification that the active or the dormant
++ *	links of a non-AP MLD changed during its association, for example by a
++ *	TID-to-link mapping of the AP MLD or by the driver.
++ *	It is also sent once after a successful MLO association, after the
++ *	association result. One change of the links can come as more than one
++ *	notification.
++ *	%NL80211_ATTR_MLO_ACTIVE_LINKS and %NL80211_ATTR_MLO_DORMANT_LINKS give
++ *	the new links. A link that is not active has no channel, and its
++ *	affiliated STA transmits nothing on it.
++ *
+  * @NL80211_CMD_MAX: highest used command number
+  * @__NL80211_CMD_AFTER_LAST: internal use
+  */
+@@ -1992,6 +2002,8 @@ enum nl80211_commands {
+ 	NL80211_CMD_DEL_BROADCAST_TWT,
+ 	NL80211_CMD_BROADCAST_TWT_MEMBERS,
+ 
++	NL80211_CMD_LINKS_CHANGED,
++
+ 	/* add new commands above here */
+ 
+ 	/* used to define NL80211_CMD_MAX below */
+@@ -3558,6 +3570,12 @@ enum nl80211_commands {
+  *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
+  *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
+  *
++ * @NL80211_ATTR_MLO_ACTIVE_LINKS: Bitmap of the active links of a non-AP
++ *	MLD (u16), in %NL80211_CMD_LINKS_CHANGED.
++ * @NL80211_ATTR_MLO_DORMANT_LINKS: Bitmap of the dormant links of a non-AP
++ *	MLD (u16), which a TID-to-link mapping disables, in
++ *	%NL80211_CMD_LINKS_CHANGED.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4188,6 +4206,9 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_MLO_LINK_ADDR,
+ 
++	NL80211_ATTR_MLO_ACTIVE_LINKS,
++	NL80211_ATTR_MLO_DORMANT_LINKS,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -1174,6 +1174,8 @@ static const struct nla_policy nl80211_p
+ 	[NL80211_ATTR_BROADCAST_TWT_PARAMS] =
+ 		NLA_POLICY_NESTED(nl80211_broadcast_twt_policy),
+ 	[NL80211_ATTR_MLO_LINK_ADDR] = NLA_POLICY_EXACT_LEN(ETH_ALEN),
++	[NL80211_ATTR_MLO_ACTIVE_LINKS] = { .type = NLA_U16 },
++	[NL80211_ATTR_MLO_DORMANT_LINKS] = { .type = NLA_U16 },
+ };
+ 
+ /* policy for the key attributes */
+@@ -24979,6 +24981,47 @@ void cfg80211_btwt_members(struct net_de
+ }
+ EXPORT_SYMBOL(cfg80211_btwt_members);
+ 
++void cfg80211_links_changed(struct net_device *dev, u16 active_links,
++			    u16 dormant_links)
++{
++	struct wireless_dev *wdev = dev->ieee80211_ptr;
++	struct wiphy *wiphy = wdev->wiphy;
++	struct cfg80211_registered_device *rdev = wiphy_to_rdev(wiphy);
++	struct sk_buff *msg;
++	void *hdr;
++
++	lockdep_assert_wiphy(wiphy);
++
++	trace_cfg80211_links_changed(dev, active_links, dormant_links);
++
++	if (WARN_ON(wdev->iftype != NL80211_IFTYPE_STATION &&
++		    wdev->iftype != NL80211_IFTYPE_P2P_CLIENT))
++		return;
++
++	msg = nlmsg_new(NLMSG_DEFAULT_SIZE, GFP_KERNEL);
++	if (!msg)
++		return;
++
++	hdr = nl80211hdr_put(msg, 0, 0, 0, NL80211_CMD_LINKS_CHANGED);
++	if (!hdr)
++		goto nla_put_failure;
++
++	if (nla_put_u32(msg, NL80211_ATTR_WIPHY, rdev->wiphy_idx) ||
++	    nla_put_u32(msg, NL80211_ATTR_IFINDEX, dev->ifindex) ||
++	    nla_put_u16(msg, NL80211_ATTR_MLO_ACTIVE_LINKS, active_links) ||
++	    nla_put_u16(msg, NL80211_ATTR_MLO_DORMANT_LINKS, dormant_links))
++		goto nla_put_failure;
++
++	genlmsg_end(msg, hdr);
++	genlmsg_multicast_netns(&nl80211_fam, wiphy_net(wiphy), msg, 0,
++				NL80211_MCGRP_MLME, GFP_KERNEL);
++	return;
++
++ nla_put_failure:
++	nlmsg_free(msg);
++}
++EXPORT_SYMBOL(cfg80211_links_changed);
++
+ void cfg80211_next_nan_dw_notif(struct wireless_dev *wdev,
+ 				struct ieee80211_channel *chan, gfp_t gfp)
+ {
+--- a/net/wireless/trace.h
++++ b/net/wireless/trace.h
+@@ -4626,6 +4626,25 @@ TRACE_EVENT(cfg80211_btwt_members,
+ 		  __entry->members)
+ );
+ 
++TRACE_EVENT(cfg80211_links_changed,
++	TP_PROTO(struct net_device *netdev, u16 active_links,
++		 u16 dormant_links),
++	TP_ARGS(netdev, active_links, dormant_links),
++	TP_STRUCT__entry(
++		NETDEV_ENTRY
++		__field(u16, active_links)
++		__field(u16, dormant_links)
++	),
++	TP_fast_assign(
++		NETDEV_ASSIGN;
++		__entry->active_links = active_links;
++		__entry->dormant_links = dormant_links;
++	),
++	TP_printk(NETDEV_PR_FMT ", active: 0x%x, dormant: 0x%x",
++		  NETDEV_PR_ARG, __entry->active_links,
++		  __entry->dormant_links)
++);
++
+ TRACE_EVENT(cfg80211_epcs_changed,
+ 	TP_PROTO(struct wireless_dev *wdev, bool enabled),
+ 	TP_ARGS(wdev, enabled),

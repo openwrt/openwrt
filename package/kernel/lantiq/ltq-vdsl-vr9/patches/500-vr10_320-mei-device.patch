@@ -1,0 +1,23 @@
+From d214eeebc6a5865122f4daef2fa0e8358c337371 Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: dsl_cpe_api: vr10_320: select the matching MEI device
+
+The device header hardcodes the VR9 MEI device for the MEI interface
+headers; select the matching MEI device for VR10_320 builds.
+
+--- a/src/include/drv_dsl_cpe_device_vrx.h
++++ b/src/include/drv_dsl_cpe_device_vrx.h
+@@ -23,7 +23,13 @@
+ #if defined(DSL_CPE_SIMULATOR_DRIVER) && defined(WIN32)
+ #else
+    /** MEI CPE driver configurations*/
++#if defined (DSL_VRX_DEVICE_VR10_320)
++   #ifndef MEI_SUPPORT_DEVICE_VR10_320
++   #define MEI_SUPPORT_DEVICE_VR10_320   1
++   #endif
++#else
+    #define MEI_SUPPORT_DEVICE_VR9   1
++#endif
+ 
+    /** MEI CPE driver interface header file*/
+    #include "drv_mei_cpe_api_intern.h"

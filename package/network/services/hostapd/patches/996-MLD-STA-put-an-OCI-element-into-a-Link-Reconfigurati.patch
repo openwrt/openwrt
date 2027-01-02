@@ -1,0 +1,173 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 12:00:00 +0100
+Subject: [PATCH] MLD STA: put an OCI element into a Link Reconfiguration
+ Request
+
+With OCV in use, a non-AP MLD that adds a link includes an OCI element
+for the channel of the link that sends the Link Reconfiguration Request
+frame (IEEE Std 802.11be-2024, 35.3.6.4). wpa_supplicant includes none,
+so an AP MLD that uses OCV discards the request.
+
+Build the OCI for a link that stays in the setup, the association link
+where it has a channel, as for the other frames with an OCI. Have the
+driver send the request on that link, with the OCI after the
+Reconfiguration Multi-Link element. A kernel without support for the
+two attributes ignores them and sends the request without an OCI, as
+before.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -3244,6 +3244,11 @@ struct wpa_mlo_signal_info {
+  *	applies there (IEEE Std 802.11be-2024, 35.3.6.4)
+  * @add_link_ies_len: Array of lengths of add_link_ies in octets
+  * @delete_links: Bitmask of links to be removed
++ * @ies: Elements to put after the Reconfiguration Multi-Link element of the
++ *	Link Reconfiguration Request frame, or %NULL
++ * @ies_len: Length of ies in octets
++ * @link_id: Link to send the Link Reconfiguration Request frame on, or -1 to
++ *	let the driver pick it
+  */
+ struct wpa_mlo_reconfig_info {
+ 	u16 add_links;
+@@ -3252,6 +3257,9 @@ struct wpa_mlo_reconfig_info {
+ 	const u8 *add_link_ies[MAX_NUM_MLD_LINKS];
+ 	size_t add_link_ies_len[MAX_NUM_MLD_LINKS];
+ 	u16 delete_links;
++	const u8 *ies;
++	size_t ies_len;
++	int link_id;
+ };
+ 
+ /**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -16769,7 +16769,11 @@ nl80211_send_link_reconfig_request(void
+ 	nla_nest_end(msg, add_links);
+ 
+ 	if (nla_put_u16(msg, NL80211_ATTR_MLO_RECONF_REM_LINKS,
+-			info->delete_links))
++			info->delete_links) ||
++	    (info->ies_len &&
++	     nla_put(msg, NL80211_ATTR_IE, info->ies_len, info->ies)) ||
++	    (info->link_id >= 0 &&
++	     nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, info->link_id)))
+ 		goto error;
+ 
+ 	ret = send_and_recv(drv, bss->nl_connect, msg, NULL, NULL, NULL, NULL,
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -26,6 +26,7 @@
+ #include "common/nan_de.h"
+ #include "common/ptksa_cache.h"
+ #include "common/proximity_ranging.h"
++#include "common/ocv.h"
+ #include "crypto/tls.h"
+ #include "ap/hostapd.h"
+ #include "eap_peer/eap.h"
+@@ -13019,6 +13020,10 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 	struct wpabuf *add_ies[MAX_NUM_MLD_LINKS] = { NULL };
+ 	struct wpa_bss *bss;
+ 	int link_id, ret = -1;
++#ifdef CONFIG_OCV
++	u8 oci[OCV_OCI_EXTENDED_LEN];
++	struct wpa_channel_info ci;
++#endif /* CONFIG_OCV */
+ 
+ 	add_pos = os_strstr(cmd, "add=");
+ 	dlt_pos = os_strstr(cmd, "delete=");
+@@ -13034,6 +13039,7 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 	}
+ 
+ 	os_memset(&info, 0, sizeof(info));
++	info.link_id = -1;
+ 
+ 	if (add_pos) {
+ 		pos = add_pos + 4;
+@@ -13103,6 +13109,27 @@ wpa_supplicant_ctrl_iface_setup_link_rec
+ 		info.add_link_ies_len[link_id] = wpabuf_len(add_ies[link_id]);
+ 	}
+ 
++#ifdef CONFIG_OCV
++	/* The OCI names the channel of the link that sends the request, and a
++	 * removed link sends nothing (IEEE Std 802.11be-2024, 35.3.6.4) */
++	if (info.add_links && wpa_sm_ocv_enabled(wpa_s->wpa)) {
++		info.link_id = wpas_ap_oci_link(
++			wpa_s, wpa_s->valid_links & ~info.delete_links, &ci);
++		if (info.link_id < 0) {
++			wpa_printf(MSG_INFO,
++				   "%s: no remaining link with a channel for the OCI",
++				   __func__);
++			goto out;
++		}
++
++		if (ocv_insert_extended_oci(&ci, oci) < 0)
++			goto out;
++
++		info.ies = oci;
++		info.ies_len = sizeof(oci);
++	}
++#endif /* CONFIG_OCV */
++
+ 	if (wpa_drv_setup_link_reconfig(wpa_s, &info))
+ 		goto out;
+ 
+--- a/wpa_supplicant/wpa_supplicant.c
++++ b/wpa_supplicant/wpa_supplicant.c
+@@ -11446,27 +11446,35 @@ unsigned int wpas_ap_action_freq(struct
+ 
+ /* The association link has no channel while a TID-to-link mapping disables it,
+  * and an OCI must name the channel of the link that sends the frame */
+-int wpas_ap_oci_channel_info(struct wpa_supplicant *wpa_s,
+-			     struct wpa_channel_info *ci)
++int wpas_ap_oci_link(struct wpa_supplicant *wpa_s, u16 links,
++		     struct wpa_channel_info *ci)
+ {
+ 	int i;
+ 
+-	if (!wpa_s->valid_links)
+-		return wpa_drv_channel_info(wpa_s, -1, ci);
+-
+-	if (!wpa_drv_channel_info(wpa_s, wpa_s->mlo_assoc_link_id, ci) &&
++	if ((links & BIT(wpa_s->mlo_assoc_link_id)) &&
++	    !wpa_drv_channel_info(wpa_s, wpa_s->mlo_assoc_link_id, ci) &&
+ 	    ci->frequency)
+-		return 0;
++		return wpa_s->mlo_assoc_link_id;
+ 
+-	for_each_link(wpa_s->valid_links, i) {
++	for_each_link(links, i) {
+ 		if (!wpa_drv_channel_info(wpa_s, i, ci) && ci->frequency)
+-			return 0;
++			return i;
+ 	}
+ 
+ 	return -1;
+ }
+ 
+ 
++int wpas_ap_oci_channel_info(struct wpa_supplicant *wpa_s,
++			     struct wpa_channel_info *ci)
++{
++	if (!wpa_s->valid_links)
++		return wpa_drv_channel_info(wpa_s, -1, ci);
++
++	return wpas_ap_oci_link(wpa_s, wpa_s->valid_links, ci) < 0 ? -1 : 0;
++}
++
++
+ int wpas_ap_link_id_by_freq(struct wpa_supplicant *wpa_s, int freq)
+ {
+ 	struct wpa_channel_info ci;
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -2357,6 +2357,8 @@ bool wpa_is_non_eht_scs_traffic_desc_sup
+ bool wpas_ap_link_address(struct wpa_supplicant *wpa_s, const u8 *addr);
+ int wpas_ap_link_id_by_bssid(struct wpa_supplicant *wpa_s, const u8 *bssid);
+ unsigned int wpas_ap_action_freq(struct wpa_supplicant *wpa_s);
++int wpas_ap_oci_link(struct wpa_supplicant *wpa_s, u16 links,
++		     struct wpa_channel_info *ci);
+ int wpas_ap_oci_channel_info(struct wpa_supplicant *wpa_s,
+ 			     struct wpa_channel_info *ci);
+ int wpas_ap_link_id_by_freq(struct wpa_supplicant *wpa_s, int freq);

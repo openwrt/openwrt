@@ -1,0 +1,39 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 17:00:00 +0100
+Subject: [PATCH] AP MLD: answer a multi-link probe for a nontransmitted BSSID
+ with its AP MLD
+
+A multi-link probe request that a nontransmitted BSS takes without an
+AP MLD ID left mld_ap unset. This is the form that IEEE Std
+802.11be-2024, 35.3.4.2 requires for a request to the nontransmitted
+BSSID, and the form of a request with the wildcard BSSID and the SSID
+of that BSS. The response then wrote the requested partner profiles of
+the nontransmitted AP MLD into the Basic Multi-Link element of the
+transmitted AP MLD. A station that reads that element takes the links of
+one AP MLD as links of the other.
+
+Set mld_ap to the nontransmitted BSS that takes such a request. The
+response then carries the Basic Multi-Link element of its AP MLD outside
+the Multiple BSSID element, with the AP MLD ID set to the BSSID Index
+and the requested profiles, as 35.3.4.2 requires.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -1540,9 +1540,13 @@ static void hostapd_fill_probe_resp_ml_p
+ 
+ 	/*
+ 	 * Set mld_ap if the ML probe request explicitly requested a specific
+-	 * AP MLD ID.
++	 * AP MLD ID, or if a nontransmitted BSS takes a request without an AP
++	 * MLD ID: the response then carries the Basic Multi-Link element of
++	 * the AP MLD of that BSS (IEEE Std 802.11be-2024, 35.3.4.2).
+ 	 */
+-	if (mld_id > 0) {
++	if (mld_id < 0 && hapd != hostapd_mbssid_get_tx_bss(hapd)) {
++		params->mld_ap = hapd;
++	} else if (mld_id > 0) {
+ 		if (hapd == hostapd_mbssid_get_tx_bss(hapd)) {
+ 			hapd = hostapd_get_mbssid_bss_by_idx(hapd, mld_id);
+ 			if (!hapd) {

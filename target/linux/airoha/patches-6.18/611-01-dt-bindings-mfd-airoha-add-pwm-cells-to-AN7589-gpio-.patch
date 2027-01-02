@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Tue, 10 Nov 2026 06:41:35 +0100
+Subject: [PATCH] dt-bindings: mfd: airoha: add #pwm-cells to AN7589
+ gpio-sysctl
+
+The AN7589 PWM controller sits in the GPIO system controller. It has
+no resources of its own, so it gets no child node. The system
+controller node is the PWM provider.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ .../devicetree/bindings/mfd/airoha,an7589-gpio-sysctl.yaml  | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/mfd/airoha,an7589-gpio-sysctl.yaml
++++ b/Documentation/devicetree/bindings/mfd/airoha,an7589-gpio-sysctl.yaml
+@@ -11,7 +11,7 @@ maintainers:
+ 
+ description:
+   Airoha AN7589 SoC GPIO system controller which provides a register map
+-  for controlling the GPIO and pins of the SoC.
++  for controlling the GPIO, pins and PWM of the SoC.
+ 
+ properties:
+   compatible:
+@@ -29,6 +29,9 @@ properties:
+     description:
+       Child node definition for AN7589 Pin controller
+ 
++  "#pwm-cells":
++    const: 3
++
+ required:
+   - compatible
+   - reg
+@@ -42,6 +45,7 @@ examples:
+     system-controller@1fbf0200 {
+       compatible = "airoha,an7589-gpio-sysctl", "syscon", "simple-mfd";
+       reg = <0x1fbf0200 0x100>;
++      #pwm-cells = <3>;
+ 
+       pinctrl {
+         compatible = "airoha,an7589-pinctrl";

@@ -9,8 +9,8 @@
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
-PKG_VERSION:=2026.04
-PKG_HASH:=ac7c04b8b7004923b00a4e5d6699c5df4d21233bac9fda690d8cfbc209fff2fd
+PKG_VERSION:=2026.10
+PKG_HASH:=3f856da3cbbc93af51ff95fde18588a348b4a26723b01d9841e999d988481015
 
 PKG_MAINTAINER:=Zoltan HERPAI <wigyori@uid0.hu>
 
@@ -78,6 +78,15 @@ define U-Boot/A20-OLinuXino_MICRO
   BUILD_SUBTARGET:=cortexa7
   NAME:=A20 OLinuXino MICRO
   BUILD_DEVICES:=olimex_a20-olinuxino-micro
+endef
+
+define U-Boot/avaota-a1
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Avaota A1
+  BUILD_DEVICES:=yuzukihd_avaota-a1
+  DEPENDS:=+PACKAGE_u-boot-avaota-a1:trusted-firmware-a-sunxi-a523
+  UENV:=a523
+  ATF:=a523
 endef
 
 define U-Boot/Bananapi
@@ -322,6 +331,15 @@ define U-Boot/pine64_plus
   ATF:=a64
 endef
 
+define U-Boot/radxa-cubie-a5e
+  BUILD_SUBTARGET:=cortexa53
+  NAME:=Radxa Cubie A5E
+  BUILD_DEVICES:=radxa_cubie-a5e
+  DEPENDS:=+PACKAGE_u-boot-radxa-cubie-a5e:trusted-firmware-a-sunxi-a523
+  UENV:=a523
+  ATF:=a523
+endef
+
 define U-Boot/bananapi_m2_plus_h3
   BUILD_SUBTARGET:=cortexa7
   NAME:=Bananapi M2 Plus H3
@@ -452,6 +470,7 @@ UBOOT_TARGETS := \
 	A20-OLinuXino-Lime2 \
 	A20-OLinuXino-Lime2-eMMC \
 	A20-OLinuXino_MICRO \
+	avaota-a1 \
 	bananapi_m2_plus_h3 \
 	Bananapi \
 	bananapi_m2_berry \
@@ -497,6 +516,7 @@ UBOOT_TARGETS := \
 	pinecube \
 	popstick \
 	pine64_plus \
+	radxa-cubie-a5e \
 	Sinovoip_BPI_M3 \
 	sopine_baseboard \
 	orangepi_zero_plus \

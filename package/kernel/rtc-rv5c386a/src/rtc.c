@@ -52,7 +52,6 @@
 #include <linux/spinlock.h>
 #include <linux/rtc.h>
 #include <linux/delay.h>
-#include <linux/version.h>
 #include <linux/gpio.h>
 #include <linux/uaccess.h>
 

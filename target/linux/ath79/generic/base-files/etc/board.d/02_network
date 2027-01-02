@@ -52,6 +52,7 @@ ath79_setup_interfaces()
 	fortinet,fap-220-b|\
 	fortinet,fap-221-b|\
 	fortinet,fap-221-c|\
+	fortinet,fap-321-c|\
 	glinet,gl-ar300m-lite|\
 	glinet,gl-usb150|\
 	hak5,wifi-pineapple-nano|\
@@ -98,6 +99,7 @@ ath79_setup_interfaces()
 	tplink,eap225-v3|\
 	tplink,eap225-v4|\
 	tplink,eap245-v1|\
+	tplink,f52-outdoor-v1|\
 	tplink,re350k-v1|\
 	tplink,re450-v3|\
 	tplink,re455-v1|\
@@ -123,6 +125,7 @@ ath79_setup_interfaces()
 	ubnt,unifiac-lite|\
 	ubnt,unifiac-lr|\
 	ubnt,unifiac-mesh|\
+	ubnt,unifi-ap-lr-v2|\
 	ubnt,unifi|\
 	watchguard,ap100|\
 	watchguard,ap200|\
@@ -146,6 +149,7 @@ ath79_setup_interfaces()
 	alfa-network,n5q|\
 	devolo,dvl1200e|\
 	devolo,dvl1750e|\
+	doodlelabs,smartradio|\
 	elecom,wab-i1750-ps|\
 	elecom,wab-s1167-ps|\
 	elecom,wab-s600-ps|\
@@ -172,6 +176,10 @@ ath79_setup_interfaces()
 	asus,zenwifi-cd6r)
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan:2" "3:lan:1" "4:lan:3" "2:wan"
+		;;
+	atheros,ap83-040|\
+	atheros,ap83-050)
+		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "eth0"
 		;;
 	atheros,db120)
 		ucidef_add_switch "switch0" \
@@ -237,7 +245,6 @@ ath79_setup_interfaces()
 		;;
 	buffalo,wzr-hp-g300nh-rb|\
 	buffalo,wzr-hp-g300nh-s|\
-	dlink,dir-825-b1|\
 	trendnet,tew-673gru)
 		ucidef_set_interface_wan "eth1"
 		ucidef_add_switch "switch0" \
@@ -344,6 +351,11 @@ ath79_setup_interfaces()
 	tplink,tl-wr1043n-v5)
 		ucidef_add_switch "switch0" \
 			"0@eth0" "1:lan:4" "2:lan:3" "3:lan:2" "4:lan:1" "5:wan"
+		;;
+	dlink,dir-825-b1)
+		ucidef_set_interface_wan "eth1"
+		ucidef_add_switch "switch0" \
+			"0:lan:4" "1:lan:3" "2:lan:2" "3:lan:1" "5@eth0"
 		;;
 	elecom,wrc-1750ghbk2-i|\
 	elecom,wrc-300ghbk2-i|\
@@ -723,7 +735,7 @@ ath79_setup_macs()
 	engenius,esr1200|\
 	engenius,esr1750|\
 	engenius,esr900)
-		wan_mac=$(mtd_get_mac_ascii u-boot-env wanaddr)
+		wan_mac=$(mtd_get_mac_nvmem u-boot-env wanaddr)
 		;;
 	hak5,lan-turtle|\
 	hak5,packet-squirrel)

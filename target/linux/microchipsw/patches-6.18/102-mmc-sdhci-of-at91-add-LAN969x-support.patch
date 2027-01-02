@@ -1,31 +1,64 @@
-From d1a4ee26535e8a2282dce0890bd78e5f43e86613 Mon Sep 17 00:00:00 2001
+From 2338d01800c86ada990a69b94797151ef0a479ef Mon Sep 17 00:00:00 2001
 From: Robert Marko <robert.marko@sartura.hr>
 Date: Mon, 7 Sep 2026 13:56:39 +0200
-Subject: [PATCH 102/105] mmc: sdhci-of-at91: add LAN969x support
+Subject: [PATCH] mmc: sdhci-of-at91: add LAN969x support
 
-LAN969x uses the same internally generated base clock layout as SAM9X60,
-but its SDMMC controller stops responding when runtime PM gates its clocks.
-Software resets then fail to complete and the internal SDHCI clock never
-stabilises, causing subsequent I/O requests to time out.
+Add support for the SDMMC controllers found on Microchip LAN969x SoCs.
 
-Add LAN969x-specific SoC data using the SAM9X60 clock layout and select the
-option to leave its clocks enabled across runtime suspend.
+Like SAM9X60, LAN969x generates the base clock internally by dividing
+the generic clock (GCLK) by two.
+
+However, LAN969x requires a full software reset before disabling GCLK
+to allow the internal DLL to stop. Otherwise, subsequent software
+resets and I/O requests may time out.
+
+Stop SDCLK before performing a full software reset and reset the
+controller before disabling its clocks during runtime suspend and
+probe error handling.
+
+This follows the workarounds documented for similar SAMA7G5 issues in
+Microchip DS80001016K, sections 21.1 and 21.3.
 
 Signed-off-by: Robert Marko <robert.marko@sartura.hr>
 ---
- drivers/mmc/host/sdhci-of-at91.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ drivers/mmc/host/sdhci-of-at91.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
 
 --- a/drivers/mmc/host/sdhci-of-at91.c
 +++ b/drivers/mmc/host/sdhci-of-at91.c
-@@ -160,9 +160,17 @@ static const struct sdhci_at91_soc_data
- 	.pm_runtime_disable_clks = true,
+@@ -38,6 +38,7 @@
+ struct sdhci_at91_soc_data {
+ 	const struct sdhci_pltfm_data *pdata;
+ 	bool baseclk_is_generated_internally;
++	bool reset_before_clk_disable;
+ 	unsigned int divider_for_baseclk;
+ };
+ 
+@@ -116,6 +117,16 @@ static void sdhci_at91_reset(struct sdhc
+ 	struct sdhci_at91_priv *priv = sdhci_pltfm_priv(pltfm_host);
+ 	unsigned int tmp;
+ 
++	/*
++	 * Stop SDCLK before a full reset, as for the SAMA7G5 SDMMC
++	 * erratum in DS80001016K, section 21.1.
++	 */
++	if (priv->soc_data->reset_before_clk_disable && (mask & SDHCI_RESET_ALL)) {
++		u16 clk = sdhci_readw(host, SDHCI_CLOCK_CONTROL);
++
++		sdhci_writew(host, clk & ~SDHCI_CLOCK_CARD_EN, SDHCI_CLOCK_CONTROL);
++	}
++
+ 	sdhci_reset(host, mask);
+ 
+ 	if ((host->mmc->caps & MMC_CAP_NONREMOVABLE)
+@@ -157,9 +168,17 @@ static const struct sdhci_at91_soc_data
+ 	.divider_for_baseclk = 2,
  };
  
 +static const struct sdhci_at91_soc_data soc_data_lan969x = {
 +	.pdata = &sdhci_sama5d2_pdata,
 +	.baseclk_is_generated_internally = true,
-+	.pm_runtime_disable_clks = false,
++	.reset_before_clk_disable = true,
 +	.divider_for_baseclk = 2,
 +};
 +
@@ -36,3 +69,27 @@ Signed-off-by: Robert Marko <robert.marko@sartura.hr>
  	{}
  };
  MODULE_DEVICE_TABLE(of, sdhci_at91_dt_match);
+@@ -254,6 +273,13 @@ static int sdhci_at91_runtime_suspend(st
+ 	if (host->tuning_mode != SDHCI_TUNING_MODE_3)
+ 		mmc_retune_needed(host->mmc);
+ 
++	/*
++	 * Reset the controller so the internal DLL can stop when GCLK
++	 * is gated, as described for SAMA7G5 in DS80001016K, section 21.3.
++	 */
++	if (priv->soc_data->reset_before_clk_disable)
++		sdhci_do_reset(host, SDHCI_RESET_ALL);
++
+ 	clk_disable_unprepare(priv->gck);
+ 	clk_disable_unprepare(priv->hclock);
+ 	clk_disable_unprepare(priv->mainck);
+@@ -423,6 +449,9 @@ pm_runtime_disable:
+ 	pm_runtime_set_suspended(&pdev->dev);
+ 	pm_runtime_put_noidle(&pdev->dev);
+ clocks_disable_unprepare:
++	if (soc_data->reset_before_clk_disable)
++		sdhci_do_reset(host, SDHCI_RESET_ALL);
++
+ 	clk_disable_unprepare(priv->gck);
+ 	clk_disable_unprepare(priv->mainck);
+ 	clk_disable_unprepare(priv->hclock);

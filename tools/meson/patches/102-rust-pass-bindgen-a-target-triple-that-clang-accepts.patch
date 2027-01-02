@@ -1,0 +1,59 @@
+From 0cf087cb568057b0258f0a5645bd55639b4e63da Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 22 Dec 2026 12:00:00 +0200
+Subject: [PATCH] rust: pass bindgen a target triple that clang accepts
+
+When bindgen_clang_arguments has no --target, the bindgen method takes
+the target of rustc. rustc names the RISC-V architectures with their
+ISA extensions, such as riscv64gc-unknown-linux-musl, which clang
+rejects with "unknown target triple". Strip the extensions as bindgen
+does for its own target.
+
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+---
+ mesonbuild/compilers/rust.py | 13 +++++++++++++
+ mesonbuild/modules/rust.py   |  4 ++--
+ 2 files changed, 15 insertions(+), 2 deletions(-)
+
+--- a/mesonbuild/compilers/rust.py
++++ b/mesonbuild/compilers/rust.py
+@@ -69,6 +69,19 @@ class _TargetParser:
+ 
+ parse_target = _TargetParser().parse
+ 
++
++def rust_to_clang_target(target: str) -> str:
++    """Convert a rustc target triple into one clang accepts
++
++    rustc names the RISC-V architectures with their ISA extensions, such as
++    riscv64gc, which clang rejects; bindgen strips them in the same way.
++    """
++    arch, sep, rest = target.partition('-')
++    for base in ('riscv32', 'riscv64'):
++        if arch.startswith(base):
++            arch = base
++    return arch + sep + rest
++
+ def get_rustup_run_and_args(exelist: T.List[str]) -> T.Optional[T.Tuple[T.List[str], T.List[str]]]:
+     """Given the command for a rustc executable, check if it is invoked via
+        "rustup run" and if so separate the "rustup [OPTIONS] run TOOLCHAIN"
+--- a/mesonbuild/modules/rust.py
++++ b/mesonbuild/modules/rust.py
+@@ -16,7 +16,7 @@ from ..build import (BothLibraries, Buil
+                      CustomTarget, InvalidArguments, Jar, StructuredSources, SharedLibrary, StaticLibrary,
+                      SharedModule)
+ from ..compilers.compilers import are_asserts_disabled_for_subproject, lang_suffixes
+-from ..compilers.rust import parse_target, RustSystemDependency
++from ..compilers.rust import parse_target, rust_to_clang_target, RustSystemDependency
+ from ..dependencies import Dependency
+ from ..interpreter.type_checking import (
+     DEPENDENCIES_KW, LINK_WITH_KW, LINK_WHOLE_KW, SHARED_LIB_KWS, TEST_KWS, TEST_KWS_NO_ARGS,
+@@ -799,7 +799,7 @@ class RustModule(ExtensionModule):
+             rust_args = state._interpreter.compilers.host['rust'].get_exe_args()
+             target_arg = parse_target(rust_args)
+             if target_arg:
+-                clang_args.append(f'--target={target_arg}')
++                clang_args.append(f'--target={rust_to_clang_target(target_arg)}')
+ 
+         # Find the first C'ish compiler to fetch the default compiler flags
+         # from. Append those to the bindgen flags to ensure we use a compatible

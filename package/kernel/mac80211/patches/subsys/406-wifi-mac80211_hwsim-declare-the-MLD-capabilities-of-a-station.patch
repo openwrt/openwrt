@@ -12,15 +12,15 @@ Declare the station interface type as well, with the extended
 capabilities of the AP entry except the TWT responder bit and the same
 maximum number of simultaneous links, and no EML capabilities.
 
-ieee80211_add_ml_elem() takes the MLD Capabilities of the Association
-Request from this entry, so an MLO station of hwsim now announces that
-maximum number of simultaneous links instead of 0.
+ieee80211_assoc_add_ml_elem() takes the MLD Capabilities of the
+Association Request from this entry, so an MLO station of hwsim now
+announces that maximum number of simultaneous links instead of 0.
 
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -5665,6 +5665,14 @@ static const u8 iftypes_ext_capa_ap[] =
+@@ -5899,6 +5899,14 @@ static const u8 iftypes_ext_capa_ap[] =
  	 [9] = WLAN_EXT_CAPA10_TWT_RESPONDER_SUPPORT,
  };
  
@@ -35,7 +35,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  #define MAC80211_HWSIM_MLD_CAPA_OPS				\
  	FIELD_PREP_CONST(IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP, \
  			 IEEE80211_MLD_CAP_OP_TID_TO_LINK_MAP_NEG_SUPP_SAME) | \
-@@ -5680,6 +5688,14 @@ static const struct wiphy_iftype_ext_cap
+@@ -5914,6 +5922,14 @@ static const struct wiphy_iftype_ext_cap
  		.eml_capabilities = IEEE80211_EML_CAP_EMLSR_SUPP |
  				    IEEE80211_EML_CAP_EMLMR_SUPPORT,
  		.mld_capa_and_ops = MAC80211_HWSIM_MLD_CAPA_OPS,

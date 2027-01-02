@@ -1,0 +1,25 @@
+From e831127232b0cec5960e5449c94d73b16035611c Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: allocate the firmware download chunks with GFP_KERNEL
+
+The firmware download allocates its 64 KiB chunks with GFP_ATOMIC, which
+on ARM come from the 256 KiB atomic pool. The pool runs out at the
+fourth chunk:
+
+  MEI_DRV: no memory for chunk[3] size 65536.
+
+All the callers may sleep, so use GFP_KERNEL. The same
+macro with the same callers is used for the SoC-integrated
+modems (vr9), where the change is equally valid.
+
+--- a/src/drv_mei_cpe_linux.h
++++ b/src/drv_mei_cpe_linux.h
+@@ -618,7 +618,7 @@
+ #endif /* #if (MEI_DRV_IFXOS_ENABLE == 0)*/
+ 
+ #define MEI_DRVOS_DMA_Malloc(hwdev, size, ptr_phy) \
+-               dma_alloc_coherent((hwdev), (size), (dma_addr_t *)(ptr_phy), GFP_ATOMIC)
++               dma_alloc_coherent((hwdev), (size), (dma_addr_t *)(ptr_phy), GFP_KERNEL)
+ 
+ #define MEI_DRVOS_DMA_Free(hwdev, size, ptr_virt, ptr_phy) \
+                dma_free_coherent((hwdev), (size), (ptr_virt), (dma_addr_t)(ptr_phy))

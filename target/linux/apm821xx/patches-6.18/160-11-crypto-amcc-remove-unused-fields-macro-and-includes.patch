@@ -1,0 +1,136 @@
+From 47495a7a7474f676897ee971637eb9db7723a101 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:58:46 -0800
+Subject: [PATCH] crypto: amcc - remove unused fields, macro and includes
+
+PPC4XX_SEC_VERSION_STR has never been used. Nothing reads the dev
+pointer or the first_gd field in struct pd_uinfo, or the ofdev pointer
+in the core device; the latter two are only ever stored. With the dev
+pointer gone, the forward declaration of struct crypto4xx_device is
+not needed either.
+
+Also drop includes that the driver no longer needs, and include the
+headers for what it does use: <linux/spinlock.h> rather than
+<linux/spinlock_types.h> for the spinlock API, and <linux/of.h> rather
+than <linux/of_platform.h> in the TRNG code.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 13 +------------
+ drivers/crypto/amcc/crypto4xx_core.h |  6 ------
+ drivers/crypto/amcc/crypto4xx_trng.c |  4 +---
+ 3 files changed, 2 insertions(+), 21 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -11,19 +11,17 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/interrupt.h>
+-#include <linux/spinlock_types.h>
++#include <linux/spinlock.h>
+ #include <linux/random.h>
+ #include <linux/scatterlist.h>
+ #include <linux/crypto.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/platform_device.h>
+-#include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/slab.h>
+ #include <asm/dcr.h>
+ #include <asm/dcr-regs.h>
+-#include <asm/cacheflush.h>
+ #include <crypto/aead.h>
+ #include <crypto/aes.h>
+ #include <crypto/ctr.h>
+@@ -38,8 +36,6 @@
+ #include "crypto4xx_sa.h"
+ #include "crypto4xx_trng.h"
+ 
+-#define PPC4XX_SEC_VERSION_STR			"0.5"
+-
+ /*
+  * PPC4xx Crypto Engine Initialization Routine
+  */
+@@ -434,7 +430,6 @@ static void crypto4xx_ret_sg_desc(struct
+ 	if (pd_uinfo->num_gd) {
+ 		for (i = 0; i < pd_uinfo->num_gd; i++)
+ 			crypto4xx_put_gd_to_gdr(dev);
+-		pd_uinfo->first_gd = 0xffffffff;
+ 		pd_uinfo->num_gd = 0;
+ 	}
+ 	if (pd_uinfo->num_sd) {
+@@ -750,7 +745,6 @@ int crypto4xx_build_pd(struct crypto_asy
+ 
+ 		/* get first gd we are going to use */
+ 		gd_idx = fst_gd;
+-		pd_uinfo->first_gd = fst_gd;
+ 		gd = crypto4xx_get_gdp(dev, &gd_dma, gd_idx);
+ 		pd->src = gd_dma;
+ 		/* enable gather */
+@@ -777,10 +771,6 @@ int crypto4xx_build_pd(struct crypto_asy
+ 		 * Disable gather in sa command
+ 		 */
+ 		sa->sa_command_0.bf.gather = 0;
+-		/*
+-		 * Indicate gather array is not used
+-		 */
+-		pd_uinfo->first_gd = 0xffffffff;
+ 	}
+ 	if (!num_sd) {
+ 		/*
+@@ -1248,7 +1238,6 @@ static int crypto4xx_probe(struct platfo
+ 		return -ENOMEM;
+ 
+ 	dev_set_drvdata(dev, core_dev);
+-	core_dev->ofdev = ofdev;
+ 	core_dev->dev.ce_base = ce_base;
+ 
+ 	/*
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -43,8 +43,6 @@
+ #define PD_ENTRY_FREE				0
+ #define ERING_WAS_FULL				0xffffffff
+ 
+-struct crypto4xx_device;
+-
+ union shadow_sa_buf {
+ 	struct dynamic_sa_ctl sa;
+ 
+@@ -53,10 +51,7 @@ union shadow_sa_buf {
+ } __packed;
+ 
+ struct pd_uinfo {
+-	struct crypto4xx_device *dev;
+ 	u32   state;
+-	u32 first_gd;		/* first gather discriptor
+-				used by this packet */
+ 	u32 num_gd;             /* number of gather discriptor
+ 				used by this packet */
+ 	u32 first_sd;		/* first scatter discriptor
+@@ -108,7 +103,6 @@ struct crypto4xx_device {
+ 
+ struct crypto4xx_core_device {
+ 	struct device *device;
+-	struct platform_device *ofdev;
+ 	struct hwrng trng;
+ 	struct work_struct bh_work;
+ 	spinlock_t lock;
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -7,12 +7,10 @@
+ 
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+-#include <linux/interrupt.h>
+-#include <linux/platform_device.h>
+ #include <linux/hw_random.h>
+ #include <linux/iopoll.h>
+ #include <linux/of_address.h>
+-#include <linux/of_platform.h>
++#include <linux/of.h>
+ #include <linux/io.h>
+ 
+ #include "crypto4xx_core.h"

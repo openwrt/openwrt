@@ -1,0 +1,51 @@
+From 34b9f9117fcf4b16f206898624e7decb950182d1 Mon Sep 17 00:00:00 2001
+From: Georgi Steffenhagen <georgisteffenhagen@servertec.net>
+Date: Mon, 23 Nov 2026 20:27:26 +0100
+Subject: [PATCH] Fix use-after-free in send_ra_alias() for large router
+ advertisements.
+
+send_ra_alias() has the same problem relay_upstream6() had. It keeps
+a pointer to the header of the router advertisement while prefixes and
+options are added to the packet, and afterwards sets the router
+lifetime and the M and O flags through it. If the advertisement
+doesn't fit the packet buffer as it is, expand_buf() has moved the
+buffer by then. The flags are set in memory which has been freed, and
+the advertisement goes out without them, so hosts which see it don't
+use DHCPv6.
+
+The buffer starts out at 548 bytes, so this takes an advertisement
+larger than that: many prefixes on one interface, or long lists of DNS
+servers or search domains. It happens each time an advertisement needs
+a larger buffer than any packet before it.
+
+Find the header again each time before writing to it.
+
+Credit to Georgi Steffenhagen (ServerTec IT Engineering) for
+finding and fixing this.
+---
+ src/radv.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/src/radv.c
++++ b/src/radv.c
+@@ -400,6 +400,10 @@ static void send_ra_alias(time_t now, in
+ 	up = &context->next;
+     }
+     
++  /* Adding the prefixes above may have moved the packet buffer,
++     so find the header again before writing to it. */
++  ra = daemon->outpacket.iov_base;
++
+   /* If we're advertising only old prefixes, set router lifetime to zero. */
+   if (old_prefix && !parm.found_context)
+     ra->lifetime = htons(0);
+@@ -531,6 +535,9 @@ static void send_ra_alias(time_t now, in
+       put_opt6(&parm.link_local, IN6ADDRSZ);
+     }
+ 
++  /* The options added since then may have moved the buffer again. */
++  ra = daemon->outpacket.iov_base;
++
+   /* set managed bits unless we're providing only RA on this link */
+   if (parm.managed)
+     ra->flags |= 0x80; /* M flag, managed, */

@@ -1,0 +1,44 @@
+From 46d0be66226ede83374844ed74bea2d875c3584b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:58:22 -0800
+Subject: [PATCH] crypto: amcc - return int from the ring allocation functions
+
+crypto4xx_build_pdr(), crypto4xx_build_gdr() and crypto4xx_build_sdr()
+return 0 or -ENOMEM, but are declared to return u32. The caller stores
+the result in an int, so the error still arrives intact, but the
+declared type is wrong. Return int.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -133,7 +133,7 @@ static void crypto4xx_hw_init(struct cry
+  * no need to alloc buf for the ring
+  * gdr_tail, gdr_head and gdr_count are initialized by this function
+  */
+-static u32 crypto4xx_build_pdr(struct crypto4xx_device *dev)
++static int crypto4xx_build_pdr(struct crypto4xx_device *dev)
+ {
+ 	int i;
+ 	dev->pdr = dmam_alloc_coherent(dev->core_dev->device,
+@@ -213,7 +213,7 @@ static u32 crypto4xx_put_pd_to_pdr(struc
+  * no need to alloc buf for the ring
+  * gdr_tail, gdr_head and gdr_count are initialized by this function
+  */
+-static u32 crypto4xx_build_gdr(struct crypto4xx_device *dev)
++static int crypto4xx_build_gdr(struct crypto4xx_device *dev)
+ {
+ 	dev->gdr = dmam_alloc_coherent(dev->core_dev->device,
+ 				       sizeof(struct ce_gd) * PPC4XX_NUM_GD,
+@@ -283,7 +283,7 @@ static inline struct ce_gd *crypto4xx_ge
+  * need to alloc buf for the ring
+  * sdr_tail, sdr_head and sdr_count are initialized by this function
+  */
+-static u32 crypto4xx_build_sdr(struct crypto4xx_device *dev)
++static int crypto4xx_build_sdr(struct crypto4xx_device *dev)
+ {
+ 	int i;
+ 

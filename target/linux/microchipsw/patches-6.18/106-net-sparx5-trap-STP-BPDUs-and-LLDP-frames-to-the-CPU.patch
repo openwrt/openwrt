@@ -1,0 +1,159 @@
+From bb7ce23b29c8d6f7319270e044485c1c56df015b Mon Sep 17 00:00:00 2001
+From: Robert Marko <robert.marko@sartura.hr>
+Date: Thu, 31 Dec 2026 23:14:55 +0100
+Subject: [PATCH] net: sparx5: trap STP BPDUs and LLDP frames to the CPU
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Sparx5 only programs the PAUSE discard action in the BPDU capture
+register. The switch can flood STP BPDUs and LLDP frames to other
+ports instead of delivering them to the CPU, leaving the Linux bridge
+unable to see a superior root bridge.
+
+Redirect the STP and LLDP destination addresses to the CPU and keep
+discarding PAUSE frames. Leave the redirected frames unmarked in all
+three RX paths so the bridge can forward BPDUs when STP is disabled
+and LLDP when requested by the group forwarding mask. Other link-local
+frames can still be forwarded in hardware and must retain their mark.
+
+This follows the approach taken by Jens Emil Schulz Østergaard in the
+Microchip BSP[1], but limits the exception to the two trapped addresses.
+
+On a LAN9696 Tactical 1000, the bridge elected itself root instead of
+the MikroTik CSS610. With the fix, it elected the CSS610 and forwarded
+peer BPDUs only with STP disabled. LLDP crossed the bridge only with
+bit 14 of group_fwd_mask set. Networking selftests were not run.
+
+[1] Link: https://github.com/microchip-ung/linux/commit/c25834542b70c9951533
+
+Fixes: d6fce5141929 ("net: sparx5: add switching support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Robert Marko <robert.marko@sartura.hr>
+---
+ .../microchip/sparx5/lan969x/lan969x_fdma.c   |  4 +---
+ .../ethernet/microchip/sparx5/sparx5_fdma.c   |  6 +-----
+ .../ethernet/microchip/sparx5/sparx5_main.h   | 19 +++++++++++++++++++
+ .../ethernet/microchip/sparx5/sparx5_packet.c |  7 +------
+ .../ethernet/microchip/sparx5/sparx5_port.c   | 12 +++++++++---
+ 5 files changed, 31 insertions(+), 17 deletions(-)
+
+--- a/drivers/net/ethernet/microchip/sparx5/lan969x/lan969x_fdma.c
++++ b/drivers/net/ethernet/microchip/sparx5/lan969x/lan969x_fdma.c
+@@ -149,9 +149,7 @@ static struct sk_buff *lan969x_fdma_rx_g
+ 
+ 	sparx5_ptp_rxtstamp(sparx5, skb, fi.timestamp);
+ 	skb->protocol = eth_type_trans(skb, skb->dev);
+-
+-	if (test_bit(port->portno, sparx5->bridge_mask))
+-		skb->offload_fwd_mark = 1;
++	skb->offload_fwd_mark = sparx5_skb_offloaded(port, skb);
+ 
+ 	skb->dev->stats.rx_bytes += skb->len;
+ 	skb->dev->stats.rx_packets++;
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_fdma.c
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_fdma.c
+@@ -181,11 +181,7 @@ static bool sparx5_fdma_rx_get_frame(str
+ 
+ 	sparx5_ptp_rxtstamp(sparx5, skb, fi.timestamp);
+ 	skb->protocol = eth_type_trans(skb, skb->dev);
+-	/* Everything we see on an interface that is in the HW bridge
+-	 * has already been forwarded
+-	 */
+-	if (test_bit(port->portno, sparx5->bridge_mask))
+-		skb->offload_fwd_mark = 1;
++	skb->offload_fwd_mark = sparx5_skb_offloaded(port, skb);
+ 	skb->dev->stats.rx_bytes += skb->len;
+ 	skb->dev->stats.rx_packets++;
+ 	rx->packets++;
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_main.h
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_main.h
+@@ -10,6 +10,7 @@
+ #include <linux/types.h>
+ #include <linux/phy/phy.h>
+ #include <linux/netdevice.h>
++#include <linux/etherdevice.h>
+ #include <linux/phy.h>
+ #include <linux/if_vlan.h>
+ #include <linux/bitmap.h>
+@@ -115,6 +116,11 @@ enum sparx5_feature {
+ #define XTR_QUEUE     0
+ #define INJ_QUEUE     0
+ 
++/* Last octet of the reserved 01:80:c2:00:00:0x destination address. */
++#define SPX5_BPDU_STP		0x00
++#define SPX5_BPDU_PAUSE		0x01
++#define SPX5_BPDU_LLDP		0x0e
++
+ #define FDMA_XTR_CHANNEL		6
+ #define FDMA_INJ_CHANNEL		0
+ #define FDMA_DCB_MAX			64
+@@ -756,6 +762,19 @@ void sparx5_mirror_del(struct sparx5_mal
+ void sparx5_mirror_stats(struct sparx5_mall_entry *entry,
+ 			 struct flow_stats *fstats);
+ 
++static inline bool sparx5_skb_offloaded(const struct sparx5_port *port,
++					const struct sk_buff *skb)
++{
++	const u8 *dest = eth_hdr(skb)->h_dest;
++
++	/* The switch redirects these frames instead of forwarding them. */
++	if (unlikely(is_link_local_ether_addr(dest)) &&
++	    (dest[5] == SPX5_BPDU_STP || dest[5] == SPX5_BPDU_LLDP))
++		return false;
++
++	return test_bit(port->portno, port->sparx5->bridge_mask);
++}
++
+ /* Clock period in picoseconds */
+ static inline u32 sparx5_clk_period(enum sparx5_core_clockfreq cclock)
+ {
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_packet.c
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_packet.c
+@@ -148,17 +148,12 @@ static void sparx5_xtr_grp(struct sparx5
+ 		return;
+ 	}
+ 
+-	/* Everything we see on an interface that is in the HW bridge
+-	 * has already been forwarded
+-	 */
+-	if (test_bit(port->portno, sparx5->bridge_mask))
+-		skb->offload_fwd_mark = 1;
+-
+ 	/* Finish up skb */
+ 	skb_put(skb, byte_cnt - ETH_FCS_LEN);
+ 	eth_skb_pad(skb);
+ 	sparx5_ptp_rxtstamp(sparx5, skb, fi.timestamp);
+ 	skb->protocol = eth_type_trans(skb, netdev);
++	skb->offload_fwd_mark = sparx5_skb_offloaded(port, skb);
+ 	netdev->stats.rx_bytes += skb->len;
+ 	netdev->stats.rx_packets++;
+ 	netif_rx(skb);
+--- a/drivers/net/ethernet/microchip/sparx5/sparx5_port.c
++++ b/drivers/net/ethernet/microchip/sparx5/sparx5_port.c
+@@ -24,7 +24,10 @@ enum port_error {
+ 	SPX5_PERR_IFTYPE,
+ };
+ 
+-#define PAUSE_DISCARD        0xC
++/* ANA_CL_CAPTURE_BPDU_CFG has a two-bit action per address. */
++#define SPX5_BPDU_REDIR(slot)	BIT(2 * (slot))
++#define SPX5_BPDU_DISCARD(slot)	(3U << (2 * (slot)))
++
+ #define ETH_MAXLEN           (ETH_DATA_LEN + ETH_HLEN + ETH_FCS_LEN)
+ 
+ static void decode_sgmii_word(u16 lp_abil, struct sparx5_port_status *status)
+@@ -1156,8 +1159,11 @@ int sparx5_port_init(struct sparx5 *spar
+ 		 sparx5,
+ 		 QSYS_PAUSE_CFG(port->portno));
+ 
+-	/* Discard pause frame 01-80-C2-00-00-01 */
+-	spx5_wr(PAUSE_DISCARD, sparx5, ANA_CL_CAPTURE_BPDU_CFG(port->portno));
++	/* Redirect STP BPDUs and LLDP to the CPU and discard PAUSE frames. */
++	spx5_wr(SPX5_BPDU_REDIR(SPX5_BPDU_STP) |
++		SPX5_BPDU_DISCARD(SPX5_BPDU_PAUSE) |
++		SPX5_BPDU_REDIR(SPX5_BPDU_LLDP),
++		sparx5, ANA_CL_CAPTURE_BPDU_CFG(port->portno));
+ 
+ 	/* Discard SMAC multicast */
+ 	spx5_rmw(ANA_CL_FILTER_CTRL_FILTER_SMAC_MC_DIS_SET(0),

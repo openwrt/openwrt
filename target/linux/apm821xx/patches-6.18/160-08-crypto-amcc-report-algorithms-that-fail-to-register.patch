@@ -1,0 +1,38 @@
+From 4624ac6360a3c09ca19f0d22caac6f44a0851061 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:57:18 -0800
+Subject: [PATCH] crypto: amcc - report algorithms that fail to register
+
+crypto4xx_register_alg() frees the wrapper of an algorithm that fails
+to register and carries on with the rest, so the driver can end up
+providing only some of its algorithms without saying so.
+
+Keep going as before, but name the algorithm and the error.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -998,10 +998,17 @@ static int crypto4xx_register_alg(struct
+ 			break;
+ 		}
+ 
+-		if (rc)
++		if (rc) {
++			dev_warn(sec_dev->core_dev->device,
++				 "failed to register %s: %d\n",
++				 crypto_alg[i].type == CRYPTO_ALG_TYPE_AEAD ?
++				 crypto_alg[i].u.aead.base.cra_driver_name :
++				 crypto_alg[i].u.cipher.base.cra_driver_name,
++				 rc);
+ 			kfree(alg);
+-		else
++		} else {
+ 			list_add_tail(&alg->entry, &sec_dev->alg_list);
++		}
+ 	}
+ 
+ 	kfree(algs);

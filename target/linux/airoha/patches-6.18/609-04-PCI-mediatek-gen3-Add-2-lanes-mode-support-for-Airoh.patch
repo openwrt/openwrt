@@ -41,7 +41,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  #define PCIE_BASE_CFG_REG		0x14
  #define PCIE_BASE_CFG_SPEED		GENMASK(15, 8)
  
-@@ -130,6 +135,7 @@
+@@ -136,6 +141,7 @@
  #define PCIE_ATR_TLP_TYPE_IO		PCIE_ATR_TLP_TYPE(2)
  
  #define MAX_NUM_PHY_RESETS		3
@@ -49,7 +49,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  #define PCIE_MTK_RESET_TIME_US		10
  
-@@ -202,9 +208,11 @@ struct mtk_msi_set {
+@@ -208,9 +214,11 @@ struct mtk_msi_set {
  struct mtk_gen3_pcie {
  	struct device *dev;
  	void __iomem *base;
@@ -61,7 +61,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	struct phy *phy;
  	struct clk_bulk_data *clks;
  	int num_clks;
-@@ -893,6 +901,14 @@ static int mtk_pcie_parse_port(struct mt
+@@ -915,6 +923,14 @@ static int mtk_pcie_parse_port(struct mt
  		return ret;
  	}
  
@@ -76,7 +76,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	pcie->mac_reset = devm_reset_control_get_optional_exclusive(dev, "mac");
  	if (IS_ERR(pcie->mac_reset)) {
  		ret = PTR_ERR(pcie->mac_reset);
-@@ -926,18 +942,38 @@ static int mtk_pcie_parse_port(struct mt
+@@ -948,18 +964,38 @@ static int mtk_pcie_parse_port(struct mt
  			pcie->num_lanes = num_lanes;
  	}
  
@@ -117,7 +117,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  
  	/*
  	 * The controller may have been left out of reset by the bootloader
-@@ -975,6 +1011,19 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -997,6 +1033,19 @@ static int mtk_pcie_en7581_power_up(stru
  		return err;
  	}
  
@@ -137,7 +137,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	/*
  	 * Unlike the other MediaTek Gen3 controllers, the Airoha EN7581
  	 * requires PHY initialization and power-on before PHY reset deassert.
-@@ -1007,18 +1056,6 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -1029,18 +1078,6 @@ static int mtk_pcie_en7581_power_up(stru
  	pm_runtime_enable(dev);
  	pm_runtime_get_sync(dev);
  
@@ -156,7 +156,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  	err = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
  	if (err) {
  		dev_err(dev, "failed to prepare clock\n");
-@@ -1026,14 +1063,47 @@ static int mtk_pcie_en7581_power_up(stru
+@@ -1048,14 +1085,47 @@ static int mtk_pcie_en7581_power_up(stru
  	}
  
  	/*
@@ -207,7 +207,7 @@ Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
  err_clk_prepare_enable:
  	pm_runtime_put_sync(dev);
  	pm_runtime_disable(dev);
-@@ -1119,6 +1189,8 @@ static void mtk_pcie_power_down(struct m
+@@ -1141,6 +1211,8 @@ static void mtk_pcie_power_down(struct m
  
  	phy_power_off(pcie->phy);
  	phy_exit(pcie->phy);

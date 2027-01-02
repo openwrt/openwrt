@@ -1,0 +1,44 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 09 Dec 2026 07:45:34 +0100
+Subject: [PATCH] wifi: iwlwifi: mvm: undo the AP preparation of an aborted
+ channel switch
+
+iwl_mvm_abort_channel_switch() undoes the station side of a switch: it
+removes the channel switch time event in the firmware, marks the switch
+as failed and ends it through iwl_mvm_post_channel_switch(). mac80211
+calls it for station interfaces only.
+
+Prepare for a call on an AP interface whose switch fails to start after
+the pre_channel_switch call. For an AP, iwl_mvm_pre_channel_switch()
+sets mvm->csa_vif and disables power save. For a switch with block_tx
+on a device with HANDLES_QUIET_CSA, it also stops the TX queues of the
+interface and of every station. The station procedure does not fit
+there: an AP switch has no channel switch time event in the firmware,
+and with firmware that times the switch itself the abort returns before
+it undoes anything, so the TX queues would stay stopped.
+
+On any interface other than a station, clear mvm->csa_vif and end the
+switch through iwl_mvm_post_channel_switch(), which restarts the
+stopped TX queues and enables power save again.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
+@@ -1587,6 +1587,16 @@ void iwl_mvm_abort_channel_switch(struct
+ 		.action = cpu_to_le32(FW_CTXT_ACTION_REMOVE),
+ 	};
+ 
++	if (vif->type != NL80211_IFTYPE_STATION) {
++		mutex_lock(&mvm->mutex);
++		if (rcu_access_pointer(mvm->csa_vif) == vif)
++			RCU_INIT_POINTER(mvm->csa_vif, NULL);
++		mutex_unlock(&mvm->mutex);
++
++		iwl_mvm_post_channel_switch(hw, vif, link_conf);
++		return;
++	}
++
+ 	/*
+ 	 * In the new flow since FW is in charge of the timing,
+ 	 * if driver has canceled the channel switch he will receive the

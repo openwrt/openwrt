@@ -1,0 +1,53 @@
+From 78b5d201d333f8c2f4258f30bcb50b736a06217b Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Date: Fri, 4 Dec 2026 09:24:31 +0000
+Subject: [PATCH] RRM: Send Beacon request/report events only to ctrl_iface
+ monitors
+
+BEACON-REQ-TX-STATUS and BEACON-RESP-RX are emitted with wpa_msg(), so
+each one is also written to stdout or syslog. A controller which polls
+every associated station for Beacon reports generates at least two
+lines per station per polling interval.
+
+On a home network of four APs with DAWN requesting reports every 20
+seconds, these two events make up 86% of the system log. They push the
+association and FT events out of a 2 MiB log buffer in an hour and a
+half.
+
+Nothing needs these events in the log. The programs which act on them
+are attached as ctrl_iface monitors.
+
+Use wpa_msg_ctrl() for both, as is already done for RX-PROBE-REQUEST
+and COLOC-INTF-REPORT. The events are still delivered to ctrl_iface
+monitors, so the hwsim tests which wait for them are unaffected.
+
+Signed-off-by: David Woodhouse <dwmw2@infradead.org>
+---
+
+--- a/src/ap/rrm.c
++++ b/src/ap/rrm.c
+@@ -87,8 +87,9 @@ static void hostapd_handle_beacon_report
+ 	report[0] = '\0';
+ 	if (wpa_snprintf_hex(report, sizeof(report), pos, len) < 0)
+ 		return;
+-	wpa_msg(hapd->msg_ctx, MSG_INFO, BEACON_RESP_RX MACSTR " %u %02x %s",
+-		MAC2STR(addr), token, rep_mode, report);
++	wpa_msg_ctrl(hapd->msg_ctx, MSG_INFO,
++		     BEACON_RESP_RX MACSTR " %u %02x %s",
++		     MAC2STR(addr), token, rep_mode, report);
+ }
+ 
+ 
+@@ -734,9 +735,9 @@ void hostapd_rrm_beacon_req_tx_status(st
+ {
+ 	if (len < 24 + 3)
+ 		return;
+-	wpa_msg(hapd->msg_ctx, MSG_INFO, BEACON_REQ_TX_STATUS MACSTR
+-		" %u ack=%d", MAC2STR(mgmt->da),
+-		mgmt->u.action.u.rrm.dialog_token, ok);
++	wpa_msg_ctrl(hapd->msg_ctx, MSG_INFO, BEACON_REQ_TX_STATUS MACSTR
++		     " %u ack=%d", MAC2STR(mgmt->da),
++		     mgmt->u.action.u.rrm.dialog_token, ok);
+ }
+ 
+ 

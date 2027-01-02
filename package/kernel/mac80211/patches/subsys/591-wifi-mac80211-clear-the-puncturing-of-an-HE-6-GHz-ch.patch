@@ -1,0 +1,30 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 22:30:00 +0100
+Subject: [PATCH] wifi: mac80211: clear the puncturing of an HE 6 GHz chandef
+
+When ieee80211_chandef_he_6ghz_oper() builds the chandef from the HE
+6 GHz Operation information alone, it keeps the puncturing bitmap of the
+chandef it was given. In strict mode, the check of the HE operation of
+an EHT AP passes the chandef of the EHT Operation element. For an AP
+that punctures its channel, the HE chandef thus carries a bitmap that
+does not fit its width, and the check fails with "bad HE operation in
+EHT AP". The station then rejects the connection, or disconnects at the
+next beacon if the AP starts to puncture after the association.
+
+HE has no puncturing: clear the bitmap of a chandef taken from the HE
+6 GHz Operation information, as the EHT branch sets it from the EHT
+Operation element.
+
+Fixes: f2514ff78855 ("wifi: mac80211: validate HE 6 GHz operation when EHT is used")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -3376,6 +3376,7 @@ bool ieee80211_chandef_he_6ghz_oper(stru
+ 				ieee80211_channel_to_frequency(he_6ghz_oper->ccfs1,
+ 							       NL80211_BAND_6GHZ);
+ 		}
++		he_chandef.punctured = 0;
+ 	} else {
+ 		ieee80211_chandef_eht_oper((const void *)eht_oper->optional,
+ 					   &he_chandef);

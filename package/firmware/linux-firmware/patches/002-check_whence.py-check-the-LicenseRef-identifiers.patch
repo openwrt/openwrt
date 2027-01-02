@@ -1,0 +1,56 @@
+From 9ebb3cb5327785edf2e471068ba8ebe7606093bf Mon Sep 17 00:00:00 2001
+From: Daniel Golle <daniel@makrotopia.org>
+Date: Tue, 15 Dec 2026 13:58:09 +0000
+Subject: [PATCH] check_whence.py: check the LicenseRef identifiers
+
+SPDX allows only letters, digits, "-" and "." after "LicenseRef-", and
+every LicenseRef identifier in WHENCE is "LicenseRef-" followed by the
+name of the licence file under LICENSES/. Report an identifier on an
+SPDX-License-Identifier line of WHENCE that contains another character,
+and one that names no file under LICENSES/.
+
+Assisted-by: LLM
+Signed-off-by: Daniel Golle <daniel@makrotopia.org>
+(cherry picked from commit cdf50e59a9ee4ea5d8bb866a0fe9a3bdb8cdf4dd)
+---
+ check_whence.py | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/check_whence.py b/check_whence.py
+index 656e6008..ce8c6e84 100755
+--- a/check_whence.py
++++ b/check_whence.py
+@@ -41,6 +41,15 @@ def list_whence_files():
+                 continue
+ 
+ 
++def list_whence_license_refs():
++    with open("WHENCE", encoding="utf-8") as whence:
++        for line in whence:
++            match = re.match(r"SPDX-License-Identifier:\s*(.*)", line)
++            if match:
++                for name in re.findall(r"LicenseRef-[^\s()]*", match.group(1)):
++                    yield name
++
++
+ def list_links_list():
+     with open("WHENCE", encoding="utf-8") as whence:
+         for line in whence:
+@@ -134,6 +143,14 @@ def main():
+         sys.stderr.write("E: %s listed in WHENCE twice\n" % name)
+         ret = 1
+ 
++    for name in sorted(set(list_whence_license_refs())):
++        if not re.fullmatch(r"LicenseRef-[A-Za-z0-9.-]+", name):
++            sys.stderr.write("E: %s is not a valid SPDX identifier\n" % name)
++            ret = 1
++        elif git_files and "LICENSES/" + name[len("LicenseRef-") :] not in git_files:
++            sys.stderr.write("E: %s names no file in LICENSES/\n" % name)
++            ret = 1
++
+     for name in set(file for file in whence_files if os.path.islink(file)):
+         sys.stderr.write("E: %s listed in WHENCE as File, but is a symlink\n" % name)
+         ret = 1
+-- 
+2.56.1
+

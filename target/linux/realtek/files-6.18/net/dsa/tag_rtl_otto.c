@@ -2,6 +2,7 @@
 
 #include <linux/etherdevice.h>
 #include <linux/list.h>
+#include <linux/pkt_sched.h>
 #include <linux/slab.h>
 
 #include "tag.h"
@@ -20,6 +21,11 @@ static struct sk_buff *rtl_otto_xmit(struct sk_buff *skb, struct net_device *dev
 	trailer[1] = 0xab;
 	trailer[2] = 0xcd;
 	trailer[3] = 0xef;
+
+	/* For performance: pick the TX ring of the conduit here, or the stack hashes the flow of
+	 * every packet to do so, which takes about 20 us on RTL838x.
+	 */
+	skb_record_rx_queue(skb, skb->priority == TC_PRIO_CONTROL);
 
 	return skb;
 }

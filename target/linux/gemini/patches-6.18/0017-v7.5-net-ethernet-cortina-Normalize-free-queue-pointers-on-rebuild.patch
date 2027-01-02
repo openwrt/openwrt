@@ -1,0 +1,86 @@
+From ece80ed5d7e512d6732c1aea8c49cb8108c5d9c4 Mon Sep 17 00:00:00 2001
+From: Linus Walleij <linusw@kernel.org>
+Date: Sun, 11 Oct 2026 01:30:06 +0200
+Subject: [PATCH] net: ethernet: cortina: Normalize free queue pointers on
+ rebuild
+
+The free queue read pointer is owned by hardware and can retain a
+position from the previous ring when the queue is rebuilt at a smaller
+order. Using an unmasked pointer to index the replacement page table can
+then access it out of bounds. A replacement ring which does not contain
+the raw retained pointer can also let hardware address past the new
+allocation.
+
+Mask software page indices to the active queue order. Keep the
+replacement ring large enough for the retained hardware pointer and
+initialize the software-owned write pointer from it before filling the
+ring. This represents an empty queue without relying on a read-pointer
+reset.
+
+Testing on a D-Link DIR-685 with both ports stopped and the free queue
+disabled showed that neither a 16-bit zero write to rptr nor a 32-bit
+zero write to the pointer register resets rptr. The latter clears only
+wptr. Clearing the queue base also leaves rptr unchanged. Networking
+recovered after each rebuild, with all ten ping replies received.
+
+A retained pointer can prevent shrinking the descriptor allocation. At
+order 15 this is a 512 KiB ring. Buffer allocation initially follows that
+order too, approaching 64 MiB; a following patch decouples the RX buffer
+budget from descriptor geometry. If allocation fails, retries see the
+same floor while DMA is stopped. Keep the queue disabled rather than use
+a descriptor ring that cannot contain the retained pointer. Removing
+this restriction requires verified pointer-reset or truncation behaviour.
+
+Signed-off-by: Linus Walleij <linusw@kernel.org>
+---
+ drivers/net/ethernet/cortina/gemini.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/drivers/net/ethernet/cortina/gemini.c
++++ b/drivers/net/ethernet/cortina/gemini.c
+@@ -920,6 +920,7 @@ static unsigned int geth_fill_freeq(stru
+ 
+ 	rw.bits32 = readl(geth->base + GLOBAL_SWFQ_RWPTR_REG);
+ 	pn = (refill ? rw.bits.wptr : rw.bits.rptr) >> fpp_order;
++	pn &= m_pn;
+ 	epn = (rw.bits.rptr >> fpp_order) - 1;
+ 	epn &= m_pn;
+ 
+@@ -969,6 +970,7 @@ static int geth_setup_freeq(struct gemin
+ 	union dma_skb_size skbsz;
+ 	unsigned int filled;
+ 	unsigned int pn;
++	u16 rptr;
+ 
+ 	geth->freeq_ring = dma_alloc_coherent(geth->dev,
+ 		sizeof(*geth->freeq_ring) << geth->freeq_order,
+@@ -992,6 +994,10 @@ static int geth_setup_freeq(struct gemin
+ 		if (!geth_freeq_alloc_map_page(geth, pn))
+ 			goto err_freeq_alloc;
+ 
++	/* Match the software pointer to the retained hardware pointer. */
++	rptr = GET_RPTR(geth->base + GLOBAL_SWFQ_RWPTR_REG);
++	SET_WPTR(geth->base + GLOBAL_SWFQ_RWPTR_REG, rptr & (len - 1));
++
+ 	filled = geth_fill_freeq(geth, false);
+ 	if (!filled)
+ 		goto err_freeq_alloc;
+@@ -1102,6 +1108,7 @@ static int geth_resize_freeq(struct gemi
+ 	struct net_device *other_netdev;
+ 	unsigned int new_size = 0;
+ 	unsigned int new_order;
++	u16 rptr;
+ 	int ret;
+ 
+ 	ASSERT_RTNL();
+@@ -1133,6 +1140,10 @@ static int geth_resize_freeq(struct gemi
+ 	}
+ 
+ 	new_order = min(15, ilog2(new_size - 1) + 1);
++	rptr = GET_RPTR(geth->base + GLOBAL_SWFQ_RWPTR_REG);
++	if (rptr >= BIT(15))
++		return -EIO;
++	new_order = max_t(unsigned int, new_order, fls(rptr));
+ 	dev_dbg(geth->dev, "set shared queue to size %d order %d\n",
+ 		new_size, new_order);
+ 	if (geth->freeq_ring && geth->freeq_order == new_order)

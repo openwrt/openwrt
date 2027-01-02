@@ -1,0 +1,285 @@
+From 55957d21e39075a7ece7736f55c0b636db7a925a Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 20:07:01 +0100
+Subject: [PATCH] x86: validate the reads when there is no unwind info
+
+Without unwind info, unw_step() guesses that EBP holds a frame pointer.
+When the guess is wrong, the address can be anything, and the program
+crashes, because reads from the local address space are not validated by
+default.  musl is built without unwind info, so Gtest-bt, Ltest-bt and
+other tests crash there in the step after main().
+
+Validate these reads, as x86_64 does, so that the backtrace ends there.
+Do the same in unw_is_signal_frame(), because a program can call it with
+such a bad IP.
+
+Add a test with a function that has no unwind info and uses EBP for
+something else.
+---
+ src/x86/Gos-linux.c               |  7 ++-
+ src/x86/Gstep.c                   |  7 ++-
+ tests/Makefile.am                 |  9 ++++
+ tests/meson.build                 | 12 +++++
+ tests/x86-test-ebp-fallback-asm.S | 48 +++++++++++++++++++
+ tests/x86-test-ebp-fallback.c     | 79 +++++++++++++++++++++++++++++++
+ 6 files changed, 159 insertions(+), 3 deletions(-)
+ create mode 100644 tests/x86-test-ebp-fallback-asm.S
+ create mode 100644 tests/x86-test-ebp-fallback.c
+
+--- a/src/x86/Gos-linux.c
++++ b/src/x86/Gos-linux.c
+@@ -36,7 +36,7 @@ unw_is_signal_frame (unw_cursor_t *curso
+   unw_addr_space_t as;
+   unw_accessors_t *a;
+   void *arg;
+-  int ret;
++  int ret, validate = c->validate;
+ 
+   as = c->dwarf.as;
+   a = unw_get_accessors_int (as);
+@@ -57,14 +57,19 @@ unw_is_signal_frame (unw_cursor_t *curso
+        0x00
+ 
+      if SA_SIGINFO is specified.
++
++     The IP may be bad, e.g. after a jump through a bad function pointer,
++     so validate the reads.
+   */
+   ip = c->dwarf.ip;
++  c->validate = 1;
+   if ((*a->access_mem) (as, ip, &w0, 0, arg) < 0
+       || (*a->access_mem) (as, ip + 4, &w1, 0, arg) < 0)
+     ret = 0;
+   else
+     ret = ((w0 == 0x0077b858 && w1 == 0x80cd0000)
+          || (w0 == 0x0000adb8 && (w1 & 0xffffff) == 0x80cd00));
++  c->validate = validate;
+   Debug (16, "returning %d\n", ret);
+   return ret;
+ }
+--- a/src/x86/Gstep.c
++++ b/src/x86/Gstep.c
+@@ -58,10 +58,10 @@ unw_step (unw_cursor_t *cursor)
+   /* Try DWARF-based unwinding... */
+   c->sigcontext_format = X86_SCF_NONE;
+   ret = dwarf_step (&c->dwarf);
+-  c->validate = validate;
+ 
+   if (ret < 0 && ret != -UNW_ENOINFO)
+     {
++      c->validate = validate;
+       Debug (2, "returning %d\n", ret);
+       return ret;
+     }
+@@ -73,7 +73,8 @@ unw_step (unw_cursor_t *cursor)
+          a frame pointer here, so a read that fails means the guess was
+          wrong, not that the target is broken.  Report the end of the stack
+          rather than an error in that case, as there is nowhere left to go
+-         either way.  */
++         either way.  The addresses are still validated here, as they may
++         be anything.  */
+       struct dwarf_loc ebp_loc, eip_loc, esp_loc;
+ 
+ 
+@@ -82,6 +83,7 @@ unw_step (unw_cursor_t *cursor)
+       ret = dwarf_get (&c->dwarf, c->dwarf.loc[EBP], &c->dwarf.cfa);
+       if (ret < 0)
+         {
++          c->validate = validate;
+           Debug (13, "dwarf_get([EBP=0x%x]) failed\n", DWARF_GET_LOC (c->dwarf.loc[EBP]));
+           Debug (2, "returning 0\n");
+           return 0;
+@@ -125,6 +127,7 @@ unw_step (unw_cursor_t *cursor)
+       else
+         c->dwarf.ip = 0;
+     }
++  c->validate = validate;
+   ret = (c->dwarf.ip == 0) ? 0 : 1;
+   Debug (2, "returning %d\n", ret);
+   return ret;
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -97,6 +97,10 @@ endif #ARCH X86_64
+ endif #!ARCH_PPC64
+ endif #!ARCH_IA64
+ 
++if ARCH_X86
++  check_PROGRAMS_arch += x86-test-ebp-fallback
++endif
++
+ if ARCH_ARM
+   check_PROGRAMS_arch += Garm-test-debug-frame-bt Larm-test-debug-frame-bt
+ endif
+@@ -310,6 +314,10 @@ x64_test_rbp_fallback_CFLAGS = $(AM_CFLA
+ x64_test_rbp_fallback_SOURCES = x64-test-rbp-fallback.c \
+                                 x64-test-rbp-fallback-asm.S
+ 
++x86_test_ebp_fallback_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++x86_test_ebp_fallback_SOURCES = x86-test-ebp-fallback.c \
++                                x86-test-ebp-fallback-asm.S
++
+ Garm_test_debug_frame_bt_SOURCES = Garm-test-debug-frame-bt.c ident.c
+ Larm_test_debug_frame_bt_SOURCES = Larm-test-debug-frame-bt.c ident.c
+ 
+@@ -413,6 +421,7 @@ Gtest_bt_LDADD = $(LIBUNWIND) $(LIBUNWIN
+ Gtest_concurrent_LDADD = $(LIBUNWIND) $(LIBUNWIND_local) $(PTHREADS_LIB)
+ x64_unwind_badjmp_signal_frame_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ x64_test_rbp_fallback_LDADD = $(LIBUNWIND_local)
++x86_test_ebp_fallback_LDADD = $(LIBUNWIND_local)
+ Gtest_dyn1_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ Gtest_exc_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+ Gtest_get_proc_name_LDADD = $(LIBUNWIND) $(LIBUNWIND_local)
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -770,6 +770,18 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++    elif target_machine.cpu_family() == 'x86'
++        _exe = executable(
++            'x86-test-ebp-fallback',
++            'x86-test-ebp-fallback.c',
++            'x86-test-ebp-fallback-asm.S',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     elif target_machine.cpu_family() == 'aarch64'
+         _exe = executable(
+             'aarch64-test-plt',
+--- /dev/null
++++ b/tests/x86-test-ebp-fallback-asm.S
+@@ -0,0 +1,48 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* A function without DWARF unwind info (no .cfi directives) that uses %ebp
++   for something else than a frame pointer.  */
++
++#if defined(__CET__)
++# include <cet.h>
++#else
++# define _CET_ENDBR
++#endif
++
++	.text
++
++	.globl	ebp_fallback_bad
++	.type	ebp_fallback_bad, @function
++ebp_fallback_bad:
++	_CET_ENDBR
++	push	%ebp
++	sub	$8, %esp		/* align the stack */
++	mov	$0x10, %ebp
++	call	ebp_fallback_check
++	add	$8, %esp
++	pop	%ebp
++	ret
++	.size	ebp_fallback_bad, .-ebp_fallback_bad
++
++	.section .note.GNU-stack,"",@progbits
+--- /dev/null
++++ b/tests/x86-test-ebp-fallback.c
+@@ -0,0 +1,79 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Check that unw_step() ends at a function without unwind info when %ebp
++   is not a frame pointer.  ebp_fallback_check() is called through
++   ebp_fallback_bad (see x86-test-ebp-fallback-asm.S), which sets %ebp to
++   an address that cannot be read.  */
++
++#include <stdio.h>
++
++#include "compiler.h"
++#include "unw_test.h"
++
++#include <libunwind.h>
++
++extern void ebp_fallback_bad (void);
++void ebp_fallback_check (void);
++
++static int nsteps, ret = 1, sigframe = -1;
++
++void NOINLINE
++ebp_fallback_check (void)
++{
++  unw_context_t uc;
++  unw_cursor_t c;
++
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0)
++    exit (UNW_TEST_EXIT_HARD_ERROR);
++
++  while (nsteps < 32 && (ret = unw_step (&c)) > 0)
++    ++nsteps;
++
++  /* A program can also ask at an IP that cannot be read.  */
++  if (unw_init_local (&c, &uc) != 0
++      || unw_set_reg (&c, UNW_REG_IP, 0x10) != 0)
++    exit (UNW_TEST_EXIT_HARD_ERROR);
++  sigframe = unw_is_signal_frame (&c);
++}
++
++int
++main (void)
++{
++  ebp_fallback_bad ();
++
++  /* The only step goes to ebp_fallback_bad.  */
++  if (nsteps != 1 || ret != 0)
++    {
++      fprintf (stderr, "FAILURE: %d steps, the last one returned %d\n",
++               nsteps, ret);
++      return UNW_TEST_EXIT_FAIL;
++    }
++  if (sigframe != 0)
++    {
++      fprintf (stderr, "FAILURE: unw_is_signal_frame() returned %d\n",
++               sigframe);
++      return UNW_TEST_EXIT_FAIL;
++    }
++  return UNW_TEST_EXIT_PASS;
++}

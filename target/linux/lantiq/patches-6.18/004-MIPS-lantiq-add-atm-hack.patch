@@ -18,7 +18,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 
 --- /dev/null
 +++ b/arch/mips/include/asm/mach-lantiq/lantiq_atm.h
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,199 @@
 +/******************************************************************************
 +**
 +** FILE NAME    : ifx_atm.h
@@ -205,10 +205,13 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 + */
 +
 +#ifdef __KERNEL__
++#ifndef __HAVE_PORT_CELL_INFO
++#define __HAVE_PORT_CELL_INFO
 +struct port_cell_info {
 +    unsigned int    port_num;
 +    unsigned int    tx_link_rate[2];
 +};
++#endif /* __HAVE_PORT_CELL_INFO */
 +#endif
 +
 +
@@ -217,7 +220,7 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 +
 --- /dev/null
 +++ b/arch/mips/include/asm/mach-lantiq/lantiq_ptm.h
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,206 @@
 +/******************************************************************************
 +**
 +** FILE NAME    : ifx_ptm.h
@@ -411,10 +414,13 @@ Signed-off-by: John Crispin <blogic@openwrt.org>
 + */
 +
 +#ifdef __KERNEL__
++#ifndef __HAVE_PORT_CELL_INFO
++#define __HAVE_PORT_CELL_INFO
 +struct port_cell_info {
 +    unsigned int    port_num;
 +    unsigned int    tx_link_rate[2];
 +};
++#endif /* __HAVE_PORT_CELL_INFO */
 +#endif
 +
 +

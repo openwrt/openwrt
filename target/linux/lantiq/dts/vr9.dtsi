@@ -77,6 +77,18 @@
 			lantiq,eiu-irqs = <166 135 66 40 41 42>;
 		};
 
+		msi: msi-controller@700000 {
+			compatible = "lantiq,xrx200-msi-pic";
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			reg = <0x700000 0x44>,
+			      <0x600000 0x100000>;
+			reg-names = "pic", "msi";
+			interrupt-parent = <&icu0>;
+			interrupts = <163 164 165 38>;
+			msi-controller;
+		};
+
 		pmu0: pmu@102000 {
 			compatible = "lantiq,pmu-xway";
 			reg = <0x102000 0x1000>;
@@ -527,6 +539,8 @@
 
 			interrupt-parent = <&icu0>;
 			interrupts = <161 144 145 146 147>;
+
+			msi-parent = <&msi>;
 
 			phys = <&pcie0_phy LANTIQ_PCIE_PHY_MODE_36MHZ>;
 			phy-names = "pcie";

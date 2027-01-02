@@ -1,0 +1,1340 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 17:00:00 +0100
+Subject: [PATCH] AP MLD: FT over the DS of a non-AP MLD
+
+IEEE Std 802.11be-2024 makes the AP MLD the FTR of FT over the DS: the
+FT Request and the FT Response name the MLD addresses as STA Address
+and Target AP Address and carry the Basic Multi-Link element of the
+sender, and the Remote Request names the MAC address of the current
+FTR. hostapd forwarded and accepted these frames only at link
+addresses, so the RRB frames of the FT Action frames over the DS kept
+the link addresses when the R0KH-R1KH protocol of an AP MLD moved to
+the AP MLD address. A target AP MLD also derived the PTK from its link
+address, answered with no Basic Multi-Link element, and kept the STA
+entry on the link that took the request, while the non-AP MLD can send
+its Reassociation Request on any link.
+
+For a non-AP MLD:
+- the current AP MLD refuses an FT Request to its own MLD address, as
+  an AP refuses one to its own BSSID; a non-MLD STA can name any other
+  BSSID, also one that is the AP MLD address of its AP;
+- the current AP MLD puts its MLD address into the Remote Request, and
+  the primary authenticator of an AP MLD takes the RRB frames of FT
+  over the DS to the AP MLD address, beside the link addresses that a
+  non-MLD STA names;
+- the target takes the Basic Multi-Link element of the FT Request,
+  whose MLD address must be the STA Address, derives the PTK from the
+  MLD addresses and sends the FT Response with the AP MLD address and
+  its Basic Multi-Link element;
+- the target AP MLD holds one pending entry for the non-AP MLD until
+  its Reassociation Request, until the reassociation deadline after the
+  FT Response, until an FT Response with a failure status is sent, or
+  until an Authentication frame of the non-AP MLD other than PASN: the
+  RSN state machine and the session data of the FT authentication
+  (VLAN, identity, CUI, session timeout), which go to the pending entry
+  also where a STA entry of an earlier association exists;
+- the link of the Reassociation Request becomes the association link
+  and takes the pending entry, as after an FT authentication over the
+  air on that link, and the PTK goes to the driver STA entry of the new
+  association. A STA entry of an earlier association on that link keeps
+  its RSN state machine and its authentication algorithm until the
+  Reassociation Request passes its checks, as at an association after
+  Open System or SAE authentication; a STA entry without an association
+  starts over, as at an authentication over the air; an entry of the
+  non-AP MLD with another association link is stale, since the non-AP
+  MLD is associated with another AP MLD, and ends.
+
+Each link of an AP MLD receives every RRB frame on its bridge, and the
+AP MLD address can be the BSSID of a link, so only the primary
+authenticator takes a frame to the AP MLD address. It takes an FT
+Request with a Basic Multi-Link element for the AP MLD and one without
+it for the link whose BSSID is that address, and it sends an FT Response
+from the link of the STA.
+
+The FT Authentication Response takes its Basic Multi-Link element from
+the same writer as the FT Response.
+
+A non-MLD STA associated on one link of an AP MLD can send an FT
+Request for another link of the same AP MLD, or authenticate there with
+FT over the air. The links share the driver station of the address, so
+a PTK installed at the FT Request or at the FT authentication replaced
+the PTK of the association on the other link, and a VLAN call moved
+that station. The target entry of such a STA leaves the driver station
+alone until the Reassociation Request, as the entry of a STA that
+authenticates beside its association on another link with Open System
+or SAE authentication does: the PTK goes to the driver after the
+reassociation (IEEE Std 802.11-2024, 13.7.1), the VLAN of the FT
+authentication when the Reassociation Request ends the association on
+the other link. The Reassociation Request of FT needs no SA Query
+procedure of that association, since its MIC proves the keys of the
+STA. Until the reassociation, a Deauthentication or Disassociation
+frame to the target entry leaves the PTK of the address in the driver,
+since that PTK belongs to the association on the other link.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -5539,6 +5539,9 @@ void hostapd_bss_setup_multi_link(struct
+ 
+ 	os_strlcpy(mld->name, conf->iface, sizeof(conf->iface));
+ 	dl_list_init(&mld->links);
++#ifdef CONFIG_IEEE80211R_AP
++	dl_list_init(&mld->ft_ds_stas);
++#endif /* CONFIG_IEEE80211R_AP */
+ 	mld->ctrl_sock = -1;
+ 	if (hapd->conf->ctrl_interface)
+ 		mld->ctrl_interface = os_strdup(hapd->conf->ctrl_interface);
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -725,7 +725,28 @@ struct hostapd_mld {
+ 	int ctrl_sock;
+ 	struct dl_list ctrl_dst;
+ 	char *ctrl_interface; /* Directory for UNIX domain sockets */
++
++#ifdef CONFIG_IEEE80211R_AP
++	struct dl_list ft_ds_stas; /* struct hostapd_ft_ds_sta */
++#endif /* CONFIG_IEEE80211R_AP */
++};
++
++#ifdef CONFIG_IEEE80211R_AP
++/* A non-AP MLD between its FT Response over the DS and its Reassociation
++ * Request, which can arrive on any link of the AP MLD */
++struct hostapd_ft_ds_sta {
++	struct dl_list list;
++	struct hostapd_data *hapd; /* link of the authenticator of wpa_sm */
++	u8 addr[ETH_ALEN]; /* MLD MAC address of the non-AP MLD */
++	struct wpa_state_machine *wpa_sm;
++	struct vlan_description vlan;
++	u8 *identity;
++	size_t identity_len;
++	u8 *radius_cui;
++	size_t radius_cui_len;
++	int session_timeout;
+ };
++#endif /* CONFIG_IEEE80211R_AP */
+ 
+ #define HOSTAPD_MLD_MAX_REF_COUNT      0xFF
+ #endif /* CONFIG_IEEE80211BE */
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -42,6 +42,7 @@
+ #include "sta_info.h"
+ #include "ieee802_1x.h"
+ #include "wpa_auth.h"
++#include "wpa_auth_glue.h"
+ #include "pmksa_cache_auth.h"
+ #include "wmm.h"
+ #include "ap_list.h"
+@@ -5959,6 +5960,7 @@ static void handle_auth(struct hostapd_d
+ #ifdef CONFIG_IEEE80211BE
+ 	u8 link_addr[ETH_ALEN];
+ 	int other_link = 0;
++	bool non_mld_other_link = false;
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (len < IEEE80211_HDRLEN + sizeof(mgmt->u.auth)) {
+@@ -6237,7 +6239,9 @@ static void handle_auth(struct hostapd_d
+ 		if (resp != WLAN_STATUS_SUCCESS)
+ 			goto fail;
+ 		other_link = other_link_sta_check(hapd, sa, false);
+-		if (!other_link && hostapd_non_mld_assoc_other_link(hapd, sa))
++		non_mld_other_link = !other_link &&
++			hostapd_non_mld_assoc_other_link(hapd, sa);
++		if (non_mld_other_link)
+ 			other_link = 1;
+ 	}
+ 	if (mld_sta && auth_transaction == 1 && auth_alg != WLAN_AUTH_PASN)
+@@ -6245,15 +6249,23 @@ static void handle_auth(struct hostapd_d
+ 	/* The STA entry authenticates beside the association of the other
+ 	 * link, without the driver station of the address. As in handle_assoc()
+ 	 * for the same STA, only Open System and SAE authentication are
+-	 * covered: FT installs its keys at the authentication. */
++	 * covered: FT installs its keys at the authentication. FT of a non-MLD
++	 * STA beside its association as a non-MLD STA installs them at the
++	 * reassociation. */
+ 	if (other_link < 0 ||
+ 	    (other_link > 0 && auth_alg != WLAN_AUTH_OPEN &&
+-	     auth_alg != WLAN_AUTH_SAE)) {
++	     auth_alg != WLAN_AUTH_SAE &&
++	     (auth_alg != WLAN_AUTH_FT || !non_mld_other_link))) {
+ 		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 		goto fail;
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++	if (auth_alg != WLAN_AUTH_PASN)
++		hostapd_ft_ds_sta_drop(hapd, sa);
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
++
+ 	sta = ap_get_sta(hapd, sa);
+ 	if (sta) {
+ 		sta->flags &= ~WLAN_STA_PENDING_FILS_ERP;
+@@ -6472,6 +6484,8 @@ static void handle_auth(struct hostapd_d
+ 			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 			goto fail;
+ 		}
++		wpa_auth_sta_keep_driver_ptk(sta->wpa_sm,
++					     ap_sta_other_link_assoc(sta));
+ 		if (hapd->conf->security_profiles) {
+ 			struct ieee802_11_elems elems;
+ 			size_t auth_var_len = len - IEEE80211_HDRLEN -
+@@ -7308,7 +7322,8 @@ static bool other_link_sa_query_check(st
+ 	struct hostapd_data *link;
+ 	struct sta_info *other;
+ 
+-	if (ap_sta_is_mld(hapd, sta))
++	/* The MIC of an FT reassociation proves the keys of the STA */
++	if (ap_sta_is_mld(hapd, sta) || sta->auth_alg == WLAN_AUTH_FT)
+ 		return false;
+ 
+ 	for_each_mld_link(link, hapd) {
+@@ -9448,18 +9463,15 @@ void fils_hlp_timeout(void *eloop_ctx, v
+ 
+ 
+ #ifdef CONFIG_IEEE80211BE
+-static struct sta_info * handle_mlo_translate(struct hostapd_data *hapd,
+-					      const struct ieee80211_mgmt *mgmt,
+-					      size_t len, bool reassoc,
+-					      struct hostapd_data **assoc_hapd)
++static int handle_assoc_mld_addr(struct hostapd_data *hapd,
++				 const struct ieee80211_mgmt *mgmt,
++				 size_t len, bool reassoc, u8 *mld_addr)
+ {
+-	struct sta_info *sta;
+ 	struct ieee802_11_elems elems;
+-	u8 mld_addr[ETH_ALEN];
+ 	const u8 *pos;
+ 
+ 	if (!hostapd_is_eht_enabled(hapd))
+-		return NULL;
++		return -1;
+ 
+ 	if (reassoc) {
+ 		len -= IEEE80211_HDRLEN + sizeof(mgmt->u.reassoc_req);
+@@ -9470,11 +9482,23 @@ static struct sta_info * handle_mlo_tran
+ 	}
+ 
+ 	if (ieee802_11_parse_elems(pos, len, &elems, 1) == ParseFailed)
+-		return NULL;
++		return -1;
++
++	return hostapd_process_ml_assoc_req_addr(hapd, elems.basic_mle,
++						 elems.basic_mle_len,
++						 mld_addr);
++}
++
+ 
+-	if (hostapd_process_ml_assoc_req_addr(hapd, elems.basic_mle,
+-					      elems.basic_mle_len,
+-					      mld_addr))
++static struct sta_info * handle_mlo_translate(struct hostapd_data *hapd,
++					      const struct ieee80211_mgmt *mgmt,
++					      size_t len, bool reassoc,
++					      struct hostapd_data **assoc_hapd)
++{
++	struct sta_info *sta;
++	u8 mld_addr[ETH_ALEN];
++
++	if (handle_assoc_mld_addr(hapd, mgmt, len, reassoc, mld_addr))
+ 		return NULL;
+ 
+ 	sta = ap_get_sta(hapd, mld_addr);
+@@ -9486,6 +9510,67 @@ static struct sta_info * handle_mlo_tran
+ 
+ 	return hostapd_ml_get_assoc_sta(hapd, sta, assoc_hapd);
+ }
++
++
++#ifdef CONFIG_IEEE80211R_AP
++/* A non-AP MLD reassociates after FT over the DS on any link of the AP MLD
++ * (IEEE Std 802.11be-2024, 13.5.3), which becomes its association link. A STA
++ * entry of an earlier association on that link keeps its state, its
++ * authentication algorithm included, until the Reassociation Request passes
++ * its checks. */
++static struct hostapd_ft_ds_sta *
++handle_assoc_ft_ds(struct hostapd_data *hapd,
++		   const struct ieee80211_mgmt *mgmt, size_t len, int reassoc,
++		   struct sta_info **psta, bool *new_sta, u16 *prev_auth_alg)
++{
++	struct hostapd_ft_ds_sta *entry;
++	struct sta_info *sta = *psta;
++	u8 mld_addr[ETH_ALEN];
++
++	*new_sta = false;
++	if (!reassoc || !hapd->mld ||
++	    handle_assoc_mld_addr(hapd, mgmt, len, true, mld_addr))
++		return NULL;
++
++	entry = hostapd_ft_ds_sta_get(hapd, mld_addr);
++	if (!entry || (sta && !ether_addr_equal(sta->addr, mld_addr)))
++		return NULL;
++
++	wpa_printf(MSG_DEBUG, "FT: Reassociation of " MACSTR
++		   " after FT over the DS", MAC2STR(mld_addr));
++
++	sta = ap_get_sta(hapd, mld_addr);
++	if (!sta || hostapd_sta_is_link_sta(hapd, sta)) {
++		struct hostapd_data *other = hapd;
++		u8 link_id = hapd->mld_link_id;
++
++		/* The non-AP MLD is associated with another AP MLD, so an entry
++		 * of it with another association link is stale */
++		sta = ap_get_sta_mld_links(&other, mld_addr, NULL);
++		if (sta)
++			ap_free_sta_all_links(other, sta);
++
++		sta = ap_sta_add(hapd, mld_addr);
++		if (!sta)
++			return NULL;
++		ap_sta_set_mld(sta, true);
++		sta->mld_assoc_link_id = link_id;
++		os_memcpy(sta->mld_info.common_info.mld_addr, mld_addr,
++			  ETH_ALEN);
++		os_memcpy(sta->mld_info.links[link_id].peer_addr, mgmt->sa,
++			  ETH_ALEN);
++		os_memcpy(sta->mld_info.links[link_id].local_addr,
++			  hapd->own_addr, ETH_ALEN);
++		*new_sta = true;
++	}
++
++	*psta = sta;
++	*prev_auth_alg = sta->auth_alg;
++	sta->auth_alg = WLAN_AUTH_FT;
++
++	return entry;
++}
++#endif /* CONFIG_IEEE80211R_AP */
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+@@ -9514,6 +9599,12 @@ static void handle_assoc(struct hostapd_
+ 	struct wpa_state_machine *prev_wpa_sm = NULL;
+ 	struct mld_info prev_mld_info;
+ 	u8 prev_assoc_link_id = 0;
++	struct hostapd_ft_ds_sta *ft_ds = NULL;
++#ifdef CONFIG_IEEE80211R_AP
++	bool ft_ds_new_sta;
++	bool ft_ds_prev_kept = false;
++	u16 ft_ds_prev_auth_alg = 0;
++#endif /* CONFIG_IEEE80211R_AP */
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (len < IEEE80211_HDRLEN + (reassoc ? sizeof(mgmt->u.reassoc_req) :
+@@ -9576,6 +9667,21 @@ static void handle_assoc(struct hostapd_
+ 	sta = ap_get_sta(hapd, mgmt->sa);
+ 
+ #ifdef CONFIG_IEEE80211BE
++#ifdef CONFIG_IEEE80211R_AP
++	ft_ds = handle_assoc_ft_ds(hapd, mgmt, len, reassoc, &sta,
++				   &ft_ds_new_sta, &ft_ds_prev_auth_alg);
++	ft_ds_prev_kept = ft_ds && !ft_ds_new_sta;
++	if (ft_ds && ft_ds_new_sta) {
++		if (hostapd_ft_ds_sta_attach(hapd, sta, ft_ds) < 0 ||
++		    (FULL_AP_CLIENT_STATE_SUPP(hapd->iface->drv_flags) &&
++		     ap_sta_re_add(hapd, sta) < 0)) {
++			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto fail;
++		}
++		ft_ds = NULL;
++	}
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 	/*
+ 	 * It is possible that the association frame is from an associated
+ 	 * non-AP MLD station, that tries to re-associate using different link
+@@ -9772,14 +9878,16 @@ static void handle_assoc(struct hostapd_
+ 	 * association and kept otherwise. Validate the request with a new state
+ 	 * machine and keep the earlier one until hostapd_get_aid() succeeds. FT
+ 	 * and FILS keep keys of the authentication in the state machine, so
+-	 * only Open System and SAE authentication are covered.
++	 * only Open System and SAE authentication are covered, and FT over the
++	 * DS of a non-AP MLD, whose keys are in the state machine of its
++	 * pending entry.
+ 	 */
+ 	if (hapd->conf->wpa && ap_sta_is_mld(hapd, sta) &&
+ 	    ((sta->flags & WLAN_STA_ASSOC) ||
+ 	     ((sta->flags & WLAN_STA_MFP) && sta->sa_query_timed_out)) &&
+ 	    FULL_AP_CLIENT_STATE_SUPP(hapd->iface->drv_flags) &&
+ 	    (sta->auth_alg == WLAN_AUTH_OPEN ||
+-	     sta->auth_alg == WLAN_AUTH_SAE)) {
++	     sta->auth_alg == WLAN_AUTH_SAE || ft_ds)) {
+ 		reset_prev_assoc = true;
+ 		prev_wpa_sm = sta->wpa_sm;
+ 		sta->wpa_sm = NULL;
+@@ -9793,6 +9901,27 @@ static void handle_assoc(struct hostapd_
+ 		}
+ 	}
+ 
++#ifdef CONFIG_IEEE80211R_AP
++	if (ft_ds) {
++		if (!reset_prev_assoc) {
++			ft_ds_prev_kept = false;
++			ap_sta_free_wpa_sm(hapd, sta);
++			sta->mld_assoc_link_id = hapd->mld_link_id;
++		}
++		os_memcpy(sta->mld_info.links[hapd->mld_link_id].peer_addr,
++			  mgmt->sa, ETH_ALEN);
++		/* A STA entry without an association starts over, as at an
++		 * authentication over the air */
++		if (hostapd_ft_ds_sta_attach(hapd, sta, ft_ds) < 0 ||
++		    (!reset_prev_assoc &&
++		     FULL_AP_CLIENT_STATE_SUPP(hapd->iface->drv_flags) &&
++		     ap_sta_reset_prev_assoc(hapd, sta, NULL) < 0)) {
++			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto fail;
++		}
++	}
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 	if (ap_sta_is_mld(hapd, sta) && sta->non_mld_peer) {
+ 		resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 		goto fail;
+@@ -9869,6 +9998,9 @@ static void handle_assoc(struct hostapd_
+ #ifdef CONFIG_IEEE80211BE
+ 	if (reset_prev_assoc) {
+ 		reset_prev_assoc = false;
++#ifdef CONFIG_IEEE80211R_AP
++		ft_ds_prev_kept = false;
++#endif /* CONFIG_IEEE80211R_AP */
+ 		sta->non_mld_peer = false;
+ 		if (ap_sta_reset_prev_assoc(hapd, sta, prev_wpa_sm) < 0) {
+ 			resp = WLAN_STATUS_AP_UNABLE_TO_HANDLE_NEW_STA;
+@@ -9888,6 +10020,14 @@ static void handle_assoc(struct hostapd_
+ 			}
+ 			sta->flags |= WLAN_STA_AUTH;
+ 		}
++		wpa_auth_sta_keep_driver_ptk(sta->wpa_sm, false);
++#ifdef CONFIG_IEEE80211R_AP
++		if (sta->auth_alg == WLAN_AUTH_FT &&
++		    hostapd_other_link_ft_vlan_set(hapd, sta) < 0) {
++			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
++			goto fail;
++		}
++#endif /* CONFIG_IEEE80211R_AP */
+ 	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+@@ -10004,6 +10144,10 @@ static void handle_assoc(struct hostapd_
+ 		ap_sta_restore_wpa_sm(hapd, sta, prev_wpa_sm);
+ 		sta->mld_assoc_link_id = prev_assoc_link_id;
+ 	}
++#ifdef CONFIG_IEEE80211R_AP
++	if (ft_ds_prev_kept)
++		sta->auth_alg = ft_ds_prev_auth_alg;
++#endif /* CONFIG_IEEE80211R_AP */
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	/*
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -1063,17 +1063,12 @@ size_t hostapd_eid_eht_ml_beacon_len(str
+ 
+ struct wpabuf * hostapd_ml_auth_resp(struct hostapd_data *hapd)
+ {
+-	struct wpabuf *buf = wpabuf_alloc(12);
++	struct wpabuf *buf = wpabuf_alloc(BASIC_MLE_MLD_ADDR_LEN);
+ 
+ 	if (!buf)
+ 		return NULL;
+ 
+-	wpabuf_put_u8(buf, WLAN_EID_EXTENSION);
+-	wpabuf_put_u8(buf, 10);
+-	wpabuf_put_u8(buf, WLAN_EID_EXT_MULTI_LINK);
+-	wpabuf_put_le16(buf, MULTI_LINK_CONTROL_TYPE_BASIC);
+-	wpabuf_put_u8(buf, ETH_ALEN + 1);
+-	wpabuf_put_data(buf, hapd->mld->mld_addr, ETH_ALEN);
++	put_basic_mle_mld_addr(buf, hapd->mld->mld_addr);
+ 
+ 	return buf;
+ }
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -1097,6 +1097,19 @@ wpa_auth_sta_init(struct wpa_authenticat
+ }
+ 
+ 
++void wpa_auth_sta_move(struct wpa_state_machine *sm,
++		       struct wpa_authenticator *wpa_auth)
++{
++	if (sm->wpa_auth == wpa_auth)
++		return;
++
++	wpa_group_put(sm->wpa_auth, sm->group);
++	sm->wpa_auth = wpa_auth;
++	sm->group = wpa_auth->group;
++	wpa_group_get(sm->wpa_auth, sm->group);
++}
++
++
+ #ifdef CONFIG_ENC_ASSOC
+ void wpa_store_eppke_pmk_ptk_sm(struct wpa_state_machine *sm,
+ 				const struct wpa_ptk *ptk, const u8 *pmk,
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -671,6 +671,42 @@ bool wpa_ft_rrb_oui_dst_match(struct wpa
+ }
+ 
+ 
++/* The FTR of an AP MLD is the AP MLD, and its primary authenticator serves
++ * the over-the-DS frames to the AP MLD address (IEEE Std 802.11be-2024,
++ * 13.5.3) */
++#ifdef CONFIG_IEEE80211BE
++static bool wpa_ft_rrb_mld_dst(struct wpa_authenticator *wpa_auth,
++			       const u8 *addr)
++{
++	return wpa_auth->is_ml && wpa_auth->primary_auth &&
++		ether_addr_equal(addr, wpa_auth->mld_addr);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
++/* Every link of an AP MLD receives each RRB frame of the DS, and the AP MLD
++ * address can be the BSSID of a link, so exactly one authenticator takes a
++ * frame to the AP MLD address */
++bool wpa_ft_rrb_dst_match(struct wpa_authenticator *wpa_auth, const u8 *dst)
++{
++#ifdef CONFIG_IEEE80211BE
++	if (wpa_auth->is_ml && ether_addr_equal(dst, wpa_auth->mld_addr))
++		return wpa_auth->primary_auth;
++#endif /* CONFIG_IEEE80211BE */
++	return ether_addr_equal(dst, wpa_auth->addr);
++}
++
++
++static bool wpa_ft_sm_is_mld(struct wpa_state_machine *sm)
++{
++#ifdef CONFIG_IEEE80211BE
++	return sm->mld_assoc_link_id >= 0;
++#else /* CONFIG_IEEE80211BE */
++	return false;
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ static int wpa_ft_for_each_sta(struct wpa_authenticator *wpa_auth,
+ 			       int (*cb)(struct wpa_state_machine *sm,
+ 					 void *ctx),
+@@ -738,6 +774,16 @@ wpa_ft_add_sta(struct wpa_authenticator
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++static bool wpa_ft_keys_at_reassoc(struct wpa_authenticator *wpa_auth,
++				   const u8 *sta_addr)
++{
++	return wpa_auth->cb->ft_keys_at_reassoc &&
++		wpa_auth->cb->ft_keys_at_reassoc(wpa_auth->cb_ctx, sta_addr);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static int wpa_ft_set_vlan(struct wpa_authenticator *wpa_auth,
+ 			   const u8 *sta_addr, struct vlan_description *vlan)
+ {
+@@ -3887,6 +3933,15 @@ pmk_r1_derived:
+ 	sm->pairwise = pairwise;
+ 	sm->PTK_valid = true;
+ 	sm->tk_already_set = false;
++#ifdef CONFIG_IEEE80211BE
++	/* The driver station of the address belongs to the association on
++	 * another link of the AP MLD: the PTK waits for the reassociation */
++	if (wpa_ft_keys_at_reassoc(sm->wpa_auth, sm->addr))
++		wpa_printf(MSG_DEBUG,
++			   "FT: PTK configuration of " MACSTR
++			   " at the reassociation", MAC2STR(sm->addr));
++	else
++#endif /* CONFIG_IEEE80211BE */
+ 	wpa_ft_install_ptk(sm, 0);
+ 
+ 	if (wpa_ft_set_vlan(sm->wpa_auth, sm->addr, &vlan) < 0) {
+@@ -4336,7 +4391,8 @@ int wpa_ft_action_rx(struct wpa_state_ma
+ 	 * APs in the MD (if such a list were configured).
+ 	 */
+ 	if ((target_ap[0] & 0x01) ||
+-	    ether_addr_equal(target_ap, sm->wpa_auth->addr)) {
++	    ether_addr_equal(target_ap, sm->wpa_auth->addr) ||
++	    ether_addr_equal(target_ap, wpa_auth_get_aa(sm))) {
+ 		wpa_printf(MSG_DEBUG, "FT: Invalid Target AP in FT Action "
+ 			   "frame");
+ 		return -1;
+@@ -4356,7 +4412,9 @@ int wpa_ft_action_rx(struct wpa_state_ma
+ 	frame->frame_type = RSN_REMOTE_FRAME_TYPE_FT_RRB;
+ 	frame->packet_type = FT_PACKET_REQUEST;
+ 	frame->action_length = host_to_le16(len);
+-	os_memcpy(frame->ap_address, sm->wpa_auth->addr, ETH_ALEN);
++	/* The current FTR of a non-AP MLD is the AP MLD (IEEE Std
++	 * 802.11be-2024, 13.10.3) */
++	os_memcpy(frame->ap_address, wpa_auth_get_aa(sm), ETH_ALEN);
+ 	os_memcpy(frame + 1, data, len);
+ 
+ 	wpa_ft_rrb_send(sm->wpa_auth, target_ap, (u8 *) frame,
+@@ -4379,9 +4437,101 @@ static void wpa_ft_rrb_rx_request_cb(voi
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* An FT Request to an AP MLD carries the Basic Multi-Link element of the
++ * non-AP MLD, whose MLD address is the STA Address (IEEE Std 802.11be-2024,
++ * 9.6.8.2, 13.5.3) */
++static const u8 * wpa_ft_req_mld_addr(const u8 *body, size_t len)
++{
++	struct ieee802_11_elems elems;
++
++	if (ieee802_11_parse_elems(body, len, &elems, 0) == ParseFailed)
++		return NULL;
++
++	return get_basic_mle_mld_addr(elems.basic_mle, elems.basic_mle_len);
++}
++
++
++struct wpa_ft_link_auth_ctx {
++	const u8 *mld_addr;
++	const u8 *addr;
++	struct wpa_authenticator *wpa_auth;
++};
++
++
++static int wpa_ft_link_auth_cb(struct wpa_authenticator *wpa_auth, void *data)
++{
++	struct wpa_ft_link_auth_ctx *ctx = data;
++
++	if (!wpa_auth->is_ml ||
++	    !ether_addr_equal(wpa_auth->mld_addr, ctx->mld_addr) ||
++	    !ether_addr_equal(wpa_auth->addr, ctx->addr))
++		return 0;
++
++	ctx->wpa_auth = wpa_auth;
++	return 1;
++}
++
++
++/* The primary authenticator takes the FT Requests to the AP MLD address: a
++ * non-AP MLD's for the AP MLD, a non-MLD STA's for the link whose BSSID is
++ * that address */
++static struct wpa_authenticator *
++wpa_ft_rrb_req_auth(struct wpa_authenticator *wpa_auth, const u8 *target_ap,
++		    const u8 *body, size_t len, bool *mld)
++{
++	struct wpa_ft_link_auth_ctx ctx;
++
++	*mld = false;
++	if (!wpa_ft_rrb_mld_dst(wpa_auth, target_ap))
++		return wpa_auth;
++
++	if (wpa_ft_req_mld_addr(body, len)) {
++		*mld = true;
++		return wpa_auth;
++	}
++
++	ctx.mld_addr = wpa_auth->mld_addr;
++	ctx.addr = target_ap;
++	ctx.wpa_auth = NULL;
++	wpa_auth_for_each_auth(wpa_auth, wpa_ft_link_auth_cb, &ctx);
++	return ctx.wpa_auth;
++}
++
++
++static struct wpa_state_machine *
++wpa_ft_add_mld_sta(struct wpa_authenticator *wpa_auth, const u8 *sta_addr,
++		   const u8 *body, size_t len)
++{
++	const u8 *mld_addr;
++	struct wpa_state_machine *sm;
++
++	mld_addr = wpa_ft_req_mld_addr(body, len);
++	if (!mld_addr || !ether_addr_equal(mld_addr, sta_addr)) {
++		wpa_printf(MSG_DEBUG,
++			   "FT: No Basic Multi-Link element with the STA Address in the FT Request to the AP MLD");
++		return NULL;
++	}
++
++	if (!wpa_auth->cb->add_sta_mld)
++		return NULL;
++	sm = wpa_auth->cb->add_sta_mld(wpa_auth->cb_ctx, sta_addr);
++	if (!sm)
++		return NULL;
++
++	/* The PTK uses the MLD addresses; the Reassociation Request gives
++	 * the links */
++	os_memcpy(sm->peer_mld_addr, sta_addr, ETH_ALEN);
++	sm->mld_assoc_link_id = wpa_auth->link_id;
++
++	return sm;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static int wpa_ft_rrb_rx_request(struct wpa_authenticator *wpa_auth,
+ 				 const u8 *current_ap, const u8 *sta_addr,
+-				 const u8 *body, size_t len)
++				 const u8 *body, size_t len, bool mld)
+ {
+ 	struct wpa_state_machine *sm;
+ 	u16 status;
+@@ -4389,6 +4539,11 @@ static int wpa_ft_rrb_rx_request(struct
+ 	size_t resp_ies_len;
+ 	int res;
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (mld)
++		sm = wpa_ft_add_mld_sta(wpa_auth, sta_addr, body, len);
++	else
++#endif /* CONFIG_IEEE80211BE */
+ 	sm = wpa_ft_add_sta(wpa_auth, sta_addr);
+ 	if (sm == NULL) {
+ 		wpa_printf(MSG_DEBUG, "FT: Failed to add new STA based on "
+@@ -4423,6 +4578,8 @@ static int wpa_ft_send_rrb_auth_resp(str
+ 				     size_t resp_ies_len)
+ {
+ 	struct wpa_authenticator *wpa_auth = sm->wpa_auth;
++	const u8 *own_addr = wpa_auth_get_aa(sm);
++	struct wpabuf *mle = NULL;
+ 	size_t rlen;
+ 	struct ft_rrb_frame *frame;
+ 	u8 *pos;
+@@ -4433,32 +4590,54 @@ static int wpa_ft_send_rrb_auth_resp(str
+ 		   status2str(status));
+ 	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
+ 
++	/* The FT Response of an AP MLD carries its Basic Multi-Link element
++	 * (IEEE Std 802.11be-2024, 9.6.8.3) */
++	if (wpa_ft_sm_is_mld(sm)) {
++		mle = wpabuf_alloc(BASIC_MLE_MLD_ADDR_LEN);
++		if (!mle)
++			return -1;
++		put_basic_mle_mld_addr(mle, own_addr);
++#ifdef CONFIG_IEEE80211BE
++		if (wpa_auth->cb->ft_ds_resp_mld)
++			wpa_auth->cb->ft_ds_resp_mld(wpa_auth->cb_ctx, sm->addr,
++						     status);
++#endif /* CONFIG_IEEE80211BE */
++	}
++
+ 	/* RRB - Forward action frame response to the Current AP */
+ 
+ 	/*
+ 	 * data: Category[1] Action[1] STA_Address[6] Target_AP_Address[6]
+ 	 * Status_Code[2] FT Request action frame body[variable]
+ 	 */
+-	rlen = 2 + 2 * ETH_ALEN + 2 + resp_ies_len;
++	rlen = 2 + 2 * ETH_ALEN + 2 + resp_ies_len +
++		(mle ? wpabuf_len(mle) : 0);
+ 
+ 	frame = os_malloc(sizeof(*frame) + rlen);
+-	if (frame == NULL)
++	if (frame == NULL) {
++		wpabuf_free(mle);
+ 		return -1;
++	}
+ 	frame->frame_type = RSN_REMOTE_FRAME_TYPE_FT_RRB;
+ 	frame->packet_type = FT_PACKET_RESPONSE;
+ 	frame->action_length = host_to_le16(rlen);
+-	os_memcpy(frame->ap_address, wpa_auth->addr, ETH_ALEN);
++	os_memcpy(frame->ap_address, own_addr, ETH_ALEN);
+ 	pos = (u8 *) (frame + 1);
+ 	*pos++ = WLAN_ACTION_FT;
+ 	*pos++ = 2; /* Action: Response */
+ 	os_memcpy(pos, sta_addr, ETH_ALEN);
+ 	pos += ETH_ALEN;
+-	os_memcpy(pos, wpa_auth->addr, ETH_ALEN);
++	os_memcpy(pos, own_addr, ETH_ALEN);
+ 	pos += ETH_ALEN;
+ 	WPA_PUT_LE16(pos, status);
+ 	pos += 2;
+-	if (resp_ies)
++	if (resp_ies) {
+ 		os_memcpy(pos, resp_ies, resp_ies_len);
++		pos += resp_ies_len;
++	}
++	if (mle)
++		os_memcpy(pos, wpabuf_head(mle), wpabuf_len(mle));
++	wpabuf_free(mle);
+ 
+ 	wpa_ft_rrb_send(wpa_auth, current_ap, (u8 *) frame,
+ 			sizeof(*frame) + rlen);
+@@ -5301,6 +5480,7 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+ 	const u8 *pos, *end, *start;
+ 	u8 action;
+ 	const u8 *sta_addr, *target_ap_addr;
++	bool mld = false;
+ 
+ 	wpa_printf(MSG_DEBUG, "FT: RRB received frame from remote AP " MACSTR,
+ 		   MAC2STR(src_addr));
+@@ -5370,15 +5550,25 @@ int wpa_ft_rrb_rx(struct wpa_authenticat
+ 			return -1;
+ 		}
+ 
+-		if (!ether_addr_equal(target_ap_addr, wpa_auth->addr)) {
++		if (!wpa_ft_rrb_dst_match(wpa_auth, target_ap_addr)) {
+ 			wpa_printf(MSG_DEBUG, "FT: Target AP address in the "
+ 				   "RRB Request does not match with own "
+ 				   "address");
+ 			return -1;
+ 		}
+ 
++#ifdef CONFIG_IEEE80211BE
++		wpa_auth = wpa_ft_rrb_req_auth(wpa_auth, target_ap_addr,
++					       pos, end - pos, &mld);
++		if (!wpa_auth) {
++			wpa_printf(MSG_DEBUG,
++				   "FT: No Basic Multi-Link element in the RRB Request to the AP MLD and no link with that BSSID");
++			return -1;
++		}
++#endif /* CONFIG_IEEE80211BE */
++
+ 		if (wpa_ft_rrb_rx_request(wpa_auth, frame->ap_address,
+-					  sta_addr, pos, end - pos) < 0)
++					  sta_addr, pos, end - pos, mld) < 0)
+ 			return -1;
+ 	} else if (frame->packet_type == FT_PACKET_RESPONSE) {
+ 		u16 status_code;
+--- a/src/ap/wpa_auth_glue.c
++++ b/src/ap/wpa_auth_glue.c
+@@ -828,17 +828,110 @@ static int hostapd_wpa_auth_get_sta_coun
+ }
+ 
+ 
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++
++struct hostapd_ft_ds_sta * hostapd_ft_ds_sta_get(struct hostapd_data *hapd,
++						 const u8 *addr)
++{
++	struct hostapd_ft_ds_sta *entry;
++
++	if (!hapd->mld)
++		return NULL;
++
++	dl_list_for_each(entry, &hapd->mld->ft_ds_stas,
++			 struct hostapd_ft_ds_sta, list) {
++		if (ether_addr_equal(entry->addr, addr))
++			return entry;
++	}
++
++	return NULL;
++}
++
++
++static void hostapd_ft_ds_sta_timeout(void *eloop_ctx, void *timeout_ctx);
++
++static void hostapd_ft_ds_sta_free(struct hostapd_ft_ds_sta *entry)
++{
++	eloop_cancel_timeout(hostapd_ft_ds_sta_timeout, entry, NULL);
++	dl_list_del(&entry->list);
++	if (entry->wpa_sm)
++		wpa_auth_sta_deinit(entry->wpa_sm);
++	os_free(entry->identity);
++	os_free(entry->radius_cui);
++	os_free(entry);
++}
++
++
++static void hostapd_ft_ds_sta_timeout(void *eloop_ctx, void *timeout_ctx)
++{
++	struct hostapd_ft_ds_sta *entry = eloop_ctx;
++
++	wpa_printf(MSG_DEBUG,
++		   "FT: Pending entry of " MACSTR " for FT over the DS ends",
++		   MAC2STR(entry->addr));
++	hostapd_ft_ds_sta_free(entry);
++}
++
++
++/* The setters of the session data take a pending entry before the STA, so
++ * a new authentication of the address ends its FT over the DS */
++void hostapd_ft_ds_sta_drop(struct hostapd_data *hapd, const u8 *addr)
++{
++	struct hostapd_ft_ds_sta *entry = hostapd_ft_ds_sta_get(hapd, addr);
++
++	if (!entry)
++		return;
++
++	wpa_printf(MSG_DEBUG, "FT: Authentication of " MACSTR
++		   " ends its FT over the DS", MAC2STR(addr));
++	hostapd_ft_ds_sta_free(entry);
++}
++
++
++static void hostapd_ft_ds_sta_deinit(struct hostapd_data *hapd)
++{
++	struct hostapd_ft_ds_sta *entry, *n;
++
++	if (!hapd->mld)
++		return;
++
++	dl_list_for_each_safe(entry, n, &hapd->mld->ft_ds_stas,
++			      struct hostapd_ft_ds_sta, list) {
++		if (entry->hapd == hapd)
++			hostapd_ft_ds_sta_free(entry);
++	}
++}
++
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
++
++
+ static int hostapd_wpa_auth_for_each_sta(
+ 	void *ctx, int (*cb)(struct wpa_state_machine *sm, void *ctx),
+ 	void *cb_ctx)
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
+ 
+ 	for (sta = hapd->sta_list; sta; sta = sta->next) {
+ 		if (sta->wpa_sm && cb(sta->wpa_sm, cb_ctx))
+ 			return 1;
+ 	}
++
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++	/* A pending PMK-R1 pull of FT over the DS finds its state machine */
++	if (hapd->mld) {
++		dl_list_for_each(entry, &hapd->mld->ft_ds_stas,
++				 struct hostapd_ft_ds_sta, list) {
++			if (entry->hapd == hapd && entry->wpa_sm &&
++			    cb(entry->wpa_sm, cb_ctx))
++				return 1;
++		}
++	}
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
++
+ 	return 0;
+ }
+ 
+@@ -946,7 +1039,7 @@ static int hostapd_wpa_auth_ft_iter(stru
+ 		hapd = iface->bss[j];
+ 		if (hapd == idata->src_hapd ||
+ 		    !hapd->wpa_auth ||
+-		    !ether_addr_equal(hapd->own_addr, idata->dst))
++		    !wpa_ft_rrb_dst_match(hapd->wpa_auth, idata->dst))
+ 			continue;
+ 
+ 		wpa_printf(MSG_DEBUG,
+@@ -1347,11 +1440,33 @@ static int hostapd_wpa_auth_send_ft_acti
+ 	struct ieee80211_mgmt *m;
+ 	size_t mlen;
+ 	struct sta_info *sta;
++	const u8 *own_addr;
+ 
+ 	sta = ap_get_sta(hapd, dst);
++#ifdef CONFIG_IEEE80211BE
++	/* The primary authenticator takes the FT Responses to the AP MLD
++	 * address, and the STA need not be on its link */
++	if (!sta && hapd->mld) {
++		struct hostapd_data *link;
++
++		for_each_mld_link(link, hapd) {
++			sta = ap_get_sta(link, dst);
++			if (sta) {
++				hapd = link;
++				break;
++			}
++		}
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (sta == NULL || sta->wpa_sm == NULL)
+ 		return -1;
+ 
++	own_addr = hapd->own_addr;
++#ifdef CONFIG_IEEE80211BE
++	if (ap_sta_is_mld(hapd, sta))
++		own_addr = hapd->mld->mld_addr;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	m = os_zalloc(sizeof(*m) + data_len);
+ 	if (m == NULL)
+ 		return -1;
+@@ -1359,8 +1474,8 @@ static int hostapd_wpa_auth_send_ft_acti
+ 	m->frame_control = IEEE80211_FC(WLAN_FC_TYPE_MGMT,
+ 					WLAN_FC_STYPE_ACTION);
+ 	os_memcpy(m->da, dst, ETH_ALEN);
+-	os_memcpy(m->sa, hapd->own_addr, ETH_ALEN);
+-	os_memcpy(m->bssid, hapd->own_addr, ETH_ALEN);
++	os_memcpy(m->sa, own_addr, ETH_ALEN);
++	os_memcpy(m->bssid, own_addr, ETH_ALEN);
+ 	os_memcpy(&m->u, data, data_len);
+ 
+ 	res = hostapd_drv_send_mlme(hapd, (u8 *) m, mlen, 0, NULL, 0, 0);
+@@ -1397,20 +1512,99 @@ hostapd_wpa_auth_add_sta(void *ctx, cons
+ 		sta->added_unassoc = 1;
+ 
+ 	sta->ft_over_ds = 1;
+-	if (sta->wpa_sm) {
+-		sta->auth_alg = WLAN_AUTH_FT;
+-		return sta->wpa_sm;
++#ifdef CONFIG_IEEE80211BE
++	/* That association carries the FT Response and ends at the
++	 * Reassociation Request of this entry */
++	if (hostapd_non_mld_assoc_other_link(hapd, sta_addr))
++		sta->other_link_assoc = true;
++#endif /* CONFIG_IEEE80211BE */
++	if (!sta->wpa_sm) {
++		sta->wpa_sm = wpa_auth_sta_init(hapd->wpa_auth, sta->addr,
++						NULL);
++		if (sta->wpa_sm == NULL) {
++			ap_free_sta(hapd, sta);
++			return NULL;
++		}
+ 	}
++	sta->auth_alg = WLAN_AUTH_FT;
++	/* The PTK in the driver belongs to the association on another link */
++	wpa_auth_sta_keep_driver_ptk(sta->wpa_sm, ap_sta_other_link_assoc(sta));
++
++	return sta->wpa_sm;
++}
+ 
+-	sta->wpa_sm = wpa_auth_sta_init(hapd->wpa_auth, sta->addr, NULL);
+-	if (sta->wpa_sm == NULL) {
+-		ap_free_sta(hapd, sta);
++
++#ifdef CONFIG_IEEE80211BE
++static void hostapd_ft_ds_sta_expire(struct hostapd_ft_ds_sta *entry,
++				     u64 expire_us)
++{
++	eloop_cancel_timeout(hostapd_ft_ds_sta_timeout, entry, NULL);
++	eloop_register_timeout(expire_us / 1000000, expire_us % 1000000,
++			       hostapd_ft_ds_sta_timeout, entry, NULL);
++}
++
++
++static struct wpa_state_machine *
++hostapd_wpa_auth_add_sta_mld(void *ctx, const u8 *mld_addr)
++{
++	struct hostapd_data *hapd = ctx;
++	struct hostapd_ft_ds_sta *entry;
++	u64 pull_us;
++
++	if (!hapd->mld)
+ 		return NULL;
++
++	entry = hostapd_ft_ds_sta_get(hapd, mld_addr);
++	if (!entry) {
++		entry = os_zalloc(sizeof(*entry));
++		if (!entry)
++			return NULL;
++		entry->hapd = hapd;
++		os_memcpy(entry->addr, mld_addr, ETH_ALEN);
++		entry->wpa_sm = wpa_auth_sta_init(hapd->wpa_auth, mld_addr,
++						  NULL);
++		if (!entry->wpa_sm) {
++			os_free(entry);
++			return NULL;
++		}
++		dl_list_add(&hapd->mld->ft_ds_stas, &entry->list);
++		wpa_printf(MSG_DEBUG, "FT: Pending entry of the non-AP MLD "
++			   MACSTR " for FT over the DS", MAC2STR(mld_addr));
+ 	}
+-	sta->auth_alg = WLAN_AUTH_FT;
+ 
+-	return sta->wpa_sm;
++	/* The FT Response can wait for every PMK-R1 pull, and the
++	 * reassociation deadline starts with it */
++	pull_us = (u64) hapd->conf->rkh_pull_timeout * 1000 *
++		(hapd->conf->rkh_pull_retries + 1);
++	hostapd_ft_ds_sta_expire(entry, pull_us +
++				 (u64) hapd->conf->reassociation_deadline *
++				 1024);
++
++	return entry->wpa_sm;
++}
++
++
++/* IEEE Std 802.11-2024, 13.5.3: the target deletes the PTKSA without a
++ * Reassociation Request within the reassociation deadline. An FT Response
++ * with a failure status ends the entry once the response is sent, since its
++ * state machine sends it. */
++static void hostapd_wpa_auth_ft_ds_resp_mld(void *ctx, const u8 *mld_addr,
++					    u16 status)
++{
++	struct hostapd_data *hapd = ctx;
++	struct hostapd_ft_ds_sta *entry = hostapd_ft_ds_sta_get(hapd, mld_addr);
++
++	if (!entry)
++		return;
++
++	if (status != WLAN_STATUS_SUCCESS)
++		hostapd_ft_ds_sta_expire(entry, 0);
++	else
++		hostapd_ft_ds_sta_expire(entry,
++					 (u64) hapd->conf->reassociation_deadline *
++					 1024);
+ }
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 
+ static int hostapd_wpa_auth_add_sta_ft(void *ctx, const u8 *sta_addr)
+@@ -1446,10 +1640,29 @@ static int hostapd_wpa_auth_set_vlan(voi
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	sta = ap_get_sta(hapd, sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	/* The link of the Reassociation Request applies it */
++	entry = hostapd_ft_ds_sta_get(hapd, sta_addr);
++	if (entry) {
++		entry->vlan = *vlan;
++		return 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!sta || !sta->wpa_sm)
+ 		return -1;
++#ifdef CONFIG_IEEE80211BE
++	/* The VLAN of the address belongs to the association on another link
++	 * until handle_assoc() ends it */
++	if (ap_sta_other_link_assoc(sta)) {
++		sta->other_link_ft_vlan = *vlan;
++		return 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_VLAN_OFFLOAD)) {
+ 		if (vlan->notempty &&
+@@ -1482,13 +1695,41 @@ static int hostapd_wpa_auth_set_vlan(voi
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++int hostapd_other_link_ft_vlan_set(struct hostapd_data *hapd,
++				   struct sta_info *sta)
++{
++	return hostapd_wpa_auth_set_vlan(hapd, sta->addr,
++					 &sta->other_link_ft_vlan);
++}
++
++
++static bool hostapd_wpa_auth_ft_keys_at_reassoc(void *ctx, const u8 *sta_addr)
++{
++	struct sta_info *sta = ap_get_sta(ctx, sta_addr);
++
++	return sta && ap_sta_other_link_assoc(sta);
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static int hostapd_wpa_auth_get_vlan(void *ctx, const u8 *sta_addr,
+ 				     struct vlan_description *vlan)
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	sta = ap_get_sta(hapd, sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	entry = hostapd_ft_ds_sta_get(hapd, sta_addr);
++	if (entry) {
++		*vlan = entry->vlan;
++		return 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!sta)
+ 		return -1;
+ 
+@@ -1512,8 +1753,21 @@ hostapd_wpa_auth_set_identity(void *ctx,
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	sta = ap_get_sta(hapd, sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	entry = hostapd_ft_ds_sta_get(hapd, sta_addr);
++	if (entry) {
++		os_free(entry->identity);
++		entry->identity = identity_len ?
++			os_memdup(identity, identity_len) : NULL;
++		entry->identity_len = entry->identity ? identity_len : 0;
++		return identity_len && !entry->identity ? -1 : 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!sta)
+ 		return -1;
+ 
+@@ -1582,8 +1836,22 @@ hostapd_wpa_auth_set_radius_cui(void *ct
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	sta = ap_get_sta(hapd, sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	entry = hostapd_ft_ds_sta_get(hapd, sta_addr);
++	if (entry) {
++		os_free(entry->radius_cui);
++		entry->radius_cui = radius_cui && radius_cui_len ?
++			os_memdup(radius_cui, radius_cui_len) : NULL;
++		entry->radius_cui_len = entry->radius_cui ? radius_cui_len : 0;
++		return radius_cui && radius_cui_len && !entry->radius_cui ?
++			-1 : 0;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!sta)
+ 		return -1;
+ 
+@@ -1653,8 +1921,18 @@ static void hostapd_wpa_auth_set_session
+ {
+ 	struct hostapd_data *hapd = ctx;
+ 	struct sta_info *sta;
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_ft_ds_sta *entry;
++#endif /* CONFIG_IEEE80211BE */
+ 
+ 	sta = ap_get_sta(hapd, sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	entry = hostapd_ft_ds_sta_get(hapd, sta_addr);
++	if (entry) {
++		entry->session_timeout = session_timeout;
++		return;
++	}
++#endif /* CONFIG_IEEE80211BE */
+ 	if (!sta)
+ 		return;
+ 
+@@ -1692,6 +1970,45 @@ static int hostapd_wpa_auth_get_session_
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* The station of the Reassociation Request takes the state machine and the
++ * session data of its FT over the DS */
++int hostapd_ft_ds_sta_attach(struct hostapd_data *hapd, struct sta_info *sta,
++			     struct hostapd_ft_ds_sta *entry)
++{
++	int res;
++
++	wpa_auth_sta_move(entry->wpa_sm, hapd->wpa_auth);
++	sta->wpa_sm = entry->wpa_sm;
++	entry->wpa_sm = NULL;
++	/* The association adds the driver STA again, without the PTK that the
++	 * FT Request may have set on an entry of an earlier association */
++	wpa_auth_sm_event(sta->wpa_sm, WPA_DRV_STA_REMOVED);
++
++	/* The setters below take a pending entry before the STA */
++	dl_list_del(&entry->list);
++	dl_list_init(&entry->list);
++
++	res = hostapd_wpa_auth_set_vlan(hapd, sta->addr, &entry->vlan);
++	if (!res)
++		res = hostapd_wpa_auth_set_identity(hapd, sta->addr,
++						    entry->identity,
++						    entry->identity_len);
++	if (!res)
++		res = hostapd_wpa_auth_set_radius_cui(hapd, sta->addr,
++						      entry->radius_cui,
++						      entry->radius_cui_len);
++	if (!res)
++		hostapd_wpa_auth_set_session_timeout(hapd, sta->addr,
++						     entry->session_timeout);
++
++	hostapd_ft_ds_sta_free(entry);
++
++	return res;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ static void hostapd_rrb_receive(void *ctx, const u8 *src_addr, const u8 *buf,
+ 				size_t len)
+ {
+@@ -1703,7 +2020,7 @@ static void hostapd_rrb_receive(void *ct
+ 	wpa_printf(MSG_DEBUG, "FT: RRB received packet " MACSTR " -> "
+ 		   MACSTR, MAC2STR(ethhdr->h_source), MAC2STR(ethhdr->h_dest));
+ 	if (!is_multicast_ether_addr(ethhdr->h_dest) &&
+-	    !ether_addr_equal(hapd->own_addr, ethhdr->h_dest))
++	    !wpa_ft_rrb_dst_match(hapd->wpa_auth, ethhdr->h_dest))
+ 		return;
+ 	wpa_ft_rrb_rx(hapd->wpa_auth, ethhdr->h_source, buf + sizeof(*ethhdr),
+ 		      len - sizeof(*ethhdr));
+@@ -1963,6 +2280,11 @@ int hostapd_setup_wpa(struct hostapd_dat
+ #ifdef CONFIG_IEEE80211R_AP
+ 		.send_ft_action = hostapd_wpa_auth_send_ft_action,
+ 		.add_sta = hostapd_wpa_auth_add_sta,
++#ifdef CONFIG_IEEE80211BE
++		.add_sta_mld = hostapd_wpa_auth_add_sta_mld,
++		.ft_ds_resp_mld = hostapd_wpa_auth_ft_ds_resp_mld,
++		.ft_keys_at_reassoc = hostapd_wpa_auth_ft_keys_at_reassoc,
++#endif /* CONFIG_IEEE80211BE */
+ 		.add_sta_ft = hostapd_wpa_auth_add_sta_ft,
+ 		.set_vlan = hostapd_wpa_auth_set_vlan,
+ 		.get_vlan = hostapd_wpa_auth_get_vlan,
+@@ -2075,6 +2397,9 @@ void hostapd_deinit_wpa(struct hostapd_d
+ 	hapd->ptksa = NULL;
+ 
+ 	rsn_preauth_iface_deinit(hapd);
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++	hostapd_ft_ds_sta_deinit(hapd);
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
+ 	if (hapd->wpa_auth) {
+ 		wpa_deinit(hapd->wpa_auth);
+ 		hapd->wpa_auth = NULL;
+--- a/src/ap/wpa_auth_glue.h
++++ b/src/ap/wpa_auth_glue.h
+@@ -12,5 +12,14 @@
+ int hostapd_setup_wpa(struct hostapd_data *hapd);
+ void hostapd_reconfig_wpa(struct hostapd_data *hapd);
+ void hostapd_deinit_wpa(struct hostapd_data *hapd);
++#if defined(CONFIG_IEEE80211R_AP) && defined(CONFIG_IEEE80211BE)
++struct hostapd_ft_ds_sta * hostapd_ft_ds_sta_get(struct hostapd_data *hapd,
++						 const u8 *addr);
++void hostapd_ft_ds_sta_drop(struct hostapd_data *hapd, const u8 *addr);
++int hostapd_ft_ds_sta_attach(struct hostapd_data *hapd, struct sta_info *sta,
++			     struct hostapd_ft_ds_sta *entry);
++int hostapd_other_link_ft_vlan_set(struct hostapd_data *hapd,
++				   struct sta_info *sta);
++#endif /* CONFIG_IEEE80211R_AP && CONFIG_IEEE80211BE */
+ 
+ #endif /* WPA_AUTH_GLUE_H */
+--- a/src/ap/wpa_auth.h
++++ b/src/ap/wpa_auth.h
+@@ -427,6 +427,12 @@ struct wpa_auth_callbacks {
+ 				   const u8 *eapol, size_t eapol_len);
+ #ifdef CONFIG_IEEE80211R_AP
+ 	struct wpa_state_machine * (*add_sta)(void *ctx, const u8 *sta_addr);
++#ifdef CONFIG_IEEE80211BE
++	struct wpa_state_machine * (*add_sta_mld)(void *ctx,
++						  const u8 *mld_addr);
++	void (*ft_ds_resp_mld)(void *ctx, const u8 *mld_addr, u16 status);
++	bool (*ft_keys_at_reassoc)(void *ctx, const u8 *sta_addr);
++#endif /* CONFIG_IEEE80211BE */
+ 	int (*add_sta_ft)(void *ctx, const u8 *sta_addr);
+ 	int (*set_vlan)(void *ctx, const u8 *sta_addr,
+ 			struct vlan_description *vlan);
+@@ -499,6 +505,8 @@ int wpa_auth_uses_ocv(struct wpa_state_m
+ struct wpa_state_machine *
+ wpa_auth_sta_init(struct wpa_authenticator *wpa_auth, const u8 *addr,
+ 		  const u8 *p2p_dev_addr);
++void wpa_auth_sta_move(struct wpa_state_machine *sm,
++		       struct wpa_authenticator *wpa_auth);
+ int wpa_auth_sta_associated(struct wpa_authenticator *wpa_auth,
+ 			    struct wpa_state_machine *sm);
+ void wpa_auth_sta_no_wpa(struct wpa_state_machine *sm);
+@@ -615,6 +623,7 @@ void wpa_ft_push_pmk_r1(struct wpa_authe
+ const u8 * wpa_ft_rrb_oui_addr(struct wpa_authenticator *wpa_auth);
+ bool wpa_ft_rrb_oui_dst_match(struct wpa_authenticator *wpa_auth,
+ 			      const u8 *dst);
++bool wpa_ft_rrb_dst_match(struct wpa_authenticator *wpa_auth, const u8 *dst);
+ void wpa_ft_deinit(struct wpa_authenticator *wpa_auth);
+ void wpa_ft_sta_deinit(struct wpa_state_machine *sm);
+ int wpa_ft_fetch_pmk_r1(struct wpa_authenticator *wpa_auth,
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -379,6 +379,8 @@ struct sta_info {
+ 	 * link, the association of this device as the other kind of STA or as
+ 	 * a non-MLD STA, which ends at the (Re)Association of this entry */
+ 	bool other_link_assoc;
++	/* The VLAN of FT over the DS, applied once that association ends */
++	struct vlan_description other_link_ft_vlan;
+ 
+ 	/* Negotiated TID-to-link mapping, on the station of the association
+ 	 * link (IEEE Std 802.11be-2024, 35.3.7.2.3) */

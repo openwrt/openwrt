@@ -4,6 +4,7 @@
 /dts-v1/;
 
 #include "ipq8074.dtsi"
+#include "pmp8074.dtsi"
 #include "ipq8074-hk-cpu.dtsi"
 #include "ipq8074-ess.dtsi"
 #include <dt-bindings/gpio/gpio.h>
@@ -318,7 +319,7 @@
 
 			partition@270000 {
 				label = "0:appsbl";
-				reg = <0x250000 0x100000>;
+				reg = <0x270000 0x100000>;
 				read-only;
 			};
 
@@ -574,7 +575,7 @@
 &wifi {
 	status = "okay";
 
-	qcom,ath11k-calibration-variant = "QNAP-301w";
+	qcom,calibration-variant = "QNAP-301w";
 	nvmem-cell-names = "calibration";
 	nvmem-cells = <&caldata>;
 };

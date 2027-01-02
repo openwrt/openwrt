@@ -102,7 +102,7 @@ Signed-off-by: Manuel Stocker <mensi@mensi.ch>
  obj-$(CONFIG_STPMIC1_WATCHDOG) += stpmic1_wdt.o
 --- /dev/null
 +++ b/drivers/watchdog/hasivo-mcu-wdt.c
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,182 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Hasivo MCU Watchdog Driver
@@ -142,11 +142,13 @@ Signed-off-by: Manuel Stocker <mensi@mensi.ch>
 +/*
 + * Hardware timeout is fixed in MCU firmware and not software-
 + * configurable. Stock keepalive cadence is 2 s; the actual reset
-+ * threshold is empirically in the 10-30 s range. Pick a conservative
-+ * value so the kernel-core auto-feed (which fires at timeout/2) leaves
-+ * generous slack.
++ * threshold is empirically in the 10-30 s range on 0x6f MCUs and may be
++ * shorter on 0x6e MCUs. Keep the reported timeout at 15 s while capping
++ * max_hw_heartbeat_ms at 4000 ms so the watchdog core pings the chip
++ * every 2 s (max_hw_heartbeat_ms / 2), matching stock firmware.
 + */
 +#define HASIVO_WDT_TIMEOUT		15
++#define HASIVO_WDT_MAX_HW_HEARTBEAT_MS	4000
 +
 +struct hasivo_mcu {
 +	struct regmap *regmap;
@@ -221,7 +223,7 @@ Signed-off-by: Manuel Stocker <mensi@mensi.ch>
 +	 * it in a known state. It is not specified whether the arm
 +	 * sequence resets the chip's timeout counter, so send an
 +	 * explicit keepalive afterwards to guarantee a fresh window
-+	 * before the kernel-side feeder takes over at timeout/2.
++	 * before the kernel-side feeder takes over at max_hw_heartbeat_ms/2.
 +	 */
 +	ret = hasivo_mcu_wdt_send_cmd(mcu, HASIVO_WDT_CMD_ARM);
 +	if (ret)
@@ -239,11 +241,14 @@ Signed-off-by: Manuel Stocker <mensi@mensi.ch>
 +	mcu->wdd.timeout = HASIVO_WDT_TIMEOUT;
 +	mcu->wdd.min_timeout = HASIVO_WDT_TIMEOUT;
 +	mcu->wdd.max_timeout = HASIVO_WDT_TIMEOUT;
++	mcu->wdd.max_hw_heartbeat_ms = HASIVO_WDT_MAX_HW_HEARTBEAT_MS;
 +
 +	/*
-+	 * Tell the watchdog core the hardware is already running so it
-+	 * pings via its own timer at timeout/2 until userspace (procd)
-+	 * opens /dev/watchdog0 and takes over.
++	 * Tell the watchdog core the hardware is already running so its
++	 * kernel timer starts pinging at max_hw_heartbeat_ms/2 (2 s)
++	 * immediately; once userspace (procd) opens /dev/watchdog0, the
++	 * core continues feeding the hardware at that cadence as long as
++	 * userspace keeps petting within the 15 s timeout.
 +	 */
 +	set_bit(WDOG_HW_RUNNING, &mcu->wdd.status);
 +

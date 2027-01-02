@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Thu, 3 Sep 2026 15:10:30 +0200
+Subject: [PATCH] dt-bindings: clock: airoha: allow MDIO controllers under the
+ SCU
+
+The AN7583 and AN7589 MDIO controllers live in the SCU register space
+and take their registers as offsets into the SCU node. Allow them as
+children of the clock controller on these two SoCs. The other SoCs
+have no such controller, so the child nodes stay forbidden there.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ .../bindings/clock/airoha,en7523-scu.yaml       | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+--- a/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
++++ b/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
+@@ -57,6 +57,18 @@ properties:
+       for configuring and read the base clock sources, dividers  and
+       clock gates.
+ 
++  '#address-cells':
++    const: 1
++
++  '#size-cells':
++    const: 0
++
++patternProperties:
++  '^mdio-bus@[0-9a-f]+$':
++    type: object
++    $ref: /schemas/net/airoha,an7583-mdio.yaml#
++    description: MDIO controller living in the SCU register space.
++
+ required:
+   - compatible
+   - reg
+@@ -82,6 +94,11 @@ allOf:
+     else:
+       properties:
+         airoha,chip-scu: false
++        '#address-cells': false
++        '#size-cells': false
++
++      patternProperties:
++        '^mdio-bus@[0-9a-f]+$': false
+ 
+   - if:
+       properties:

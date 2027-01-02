@@ -1,0 +1,27 @@
+From e62b94a690c8cd7050c3d308e01ee1b24ee9bb0b Mon Sep 17 00:00:00 2001
+From: Dmitry Torokhov <dmitry.torokhov@gmail.com>
+Date: Wed, 18 Feb 2026 11:06:54 -0800
+Subject: [PATCH] gpio: stp-xway: normalize return value of gpio_get
+
+The GPIO get callback is expected to return 0 or 1 (or a negative error
+code). Ensure that the value returned by xway_stp_get() is normalized
+to the [0, 1] range.
+
+Signed-off-by: Dmitry Torokhov <dmitry.torokhov@gmail.com>
+Link: https://patch.msgid.link/20260218190657.2974723-5-dmitry.torokhov@gmail.com
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+---
+ drivers/gpio/gpio-stp-xway.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/gpio/gpio-stp-xway.c
++++ b/drivers/gpio/gpio-stp-xway.c
+@@ -102,7 +102,7 @@ static int xway_stp_get(struct gpio_chip
+ {
+ 	struct xway_stp *chip = gpiochip_get_data(gc);
+ 
+-	return (xway_stp_r32(chip->virt, XWAY_STP_CPU0) & BIT(gpio));
++	return !!(xway_stp_r32(chip->virt, XWAY_STP_CPU0) & BIT(gpio));
+ }
+ 
+ /**

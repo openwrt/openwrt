@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Thu, 3 Sep 2026 14:40:23 +0200
+Subject: [PATCH] spi: dt-bindings: airoha: add AN7589
+
+The AN7589 SPI-NAND controller is the EN7581 one with DMA addresses
+wider than 32 bits. Document its compatible as a fallback pair, like
+the EN7523 one.
+
+Acked-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+Signed-off-by: John Crispin <john@phrozen.org>
+---
+ Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
++++ b/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
+@@ -18,6 +18,7 @@ properties:
+       - const: airoha,en7581-snand
+       - items:
+           - enum:
++              - airoha,an7589-snand
+               - airoha,en7523-snand
+           - const: airoha,en7581-snand
+ 

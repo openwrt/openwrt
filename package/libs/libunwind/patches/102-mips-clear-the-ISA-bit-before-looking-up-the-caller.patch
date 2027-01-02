@@ -1,0 +1,347 @@
+From d7d1c94bbe16f3d9150eea520c385eecb7501a8e Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 21:20:15 +0100
+Subject: [PATCH] mips: clear the ISA bit before looking up the caller
+
+A return address is behind the call, so libunwind goes back by one byte
+to find the function and its unwind info.  The address of MIPS16 and
+microMIPS code has bit 0 set, so this only clears that bit.  When the
+called function does not return, the call can be the last instruction,
+and then libunwind uses the unwind info of the next function.
+
+Clear bit 0 first, as on arm since commit 2157664745dd ("arm: clear ip
+thumb/arm mode bit before move to previous instruction (#131)").
+
+parse_fde() has the same problem, also on arm.  There, the CFI for the
+code after the call is applied too early.
+
+Add a test.
+---
+ src/dwarf/Gparser.c          |   9 ++-
+ src/mi/Gget_elf_filename.c   |   5 +-
+ src/mi/Gget_proc_name.c      |   5 +-
+ tests/Makefile.am            |   6 +-
+ tests/meson.build            |  12 ++++
+ tests/mips-test-mips16-asm.S |  86 ++++++++++++++++++++++++
+ tests/mips-test-mips16.c     | 122 +++++++++++++++++++++++++++++++++++
+ 7 files changed, 238 insertions(+), 7 deletions(-)
+ create mode 100644 tests/mips-test-mips16-asm.S
+ create mode 100644 tests/mips-test-mips16.c
+
+--- a/src/dwarf/Gparser.c
++++ b/src/dwarf/Gparser.c
+@@ -485,8 +485,9 @@ fetch_proc_info (struct dwarf_cursor *c,
+ 
+   if (c->use_prev_instr)
+     {
+-#if defined(__arm__)
+-      /* On arm, the least bit denotes thumb/arm mode, clear it. */
++#if defined(__arm__) || defined(__mips__)
++      /* On arm and mips, the least bit denotes the thumb or MIPS16/microMIPS
++         mode, clear it. */
+       ip &= ~(unw_word_t)0x1;
+ #endif
+       --ip;
+@@ -590,6 +591,10 @@ parse_fde (struct dwarf_cursor *c, unw_w
+   dwarf_stackable_reg_state_t *rs_stack = NULL;
+   /* Process up to current `ip` for signal frame and `ip - 1` for normal call frame
+      See `c->use_prev_instr` use in `fetch_proc_info` for details. */
++#if defined(__arm__) || defined(__mips__)
++  if (c->use_prev_instr)
++    ip &= ~(unw_word_t)0x1;
++#endif
+   ret = run_cfi_program (c, sr, &curr_ip, ip - c->use_prev_instr, &addr, dci->fde_instr_end,
+ 			 &rs_stack, dci);
+   empty_rstate_stack(&rs_stack);
+--- a/src/mi/Gget_elf_filename.c
++++ b/src/mi/Gget_elf_filename.c
+@@ -59,8 +59,9 @@ unw_get_elf_filename (unw_cursor_t *curs
+ #if !defined(__ia64__)
+   if (c->dwarf.use_prev_instr)
+     {
+-#if defined(__arm__)
+-      /* On arm, the least bit denotes thumb/arm mode, clear it. */
++#if defined(__arm__) || defined(__mips__)
++      /* On arm and mips, the least bit denotes the thumb or MIPS16/microMIPS
++         mode, clear it. */
+       ip &= ~(unw_word_t)0x1;
+ #endif
+       --ip;
+--- a/src/mi/Gget_proc_name.c
++++ b/src/mi/Gget_proc_name.c
+@@ -108,8 +108,9 @@ unw_get_proc_name (unw_cursor_t *cursor,
+ #if !defined(__ia64__)
+   if (c->dwarf.use_prev_instr)
+     {
+-#if defined(__arm__)
+-      /* On arm, the least bit denotes thumb/arm mode, clear it. */
++#if defined(__arm__) || defined(__mips__)
++      /* On arm and mips, the least bit denotes the thumb or MIPS16/microMIPS
++         mode, clear it. */
+       ip &= ~(unw_word_t)0x1;
+ #endif
+       --ip;
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -111,7 +111,8 @@ if ARCH_AARCH64
+ endif
+ 
+ if ARCH_MIPS
+-  check_PROGRAMS_arch += mips-test-resume mips-test-signal-frame
++  check_PROGRAMS_arch += mips-test-resume mips-test-signal-frame \
++                         mips-test-mips16
+ endif
+ 
+  check_PROGRAMS_cdep +=	Gtest-bt Ltest-bt				 \
+@@ -329,6 +330,8 @@ mips_test_resume_CFLAGS = $(AM_CFLAGS) -
+ mips_test_resume_SOURCES = mips-test-resume.c
+ mips_test_signal_frame_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
+ mips_test_signal_frame_SOURCES = mips-test-signal-frame.c
++mips_test_mips16_CFLAGS = $(AM_CFLAGS) -DUNW_LOCAL_ONLY
++mips_test_mips16_SOURCES = mips-test-mips16.c mips-test-mips16-asm.S
+ 
+ if COMPILER_SUPPORTS_MARCH_ARMV8_A_SVE
+  Garm64_test_sve_signal_CFLAGS = $(AM_CFLAGS) -fno-inline -march=armv8-a+sve $(UNW_EXTRA_SVE_FLAGS)
+@@ -496,6 +499,7 @@ aarch64_test_lr_fallback_LDADD = $(LIBUN
+ 
+ mips_test_resume_LDADD = $(LIBUNWIND_local)
+ mips_test_signal_frame_LDADD = $(LIBUNWIND_local)
++mips_test_mips16_LDADD = $(LIBUNWIND_local)
+ 
+ # Also copy scripts with .sh extension (for other scripts)
+ # Using explicit absolute path and .PHONY to avoid VPATH issues
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -908,6 +908,18 @@ if not unw_remote_only
+             override_options: _opts,
+         )
+         test(_exe.name(), _exe, env: _env)
++
++        _exe = executable(
++            'mips-test-mips16',
++            'mips-test-mips16.c',
++            'mips-test-mips16-asm.S',
++            c_args: ['-DUNW_LOCAL_ONLY'],
++            link_with: libunwind_lib,
++            include_directories: _inc,
++            dependencies: [libc_deps],
++            override_options: _opts,
++        )
++        test(_exe.name(), _exe, env: _env)
+     elif target_machine.cpu_family() == 'arm'
+         _exe = executable(
+             'Garm-test-debug-frame-bt',
+--- /dev/null
++++ b/tests/mips-test-mips16-asm.S
+@@ -0,0 +1,86 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* MIPS16 functions for mips-test-mips16.c.  */
++
++#if _MIPS_SIM == _ABIO32 && __mips_isa_rev >= 1 && __mips_isa_rev < 6 \
++    && !defined (__mips_micromips)
++
++	.text
++	.set	noreorder
++	.set	mips16
++
++/* void mips16_return (void)  */
++
++	.globl	mips16_return
++	.type	mips16_return, @function
++	.ent	mips16_return
++mips16_return:
++	jr	$31
++	 nop
++	.end	mips16_return
++	.size	mips16_return, .-mips16_return
++
++/* void mips16_call_at_end (void (*func) (void))
++   Calls FUNC, which does not return.  The return address is the start of
++   the next function.  */
++
++	.globl	mips16_call_at_end
++	.type	mips16_call_at_end, @function
++	.ent	mips16_call_at_end
++mips16_call_at_end:
++	.cfi_startproc
++	save	32, $31
++	.cfi_def_cfa_offset 32
++	.cfi_offset 31, -4
++	move	$25, $4
++	jalr	$4
++	 nop
++	.cfi_endproc
++	.end	mips16_call_at_end
++	.size	mips16_call_at_end, .-mips16_call_at_end
++
++/* void mips16_call_in_middle (void (*func) (void))
++   Calls FUNC, which does not return.  The CFA is different at the return
++   address.  */
++
++	.globl	mips16_call_in_middle
++	.type	mips16_call_in_middle, @function
++	.ent	mips16_call_in_middle
++mips16_call_in_middle:
++	.cfi_startproc
++	save	32, $31
++	.cfi_def_cfa_offset 32
++	.cfi_offset 31, -4
++	move	$25, $4
++	jalr	$4
++	 nop
++	.cfi_def_cfa_offset 0
++	nop
++	.cfi_endproc
++	.end	mips16_call_in_middle
++	.size	mips16_call_in_middle, .-mips16_call_in_middle
++
++#endif
++
++	.section .note.GNU-stack,"",@progbits
+--- /dev/null
++++ b/tests/mips-test-mips16.c
+@@ -0,0 +1,122 @@
++/* libunwind - a platform-independent unwind library
++
++This file is part of libunwind.
++
++Permission is hereby granted, free of charge, to any person obtaining
++a copy of this software and associated documentation files (the
++"Software"), to deal in the Software without restriction, including
++without limitation the rights to use, copy, modify, merge, publish,
++distribute, sublicense, and/or sell copies of the Software, and to
++permit persons to whom the Software is furnished to do so, subject to
++the following conditions:
++
++The above copyright notice and this permission notice shall be
++included in all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.  */
++
++/* Check that unw_step() finds the callers of a function that does not return
++   when they are MIPS16 code.  See mips-test-mips16-asm.S.  */
++
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "compiler.h"
++#include "unw_test.h"
++
++#include <libunwind.h>
++
++/* MIPS16e, GCC supports it only for o32 there.  */
++#if _MIPS_SIM == _ABIO32 && __mips_isa_rev >= 1 && __mips_isa_rev < 6 \
++    && !defined (__mips_micromips)
++
++typedef void (*func_t) (void);
++extern void mips16_return (void);
++extern void mips16_call_at_end (func_t) __attribute__ ((noreturn));
++extern void mips16_call_in_middle (func_t) __attribute__ ((noreturn));
++
++static int nerrors;
++
++/* Check the names of the two functions above the caller.  */
++static void NOINLINE
++check_names (const char *name1, const char *name2)
++{
++  const char *expected[] = { name1, name2 };
++  unw_context_t uc;
++  unw_cursor_t c;
++  unw_word_t off;
++  char name[64];
++  int i;
++
++  if (unw_getcontext (&uc) != 0 || unw_init_local (&c, &uc) != 0
++      || unw_step (&c) <= 0)
++    exit (UNW_TEST_EXIT_HARD_ERROR);
++
++  for (i = 0; i < 2; ++i)
++    {
++      if (unw_step (&c) <= 0
++          || unw_get_proc_name (&c, name, sizeof (name), &off) != 0)
++        strcpy (name, "nothing");
++      if (strcmp (name, expected[i]) != 0)
++        {
++          fprintf (stderr, "FAILURE: found %s instead of %s\n", name,
++                   expected[i]);
++          nerrors++;
++          return;
++        }
++    }
++}
++
++static void
++check_second (void)
++{
++  check_names ("mips16_call_in_middle", "check_first");
++  exit (nerrors ? UNW_TEST_EXIT_FAIL : UNW_TEST_EXIT_PASS);
++}
++
++static void
++check_first (void)
++{
++  check_names ("mips16_call_at_end", "main");
++  mips16_call_in_middle (check_second);
++}
++
++/* Not every CPU supports MIPS16.  */
++static void
++skip_test (int sig UNUSED)
++{
++  _exit (UNW_TEST_EXIT_SKIP);
++}
++
++int
++main (void)
++{
++  static const int sigs[] = { SIGBUS, SIGILL, SIGSEGV };
++  int i;
++
++  for (i = 0; i < 3; ++i)
++    signal (sigs[i], skip_test);
++  mips16_return ();
++  for (i = 0; i < 3; ++i)
++    signal (sigs[i], SIG_DFL);
++
++  mips16_call_at_end (check_first);
++}
++
++#else
++
++int
++main (void)
++{
++  return UNW_TEST_EXIT_SKIP;
++}
++
++#endif

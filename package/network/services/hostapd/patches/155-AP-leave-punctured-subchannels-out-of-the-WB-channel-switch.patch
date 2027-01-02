@@ -1,0 +1,91 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 09:00:00 +0100
+Subject: [PATCH] AP: Leave punctured subchannels out of the Wide Bandwidth
+ Channel Switch
+
+For a channel switch to a channel with punctured 20 MHz subchannels,
+hostapd_eid_wb_channel_switch() announces the full BSS bandwidth in the
+Wide Bandwidth Channel Switch subelement, for example 80 MHz with the
+third 20 MHz subchannel punctured. IEEE Std 802.11be-2024 requires the
+widest bandwidth that holds the primary channel and no punctured
+subchannel there, while the Bandwidth Indication subelement carries the
+full bandwidth and the bitmap. A VHT or HE station reads only the Wide
+Bandwidth Channel Switch subelement and can take a channel with a
+punctured subchannel.
+
+Announce the reduced bandwidth from punct_update_legacy_bw(), which also
+gives the VHT Operation element and the operating class of the Extended
+Channel Switch Announcement element of a punctured channel. Where only
+the primary 20 MHz channel is free of puncturing, leave the subelement
+out: the operating class then announces a 20 MHz BSS bandwidth, and
+IEEE Std 802.11-2024 allows no Wide Bandwidth Channel Switch subelement
+with a switch to a 20 MHz BSS bandwidth.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -22,6 +22,7 @@
+ #include "crypto/aes_siv.h"
+ #include "common/ieee802_11_defs.h"
+ #include "common/ieee802_11_common.h"
++#include "common/hw_features_common.h"
+ #include "common/wpa_ctrl.h"
+ #include "common/sae.h"
+ #include "common/dpp.h"
+@@ -11169,17 +11170,54 @@ u8 * hostapd_eid_txpower_envelope(struct
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++/* IEEE Std 802.11be-2024, 35.15.3: next to a Bandwidth Indication subelement
++ * with a Disabled Subchannel Bitmap, the Wide Bandwidth Channel Switch
++ * subelement announces the widest channel that holds the primary channel and
++ * no punctured 20 MHz subchannel. A 20 MHz channel has no such subelement
++ * (IEEE Std 802.11-2024, 11.38.4). */
++static int hostapd_wb_chsw_punct_bandwidth(struct hostapd_data *hapd,
++					   u8 *chan1)
++{
++	struct hostapd_freq_params *params = &hapd->cs_freq_params;
++	enum oper_chan_width width;
++	u8 seg1 = 0;
++
++	width = hostapd_chan_width_from_freq_params(params);
++	punct_update_legacy_bw(params->punct_bitmap, params->channel, &width,
++			       chan1, &seg1);
++
++	switch (width) {
++	case CONF_OPER_CHWIDTH_160MHZ:
++		return 160;
++	case CONF_OPER_CHWIDTH_80MHZ:
++		return 80;
++	case CONF_OPER_CHWIDTH_USE_HT:
++		return *chan1 ? 40 : 20;
++	default:
++		return params->bandwidth;
++	}
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
+ /* Wide Bandwidth Channel Switch subelement */
+ static u8 * hostapd_eid_wb_channel_switch(struct hostapd_data *hapd, u8 *eid,
+ 					  u8 chan1, u8 chan2)
+ {
++	int bandwidth = hapd->cs_freq_params.bandwidth;
+ 	u8 bw;
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->cs_freq_params.punct_bitmap)
++		bandwidth = hostapd_wb_chsw_punct_bandwidth(hapd, &chan1);
++#endif /* CONFIG_IEEE80211BE */
++
+ 	/* bandwidth: 0: 40, 1: 80, 160, 80+80, 4 to 255 reserved as per
+ 	 * IEEE Std 802.11-2024, 9.4.2.156 and Table 9-316 (VHT Operation
+ 	 * Information subfields).
+ 	 */
+-	switch (hapd->cs_freq_params.bandwidth) {
++	switch (bandwidth) {
+ 	case 320:
+ 		/* As per IEEE Std 802.11be-2024, 35.15.3 (Channel switching
+ 		 * methods for an EHT BSS), for EHT BSS operating channel width

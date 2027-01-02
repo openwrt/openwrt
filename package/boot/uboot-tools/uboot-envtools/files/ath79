@@ -2,14 +2,23 @@
 # Copyright (C) 2011-2014 OpenWrt.org
 #
 
-[ -e /etc/config/ubootenv ] && exit 0
-
-touch /etc/config/ubootenv
-
 . /lib/uboot-envtools.sh
 . /lib/functions.sh
 
 board=$(board_name)
+
+case "$board" in
+engenius,epg5000|\
+engenius,esr1200|\
+engenius,esr1750|\
+engenius,esr900)
+	rm -f /etc/config/ubootenv /etc/fw_env.config
+	;;
+*)
+	[ -e /etc/config/ubootenv ] && exit 0
+	touch /etc/config/ubootenv
+	;;
+esac
 
 case "$board" in
 alcatel,hh40v|\
@@ -104,6 +113,10 @@ glinet,gl-s200-nor|\
 glinet,gl-s200-nor-nand)
 	ubootenv_add_mtd "u-boot-env" "0x0" "0x10000" "0x10000"
 	;;
+atheros,ap83-040|\
+atheros,ap83-050)
+	ubootenv_add_mtd "u-boot-env" "0x0" "0x20000" "0x1000"
+	;;
 buffalo,wzr-hp-ag300h)
 	ubootenv_add_uci_config "/dev/mtd3" "0x0" "0x10000" "0x10000"
 	;;
@@ -113,7 +126,8 @@ linksys,ea4500-v3)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x20000" "0x20000"
 	;;
 dell,apl26-0ae|\
-dell,apl27-0b1)
+dell,apl27-0b1|\
+doodlelabs,smartradio)
 	ubootenv_add_uci_config "/dev/mtd1" "0x0" "0x40000" "0x10000"
 	;;
 domywifi,dw33d)

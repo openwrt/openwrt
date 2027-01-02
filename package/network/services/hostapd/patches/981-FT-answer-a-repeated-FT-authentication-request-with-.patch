@@ -1,0 +1,152 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 6 Dec 2026 17:05:24 +0100
+Subject: [PATCH] FT: answer a repeated FT authentication request with the
+ same response
+
+An FTO that receives no response to its FT Authentication Request sends
+the request again (IEEE Std 802.11-2024, 13.5.2). mac80211 does so 100 ms
+after the acknowledgement of the request, with the same frame body and so
+with the same SNonce. hostapd took the repeated request as a new one: it
+drew a new ANonce, derived a new PTK and answered again. Where the first
+response reached the FTO before the repeated request reached the AP, the
+FTO kept the first ANonce, and hostapd refused its Reassociation Request
+with status 55 ("FT: ANonce mismatch in FTIE").
+
+The answer takes that long, for example, where hostapd removes and adds
+the driver station of the STA before it answers, as it does unless the
+STA has an authorised association with PMF, or where it pulls the PMK-R1
+from the R0KH.
+
+Keep the elements of the request and of the response of a successful FT
+authentication until the next event of the state machine, and answer a
+request with the same elements with the same response, with no new
+ANonce, PTK or driver station.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -1214,6 +1214,7 @@ static void wpa_free_sta_sm(struct wpa_s
+ #ifdef CONFIG_IEEE80211R_AP
+ 	os_free(sm->assoc_resp_ftie);
+ 	wpabuf_free(sm->ft_pending_req_ies);
++	wpa_ft_auth_resp_clear(sm);
+ #endif /* CONFIG_IEEE80211R_AP */
+ 	os_free(sm->last_rx_eapol_key);
+ 	os_free(sm->wpa_ie);
+@@ -2513,6 +2514,10 @@ int wpa_auth_sm_event(struct wpa_state_m
+ 	wpa_auth_vlogger(sm->wpa_auth, wpa_auth_get_spa(sm), LOGGER_DEBUG,
+ 			 "event %d notification", event);
+ 
++#ifdef CONFIG_IEEE80211R_AP
++	wpa_ft_auth_resp_clear(sm);
++#endif /* CONFIG_IEEE80211R_AP */
++
+ 	switch (event) {
+ 	case WPA_AUTH:
+ #ifdef CONFIG_MESH
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -3544,6 +3544,36 @@ out:
+ }
+ 
+ 
++void wpa_ft_auth_resp_clear(struct wpa_state_machine *sm)
++{
++	wpabuf_free(sm->ft_auth_req_ies);
++	sm->ft_auth_req_ies = NULL;
++	wpabuf_free(sm->ft_auth_resp_ies);
++	sm->ft_auth_resp_ies = NULL;
++}
++
++
++static void wpa_ft_auth_resp_keep(struct wpa_state_machine *sm,
++				  const u8 *req_ies, size_t req_ies_len,
++				  const u8 *resp_ies, size_t resp_ies_len)
++{
++	wpa_ft_auth_resp_clear(sm);
++	sm->ft_auth_req_ies = wpabuf_alloc_copy(req_ies, req_ies_len);
++	sm->ft_auth_resp_ies = wpabuf_alloc_copy(resp_ies, resp_ies_len);
++	if (!sm->ft_auth_req_ies || !sm->ft_auth_resp_ies)
++		wpa_ft_auth_resp_clear(sm);
++}
++
++
++static bool wpa_ft_auth_repeated(struct wpa_state_machine *sm,
++				 const u8 *ies, size_t ies_len)
++{
++	return sm->ft_auth_req_ies &&
++		wpabuf_len(sm->ft_auth_req_ies) == ies_len &&
++		os_memcmp(wpabuf_head(sm->ft_auth_req_ies), ies, ies_len) == 0;
++}
++
++
+ void wpa_ft_process_auth(struct wpa_state_machine *sm,
+ 			 u16 auth_transaction, const u8 *ies, size_t ies_len,
+ 			 void (*cb)(void *ctx, const u8 *dst,
+@@ -3566,6 +3596,20 @@ void wpa_ft_process_auth(struct wpa_stat
+ 		   " BSSID=" MACSTR " transaction=%d",
+ 		   MAC2STR(sm->addr), MAC2STR(sm->wpa_auth->addr),
+ 		   auth_transaction);
++
++	/* The FTO sends the request again where no response reaches it in
++	 * time (IEEE Std 802.11-2024, 13.5.2), and takes the first response
++	 * it receives. */
++	if (wpa_ft_auth_repeated(sm, ies, ies_len)) {
++		wpa_printf(MSG_DEBUG,
++			   "FT: Repeated authentication request - send the same response");
++		cb(ctx, sm->addr, auth_transaction + 1, WLAN_STATUS_SUCCESS,
++		   wpabuf_head(sm->ft_auth_resp_ies),
++		   wpabuf_len(sm->ft_auth_resp_ies));
++		return;
++	}
++	wpa_ft_auth_resp_clear(sm);
++
+ 	sm->ft_pending_cb = cb;
+ 	sm->ft_pending_cb_ctx = ctx;
+ 	sm->ft_pending_auth_transaction = auth_transaction;
+@@ -3583,6 +3627,8 @@ void wpa_ft_process_auth(struct wpa_stat
+ 		   MAC2STR(sm->addr), auth_transaction + 1, status,
+ 		   status2str(status));
+ 	wpa_hexdump(MSG_DEBUG, "FT: Response IEs", resp_ies, resp_ies_len);
++	if (status == WLAN_STATUS_SUCCESS)
++		wpa_ft_auth_resp_keep(sm, ies, ies_len, resp_ies, resp_ies_len);
+ 	cb(ctx, sm->addr, auth_transaction + 1, status, resp_ies, resp_ies_len);
+ 	os_free(resp_ies);
+ }
+@@ -4435,9 +4481,13 @@ static void ft_finish_pull(struct wpa_st
+ 			   "FT: Callback postponed until response is available");
+ 		return;
+ 	}
++	status = res;
++	if (status == WLAN_STATUS_SUCCESS)
++		wpa_ft_auth_resp_keep(sm, wpabuf_head(sm->ft_pending_req_ies),
++				      wpabuf_len(sm->ft_pending_req_ies),
++				      resp_ies, resp_ies_len);
+ 	wpabuf_free(sm->ft_pending_req_ies);
+ 	sm->ft_pending_req_ies = NULL;
+-	status = res;
+ 	wpa_printf(MSG_DEBUG, "FT: Postponed auth callback result for " MACSTR
+ 		   " - status %u", MAC2STR(sm->addr), status);
+ 
+--- a/src/ap/wpa_auth.h
++++ b/src/ap/wpa_auth.h
+@@ -602,6 +602,7 @@ void wpa_ft_process_auth(struct wpa_stat
+ 				    u16 auth_transaction, u16 resp,
+ 				    const u8 *ies, size_t ies_len),
+ 			 void *ctx);
++void wpa_ft_auth_resp_clear(struct wpa_state_machine *sm);
+ int wpa_ft_validate_reassoc(struct wpa_state_machine *sm, const u8 *ies,
+ 			    size_t ies_len);
+ int wpa_ft_action_rx(struct wpa_state_machine *sm, const u8 *data, size_t len);
+--- a/src/ap/wpa_auth_i.h
++++ b/src/ap/wpa_auth_i.h
+@@ -155,6 +155,8 @@ struct wpa_state_machine {
+ 	u8 ft_pending_auth_transaction;
+ 	u8 ft_pending_current_ap[ETH_ALEN];
+ 	int ft_pending_pull_left_retries;
++	struct wpabuf *ft_auth_req_ies;
++	struct wpabuf *ft_auth_resp_ies;
+ #endif /* CONFIG_IEEE80211R_AP */
+ 
+ 	int pending_1_of_4_timeout;

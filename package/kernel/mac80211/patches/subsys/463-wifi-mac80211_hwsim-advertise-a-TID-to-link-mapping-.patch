@@ -1,0 +1,527 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 24 Oct 2026 09:30:00 +0200
+Subject: [PATCH] wifi: mac80211_hwsim: advertise a TID-to-link mapping of an
+ AP MLD
+
+Implement the advertised TID-to-link mapping on the MLO radios. User
+space can then advertise a mapping on a simulated AP MLD. hwsim
+establishes the mapping at a DTIM Beacon frame of a link in the mapping.
+It ends the mapping at the first TBTT at or after the end of its
+duration. A request for an AP MLD with a nontransmitted BSSID fails,
+since mac80211 does not update the element of a nontransmitted BSSID.
+
+Frames without a link from mac80211 go only on links in the mapping,
+even where a non-AP MLD then has none (IEEE 802.11be-2024 35.3.7.2.1).
+
+Declare NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE, which the request needs.
+mac80211 sees no DTIM Beacon frame of an EMA template. hwsim thus takes
+the DTIM of an EMA Beacon frame from the TSF, and ends the Critical
+Update flag at that DTIM.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -236,6 +236,23 @@ static const struct ieee80211_regdomain
+ 	&hwsim_world_regdom_custom_04,
+ };
+ 
++/* advertised TID-to-link mapping of an AP MLD (IEEE 802.11be-2024 35.3.7.2.4) */
++struct hwsim_adv_ttlm {
++	/* Later members are protected by this lock */
++	spinlock_t lock;
++	u64 cookie;
++	u16 links;
++	u16 disabled_links;
++	u32 duration;
++	u64 switch_tsf;
++	u64 end_tsf;
++	bool established;
++	bool ended;
++	u16 dtim_valid;
++	u8 dtim_period[IEEE80211_MLD_MAX_NUM_LINKS];
++	u64 dtim_tsf[IEEE80211_MLD_MAX_NUM_LINKS];
++};
++
+ struct hwsim_vif_priv {
+ 	u32 magic;
+ 	u32 skip_beacons[IEEE80211_MLD_MAX_NUM_LINKS];
+@@ -243,6 +260,7 @@ struct hwsim_vif_priv {
+ 	bool assoc;
+ 	bool bcn_en;
+ 	u16 aid;
++	struct hwsim_adv_ttlm adv_ttlm;
+ };
+ 
+ #define HWSIM_VIF_MAGIC	0x69537748
+@@ -2307,6 +2325,8 @@ mac80211_hwsim_select_tx_link(struct mac
+ 			      struct ieee80211_link_sta **link_sta)
+ {
+ 	struct hwsim_sta_priv *sp = (void *)sta->drv_priv;
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	u16 disabled;
+ 	int i;
+ 
+ 	if (!ieee80211_vif_is_mld(vif))
+@@ -2317,6 +2337,8 @@ mac80211_hwsim_select_tx_link(struct mac
+ 	if (WARN_ON_ONCE(!sta || !sta->valid_links))
+ 		return &vif->bss_conf;
+ 
++	disabled = READ_ONCE(vp->adv_ttlm.disabled_links);
++
+ 	for (i = 0; i < ARRAY_SIZE(vif->link_conf); i++) {
+ 		struct ieee80211_bss_conf *bss_conf;
+ 		unsigned int link_id;
+@@ -2327,6 +2349,9 @@ mac80211_hwsim_select_tx_link(struct mac
+ 		if (!(vif->active_links & BIT(link_id)))
+ 			continue;
+ 
++		if (disabled & BIT(link_id))
++			continue;
++
+ 		if (!(sp->active_links_rx & BIT(link_id)))
+ 			continue;
+ 
+@@ -2772,11 +2797,16 @@ static void mac80211_hwsim_stop(struct i
+ static int mac80211_hwsim_add_interface(struct ieee80211_hw *hw,
+ 					struct ieee80211_vif *vif)
+ {
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++
+ 	wiphy_dbg(hw->wiphy, "%s (type=%d mac_addr=%pM)\n",
+ 		  __func__, ieee80211_vif_type_p2p(vif),
+ 		  vif->addr);
+ 	hwsim_set_magic(vif);
+ 
++	memset(&vp->adv_ttlm, 0, sizeof(vp->adv_ttlm));
++	spin_lock_init(&vp->adv_ttlm.lock);
++
+ 	if (vif->type != NL80211_IFTYPE_MONITOR)
+ 		mac80211_hwsim_config_mac_nl(hw, vif->addr, true);
+ 
+@@ -2824,6 +2854,34 @@ static int mac80211_hwsim_change_interfa
+ 	return 0;
+ }
+ 
++static void hwsim_adv_ttlm_clear(struct hwsim_adv_ttlm *ttlm)
++{
++	ttlm->cookie = 0;
++	ttlm->established = false;
++	ttlm->ended = true;
++	WRITE_ONCE(ttlm->disabled_links, 0);
++}
++
++/* end the mapping of @cookie, or with @cookie 0 the mapping there is */
++static void hwsim_adv_ttlm_end(struct ieee80211_vif *vif, u64 cookie)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct cfg80211_adv_ttlm_event event = {
++		.cmd = NL80211_CMD_ADV_TTLM_ENDED,
++	};
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++
++	spin_lock_bh(&ttlm->lock);
++	if (ttlm->cookie && (!cookie || ttlm->cookie == cookie)) {
++		event.cookie = ttlm->cookie;
++		hwsim_adv_ttlm_clear(ttlm);
++	}
++	spin_unlock_bh(&ttlm->lock);
++
++	if (event.cookie)
++		ieee80211_adv_ttlm_notify(vif, &event, GFP_KERNEL);
++}
++
+ static void mac80211_hwsim_remove_interface(
+ 	struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ {
+@@ -2831,6 +2889,11 @@ static void mac80211_hwsim_remove_interf
+ 		  __func__, ieee80211_vif_type_p2p(vif),
+ 		  vif->addr);
+ 	hwsim_check_magic(vif);
++
++	/* a restart adds the interface again without the mapping */
++	if (vif->type == NL80211_IFTYPE_AP)
++		hwsim_adv_ttlm_end(vif, 0);
++
+ 	hwsim_clear_magic(vif);
+ 	if (vif->type != NL80211_IFTYPE_MONITOR)
+ 		mac80211_hwsim_config_mac_nl(hw, vif->addr, false);
+@@ -2859,6 +2922,130 @@ void mac80211_hwsim_tx_frame(struct ieee
+ 	dev_kfree_skb(skb);
+ }
+ 
++static u64 hwsim_tbtt_at_or_after(u64 tsf, u64 bcn_int)
++{
++	u64 rem;
++
++	div64_u64_rem(tsf, bcn_int, &rem);
++
++	return rem ? tsf + bcn_int - rem : tsf;
++}
++
++static const struct element *hwsim_beacon_tim(struct sk_buff *skb)
++{
++	size_t hdr_len = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++
++	if (skb->len < hdr_len)
++		return NULL;
++
++	return cfg80211_find_elem(WLAN_EID_TIM, mgmt->u.beacon.variable,
++				  skb->len - hdr_len);
++}
++
++/* mac80211 counts the DTIM down only in a Beacon frame that is no template,
++ * so the DTIM of an EMA Beacon frame follows from the TSF, as in
++ * ieee80211_recalc_dtim().
++ */
++static bool hwsim_tbtt_is_dtim(u64 tbtt, u64 bcn_int, u8 dtim_period)
++{
++	u64 n;
++
++	if (!bcn_int || dtim_period <= 1)
++		return true;
++
++	n = div64_u64(tbtt, bcn_int);
++
++	return !do_div(n, dtim_period);
++}
++
++static void hwsim_adv_ttlm_dtim_set(struct ieee80211_vif *vif,
++				    unsigned int link_id, u64 tbtt,
++				    u8 dtim_period)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++
++	if (vif->type != NL80211_IFTYPE_AP)
++		return;
++
++	spin_lock_bh(&ttlm->lock);
++	ttlm->dtim_valid |= BIT(link_id);
++	ttlm->dtim_tsf[link_id] = tbtt;
++	ttlm->dtim_period[link_id] = dtim_period;
++	spin_unlock_bh(&ttlm->lock);
++}
++
++/* a link that starts again can have another beacon interval or DTIM period */
++static void hwsim_adv_ttlm_dtim_clear(struct ieee80211_vif *vif,
++				      unsigned long links)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++	unsigned int link_id;
++
++	spin_lock_bh(&ttlm->lock);
++	ttlm->dtim_valid &= ~links;
++	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		ttlm->dtim_tsf[link_id] = 0;
++		ttlm->dtim_period[link_id] = 0;
++	}
++	spin_unlock_bh(&ttlm->lock);
++}
++
++/* The Beacon frames of the established mapping carry the remaining duration
++ * from their TBTT in the Expected Duration field (9.4.2.324).
++ */
++static void mac80211_hwsim_adv_ttlm_tbtt(struct mac80211_hwsim_data *data,
++					 struct ieee80211_vif *vif,
++					 unsigned int link_id, u64 tbtt)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++	struct cfg80211_adv_ttlm_event event = {};
++	s32 duration = -1;
++
++	spin_lock_bh(&ttlm->lock);
++
++	if (!ttlm->cookie)
++		goto ended;
++
++	if (!ttlm->established && tbtt >= ttlm->switch_tsf) {
++		ttlm->established = true;
++		/* 0xffffff TUs overflow an unsigned long of 32 bits in us */
++		ttlm->end_tsf = tbtt + (u64)ttlm->duration * 1024;
++		WRITE_ONCE(ttlm->disabled_links,
++			   vif->valid_links & ~ttlm->links);
++		event.cmd = NL80211_CMD_ADV_TTLM_ESTABLISHED;
++		event.cookie = ttlm->cookie;
++		event.tbtt_boottime =
++			ktime_to_ns(mac80211_hwsim_tsf_to_boottime(data, tbtt));
++	} else if (ttlm->established && tbtt >= ttlm->end_tsf) {
++		event.cmd = NL80211_CMD_ADV_TTLM_ENDED;
++		event.cookie = ttlm->cookie;
++		hwsim_adv_ttlm_clear(ttlm);
++	}
++
++	if (ttlm->established)
++		duration = min_t(u64, ttlm->duration,
++				 DIV_ROUND_CLOSEST_ULL(ttlm->end_tsf - tbtt,
++						       1024));
++
++ended:
++	/* user space removes the element of an ended mapping only after the
++	 * event, so the Beacon frames until then hold it with no duration left
++	 */
++	if (ttlm->ended)
++		duration = 0;
++
++	spin_unlock_bh(&ttlm->lock);
++
++	ieee80211_adv_ttlm_duration_set(vif, link_id, duration);
++
++	if (event.cookie)
++		ieee80211_adv_ttlm_notify(vif, &event, GFP_ATOMIC);
++}
++
+ static void __mac80211_hwsim_beacon_tx(struct ieee80211_bss_conf *link_conf,
+ 				       struct mac80211_hwsim_data *data,
+ 				       struct ieee80211_hw *hw,
+@@ -2895,6 +3082,7 @@ static void mac80211_hwsim_beacon_tx(voi
+ 			     link_data[link_id]);
+ 	struct ieee80211_hw *hw = data->hw;
+ 	struct sk_buff *skb;
++	u64 tbtt = 0;
+ 
+ 	hwsim_check_magic(vif);
+ 
+@@ -2912,25 +3100,56 @@ static void mac80211_hwsim_beacon_tx(voi
+ 	if (tx_bss_conf && tx_bss_conf != link_conf)
+ 		return;
+ 
++	/* The timer fires at or after the TBTT, so the beacon belongs to the
++	 * last TBTT at or before the TSF.
++	 */
++	if (link_data->beacon_int) {
++		u64 rem;
++
++		tbtt = mac80211_hwsim_get_tsf(hw, NULL);
++		div64_u64_rem(tbtt, link_data->beacon_int, &rem);
++		tbtt -= rem;
++	}
++
++	if (vif->type == NL80211_IFTYPE_AP)
++		mac80211_hwsim_adv_ttlm_tbtt(data, vif, link_id, tbtt);
++
+ 	if (link_conf->ema_ap) {
+ 		struct ieee80211_ema_beacons *ema;
++		bool dtim;
+ 		u8 i = 0;
+ 
+ 		ema = ieee80211_beacon_get_template_ema_list(hw, vif, link_id);
+ 		if (!ema || !ema->cnt)
+ 			return;
+ 
++		dtim = hwsim_tbtt_is_dtim(tbtt, link_data->beacon_int,
++					  link_conf->dtim_period);
++		if (dtim)
++			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
++						link_conf->dtim_period);
++
+ 		for (i = 0; i < ema->cnt; i++) {
++			skb = ema->bcn[i].skb;
++			if (dtim && ema->bcn[i].offs.crit_update_id)
++				ieee80211_crit_update_done(vif, link_id,
++							   ema->bcn[i].offs.crit_update_id);
+ 			__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif,
+-						   ema->bcn[i].skb);
++						   skb);
+ 			ema->bcn[i].skb = NULL; /* Already freed */
+ 		}
+ 		ieee80211_beacon_free_ema_list(ema);
+ 	} else {
++		const struct element *tim;
++
+ 		skb = ieee80211_beacon_get(hw, vif, link_id);
+ 		if (!skb)
+ 			return;
+ 
++		tim = hwsim_beacon_tim(skb);
++		if (tim && tim->datalen >= 2 && !tim->data[0])
++			hwsim_adv_ttlm_dtim_set(vif, link_id, tbtt,
++						tim->data[1]);
+ 		__mac80211_hwsim_beacon_tx(link_conf, data, hw, vif, skb);
+ 	}
+ 
+@@ -3171,6 +3390,8 @@ static void mac80211_hwsim_link_info_cha
+ 		wiphy_dbg(hw->wiphy, "  BCN EN: %d (BI=%u)\n",
+ 			  info->enable_beacon, info->beacon_int);
+ 		vp->bcn_en = info->enable_beacon;
++		if (info->enable_beacon)
++			hwsim_adv_ttlm_dtim_clear(vif, BIT(link_id));
+ 		if (data->started &&
+ 		    !hrtimer_active(&link_data->beacon_timer) &&
+ 		    info->enable_beacon) {
+@@ -3552,6 +3773,142 @@ mac80211_hwsim_can_neg_ttlm(struct ieee8
+ 	return NEG_TTLM_RES_ACCEPT;
+ }
+ 
++/* The TBTT of a DTIM Beacon frame of a link in the mapping, at or after
++ * @switch_time TUs from now (IEEE 802.11be-2024 35.3.7.2.4). A link whose
++ * DTIM Beacon frame was not sent yet takes its DTIM from the TSF, as
++ * ieee80211_recalc_dtim() does. The Mapping Switch Time field holds 0xffff
++ * TUs from a Beacon frame at most, so a later TBTT gives way to the one
++ * before it.
++ */
++static int hwsim_adv_ttlm_switch_tsf(struct mac80211_hwsim_data *data,
++				     struct ieee80211_vif *vif, u16 links,
++				     u32 switch_time, u64 *switch_tsf)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	u64 now = mac80211_hwsim_get_tsf(data->hw, NULL);
++	u64 target = now + ieee80211_tu_to_usec(switch_time);
++	u64 limit = now + ieee80211_tu_to_usec(0xffff);
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++	unsigned long map = links;
++	unsigned int link_id;
++
++	for_each_set_bit(link_id, &map, IEEE80211_MLD_MAX_NUM_LINKS) {
++		u64 bcn_int = data->link_data[link_id].beacon_int;
++		struct ieee80211_bss_conf *link_conf;
++		u64 dtim_tsf, step, tsf;
++		u8 dtim_period;
++		bool valid;
++
++		link_conf = link_conf_dereference_protected(vif, link_id);
++		if (!bcn_int || !link_conf)
++			continue;
++
++		spin_lock_bh(&ttlm->lock);
++		valid = ttlm->dtim_valid & BIT(link_id);
++		dtim_tsf = ttlm->dtim_tsf[link_id];
++		dtim_period = valid ? ttlm->dtim_period[link_id] :
++				      link_conf->dtim_period;
++		spin_unlock_bh(&ttlm->lock);
++
++		step = bcn_int * max_t(u8, dtim_period, 1);
++		if (!valid) {
++			tsf = hwsim_tbtt_at_or_after(target, step);
++		} else if (dtim_tsf >= target) {
++			tsf = dtim_tsf;
++		} else {
++			tsf = dtim_tsf + DIV64_U64_ROUND_UP(target - dtim_tsf,
++							    step) * step;
++		}
++
++		if (tsf > limit) {
++			if (tsf - step <= now)
++				return -ERANGE;
++			tsf -= step;
++		}
++
++		*switch_tsf = tsf;
++		return 0;
++	}
++
++	return -ENOLINK;
++}
++
++static int
++mac80211_hwsim_adv_ttlm_request(struct ieee80211_hw *hw,
++				struct ieee80211_vif *vif,
++				struct cfg80211_adv_ttlm_params *params)
++{
++	struct hwsim_vif_priv *vp = (void *)vif->drv_priv;
++	struct cfg80211_adv_ttlm_event event = {
++		.cmd = NL80211_CMD_ADV_TTLM_STARTED,
++		.cookie = params->cookie,
++	};
++	struct hwsim_adv_ttlm *ttlm = &vp->adv_ttlm;
++	unsigned long valid_links = vif->valid_links;
++	struct mac80211_hwsim_data *data = hw->priv;
++	struct ieee80211_bss_conf *link_conf;
++	u64 switch_tsf, busy;
++	unsigned int link_id;
++	int ret;
++
++	/* hwsim counts the mapping at the Beacon frames of a transmitted BSSID,
++	 * and mac80211 updates the element of a nontransmitted BSSID in none
++	 */
++	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		link_conf = link_conf_dereference_protected(vif, link_id);
++		if (link_conf && link_conf->nontransmitted)
++			return -EOPNOTSUPP;
++	}
++
++	ret = hwsim_adv_ttlm_switch_tsf(data, vif, params->links,
++					params->switch_time, &switch_tsf);
++	if (ret)
++		return ret;
++
++	spin_lock_bh(&ttlm->lock);
++	busy = ttlm->cookie;
++	spin_unlock_bh(&ttlm->lock);
++	if (busy)
++		return -EBUSY;
++
++	/* one TSF serves all links of the radio */
++	event.switch_tsf = (switch_tsf >> 10) & 0xffff;
++	for_each_set_bit(link_id, &valid_links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		u64 bcn_int = data->link_data[link_id].beacon_int;
++		u64 tbtt;
++
++		event.link_id = link_id;
++		event.tbtt_boottime = 0;
++		if (bcn_int) {
++			tbtt = hwsim_tbtt_at_or_after(switch_tsf, bcn_int);
++			event.tbtt_boottime =
++				ktime_to_ns(mac80211_hwsim_tsf_to_boottime(data, tbtt));
++		}
++		ieee80211_adv_ttlm_notify(vif, &event, GFP_KERNEL);
++	}
++
++	/* Only now can a Beacon frame establish the mapping, after the STARTED
++	 * events. The wiphy mutex keeps a cancel out until then.
++	 */
++	spin_lock_bh(&ttlm->lock);
++	ttlm->cookie = params->cookie;
++	ttlm->links = params->links;
++	ttlm->duration = params->duration;
++	ttlm->switch_tsf = switch_tsf;
++	ttlm->established = false;
++	ttlm->ended = false;
++	spin_unlock_bh(&ttlm->lock);
++
++	return 0;
++}
++
++static void
++mac80211_hwsim_adv_ttlm_cancel(struct ieee80211_hw *hw,
++			       struct ieee80211_vif *vif, u64 cookie)
++{
++	hwsim_adv_ttlm_end(vif, cookie);
++}
++
+ #ifdef CPTCFG_NL80211_TESTMODE
+ /*
+  * This section contains example code for using netlink
+@@ -4106,6 +4463,8 @@ static int mac80211_hwsim_change_vif_lin
+ 
+ 	wiphy_dbg(hw->wiphy, "%s:\n", __func__);
+ 
++	hwsim_adv_ttlm_dtim_clear(vif, rem | add);
++
+ 	for_each_set_bit(i, &rem, IEEE80211_MLD_MAX_NUM_LINKS) {
+ 		mac80211_hwsim_config_mac_nl(hw, old[i]->addr, false);
+ 		wiphy_dbg(hw->wiphy,
+@@ -4972,6 +5331,8 @@ static const struct ieee80211_ops mac802
+ 	.link_sta_statistics = mac80211_hwsim_link_sta_statistics,
+ 	.sta_state = mac80211_hwsim_sta_state,
+ 	.can_neg_ttlm = mac80211_hwsim_can_neg_ttlm,
++	.adv_ttlm_request = mac80211_hwsim_adv_ttlm_request,
++	.adv_ttlm_cancel = mac80211_hwsim_adv_ttlm_cancel,
+ };
+ 
+ struct hwsim_new_radio_params {
+@@ -6775,6 +7136,11 @@ static int mac80211_hwsim_new_radio(stru
+ 		hw->wiphy->iftype_ext_capab = mac80211_hwsim_iftypes_ext_capa;
+ 		hw->wiphy->num_iftype_ext_capab =
+ 			ARRAY_SIZE(mac80211_hwsim_iftypes_ext_capa);
++
++		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_BEACON_CRIT_UPDATE);
++		wiphy_ext_feature_set(hw->wiphy,
++				      NL80211_EXT_FEATURE_AP_ADV_TTLM);
+ 	} else {
+ 		ieee80211_hw_set(hw, HOST_BROADCAST_PS_BUFFERING);
+ 		ieee80211_hw_set(hw, PS_NULLFUNC_STACK);

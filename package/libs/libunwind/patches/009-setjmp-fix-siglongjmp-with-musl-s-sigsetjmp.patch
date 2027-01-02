@@ -1,0 +1,197 @@
+From 0b9f60b736bd84e9b4b96d2e299c7eca505574eb Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 13:43:48 +0100
+Subject: [PATCH] setjmp: fix siglongjmp() with musl's sigsetjmp()
+
+libunwind does not replace sigsetjmp(), so with musl, siglongjmp() has
+to resume musl's.  When asked to save the mask, musl's sigsetjmp()
+keeps the jmp_buf pointer in a callee-saved register (%rbx on x86_64,
+x19 on aarch64, s0 on riscv), calls setjmp() and passes the result to
+__sigsetjmp_tail(), which restores the signal mask saved in __ss when
+setjmp() returns a second time.  So jmp_buf[JB_RP] returns into
+sigsetjmp() itself, which needs that register to hold the jmp_buf
+pointer.  Otherwise sigsetjmp() tail-calls setjmp() and
+jmp_buf[JB_RP] is its caller.
+
+siglongjmp() does not restore that register:
+
+  - on x86_64 it aborts, because the mask cannot be passed in the two
+    EH registers, and resuming in musl's sigsetjmp() would crash on a
+    wrong %rbx anyway;
+  - on aarch64 the musl case returns straight to the caller of
+    sigsetjmp() using __fl, which skips restoring the mask, and reads
+    an uninitialized __fl when no mask was saved;
+  - on riscv the glibc path is used, which aborts as well.
+
+Either way, setjmp() saved the register in jmp_buf[0].  So resume at
+jmp_buf[JB_RP] with that value restored, and leave the mask to
+sigsetjmp().  Without a saved mask, the value is the caller's at the
+time of setjmp(), which is what longjmp() restores too.  The value is
+passed as a third EH argument and installed by _UI_siglongjmp_cont: its
+save slot is not necessarily known after unwinding through code
+without unwind info, as with musl's own functions, so setting the
+register itself could fail.  This needs no musl-specific mask handling
+either.
+
+This fixes test-setjmp on aarch64-linux-musl and riscv64-linux-musl,
+and on x86_64-linux-musl when libc can be unwound.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/tdep-aarch64/jmpbuf.h |  4 ++++
+ include/tdep-riscv/jmpbuf.h   |  5 +++++
+ include/tdep-x86_64/jmpbuf.h  |  7 +++++++
+ src/aarch64/siglongjmp.S      | 15 ++++++++++++++-
+ src/riscv/siglongjmp.S        |  9 ++++++++-
+ src/setjmp/siglongjmp.c       | 24 ++++++++++++++++++------
+ src/x86_64/siglongjmp.S       |  9 ++++++++-
+ 7 files changed, 64 insertions(+), 9 deletions(-)
+
+--- a/include/tdep-aarch64/jmpbuf.h
++++ b/include/tdep-aarch64/jmpbuf.h
+@@ -39,6 +39,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #  define JB_RP           14
+ # else /* assume MUSL */
+ #  define JB_RP           11
++/* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
++   while it calls setjmp(), and setjmp() stores that register in slot 0;
++   siglongjmp() has _UI_siglongjmp_cont restore it.  */
++#  define JB_MUSL_SIGSETJMP       1
+ # endif
+ #define JB_MASK_SAVED   15
+ #define JB_MASK         16
+--- a/include/tdep-riscv/jmpbuf.h
++++ b/include/tdep-riscv/jmpbuf.h
+@@ -43,6 +43,11 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ # define JB_MASK        39      /* __ss */
+ #endif
+ 
++/* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
++   while it calls setjmp(), and setjmp() stores that register in slot 0;
++   siglongjmp() has _UI_siglongjmp_cont restore it.  */
++#define JB_MUSL_SIGSETJMP       1
++
+ #else
+ /* https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/riscv/setjmp.S;h=0b92016b311b11aa9eeb62b38c670a262f1924c9;hb=HEAD */
+ #define JB_SP           13
+--- a/include/tdep-x86_64/jmpbuf.h
++++ b/include/tdep-x86_64/jmpbuf.h
+@@ -32,6 +32,13 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #define JB_RP           7
+ #define JB_MASK_SAVED   8
+ #define JB_MASK         9
++#if defined __linux__ && !defined __GLIBC__
++
++/* musl's sigsetjmp() keeps the jmp_buf pointer in a callee-saved register
++   while it calls setjmp(), and setjmp() stores that register in slot 0;
++   siglongjmp() has _UI_siglongjmp_cont restore it.  */
++#define JB_MUSL_SIGSETJMP       1
++#endif
+ 
+ #elif defined __FreeBSD__
+ 
+--- a/src/aarch64/siglongjmp.S
++++ b/src/aarch64/siglongjmp.S
+@@ -30,7 +30,20 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ 	.global _UI_siglongjmp_cont
+ 	.type _UI_siglongjmp_cont, @function
+ _UI_siglongjmp_cont:
+-#if defined(__linux__) || defined(__QNX__)
++#if defined(__linux__) && !defined(__GLIBC__)
++	.cfi_startproc
++	/*
++	 * musl, see siglongjmp.c:
++	 * x0 - return address
++	 * x1 - return value
++	 * x2 - value for x19
++	 */
++	mov	x30, x0
++	mov	x19, x2
++	mov	x0,  x1
++	ret
++	.cfi_endproc
++#elif defined(__linux__) || defined(__QNX__)
+ 	ret
+ #elif defined(__FreeBSD__)
+ 	.cfi_startproc
+--- a/src/riscv/siglongjmp.S
++++ b/src/riscv/siglongjmp.S
+@@ -1,8 +1,15 @@
+         .globl _UI_siglongjmp_cont
+         .globl _UI_longjmp_cont
+ 
+-        /* Restoring the signal mask is not implemented yet.  */
+ _UI_siglongjmp_cont:
++#if defined(__linux__) && !defined(__GLIBC__)
++        /* musl, see siglongjmp.c: a0 - return address, a1 - return value,
++           a2 - value for s0 */
++        mv      ra, a0
++        mv      s0, a2
++        mv      a0, a1
++#endif
++        /* Restoring the signal mask is not implemented otherwise.  */
+         ret
+ 
+         /* a0 - return address, a1 - return value */
+--- a/src/setjmp/siglongjmp.c
++++ b/src/setjmp/siglongjmp.c
+@@ -91,13 +91,25 @@ siglongjmp (sigjmp_buf env, int val)
+       /* default to resuming without restoring signal-mask */
+       cont = &_UI_longjmp_cont;
+ 
+-#if defined(__aarch64__) && defined(__linux__) && !defined(__GLIBC__)
+-      if (unw_set_reg (&c, UNW_REG_EH + 0, wp[22]) < 0
++#if defined(JB_MUSL_SIGSETJMP)
++      /* musl's sigsetjmp() tail-calls setjmp() when SAVEMASK is zero, so
++         wp[JB_RP] is its caller.  Otherwise it calls setjmp() with the
++         jmp_buf pointer in a callee-saved register, so wp[JB_RP] returns
++         into sigsetjmp(), which then restores the signal mask itself and
++         returns to its caller.  setjmp() stored that register in wp[0].
++         _UI_siglongjmp_cont restores it from the third EH argument: the
++         register's save slot is not necessarily known after unwinding
++         through code without unwind info.  Without a saved mask, wp[0]
++         is the caller's value of that register at setjmp() time, which
++         is what longjmp() restores too.  Either way the signal mask is
++         left to sigsetjmp().  */
++      if (unw_set_reg (&c, UNW_REG_EH + 0, wp[JB_RP]) < 0
+           || unw_set_reg (&c, UNW_REG_EH + 1, val) < 0
+-          || unw_set_reg (&c, UNW_REG_EH + 19, wp[24]) < 0
+-          || unw_set_reg (&c, UNW_REG_IP, (unw_word_t) (uintptr_t) cont))
++          || unw_set_reg (&c, UNW_REG_EH + 2, wp[0]) < 0
++          || unw_set_reg (&c, UNW_REG_IP,
++                          (unw_word_t) (uintptr_t) &_UI_siglongjmp_cont))
+         abort ();
+-#else /* !defined(__linux__) || defined(__GLIBC__) */
++#else /* !defined(JB_MUSL_SIGSETJMP) */
+       /* Order of evaluation is important here: if unw_resume()
+          restores signal mask, we must set it up appropriately, even
+          if wp[JB_MASK_SAVED] is FALSE.  */
+@@ -132,7 +144,7 @@ siglongjmp (sigjmp_buf env, int val)
+           || unw_set_reg (&c, UNW_REG_EH + 1, val) < 0
+           || unw_set_reg (&c, UNW_REG_IP, (unw_word_t) (uintptr_t) cont))
+         abort ();
+-#endif /* defined(__linux__) && !defined(__GLIBC__) */
++#endif /* !defined(JB_MUSL_SIGSETJMP) */
+ 
+       /* siglongjmp() restores the saved mask itself, and leaves the mask
+          alone when sigsetjmp() did not save one.  */
+--- a/src/x86_64/siglongjmp.S
++++ b/src/x86_64/siglongjmp.S
+@@ -33,7 +33,14 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ 	.type _UI_siglongjmp_cont, @function
+ _UI_siglongjmp_cont:
+ 	_CET_ENDBR
+-#if defined(__linux__) || defined(__QNX__)
++#if defined(__linux__) && !defined(__GLIBC__)
++	/* musl, see siglongjmp.c: %rax is the return address, %rdx the
++	   return value and %rcx the value for %rbx.  */
++	pushq	%rax
++	movq	%rcx, %rbx
++	movq	%rdx, %rax
++	retq
++#elif defined(__linux__) || defined(__QNX__)
+ 	retq
+ #elif defined(__FreeBSD__)
+ 	pushq	%rax		/* return address */

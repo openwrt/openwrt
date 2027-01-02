@@ -1,0 +1,100 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 12:40:00 +0100
+Subject: [PATCH] AP: Keep the PTK in the driver until a Deauthentication is
+ sent
+
+ap_sta_disconnect() sends the Deauthentication frame and then removes
+the PTK from the driver through the WPA_DEAUTH event, a fraction of a
+millisecond later. A driver that buffers the frame for a station in
+power save still holds it at that point, so it can no longer send a
+protected frame, and the station that wakes misses its Deauthentication.
+IEEE Std 802.11-2024 keeps the PTKSA until the Deauthentication frame
+is acknowledged or the attempts to transmit it are abandoned.
+
+Where the driver reports the TX status of the frame, leave the PTK in
+the driver at this point. The station entry, and with it the key, goes
+at the TX status or at the timeout of the wait for it, as on the other
+paths that send a Deauthentication before they remove the station. The
+state machine still drops its own copy of the PTK at once.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/sta_info.c
++++ b/src/ap/sta_info.c
+@@ -1413,6 +1413,10 @@ static void ap_sta_handle_disconnect(str
+ 		   hapd->conf->iface, MAC2STR(sta->addr));
+ 
+ 	sta->flags &= ~(WLAN_STA_AUTH | WLAN_STA_ASSOC);
++	/* IEEE Std 802.11-2024, 11.3.4.4: the PTKSA stays until the
++	 * Deauthentication frame is acknowledged or given up */
++	if (hapd->iface->drv_flags & WPA_DRIVER_FLAGS_DEAUTH_TX_STATUS)
++		wpa_auth_sta_keep_driver_ptk(sta->wpa_sm, true);
+ 	wpa_auth_sm_event(sta->wpa_sm, WPA_DEAUTH);
+ 	ieee802_1x_notify_port_enabled(sta->eapol_sm, 0);
+ 	sta->timeout_next = STA_REMOVE;
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -2465,13 +2465,8 @@ static int wpa_verify_key_mic(int akmp,
+ }
+ 
+ 
+-void wpa_remove_ptk(struct wpa_state_machine *sm)
++static void wpa_remove_driver_ptk(struct wpa_state_machine *sm)
+ {
+-	sm->PTK_valid = false;
+-	os_memset(&sm->PTK, 0, sizeof(sm->PTK));
+-
+-	wpa_auth_remove_ptksa(sm->wpa_auth, sm->addr, sm->pairwise);
+-
+ 	if (wpa_auth_set_key(sm->wpa_auth, 0, WPA_ALG_NONE, sm->addr, 0, NULL,
+ 			     0, KEY_FLAG_PAIRWISE))
+ 		wpa_printf(MSG_DEBUG,
+@@ -2481,6 +2476,28 @@ void wpa_remove_ptk(struct wpa_state_mac
+ 			     0, KEY_FLAG_PAIRWISE))
+ 		wpa_printf(MSG_DEBUG,
+ 			   "RSN: PTK Key ID 1 removal from the driver failed");
++}
++
++
++void wpa_auth_sta_keep_driver_ptk(struct wpa_state_machine *sm, bool keep)
++{
++	if (sm)
++		sm->keep_driver_ptk = keep;
++}
++
++
++void wpa_remove_ptk(struct wpa_state_machine *sm)
++{
++	sm->PTK_valid = false;
++	os_memset(&sm->PTK, 0, sizeof(sm->PTK));
++
++	wpa_auth_remove_ptksa(sm->wpa_auth, sm->addr, sm->pairwise);
++
++	if (sm->keep_driver_ptk)
++		wpa_printf(MSG_DEBUG,
++			   "RSN: Keep the PTK in the driver until the STA is removed");
++	else
++		wpa_remove_driver_ptk(sm);
+ 	sm->pairwise_set = false;
+ 	eloop_cancel_timeout(wpa_rekey_ptk, ELOOP_ALL_CTX, sm);
+ }
+--- a/src/ap/wpa_auth.h
++++ b/src/ap/wpa_auth.h
+@@ -503,6 +503,7 @@ int wpa_auth_sta_associated(struct wpa_a
+ 			    struct wpa_state_machine *sm);
+ void wpa_auth_sta_no_wpa(struct wpa_state_machine *sm);
+ void wpa_auth_sta_deinit(struct wpa_state_machine *sm);
++void wpa_auth_sta_keep_driver_ptk(struct wpa_state_machine *sm, bool keep);
+ void wpa_receive(struct wpa_authenticator *wpa_auth,
+ 		 struct wpa_state_machine *sm,
+ 		 u8 *data, size_t data_len, int link_id);
+--- a/src/ap/wpa_auth_i.h
++++ b/src/ap/wpa_auth_i.h
+@@ -67,6 +67,7 @@ struct wpa_state_machine {
+ 	bool PTK_valid;
+ 	bool pairwise_set;
+ 	bool tk_already_set;
++	bool keep_driver_ptk;
+ 	int keycount;
+ 	bool Pair;
+ 	struct wpa_key_replay_counter {

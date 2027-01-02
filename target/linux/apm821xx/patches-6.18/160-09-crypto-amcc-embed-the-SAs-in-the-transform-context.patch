@@ -1,0 +1,303 @@
+From f734392e734032fd82ae378afdd049e1d39e3018 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 23:58:15 -0800
+Subject: [PATCH] crypto: amcc - embed the SAs in the transform context
+
+Every setkey frees the transform's inbound and outbound SAs and
+allocates them again with kcalloc(GFP_ATOMIC), although setkey runs in
+process context and the SAs never grow beyond the 21 words of an
+AES-256-GCM SA.
+
+Embed both SAs in struct crypto4xx_ctx at that maximum size and clear
+them on setkey instead. crypto4xx_alloc_sa(), crypto4xx_free_sa() and
+the setkey error paths go away, as does the exit-time free. The crypto
+API frees the context with kfree_sensitive(), so the key is still
+wiped when the transform is destroyed; on rekey it is overwritten.
+
+Requests are unaffected: crypto4xx_build_pd() copies the SA into the
+descriptor's shadow SA at submission time, as before.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_alg.c  | 57 ++++++++++------------------
+ drivers/crypto/amcc/crypto4xx_core.c | 37 ------------------
+ drivers/crypto/amcc/crypto4xx_core.h | 28 ++++++++++++--
+ 3 files changed, 44 insertions(+), 78 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_alg.c
++++ b/drivers/crypto/amcc/crypto4xx_alg.c
+@@ -78,7 +78,8 @@ static inline int crypto4xx_crypt(struct
+ 		crypto4xx_memcpy_to_le32(iv, req->iv, ivlen);
+ 
+ 	return crypto4xx_build_pd(&req->base, ctx, req->src, req->dst,
+-		req->cryptlen, iv, ivlen, decrypt ? ctx->sa_in : ctx->sa_out,
++		req->cryptlen, iv, ivlen,
++		decrypt ? &ctx->sa_in.ctl : &ctx->sa_out.ctl,
+ 		ctx->sa_len, 0, NULL);
+ }
+ 
+@@ -123,22 +124,16 @@ static int crypto4xx_setkey_aes(struct c
+ {
+ 	struct crypto4xx_ctx *ctx = crypto_skcipher_ctx(cipher);
+ 	struct dynamic_sa_ctl *sa;
+-	int    rc;
+ 
+ 	if (keylen != AES_KEYSIZE_256 && keylen != AES_KEYSIZE_192 &&
+ 	    keylen != AES_KEYSIZE_128)
+ 		return -EINVAL;
+ 
+ 	/* Create SA */
+-	if (ctx->sa_in || ctx->sa_out)
+-		crypto4xx_free_sa(ctx);
+-
+-	rc = crypto4xx_alloc_sa(ctx, SA_AES128_LEN + (keylen-16) / 4);
+-	if (rc)
+-		return rc;
++	crypto4xx_init_sa(ctx, SA_AES128_LEN + (keylen-16) / 4);
+ 
+ 	/* Setup SA */
+-	sa = ctx->sa_in;
++	sa = &ctx->sa_in.ctl;
+ 
+ 	set_dynamic_sa_command_0(sa, SA_NOT_SAVE_HASH, (cm == CRYPTO_MODE_ECB ?
+ 				 SA_NOT_SAVE_IV : SA_SAVE_IV),
+@@ -159,8 +154,8 @@ static int crypto4xx_setkey_aes(struct c
+ 	sa->sa_contents.w = SA_AES_CONTENTS | (keylen << 2);
+ 	sa->sa_command_1.bf.key_len = keylen >> 3;
+ 
+-	memcpy(ctx->sa_out, ctx->sa_in, ctx->sa_len * 4);
+-	sa = ctx->sa_out;
++	memcpy(&ctx->sa_out, &ctx->sa_in, ctx->sa_len * 4);
++	sa = &ctx->sa_out.ctl;
+ 	sa->sa_command_0.bf.dir = DIR_OUTBOUND;
+ 	/*
+ 	 * SA_OPCODE_ENCRYPT is the same value as SA_OPCODE_DECRYPT.
+@@ -214,7 +209,7 @@ int crypto4xx_rfc3686_encrypt(struct skc
+ 
+ 	return crypto4xx_build_pd(&req->base, ctx, req->src, req->dst,
+ 				  req->cryptlen, iv, AES_IV_SIZE,
+-				  ctx->sa_out, ctx->sa_len, 0, NULL);
++				  &ctx->sa_out.ctl, ctx->sa_len, 0, NULL);
+ }
+ 
+ int crypto4xx_rfc3686_decrypt(struct skcipher_request *req)
+@@ -229,7 +224,7 @@ int crypto4xx_rfc3686_decrypt(struct skc
+ 
+ 	return crypto4xx_build_pd(&req->base, ctx, req->src, req->dst,
+ 				  req->cryptlen, iv, AES_IV_SIZE,
+-				  ctx->sa_out, ctx->sa_len, 0, NULL);
++				  &ctx->sa_out.ctl, ctx->sa_len, 0, NULL);
+ }
+ 
+ static int
+@@ -373,15 +368,10 @@ int crypto4xx_setkey_aes_ccm(struct cryp
+ 	if (rc)
+ 		return rc;
+ 
+-	if (ctx->sa_in || ctx->sa_out)
+-		crypto4xx_free_sa(ctx);
+-
+-	rc = crypto4xx_alloc_sa(ctx, SA_AES128_CCM_LEN + (keylen - 16) / 4);
+-	if (rc)
+-		return rc;
++	crypto4xx_init_sa(ctx, SA_AES128_CCM_LEN + (keylen - 16) / 4);
+ 
+ 	/* Setup SA */
+-	sa = (struct dynamic_sa_ctl *) ctx->sa_in;
++	sa = &ctx->sa_in.ctl;
+ 	sa->sa_contents.w = SA_AES_CCM_CONTENTS | (keylen << 2);
+ 
+ 	set_dynamic_sa_command_0(sa, SA_SAVE_HASH, SA_NOT_SAVE_IV,
+@@ -401,8 +391,8 @@ int crypto4xx_setkey_aes_ccm(struct cryp
+ 
+ 	crypto4xx_memcpy_to_le32(get_dynamic_sa_key_field(sa), key, keylen);
+ 
+-	memcpy(ctx->sa_out, ctx->sa_in, ctx->sa_len * 4);
+-	sa = (struct dynamic_sa_ctl *) ctx->sa_out;
++	memcpy(&ctx->sa_out, &ctx->sa_in, ctx->sa_len * 4);
++	sa = &ctx->sa_out.ctl;
+ 
+ 	set_dynamic_sa_command_0(sa, SA_SAVE_HASH, SA_NOT_SAVE_IV,
+ 				 SA_LOAD_HASH_FROM_SA, SA_LOAD_IV_FROM_STATE,
+@@ -437,7 +427,7 @@ static int crypto4xx_crypt_aes_ccm(struc
+ 	if (crypto4xx_aead_need_fallback(req, len, true, decrypt))
+ 		return crypto4xx_aead_fallback(req, ctx, decrypt);
+ 
+-	memcpy(tmp_sa, decrypt ? ctx->sa_in : ctx->sa_out, ctx->sa_len * 4);
++	memcpy(tmp_sa, decrypt ? &ctx->sa_in : &ctx->sa_out, ctx->sa_len * 4);
+ 	sa->sa_command_0.bf.digest_len = crypto_aead_authsize(aead) >> 2;
+ 
+ 	if (req->iv[0] == 1) {
+@@ -522,14 +512,9 @@ int crypto4xx_setkey_aes_gcm(struct cryp
+ 	if (rc)
+ 		return rc;
+ 
+-	if (ctx->sa_in || ctx->sa_out)
+-		crypto4xx_free_sa(ctx);
++	crypto4xx_init_sa(ctx, SA_AES128_GCM_LEN + (keylen - 16) / 4);
+ 
+-	rc = crypto4xx_alloc_sa(ctx, SA_AES128_GCM_LEN + (keylen - 16) / 4);
+-	if (rc)
+-		return rc;
+-
+-	sa  = (struct dynamic_sa_ctl *) ctx->sa_in;
++	sa  = &ctx->sa_in.ctl;
+ 
+ 	sa->sa_contents.w = SA_AES_GCM_CONTENTS | (keylen << 2);
+ 	set_dynamic_sa_command_0(sa, SA_SAVE_HASH, SA_NOT_SAVE_IV,
+@@ -553,18 +538,16 @@ int crypto4xx_setkey_aes_gcm(struct cryp
+ 		key, keylen);
+ 	if (rc) {
+ 		pr_err("GCM hash key setting failed = %d\n", rc);
+-		goto err;
++		memzero_explicit(&ctx->sa_in, sizeof(ctx->sa_in));
++		return rc;
+ 	}
+ 
+-	memcpy(ctx->sa_out, ctx->sa_in, ctx->sa_len * 4);
+-	sa = (struct dynamic_sa_ctl *) ctx->sa_out;
++	memcpy(&ctx->sa_out, &ctx->sa_in, ctx->sa_len * 4);
++	sa = &ctx->sa_out.ctl;
+ 	sa->sa_command_0.bf.dir = DIR_OUTBOUND;
+ 	sa->sa_command_0.bf.opcode = SA_OPCODE_ENCRYPT_HASH;
+ 
+ 	return 0;
+-err:
+-	crypto4xx_free_sa(ctx);
+-	return rc;
+ }
+ 
+ static inline int crypto4xx_crypt_aes_gcm(struct aead_request *req,
+@@ -586,7 +569,7 @@ static inline int crypto4xx_crypt_aes_gc
+ 
+ 	return crypto4xx_build_pd(&req->base, ctx, req->src, req->dst,
+ 				  len, iv, sizeof(iv),
+-				  decrypt ? ctx->sa_in : ctx->sa_out,
++				  decrypt ? &ctx->sa_in.ctl : &ctx->sa_out.ctl,
+ 				  ctx->sa_len, req->assoclen, rctx->dst);
+ }
+ 
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -128,33 +128,6 @@ static void crypto4xx_hw_init(struct cry
+ 	}
+ }
+ 
+-int crypto4xx_alloc_sa(struct crypto4xx_ctx *ctx, u32 size)
+-{
+-	ctx->sa_in = kcalloc(size, 4, GFP_ATOMIC);
+-	if (ctx->sa_in == NULL)
+-		return -ENOMEM;
+-
+-	ctx->sa_out = kcalloc(size, 4, GFP_ATOMIC);
+-	if (ctx->sa_out == NULL) {
+-		kfree(ctx->sa_in);
+-		ctx->sa_in = NULL;
+-		return -ENOMEM;
+-	}
+-
+-	ctx->sa_len = size;
+-
+-	return 0;
+-}
+-
+-void crypto4xx_free_sa(struct crypto4xx_ctx *ctx)
+-{
+-	kfree_sensitive(ctx->sa_in);
+-	ctx->sa_in = NULL;
+-	kfree_sensitive(ctx->sa_out);
+-	ctx->sa_out = NULL;
+-	ctx->sa_len = 0;
+-}
+-
+ /*
+  * alloc memory for the gather ring
+  * no need to alloc buf for the ring
+@@ -889,9 +862,6 @@ static void crypto4xx_ctx_init(struct cr
+ 			       struct crypto4xx_ctx *ctx)
+ {
+ 	ctx->dev = amcc_alg->dev;
+-	ctx->sa_in = NULL;
+-	ctx->sa_out = NULL;
+-	ctx->sa_len = 0;
+ }
+ 
+ static int crypto4xx_sk_init(struct crypto_skcipher *sk)
+@@ -913,16 +883,10 @@ static int crypto4xx_sk_init(struct cryp
+ 	return 0;
+ }
+ 
+-static void crypto4xx_common_exit(struct crypto4xx_ctx *ctx)
+-{
+-	crypto4xx_free_sa(ctx);
+-}
+-
+ static void crypto4xx_sk_exit(struct crypto_skcipher *sk)
+ {
+ 	struct crypto4xx_ctx *ctx =  crypto_skcipher_ctx(sk);
+ 
+-	crypto4xx_common_exit(ctx);
+ 	if (ctx->sw_cipher.cipher)
+ 		crypto_free_sync_skcipher(ctx->sw_cipher.cipher);
+ }
+@@ -951,7 +915,6 @@ static void crypto4xx_aead_exit(struct c
+ {
+ 	struct crypto4xx_ctx *ctx = crypto_aead_ctx(tfm);
+ 
+-	crypto4xx_common_exit(ctx);
+ 	crypto_free_aead(ctx->sw_cipher.aead);
+ }
+ 
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -16,6 +16,7 @@
+ #include <linux/hw_random.h>
+ #include <linux/scatterlist.h>
+ #include <linux/workqueue.h>
++#include <crypto/aes.h>
+ #include <crypto/internal/aead.h>
+ #include <crypto/internal/skcipher.h>
+ #include "crypto4xx_reg_def.h"
+@@ -114,10 +115,20 @@ struct crypto4xx_core_device {
+ 	struct crypto4xx_device dev;
+ };
+ 
++/* The largest SA any of the algorithms builds: AES-256-GCM. */
++#define CRYPTO4XX_SA_MAX_LEN	(SA_AES128_GCM_LEN + \
++				 (AES_KEYSIZE_256 - AES_KEYSIZE_128) / 4)
++
++union crypto4xx_sa_buf {
++	struct dynamic_sa_ctl ctl;
++	u32 w[CRYPTO4XX_SA_MAX_LEN];
++};
++static_assert(sizeof(union crypto4xx_sa_buf) <= sizeof(union shadow_sa_buf));
++
+ struct crypto4xx_ctx {
+ 	struct crypto4xx_device *dev;
+-	struct dynamic_sa_ctl *sa_in;
+-	struct dynamic_sa_ctl *sa_out;
++	union crypto4xx_sa_buf sa_in;
++	union crypto4xx_sa_buf sa_out;
+ 	__le32 iv_nonce;
+ 	u32 sa_len;
+ 	union {
+@@ -150,8 +161,17 @@ struct crypto4xx_alg {
+ #define BUILD_PD_ACCESS
+ #endif
+ 
+-int crypto4xx_alloc_sa(struct crypto4xx_ctx *ctx, u32 size);
+-void crypto4xx_free_sa(struct crypto4xx_ctx *ctx);
++/*
++ * Start a new pair of SAs of len words. Any old key is overwritten here,
++ * and the transform context is wiped when the transform is freed.
++ */
++static inline void crypto4xx_init_sa(struct crypto4xx_ctx *ctx, u32 len)
++{
++	memset(&ctx->sa_in, 0, sizeof(ctx->sa_in));
++	memset(&ctx->sa_out, 0, sizeof(ctx->sa_out));
++	ctx->sa_len = len;
++}
++
+ int crypto4xx_build_pd(struct crypto_async_request *req,
+ 		       struct crypto4xx_ctx *ctx,
+ 		       struct scatterlist *src,

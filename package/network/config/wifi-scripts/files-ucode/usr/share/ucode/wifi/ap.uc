@@ -47,6 +47,13 @@ function sae_password_option(config) {
 	return false;
 }
 
+/* SAE needs a passphrase or sae_password entries: a 64 hex digit key is a
+ * raw PSK */
+function sae_password_available(config) {
+	return !!config.ppsk || key_kind(config.key) == 'passphrase' || !!config.sae_station_passwords ||
+		sae_password_option(config);
+}
+
 function bss_refusal(config, band) {
 	const personal = config.auth_type in [ 'psk', 'psk2', 'sae', 'psk-sae', 'psk-sae-compat' ];
 	const kind = key_kind(config.key);
@@ -54,14 +61,12 @@ function bss_refusal(config, band) {
 	if (personal && !config.ppsk && kind == 'invalid')
 		return 'INVALID_WPA_PSK';
 
-	/* SAE needs a passphrase or sae_password entries: a 64 hex digit key is
-	 * a raw PSK */
-	const sae_only = config.auth_type == 'sae' || (config.auth_type == 'psk-sae-compat' && band == '6g');
+	/* outside 6 GHz, psk-sae-compat offers SAE in the RSNE Override element */
+	const sae_needed = config.auth_type in [ 'sae', 'psk-sae', 'psk-sae-compat' ];
 	const mld_sae = config.auth_type == 'psk' && config.rsno2_sae;
-	const sae_password = config.ppsk || kind == 'passphrase' || config.sae_station_passwords ||
-		sae_password_option(config);
+	const sae_password = sae_password_available(config);
 
-	if (personal && sae_only && !sae_password)
+	if (personal && sae_needed && !sae_password)
 		return 'SAE_NO_PASSWORD';
 	if (personal && mld_sae && !sae_password)
 		return 'MLD_SAE_NO_PASSWORD';
@@ -72,7 +77,7 @@ function bss_refusal(config, band) {
 
 	if (config.ieee80211r && config.wpa >= 2 &&
 	    !(config.ft_psk_generate_local ?? ft_psk_local_default(config)) &&
-	    (!config.r0kh || !config.r1kh) && !config.auth_secret && !config.key)
+	    (!config.r0kh || !config.r1kh) && !config.auth_server_shared_secret && !config.key)
 		return 'FT_KEY_CANT_BE_DERIVED';
 
 	return null;
@@ -103,8 +108,13 @@ function mld_links(link_config, dev_config, phy_features, rsno2) {
 }
 
 /* WPA3 Specification v3.5 14.2: an AP MLD includes an identical RSNE
- * Override 2 element on all links, so a link that needs it adds it to all */
+ * Override 2 element on all links, so a link that needs it adds it to all.
+ * With sae_ext_key 0 and no SAE password, the AP MLD sends none, so that a
+ * raw PSK keeps working. */
 function mld_rsno2(link_config, dev_config, phy_features) {
+	if (link_config.sae_ext_key === false && !sae_password_available(link_config))
+		return false;
+
 	for (let link in mld_links(link_config, dev_config, phy_features))
 		if (link.config.rsno2_sae)
 			return true;
@@ -254,12 +264,15 @@ function iface_auth_type(config, band, eht) {
 	if (config.auth_type in [ 'sae', 'psk-sae', 'psk-sae-compat' ] || config.rsno2_sae) {
 		config.sae_require_mfp = 1;
 		set_default(config, 'sae_groups', '19 20 21');
-		if (!config.ppsk) {
-			if (band == '6g')
-				set_default(config, 'sae_pwe', 1);
-			else
-				set_default(config, 'sae_pwe', 2);
-		}
+		/* IEEE 802.11be-2024 12.6.2: same RSNXE on all links, and hostapd
+		 * enables H2E for sae_pwe 0 on 6 GHz only */
+		if (config.sae_pwe === 0 && config.mlo && index(config.mlo_bands ?? [], '6g') >= 0 &&
+		    config.auth_type in [ 'sae', 'psk-sae' ])
+			delete config.sae_pwe;
+		if (band == '6g')
+			set_default(config, 'sae_pwe', 1);
+		else
+			set_default(config, 'sae_pwe', 2);
 	}
 
 	if (config.own_ip_addr)
@@ -401,7 +414,7 @@ function iface_rrm(config) {
 	set_default(config, 'rrm_beacon_report', config.ieee80211k);
 
 	append_vars(config, [
-		'rrm_neighbor_report', 'rrm_beacon_report', 'rnr', 'ftm_responder',
+		'rrm_neighbor_report', 'rrm_beacon_report', 'rnr',
 	]);
 }
 
@@ -412,6 +425,35 @@ function iface_ftm(config, phy_features) {
 	append_vars(config, [
 		'ftm_responder', 'lci', 'civic'
 	]);
+}
+
+const MACLIST_ADDR = /^-?[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/;
+const MACLIST_READ_LEN = 127;
+
+function maclist_read_valid(text) {
+	return substr(text, 0, 1) == '#' || match(text, MACLIST_ADDR);
+}
+
+/* hostapd_config_read_maclist() reads a line in parts of 127 bytes and checks
+ * each part as a line */
+function maclist_entry_valid(entry) {
+	for (let line in split(entry, '\n'))
+		for (let i = 0; i < length(line); i += MACLIST_READ_LEN)
+			if (!maclist_read_valid(substr(line, i, MACLIST_READ_LEN)))
+				return false;
+
+	return true;
+}
+
+/* hostapd_config_read_maclist() refuses the whole file for one invalid line */
+function maclist_filter(option, list) {
+	return filter(list ?? [], (entry) => {
+		if (maclist_entry_valid(entry))
+			return true;
+
+		warn(`Invalid ${option} entry '${entry}'\n`);
+		return false;
+	});
 }
 
 function iface_macfilter(config) {
@@ -435,17 +477,103 @@ function iface_macfilter(config) {
 
 	let file = fs.open(path, 'w');
 	if (!file) {
-		warn(`Failed to open ${path}`);
+		warn(`Failed to open ${path}\n`);
 		return;
 	}
 
-	if (config.maclist)
-		file.write(join('\n', config.maclist));
+	let maclist = maclist_filter('maclist', config.maclist);
+	if (length(maclist))
+		file.write(join('\n', maclist) + '\n');
 
 	let macfile = fs.readfile(config.macfile);
 	if (macfile)
 		file.write(macfile);
 	file.close();
+}
+
+const EPCS_EDCA = /^([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)$/;
+
+/* IEEE Std 802.11-2024 9.4.2.27: AIFSN 2 to 15, ECWmin and ECWmax 0 to 15,
+ * ECWmin not above ECWmax */
+function epcs_edca_parse(val) {
+	let m = match(val, EPCS_EDCA);
+
+	if (!m || +m[1] < 2 || +m[1] > 15 || +m[2] > 15 || +m[3] > 15 ||
+	    +m[2] > +m[3] || +m[4] > 65535)
+		return null;
+
+	return m;
+}
+
+const EPCS_STA_ADDR = /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/;
+const EPCS_STA_SEP = /[ \t\r\n]+/;
+const EPCS_ACS = [ 'be', 'bk', 'vi', 'vo' ];
+
+/* '<MLD address> [<ac> <AIFSN> <ECWmin> <ECWmax> <TXOP limit>]...' as one line
+ * of epcs_sta_file, or null: hostapd refuses the whole file for one invalid
+ * line */
+function epcs_sta_line(entry) {
+	let words = split(trim(entry), EPCS_STA_SEP);
+	let acs = {};
+
+	if (!match(words[0], EPCS_STA_ADDR))
+		return null;
+
+	for (let i = 1; i < length(words); i += 5) {
+		let ac = words[i];
+
+		if (index(EPCS_ACS, ac) < 0 || acs[ac] ||
+		    !epcs_edca_parse(join(' ', slice(words, i + 1, i + 5))))
+			return null;
+		acs[ac] = true;
+	}
+
+	return join(' ', words);
+}
+
+function iface_epcs(config) {
+	if (!config.mlo || !config.epcs)
+		return;
+
+	let path = `/var/run/hostapd-${config.ifname}.epcs`;
+	let file = fs.open(path, 'w');
+	if (!file) {
+		warn(`Failed to open ${path}\n`);
+		return;
+	}
+
+	let lines = [];
+	for (let entry in config.epcs_sta ?? []) {
+		let line = epcs_sta_line(entry);
+
+		if (line)
+			push(lines, line);
+		else
+			warn(`Invalid epcs_sta entry '${entry}'\n`);
+	}
+
+	file.write(join('\n', lines) + '\n');
+	file.close();
+
+	append('epcs', 1);
+	append('epcs_sta_file', path);
+
+	for (let ac in [ 'be', 'bk', 'vi', 'vo' ]) {
+		let val = config[`epcs_edca_${ac}`];
+		if (val == null)
+			continue;
+
+		let m = epcs_edca_parse(val);
+		if (!m) {
+			warn(`Invalid epcs_edca_${ac} '${val}'\n`);
+			continue;
+		}
+
+		append(`epcs_ac_${ac}_aifs`, m[1]);
+		append(`epcs_ac_${ac}_cwmin`, m[2]);
+		append(`epcs_ac_${ac}_cwmax`, m[3]);
+		append(`epcs_ac_${ac}_txop_limit`, m[4]);
+	}
 }
 
 function iface_vlan(interface, config, vlans) {
@@ -547,7 +675,7 @@ function iface_roaming(config) {
 
 	if (!config.ft_psk_generate_local) {
 		if (!config.r0kh || !config.r1kh) {
-			let ft_key = md5(`${config.mobility_domain}/${config.auth_secret ?? config.key}`);
+			let ft_key = md5(`${config.mobility_domain}/${config.auth_server_shared_secret ?? config.key}`);
 
 			set_default(config, 'r0kh', [ 'ff:ff:ff:ff:ff:ff,*,' + ft_key ]);
 			set_default(config, 'r1kh', [ '00:00:00:00:00:00,00:00:00:00:00:00,' + ft_key ]);
@@ -701,6 +829,73 @@ export function owe_transition(config, band) {
 	return config.encryption == 'owe' && !!config.owe_transition && band != '6g';
 };
 
+const BTWT_SCHED = /^[0-9]+ [0-9]+ [0-9]+ [0-9]+( (trigger|flow_type|recommendation|dl_tid|ul_tid)=[0-9]+)*$/;
+const BTWT_OPT_MAX = { trigger: 1, flow_type: 1, recommendation: 4, dl_tid: 255, ul_tid: 255 };
+const BTWT_RECOMMENDATION_RTWT = 4;
+
+/* A restricted TWT schedule takes the IDs 1 to 30 and TID bitmaps of at least
+ * one TID; no other schedule takes TID bitmaps */
+function btwt_tids_valid(id, opts) {
+	if (opts.recommendation != BTWT_RECOMMENDATION_RTWT)
+		return opts.dl_tid == null && opts.ul_tid == null;
+
+	return id >= 1 && id <= 30 && opts.dl_tid !== 0 && opts.ul_tid !== 0;
+}
+
+/* hostapd adds a schedule within these limits alone, and a btwt line that it
+ * cannot parse fails the whole configuration */
+function btwt_sched_valid(sched) {
+	if (!match(sched, BTWT_SCHED))
+		return false;
+
+	let f = split(sched, ' ');
+	let id = +f[0], duration = +f[1], mantissa = +f[2], exponent = +f[3];
+	if (id > 31 || duration < 1 || duration > 255 || mantissa < 1 ||
+	    mantissa > 65535 || exponent > 31)
+		return false;
+
+	/* hostapd reads the first occurrence of an option */
+	let opts = {};
+	for (let opt in slice(f, 4)) {
+		let kv = split(opt, '=');
+		if (+kv[1] > BTWT_OPT_MAX[kv[0]])
+			return false;
+		opts[kv[0]] ??= +kv[1];
+	}
+
+	if (!btwt_tids_valid(id, opts))
+		return false;
+
+	/* the service periods are whole TUs apart */
+	return !((mantissa << exponent) % 1024);
+}
+
+/* hostapd knows the broadcast TWT keys with HE alone; one wifi-iface serves
+ * every link of an AP MLD */
+function iface_btwt(config, htmode) {
+	if (!wildcard(htmode ?? '', 'HE*') && !wildcard(htmode ?? '', 'EHT*'))
+		return;
+
+	if (!config.btwt) {
+		append('he_btwt_disabled', 1);
+		return;
+	}
+
+	for (let sched in config.btwt_sched) {
+		if (!btwt_sched_valid(sched)) {
+			warn(`Invalid btwt_sched '${sched}'\n`);
+			continue;
+		}
+
+		append('btwt', sched);
+	}
+
+	if (config.btwt_demand)
+		append('btwt_demand', 1);
+	if (config.rtwt_demand)
+		append('rtwt_demand', 1);
+}
+
 export function generate(interface, data, config, vlans, stas, phy_features) {
 	config.ctrl_interface = '/var/run/hostapd';
 
@@ -742,6 +937,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 	iface_ftm(config, phy_features);
 
 	iface_macfilter(config);
+
+	iface_btwt(config, data.config.htmode);
 
 	iface_vlan(interface, config, vlans);
 
@@ -786,6 +983,8 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 
 	append_vars(config, [ 'rsn_override_mlo_compat' ]);
 
+	iface_epcs(config);
+
 	/* raw options */
 	for (let raw in config.hostapd_bss_options)
 		append_raw(raw);
@@ -794,6 +993,12 @@ export function generate(interface, data, config, vlans, stas, phy_features) {
 		append_raw('mld_ap=1');
 		if (data.config.radio != null)
 			append_raw('mld_link_id=' + data.config.radio);
+		if (config.mlo_emlsr === false)
+			append_raw('mld_emlsr=0');
+		if (config.mlo_emlmr === false)
+			append_raw('mld_emlmr=0');
+		if (config.mlo_emlsr_one_link)
+			append_raw('mld_emlsr_one_link=1');
 	}
 
 	if (config.default_macaddr)

@@ -1,0 +1,222 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 1 Dec 2026 22:00:00 +0100
+Subject: [PATCH] nl80211: set the EPCS state of a non-AP MLD on an AP MLD
+
+A driver that declares NL80211_EXT_FEATURE_AP_EPCS takes the EPCS
+priority access state of an associated non-AP MLD with
+NL80211_CMD_EPCS_CFG on the AP MLD interface (IEEE Std 802.11be-2024):
+NL80211_ATTR_MAC holds the MLD address of the station,
+NL80211_ATTR_EPCS enables the state, and each entry of
+NL80211_ATTR_MLO_LINKS gives the EDCA parameter set of one setup link in
+NL80211_ATTR_WIPHY_TXQ_PARAMS. A command without NL80211_ATTR_EPCS tears
+the state down.
+
+Add the driver op set_sta_epcs, WPA_DRIVER_FLAGS2_AP_EPCS from the
+extended feature, and the driver parameter ap_epcs=0, which clears the
+flag.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -668,6 +668,18 @@ int hostapd_drv_set_sta_ttlm(struct host
+ 
+ 	return hapd->driver->set_sta_ttlm(hapd->drv_priv, addr, ttlm);
+ }
++
++
++int hostapd_drv_set_sta_epcs(struct hostapd_data *hapd, const u8 *addr,
++			     const struct epcs_link_edca *links,
++			     size_t num_links)
++{
++	if (!hapd->driver || !hapd->drv_priv || !hapd->driver->set_sta_epcs)
++		return -EOPNOTSUPP;
++
++	return hapd->driver->set_sta_epcs(hapd->drv_priv, addr, links,
++					  num_links);
++}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -74,6 +74,9 @@ int hostapd_drv_adv_ttlm_request(struct
+ 				 u32 switch_time, u32 duration, u64 *cookie);
+ int hostapd_drv_set_sta_ttlm(struct hostapd_data *hapd, const u8 *addr,
+ 			     const struct eht_neg_ttlm *ttlm);
++int hostapd_drv_set_sta_epcs(struct hostapd_data *hapd, const u8 *addr,
++			     const struct epcs_link_edca *links,
++			     size_t num_links);
+ int hostapd_set_ieee8021x(struct hostapd_data *hapd,
+ 			  struct wpa_bss_params *params);
+ int hostapd_get_seqnum(const char *ifname, struct hostapd_data *hapd,
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -3243,6 +3243,18 @@ struct eht_neg_ttlm {
+ 	u16 ulink[EHT_TTLM_NUM_TIDS];
+ };
+ 
++/* The EPCS EDCA parameter set of one link, the ACs in ACI order (AC_BE,
++ * AC_BK, AC_VI, AC_VO), CWmin and CWmax as 2^ECW - 1 */
++struct epcs_link_edca {
++	u8 link_id;
++	struct {
++		u8 aifsn;
++		u16 cw_min;
++		u16 cw_max;
++		u16 txop_limit; /* in units of 32 us */
++	} ac[4];
++};
++
+ /*
+  * IEEE Std 802.11be-2024, 9.4.2.326 QoS Characteristics element,
+  * Table 9-417w (Direction subfield encoding)
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2732,6 +2732,9 @@ struct wpa_driver_capa {
+  * profile in the Beacon frames of the transmitted BSSID, see
+  * mbssid_data::crit_update */
+ #define WPA_DRIVER_FLAGS2_MBSSID_CRIT_UPDATE	0x0000800000000000ULL
++/** Driver applies the EPCS priority access state of a non-AP MLD, see
++ * set_sta_epcs */
++#define WPA_DRIVER_FLAGS2_AP_EPCS		0x0001000000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -6006,6 +6009,18 @@ struct wpa_driver_ops {
+ 			    const struct eht_neg_ttlm *ttlm);
+ 
+ 	/**
++	 * set_sta_epcs - Set the EPCS priority access state of a non-AP MLD
++	 * @priv: Private driver interface data
++	 * @addr: MLD address of the associated non-AP MLD
++	 * @links: EDCA parameter set of each setup link, or %NULL to tear down
++	 * @num_links: Number of entries in @links
++	 * Returns: 0 on success, negative errno on failure
++	 */
++	int (*set_sta_epcs)(void *priv, const u8 *addr,
++			    const struct epcs_link_edca *links,
++			    size_t num_links);
++
++	/**
+ 	 * is_drv_shared - Check whether the driver interface is shared
+ 	 * @priv: Private driver interface data from init()
+ 	 * @link_id: Link ID to match
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -11346,6 +11346,9 @@ static int nl80211_set_param(void *priv,
+ 	if (os_strstr(param, "ap_neg_ttlm=0"))
+ 		drv->capa.flags2 &= ~WPA_DRIVER_FLAGS2_AP_NEG_TTLM;
+ 
++	if (os_strstr(param, "ap_epcs=0"))
++		drv->capa.flags2 &= ~WPA_DRIVER_FLAGS2_AP_EPCS;
++
+ 	if (os_strstr(param, "no_rrm=1")) {
+ 		drv->no_rrm = 1;
+ 
+@@ -12331,6 +12334,86 @@ static int nl80211_set_ttlm(void *priv,
+ }
+ 
+ 
++static int nl80211_put_epcs_link(struct nl_msg *msg, int idx,
++				 const struct epcs_link_edca *link)
++{
++	static const u8 queue[4] = {
++		NL80211_TXQ_Q_BE, NL80211_TXQ_Q_BK, NL80211_TXQ_Q_VI,
++		NL80211_TXQ_Q_VO
++	};
++	struct nlattr *entry, *txq, *params;
++	int ac;
++
++	entry = nla_nest_start(msg, idx);
++	if (!entry ||
++	    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link->link_id))
++		return -1;
++
++	txq = nla_nest_start(msg, NL80211_ATTR_WIPHY_TXQ_PARAMS);
++	if (!txq)
++		return -1;
++
++	for (ac = 0; ac < 4; ac++) {
++		params = nla_nest_start(msg, ac + 1);
++		if (!params ||
++		    nla_put_u8(msg, NL80211_TXQ_ATTR_QUEUE, queue[ac]) ||
++		    nla_put_u16(msg, NL80211_TXQ_ATTR_TXOP,
++				link->ac[ac].txop_limit) ||
++		    nla_put_u16(msg, NL80211_TXQ_ATTR_CWMIN,
++				link->ac[ac].cw_min) ||
++		    nla_put_u16(msg, NL80211_TXQ_ATTR_CWMAX,
++				link->ac[ac].cw_max) ||
++		    nla_put_u8(msg, NL80211_TXQ_ATTR_AIFS, link->ac[ac].aifsn))
++			return -1;
++		nla_nest_end(msg, params);
++	}
++
++	nla_nest_end(msg, txq);
++	nla_nest_end(msg, entry);
++	return 0;
++}
++
++
++static int nl80211_set_sta_epcs(void *priv, const u8 *addr,
++				const struct epcs_link_edca *links,
++				size_t num_links)
++{
++	struct i802_bss *bss = priv;
++	struct nlattr *nest;
++	struct nl_msg *msg;
++	size_t i;
++	int ret;
++
++	msg = nl80211_bss_msg(bss, 0, NL80211_CMD_EPCS_CFG);
++	if (!msg || nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, addr))
++		goto fail;
++
++	if (links) {
++		if (nla_put_flag(msg, NL80211_ATTR_EPCS))
++			goto fail;
++
++		nest = nla_nest_start(msg, NL80211_ATTR_MLO_LINKS);
++		if (!nest)
++			goto fail;
++		for (i = 0; i < num_links; i++) {
++			if (nl80211_put_epcs_link(msg, i + 1, &links[i]))
++				goto fail;
++		}
++		nla_nest_end(msg, nest);
++	}
++
++	ret = send_and_recv_cmd(bss->drv, msg);
++	wpa_printf(MSG_DEBUG, "nl80211: EPCS of " MACSTR " %s: ret=%d (%s)",
++		   MAC2STR(addr), links ? "enabled" : "torn down", ret,
++		   strerror(-ret));
++	return ret;
++
++fail:
++	nlmsg_free(msg);
++	return -ENOBUFS;
++}
++
++
+ static int driver_nl80211_link_remove(void *priv, enum wpa_driver_if_type type,
+ 				      const char *ifname, u8 link_id)
+ {
+@@ -17798,6 +17881,7 @@ const struct wpa_driver_ops wpa_driver_n
+ 	.link_remove = driver_nl80211_link_remove,
+ 	.adv_ttlm_request = nl80211_adv_ttlm_request,
+ 	.set_sta_ttlm = nl80211_set_sta_ttlm,
++	.set_sta_epcs = nl80211_set_sta_epcs,
+ 	.is_drv_shared = nl80211_is_drv_shared,
+ 	.link_sta_remove = wpa_driver_nl80211_link_sta_remove,
+ 	.can_share_drv = wpa_driver_nl80211_can_share_drv,
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -628,6 +628,8 @@ static void wiphy_info_ext_feature_flags
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_NEG_TTLM))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_NEG_TTLM;
++	if (ext_feature_isset(ext_features, len, NL80211_EXT_FEATURE_AP_EPCS))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_EPCS;
+ 	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_STA_PROF_CNTDWN))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_STA_PROF_CNTDWN;

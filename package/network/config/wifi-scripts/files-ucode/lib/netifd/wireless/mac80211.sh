@@ -8,6 +8,7 @@ import * as supplicant from 'wifi.supplicant';
 import * as hostapd from 'wifi.hostapd';
 import * as netifd from 'wifi.netifd';
 import * as iface from 'wifi.iface';
+import * as txq from 'wifi.txq';
 import { find_phy } from 'wifi.utils';
 import * as nl80211 from 'nl80211';
 import * as fs from 'fs';
@@ -112,6 +113,8 @@ function setup_phy(phy, config, data) {
 		system(`iw phy ${phy} set frag ${config.frag}`);
 	if (config.rts)
 		system(`iw phy ${phy} set rts ${config.rts}`);
+
+	txq.setup(phy, config);
 }
 
 function iw_htmode(config) {
@@ -142,10 +145,13 @@ function iw_htmode(config) {
 	case "VHT80":
 	case "HE80":
 	case "EHT80":
+		return "80MHz";
+	case "VHT160":
 	case "HE160":
 	case "EHT160":
+		return "160MHz";
 	case "EHT320":
-		return "80MHZ";
+		return "320MHz";
 	case "NONE":
 	case "NOHT":
 		return "NOHT";
@@ -278,7 +284,7 @@ function setup() {
 		config_add(config, "freq", data.config.frequency);
 		config_add(config, "htmode", iw_htmode(data.config));
 		if (mode != "monitor") {
-			let basic_rate_list = v.config.basic_rate ?? data.config.basic_rate;
+			let basic_rate_list = v.config.basic_rate ?? data.config.basic_rates;
 			config_add(config, "basic-rates", supplicant.ratelist(basic_rate_list));
 			config_add(config, "mcast-rate", supplicant.ratestr(v.config.mcast_rate));
 			config_add(config, "beacon-interval", data.config.beacon_int);
@@ -328,6 +334,7 @@ function teardown() {
 	log(`Tearing down ${data.data.phy}`);
 
 	reset_config(data.data.phy, data.data.radio);
+	txq.teardown(data.data.phy, data.data.radio);
 
 	return 0;
 }

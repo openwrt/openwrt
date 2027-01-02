@@ -1,23 +1,15 @@
 #!/bin/sh
 
-preinit_mount_factory_data() {
-	local mtd_path
-
-	. /lib/functions.sh
-	. /lib/functions/system.sh
-
-	case $(board_name) in
+preinit_mount_factory_partitions() {
+	case "$(board_name)" in
 	tplink,eap610-outdoor|\
 	tplink,eap620-hd-v2|\
 	tplink,eap620-hd-v3|\
 	tplink,eap623-outdoor-hd-v1|\
 	tplink,eap625-outdoor-hd-v1)
-		mtd_path=$(find_mtd_chardev "factory_data")
-		ubiattach --dev-path="$mtd_path" --devn=1
-		mkdir /tmp/factory_data
-		mount -o ro,noatime -t ubifs ubi1:ubi_factory_data /tmp/factory_data
+		preinit_mount_factory_data "factory_data" 1
 		;;
 	esac
 }
 
-boot_hook_add preinit_main preinit_mount_factory_data
+boot_hook_add preinit_main preinit_mount_factory_partitions

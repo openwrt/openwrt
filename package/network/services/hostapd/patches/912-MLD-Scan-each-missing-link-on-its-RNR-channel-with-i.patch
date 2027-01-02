@@ -1,0 +1,209 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 16:05:18 +0100
+Subject: [PATCH] MLD: Scan each missing link on its RNR channel with its own
+ BSSID
+
+wpa_supplicant_connect_ml_missing() sends the ML probe request on the
+channel of the association link only. Where the AP MLD does not answer
+it with a complete per-STA profile of a missing link, the scan does not
+refresh the BSS entry of that link, and the association goes on without
+the link. This happens after an affiliated AP moved to another channel:
+the Reduced Neighbor Report gives the new channel, while the BSS entry
+of the link is still on the old one.
+
+The channels of the missing links cannot be added to the ML probe scan.
+A scan request carries a single BSSID, and IEEE Std 802.11be-2024,
+35.3.4.2 requires the BSSID of an AP in the Address 3 field of a
+multi-link probe request.
+
+After the ML probe, take the links that are still missing and scan each
+of them with a scan of its own, on the channel that the RNR reports for
+the link and with the BSSID of that link, as a scan for a specific
+BSSID does. mac80211 then sets both the Address 1 and the Address 3
+field of the Probe Request frame to that BSSID. The Probe Request frame
+carries no Multi-Link element. Each missing link gets at most one such
+scan per connection attempt, and a link with no channel in the RNR gets
+none. The association starts after the last scan, as before after the
+ML probe.
+
+Move the manual scan setup that the ML probe and the link scans share
+into wpas_ml_scan_prepare().
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -2140,11 +2140,100 @@ static void wpa_supplicant_scan_abort_re
+ }
+ 
+ 
++static int wpas_ml_scan_prepare(struct wpa_supplicant *wpa_s,
++				struct wpa_ssid *ssid, int freq)
++{
++	int *freqs;
++
++	freqs = os_calloc(2, sizeof(int));
++	if (!freqs)
++		return -1;
++	freqs[0] = freq;
++
++	wpa_s->manual_scan_passive = 0;
++	wpa_s->manual_scan_use_id = 0;
++	wpa_s->manual_scan_only_new = 0;
++	wpa_s->scan_id_count = 0;
++	os_free(wpa_s->manual_scan_freqs);
++	wpa_s->manual_scan_freqs = freqs;
++
++	if (ssid && ssid->ssid_len) {
++		os_free(wpa_s->ssids_from_scan_req);
++		wpa_s->num_ssids_from_scan_req = 0;
++
++		wpa_s->ssids_from_scan_req =
++			os_zalloc(sizeof(struct wpa_ssid_value));
++		if (wpa_s->ssids_from_scan_req) {
++			wpa_printf(MSG_DEBUG,
++				   "MLD: Scan with direct SSID");
++
++			wpa_s->num_ssids_from_scan_req = 1;
++			wpa_s->ssids_from_scan_req[0].ssid_len = ssid->ssid_len;
++			os_memcpy(wpa_s->ssids_from_scan_req[0].ssid,
++				  ssid->ssid, ssid->ssid_len);
++		}
++	}
++
++	wpa_s->normal_scans = 0;
++	wpa_s->scan_req = MANUAL_SCAN_REQ;
++	wpa_s->after_wps = 0;
++	wpa_s->known_wps_freq = 0;
++
++	return 0;
++}
++
++
++/*
++ * An ML probe request needs the BSSID of an AP in Address 3 (IEEE Std
++ * 802.11be-2024, 35.3.4.2), and a scan request carries a single BSSID. Scan
++ * each link that is still missing after the ML probe on its own, addressed to
++ * the BSSID of that link on the channel that the RNR reports for it.
++ */
++static bool ml_link_missing_scan(struct wpa_supplicant *wpa_s,
++				 struct wpa_bss *bss, struct wpa_ssid *ssid)
++{
++	u16 missing_links = 0;
++	int link_id;
++
++	wpa_bss_get_usable_links(wpa_s, bss, ssid, &missing_links);
++	missing_links &= ~wpa_bss_parse_reconf_ml_element(wpa_s, bss);
++	missing_links &= ~wpa_s->ml_probe_scanned_links;
++
++	for_each_link(missing_links, link_id) {
++		int freq = bss->mld_links[link_id].freq;
++
++		if (freq <= 0)
++			continue;
++
++		if (wpas_ml_scan_prepare(wpa_s, ssid, freq))
++			return false;
++
++		wpa_s->ml_probe_scanned_links |= BIT(link_id);
++		os_memcpy(wpa_s->next_scan_bssid,
++			  bss->mld_links[link_id].bssid, ETH_ALEN);
++		wpa_s->next_scan_bssid_wildcard_ssid = 0;
++
++		wpa_dbg(wpa_s, MSG_DEBUG,
++			"MLD: Scan for missing link %d (" MACSTR ") on %d MHz",
++			link_id, MAC2STR(bss->mld_links[link_id].bssid), freq);
++
++		wpa_supplicant_req_scan(wpa_s, 0, 0);
++		return true;
++	}
++
++	return false;
++}
++
++
+ static bool ml_link_probe_scan(struct wpa_supplicant *wpa_s)
+ {
+ 	if (!wpa_s->ml_connect_probe_ssid || !wpa_s->ml_connect_probe_bss)
+ 		return false;
+ 
++	if (ml_link_missing_scan(wpa_s, wpa_s->ml_connect_probe_bss,
++				 wpa_s->ml_connect_probe_ssid))
++		return true;
++
+ 	wpa_msg(wpa_s, MSG_DEBUG,
+ 		"Request association with " MACSTR " after ML probe",
+ 		MAC2STR(wpa_s->ml_connect_probe_bss->bssid));
+@@ -2163,7 +2252,6 @@ static int wpa_supplicant_connect_ml_mis
+ 					     struct wpa_bss *selected,
+ 					     struct wpa_ssid *ssid)
+ {
+-	int *freqs;
+ 	u16 missing_links = 0, removed_links, usable_links;
+ 
+ 	if (!((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_MLO) &&
+@@ -2185,22 +2273,12 @@ static int wpa_supplicant_connect_ml_mis
+ 		"MLD: Doing an ML probe for missing links 0x%04x",
+ 		missing_links);
+ 
+-	freqs = os_malloc(sizeof(int) * 2);
+-	if (!freqs)
++	if (wpas_ml_scan_prepare(wpa_s, ssid, selected->freq))
+ 		return 0;
+ 
+ 	wpa_s->ml_connect_probe_ssid = ssid;
+ 	wpa_s->ml_connect_probe_bss = selected;
+-
+-	freqs[0] = selected->freq;
+-	freqs[1] = 0;
+-
+-	wpa_s->manual_scan_passive = 0;
+-	wpa_s->manual_scan_use_id = 0;
+-	wpa_s->manual_scan_only_new = 0;
+-	wpa_s->scan_id_count = 0;
+-	os_free(wpa_s->manual_scan_freqs);
+-	wpa_s->manual_scan_freqs = freqs;
++	wpa_s->ml_probe_scanned_links = 0;
+ 
+ 	os_memcpy(wpa_s->ml_probe_bssid, selected->bssid, ETH_ALEN);
+ 
+@@ -2216,29 +2294,8 @@ static int wpa_supplicant_connect_ml_mis
+ 	else
+ 		wpa_s->ml_probe_mld_id = 0;
+ 
+-	if (ssid && ssid->ssid_len) {
+-		os_free(wpa_s->ssids_from_scan_req);
+-		wpa_s->num_ssids_from_scan_req = 0;
+-
+-		wpa_s->ssids_from_scan_req =
+-			os_zalloc(sizeof(struct wpa_ssid_value));
+-		if (wpa_s->ssids_from_scan_req) {
+-			wpa_printf(MSG_DEBUG,
+-				   "MLD: ML probe: With direct SSID");
+-
+-			wpa_s->num_ssids_from_scan_req = 1;
+-			wpa_s->ssids_from_scan_req[0].ssid_len = ssid->ssid_len;
+-			os_memcpy(wpa_s->ssids_from_scan_req[0].ssid,
+-				  ssid->ssid, ssid->ssid_len);
+-		}
+-	}
+-
+ 	wpa_s->ml_probe_links = missing_links;
+ 
+-	wpa_s->normal_scans = 0;
+-	wpa_s->scan_req = MANUAL_SCAN_REQ;
+-	wpa_s->after_wps = 0;
+-	wpa_s->known_wps_freq = 0;
+ 	wpa_supplicant_req_scan(wpa_s, 0, 0);
+ 
+ 	return 1;
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1047,6 +1047,7 @@ struct wpa_supplicant {
+ 	u8 ml_probe_bssid[ETH_ALEN];
+ 	int ml_probe_mld_id;
+ 	u16 ml_probe_links;
++	u16 ml_probe_scanned_links;
+ 
+ 	u64 drv_flags;
+ 	u64 drv_flags2;

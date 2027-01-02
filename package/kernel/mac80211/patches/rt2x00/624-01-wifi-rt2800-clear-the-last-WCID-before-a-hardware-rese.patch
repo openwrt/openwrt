@@ -1,0 +1,32 @@
+From 4c3b4e5c21d08dbeef706180b805fc7785b763ec Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Mon, 21 Dec 2026 02:10:51 +0000
+Subject: [PATCH] wifi: rt2800: clear the last WCID before a hardware reset
+
+rt2800_pre_reset_hw() clears the WCID table and frees the WCIDs before
+mac80211 adds the stations again after a hardware restart, but its loop
+stops before WCID_END, which rt2800_sta_add() hands out as the last
+WCID. When the station that had it is added again, its WCID changes,
+WCID_END stays taken, and its entry in the table keeps pointing to the
+station after the station was removed and freed.
+
+Clear WCID_END as well.
+
+Fixes: 09db3b000619 ("rt2800: add pre_reset_hw callback")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1993,7 +1993,7 @@ void rt2800_pre_reset_hw(struct rt2x00_d
+ 	struct queue_entry *entry;
+ 	int i, wcid;
+ 
+-	for (wcid = WCID_START; wcid < WCID_END; wcid++) {
++	for (wcid = WCID_START; wcid <= WCID_END; wcid++) {
+ 		drv_data->wcid_to_sta[wcid - WCID_START] = NULL;
+ 		__clear_bit(wcid - WCID_START, drv_data->sta_ids);
+ 	}

@@ -1059,9 +1059,6 @@ pcie_rc_initialize(int pcie_port)
 		/* Clear status registers */
 		pcie_status_register_clear(pcie_port);
 
-#ifdef CONFIG_PCI_MSI
-		pcie_msi_init(pcie_port);
-#endif /* CONFIG_PCI_MSI */
 		pcie_rc_cfg_reg_setup(pcie_port);
 
 		/* Once link is up, break out */

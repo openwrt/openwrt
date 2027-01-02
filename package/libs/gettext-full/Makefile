@@ -8,16 +8,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gettext-full
-PKG_VERSION:=0.24.2
+PKG_VERSION:=1.0
 PKG_RELEASE:=1
 
 PKG_SOURCE:=gettext-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=@GNU/gettext
-PKG_HASH:=fcc0187f597aef6bc5bc95c629db1126315beb196b20570eaec6a4941850f7c5
+PKG_HASH:=71132a3fb71e68245b8f2ac4e9e97137d3e5c02f415636eb508ae607bc01add7
 PKG_BUILD_DIR:=$(BUILD_DIR)/gettext-$(PKG_VERSION)
 HOST_BUILD_DIR:=$(BUILD_DIR_HOST)/gettext-$(PKG_VERSION)
 
-PKG_MAINTAINER:=Jo-Philipp Wich <jo@mein.io>
+PKG_MAINTAINER:=
 PKG_LICENSE:=LGPL-2.1-or-later
 PKG_LICENSE_FILES:=gettext-runtime/intl/COPYING.LIB
 PKG_CPE_ID:=cpe:/a:gnu:gettext
@@ -43,11 +43,12 @@ PKG_SUBDIRS:= \
 		libgrep \
 		libtextstyle \
 		m4 \
-		misc \
 		po \
 		projects \
 		src \
 		styles \
+		autotools \
+		wizard \
 		gettext-runtime \
 		gettext-tools \
 	,$$$$(wildcard $$$$(dir)) )
@@ -85,13 +86,14 @@ CONFIGURE_ARGS += \
 	--disable-rpath \
 	--enable-nls \
 	--disable-java \
+	--disable-d \
+	--disable-modula2 \
 	--disable-openmp \
 	--disable-curses \
-	--with-included-gettext \
+	--with-included-libintl \
 	--without-libintl-prefix \
-	--without-libexpat-prefix \
 	--with-libunistring-prefix=$(STAGING_DIR)/usr \
-	--with-libxml2-prefix=$(STAGING_DIR) \
+	--with-libxml2-prefix=$(STAGING_DIR)/usr \
 	--without-emacs
 
 HOST_CONFIGURE_ARGS += \
@@ -100,8 +102,11 @@ HOST_CONFIGURE_ARGS += \
 	--disable-libasprintf \
 	--disable-rpath \
 	--disable-java \
+	--disable-d \
+	--disable-modula2 \
 	--disable-openmp \
 	--without-emacs \
+	--without-selinux \
 	--with-libiconv-prefix=$(STAGING_DIR_HOSTPKG) \
 	--with-libunistring-prefix=$(STAGING_DIR_HOSTPKG) \
 	--with-libxml2-prefix=$(STAGING_DIR_HOSTPKG)
@@ -114,6 +119,8 @@ HOST_CFLAGS += $(HOST_FPIC)
 define Host/Bootstrap
 	( \
 		cd $(HOST_BUILD_DIR); \
+		$(AM_TOOL_PATHS) \
+		$(STAGING_DIR_HOST)/bin/libtoolize --copy --force && \
 		$(AM_TOOL_PATHS) \
 		./autogen.sh \
 	)
@@ -137,6 +144,8 @@ endef
 define Build/Bootstrap
 	( \
 		cd $(PKG_BUILD_DIR); \
+		$(AM_TOOL_PATHS) \
+		$(STAGING_DIR_HOST)/bin/libtoolize --copy --force && \
 		$(AM_TOOL_PATHS) \
 		./autogen.sh \
 	)

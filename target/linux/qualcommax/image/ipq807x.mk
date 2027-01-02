@@ -2,8 +2,7 @@ DTS_DIR := $(DTS_DIR)/qcom
 DEVICE_VARS += NETGEAR_BOARD_ID NETGEAR_FLASH_SCRIPT NETGEAR_HW_ID TPLINK_SUPPORT_STRING ZYXEL_MODEL_ID
 
 define Build/asus-fake-ramdisk
-	rm -rf $(KDIR)/tmp/fakerd
-	dd if=/dev/zero bs=32 count=1 > $(KDIR)/tmp/fakerd
+	dd if=/dev/zero bs=32 count=1 > $@.fakerd
 	$(info KERNEL_INITRAMFS is $(KERNEL_INITRAMFS))
 endef
 
@@ -11,10 +10,10 @@ define Build/asus-fake-rootfs
 	$(eval comp=$(word 1,$(1)))
 	$(eval filepath=$(word 2,$(1)))
 	$(eval filecont=$(word 3,$(1)))
-	rm -rf $(KDIR)/tmp/fakefs $(KDIR)/tmp/fakehsqs
-	mkdir -p $(KDIR)/tmp/fakefs/$$(dirname $(filepath))
-	echo '$(filecont)' > $(KDIR)/tmp/fakefs/$(filepath)
-	$(STAGING_DIR_HOST)/bin/mksquashfs4 $(KDIR)/tmp/fakefs $(KDIR)/tmp/fakehsqs -comp $(comp) \
+	rm -rf $@.fakefs $@.fakehsqs
+	mkdir -p $@.fakefs/$$(dirname $(filepath))
+	echo '$(filecont)' > $@.fakefs/$(filepath)
+	$(STAGING_DIR_HOST)/bin/mksquashfs4 $@.fakefs $@.fakehsqs -comp $(comp) \
 		-b 4096 -no-exports -no-sparse -no-xattrs -all-root -noappend \
 		$(wordlist 4,$(words $(1)),$(1))
 endef
@@ -25,12 +24,10 @@ define Build/asus-trx
 endef
 
 define Build/netgear-rbx750_850-qsdk-ipq-factory
-	$(CP) $(NETGEAR_FLASH_SCRIPT) $(KDIR_TMP)/
-
 	echo "VERSION : V8.0.0.0_$(LINUX_VERSION)" > $@.metadata
 	echo "MODEL_ID : $(DEVICE_MODEL)" >> $@.metadata
 
-	$(TOPDIR)/scripts/mkits-qsdk-ipq-image.sh $@.its $(NETGEAR_FLASH_SCRIPT) txt $@.metadata ubi $@
+	$(TOPDIR)/scripts/mkits-qsdk-ipq-image.sh $@.its $(CURDIR)/$(NETGEAR_FLASH_SCRIPT) txt $@.metadata ubi $@
 	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $@.its $@.new
 	@mv $@.new $@
 endef
@@ -48,7 +45,7 @@ endef
 
 define Build/zyxel-nwax10ax-fit
 	$(TOPDIR)/scripts/mkits-zyxel-fit-filogic.sh \
-		$@.its $@ "$(ZYXEL_MODEL_ID) ff ff ff ff ff ff ff ff"
+		$@.its $@ "$(ZYXEL_MODEL_ID)"
 	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $@.its $@.new
 	@mv $@.new $@
 endef
@@ -80,7 +77,7 @@ define Device/arcadyan_aw1000
 endef
 TARGET_DEVICES += arcadyan_aw1000
 
-define Device/asus_rt-ax89x
+define Device/asus_rt-ax89x-common
 	DEVICE_VENDOR := Asus
 	DEVICE_MODEL := RT-AX89X
 	BLOCKSIZE := 128k
@@ -93,7 +90,7 @@ define Device/asus_rt-ax89x
 	KERNEL_IN_UBI := 1
 	IMAGE/sysupgrade.bin/squashfs := \
 		append-kernel | asus-fake-ramdisk |\
-		multiImage gzip $$(KDIR)/tmp/fakerd $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
+		multiImage gzip $$$$@.fakerd $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
 		sysupgrade-tar kernel=$$$$@ | append-metadata
 ifeq ($(IB),)
 ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
@@ -103,12 +100,24 @@ ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
 	ARTIFACT/initramfs-factory.trx := \
 		append-image-stage initramfs-kernel.bin |\
 		asus-fake-rootfs xz /lib/firmware/IPQ8074A/fw_version.txt "fake" -no-compression |\
-		multiImage gzip $$(KDIR)/tmp/fakehsqs $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
+		multiImage gzip $$$$@.fakehsqs $$(KDIR)/image-$$(DEVICE_DTS).dtb |\
 		asus-trx -v 2 -n RT-AX89U -b 388 -e 49000
 endif
 endif
 endef
-TARGET_DEVICES += asus_rt-ax89x
+
+define Device/asus_rt-ax89x-b1
+	$(call Device/asus_rt-ax89x-common)
+	DEVICE_VARIANT := B1
+endef
+TARGET_DEVICES += asus_rt-ax89x-b1
+
+define Device/asus_rt-ax89x-b2
+	$(call Device/asus_rt-ax89x-common)
+	DEVICE_VARIANT := B2
+	SUPPORTED_DEVICES += asus,rt-ax89x
+endef
+TARGET_DEVICES += asus_rt-ax89x-b2
 
 define Device/buffalo_wxr-5950ax12
 	$(call Device/FitImage)
@@ -629,6 +638,7 @@ define Device/zyxel_nbg7815
 	DEVICE_MODEL := NBG7815
 	DEVICE_DTS_CONFIG := config@nbg7815
 	SOC := ipq8074
+	KERNEL_SIZE := 6144k
 	DEVICE_PACKAGES := kmod-fs-f2fs f2fs-tools ipq-wifi-zyxel_nbg7815 kmod-ath11k-pci \
 		kmod-hci-uart kmod-hwmon-tmp103 kmod-hwmon-gpiofan \
 		kmod-leds-lp5569
@@ -652,7 +662,7 @@ define Device/zyxel_nwa110ax
 	DEVICE_DTS_CONFIG := config@ac01
 	SOC := ipq8070
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa110ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 59 e1
+	ZYXEL_MODEL_ID := 59e1
 endef
 TARGET_DEVICES += zyxel_nwa110ax
 
@@ -662,6 +672,6 @@ define Device/zyxel_nwa210ax
 	DEVICE_DTS_CONFIG := config@ac02
 	SOC := ipq8071
 	DEVICE_PACKAGES := ipq-wifi-zyxel_nwa210ax zyxel-bootconfig-ipq807x kmod-leds-lp5562
-	ZYXEL_MODEL_ID := 5c e1
+	ZYXEL_MODEL_ID := 5ce1
 endef
 TARGET_DEVICES += zyxel_nwa210ax

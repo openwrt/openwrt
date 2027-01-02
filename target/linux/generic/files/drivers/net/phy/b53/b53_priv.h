@@ -313,7 +313,6 @@ static inline int b53_write64(struct b53_device *dev, u8 page, u8 reg,
 #include <bcm47xx_board.h>
 #endif
 
-#include <linux/version.h>
 #include <linux/bcm47xx_nvram.h>
 
 static inline int b53_switch_get_reset_gpio(struct b53_device *dev)

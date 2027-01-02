@@ -7,13 +7,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=glibc
-PKG_VERSION:=2.43
-PKG_RELEASE:=1
+PKG_VERSION:=2.44
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
-PKG_SOURCE_VERSION:=4070d808bea1c077eb7e7d52b52b91cae98205d5
-PKG_MIRROR_HASH:=af972bcdea69ae15851a8ca27820553af1b5825754dfb9bea5a7dc8d316e8003
+PKG_SOURCE_VERSION:=130a7a71ac164a3f1027acd4f0448eb77f903423
+PKG_MIRROR_HASH:=15a98d5bf3757fb4002ce7ea485b75675e87ceaf1e968caa06c34b1a93513f87
 PKG_SOURCE_URL:=https://sourceware.org/git/glibc.git
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-$(PKG_SOURCE_VERSION).tar.zst
 PKG_CPE_ID:=cpe:/a:gnu:glibc
@@ -61,7 +61,6 @@ GLIBC_CONFIGURE:= \
 		--without-gd \
 		--without-cvs \
 		--enable-add-ons \
-		--$(if $(CONFIG_SOFT_FLOAT),without,with)-fp \
 		  $(if $(CONFIG_PKG_CC_STACKPROTECTOR_REGULAR),--enable-stack-protector=yes) \
 		  $(if $(CONFIG_PKG_CC_STACKPROTECTOR_STRONG),--enable-stack-protector=strong) \
 		  $(if $(CONFIG_PKG_CC_STACKPROTECTOR_ALL),--enable-stack-protector=all) \
@@ -69,10 +68,11 @@ GLIBC_CONFIGURE:= \
 		  $(if $(CONFIG_PKG_FORTIFY_SOURCE_1),--enable-fortify-source=1) \
 		  $(if $(CONFIG_PKG_FORTIFY_SOURCE_2),--enable-fortify-source=2) \
 		  $(if $(CONFIG_PKG_FORTIFY_SOURCE_3),--enable-fortify-source=3) \
-		--enable-kernel=6.6.0
+		--enable-kernel=6.12.0
 
 export libc_cv_ssp=no
 export libc_cv_ssp_strong=no
+export libc_cv_with_fp=$(if $(CONFIG_SOFT_FLOAT),no,yes)
 export ac_cv_header_cpuid_h=yes
 export HOST_CFLAGS := $(HOST_CFLAGS) -idirafter $(CURDIR)/$(PATH_PREFIX)/include
 

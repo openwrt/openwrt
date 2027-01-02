@@ -34,9 +34,13 @@ GRUB_TITLE:=$(call qstrip,$(CONFIG_GRUB_TITLE))
 
 BOOTOPTS:=$(call qstrip,$(CONFIG_GRUB_BOOTOPTS))
 
+# Align partitions to 1 MiB (first at sector 2048) like fdisk and parted. geode
+# and legacy stay at 256 KiB, so that their partition layout does not change.
+PART_ALIGN_KIB := $(if $(CONFIG_TARGET_x86_64)$(CONFIG_TARGET_x86_generic),1024,256)
+
 define Build/combined
 	$(CP) $(KDIR)/$(KERNEL_NAME) $@.boot/boot/vmlinuz
-	-$(CP) $(STAGING_DIR_ROOT)/boot/. $@.boot/boot/
+	-$(CP) $(TARGET_DIR_ORIG)/boot/. $@.boot/boot/
 	$(CP) $(STAGING_DIR_IMAGE)/grub2/boot.img $@.boot/boot/grub/
 	$(CP) $(STAGING_DIR_IMAGE)/grub2/$(if $(filter $(1),efi),gpt,$(GRUB2_VARIANT))-core.img \
 		$@.boot/boot/grub/core.img
@@ -49,7 +53,41 @@ define Build/combined
 		$@ \
 		$(CONFIG_TARGET_KERNEL_PARTSIZE) $@.boot \
 		$(CONFIG_TARGET_ROOTFS_PARTSIZE) $(IMAGE_ROOTFS) \
-		256
+		$(PART_ALIGN_KIB) || { \
+		echo "ERROR: generating $(notdir $@) failed. Boot partition contents:" \
+			"$$(du -sk $@.boot | cut -f1) KiB, CONFIG_TARGET_KERNEL_PARTSIZE:" \
+			"$(CONFIG_TARGET_KERNEL_PARTSIZE) MiB" >&2; \
+		false; \
+	}
+endef
+
+# Older releases match the DMI board name, so they refuse the image without
+# -F and print the supported devices, which is where the reason goes.
+layout_disk_size = $(shell expr $(CONFIG_TARGET_KERNEL_PARTSIZE) + $(CONFIG_TARGET_ROOTFS_PARTSIZE) + 2)
+layout_message = - NOTE: the boot partition is now $(CONFIG_TARGET_KERNEL_PARTSIZE) MiB. \
+	Unless your disk already has this layout, upgrading rewrites all of it: \
+	settings are kept, partitions you added are erased. \
+	The disk must have at least $(layout_disk_size) MiB or it will not boot. \
+	Make a backup and turn off swap, then use sysupgrade -F (Force upgrade in LuCI).
+
+layout_metadata_json = \
+	'{ "metadata_version": "1.1", \
+		"compat_version": "1.0", \
+		"supported_devices": ["x86", "$(call json_quote,$(layout_message))"], \
+		"version": { \
+			"dist": "$(call json_quote,$(VERSION_DIST))", \
+			"version": "$(call json_quote,$(VERSION_NUMBER))", \
+			"revision": "$(call json_quote,$(REVISION))", \
+			"target": "$(call json_quote,$(TARGETID))", \
+			"board": "$(call json_quote,$(DEVICE_NAME))" \
+		} \
+	}'
+
+# Padded to 1000 bytes, fwtool adds 24, so the image stays sector aligned
+define Build/layout-metadata
+	$(if $(filter-out 16,$(CONFIG_TARGET_KERNEL_PARTSIZE)),
+		printf '%-1000s' $(layout_metadata_json) | fwtool -I - $@
+	)
 endef
 
 define Build/grub-config
@@ -87,6 +125,9 @@ define Build/onie-installer
 		-C $(TARGET_DIR)/ -cf - . | $(STAGING_DIR_HOST)/bin/libdeflate-gzip \
 		-12 -c > $@.onie/payload/rootfs.tar.gz
 	$(CP) $(KDIR)/$(KERNEL_NAME) $@.onie/payload/vmlinuz
+	for f in $(TARGET_DIR_ORIG)/boot/intel-ucode.img $(TARGET_DIR_ORIG)/boot/amd-ucode.img; do \
+		[ ! -f "$$f" ] || $(CP) "$$f" $@.onie/payload/; \
+	done
 	$(TAR) --numeric-owner --owner=0 --group=0 --sort=name \
 		$(if $(SOURCE_DATE_EPOCH),--mtime=@$(SOURCE_DATE_EPOCH)) \
 		-C $@.onie/payload -cf $@.onie/payload.tar .
@@ -112,7 +153,7 @@ define Build/iso
 		$(STAGING_DIR_IMAGE)/grub2/cdboot.img \
 		$(STAGING_DIR_IMAGE)/grub2/eltorito.img \
 		> $@.boot/boot/grub/eltorito.img
-	-$(CP) $(STAGING_DIR_ROOT)/boot/. $@.boot/boot/
+	-$(CP) $(TARGET_DIR_ORIG)/boot/. $@.boot/boot/
 	$(if $(filter $(1),efi),
 		mkfs.fat -C $@.boot/boot/grub/isoboot.img -S 512 1440
 		mmd -i $@.boot/boot/grub/isoboot.img ::/efi ::/efi/boot
@@ -128,16 +169,16 @@ endef
 DEVICE_VARS += GRUB2_VARIANT
 define Device/Default
   ARTIFACT/image.iso := grub-config iso | iso
-  IMAGE/combined.img := grub-config pc | combined | grub-install | append-metadata
-  IMAGE/combined.img.gz := grub-config pc | combined | grub-install | libdeflate-gzip | append-metadata
+  IMAGE/combined.img := grub-config pc | combined | grub-install | layout-metadata | append-metadata
+  IMAGE/combined.img.gz := grub-config pc | combined | grub-install | layout-metadata | libdeflate-gzip | layout-metadata | append-metadata
   IMAGE/combined.vdi := grub-config pc | combined | grub-install | qemu-image vdi
   IMAGE/combined.vmdk := grub-config pc | combined | grub-install | qemu-image vmdk
   IMAGE/combined.vhdx := grub-config pc | combined | grub-install | qemu-image vhdx -o subformat=dynamic
   IMAGE/rootfs.img := append-rootfs | pad-to $(ROOTFS_PARTSIZE)
   IMAGE/rootfs.img.gz := append-rootfs | pad-to $(ROOTFS_PARTSIZE) | libdeflate-gzip
   ARTIFACT/image-efi.iso := grub-config iso | iso efi
-  IMAGE/combined-efi.img := grub-config efi | combined efi | grub-install efi | append-metadata
-  IMAGE/combined-efi.img.gz := grub-config efi | combined efi | grub-install efi | libdeflate-gzip | append-metadata
+  IMAGE/combined-efi.img := grub-config efi | combined efi | grub-install efi | layout-metadata | append-metadata
+  IMAGE/combined-efi.img.gz := grub-config efi | combined efi | grub-install efi | layout-metadata | libdeflate-gzip | layout-metadata | append-metadata
   IMAGE/combined-efi.vdi := grub-config efi | combined efi | grub-install efi | qemu-image vdi
   IMAGE/combined-efi.vmdk := grub-config efi | combined efi | grub-install efi | qemu-image vmdk
   IMAGE/combined-efi.vhdx := grub-config efi | combined efi | grub-install efi | qemu-image vhdx -o subformat=dynamic

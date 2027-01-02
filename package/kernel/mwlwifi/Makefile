@@ -8,16 +8,16 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mwlwifi
-PKG_RELEASE=2
+PKG_RELEASE:=1
 
 PKG_LICENSE:=ISC
 PKG_LICENSE_FILES:=
 
 PKG_SOURCE_URL:=https://github.com/kaloz/mwlwifi
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_DATE:=2025-02-06
-PKG_SOURCE_VERSION:=db97edf20fadea2617805006f5230665fadc6a8c
-PKG_MIRROR_HASH:=b5464cf6d57d87f6ce5f13bd2320c7e7e671a3152a74f4ef004382f898b89ecf
+PKG_SOURCE_DATE:=2026-12-08
+PKG_SOURCE_VERSION:=50ffca0ea67be0b33055684ce0a1e15e99a3fcb5
+PKG_MIRROR_HASH:=026b0209919ee3c4a39770a8b65b38854d13c009d038cc65301b3fd3040596db
 
 PKG_MAINTAINER:=Imre Kaloz <kaloz@openwrt.org>
 PKG_BUILD_PARALLEL:=1
@@ -28,7 +28,7 @@ include $(INCLUDE_DIR)/package.mk
 
 define KernelPackage/mwlwifi
   SUBMENU:=Wireless Drivers
-  TITLE:=Marvell 88W8864/88W8897/88W8964/88W8997 wireless driver
+  TITLE:=Marvell 88W8864/88W8964 wireless driver
   DEPENDS:=+kmod-mac80211 +@DRIVER_11AC_SUPPORT @PCI_SUPPORT @TARGET_mvebu
   FILES:=$(PKG_BUILD_DIR)/mwlwifi.ko
   AUTOLOAD:=$(call AutoLoad,50,mwlwifi)
@@ -73,14 +73,6 @@ define Package/mwlwifi-firmware-88w8864/install
 	$(call Package/mwlwifi-firmware/install,$(1),88W8864.bin)
 endef
 
-define Package/mwlwifi-firmware-88w8897
-$(call Package/mwlwifi-firmware-default,88W8897)
-endef
-
-define Package/mwlwifi-firmware-88w8897/install
-	$(call Package/mwlwifi-firmware/install,$(1),88W8897.bin)
-endef
-
 define Package/mwlwifi-firmware-88w8964
 $(call Package/mwlwifi-firmware-default,88W8964)
 endef
@@ -89,16 +81,6 @@ define Package/mwlwifi-firmware-88w8964/install
 	$(call Package/mwlwifi-firmware/install,$(1),88W8964.bin)
 endef
 
-define Package/mwlwifi-firmware-88w8997
-$(call Package/mwlwifi-firmware-default,88W8997)
-endef
-
-define Package/mwlwifi-firmware-88w8997/install
-	$(call Package/mwlwifi-firmware/install,$(1),88W8997.bin)
-endef
-
 $(eval $(call KernelPackage,mwlwifi))
 $(eval $(call BuildPackage,mwlwifi-firmware-88w8864))
-$(eval $(call BuildPackage,mwlwifi-firmware-88w8897))
 $(eval $(call BuildPackage,mwlwifi-firmware-88w8964))
-$(eval $(call BuildPackage,mwlwifi-firmware-88w8997))

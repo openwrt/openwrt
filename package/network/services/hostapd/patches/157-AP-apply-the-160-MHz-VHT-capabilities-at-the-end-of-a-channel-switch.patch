@@ -1,0 +1,139 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 12 Dec 2026 10:00:00 +0100
+Subject: [PATCH] AP: Apply the 160 MHz VHT capabilities at the end of a
+ channel switch
+
+At the end of a channel switch, hostapd_event_ch_switch() sets the
+Supported Channel Width Set of vht_capab from the new channel width
+alone and leaves Short GI for 160 and 80+80 MHz as it was. A switch from
+160 MHz to 80 MHz keeps advertising Short GI for 160 MHz, and a switch
+to 160 MHz advertises the 160 MHz width set also where the configuration
+gives 160 and 80+80 MHz. hostapd_switch_channel_fallback() only adds the
+width set of the new width: after a fallback to 80 MHz the 160 MHz
+capabilities stay, and a fallback to 80+80 MHz on a 160 MHz width set
+gives the reserved value 3.
+
+Keep the 160 MHz capabilities of the configuration and apply them at an
+operating channel width of 160 or 80+80 MHz, at the end of a channel
+switch and in the fallback; clear them at a narrower width. The AP,
+P2P GO and mesh of wpa_supplicant take them from the VHT capabilities
+of the driver, as they take vht_capab.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/hostapd/config_file.c
++++ b/hostapd/config_file.c
+@@ -1181,6 +1181,7 @@ static int hostapd_config_vht_capab(stru
+ 		conf->vht_capab |= VHT_CAP_SHORT_GI_80;
+ 	if (os_strstr(capab, "[SHORT-GI-160]"))
+ 		conf->vht_capab |= VHT_CAP_SHORT_GI_160;
++	conf->vht_capab_160 = conf->vht_capab & VHT_CAP_160MHZ;
+ 	if (os_strstr(capab, "[TX-STBC-2BY1]"))
+ 		conf->vht_capab |= VHT_CAP_TXSTBC;
+ 	if (os_strstr(capab, "[RX-STBC-1]"))
+--- a/src/ap/ap_config.h
++++ b/src/ap/ap_config.h
+@@ -63,6 +63,8 @@ struct mesh_conf {
+ #define MAX_STA_COUNT 2007
+ #define MAX_VLAN_ID 4094
+ 
++#define VHT_CAP_160MHZ (VHT_CAP_SUPP_CHAN_WIDTH_MASK | VHT_CAP_SHORT_GI_160)
++
+ typedef u8 macaddr[ETH_ALEN];
+ 
+ struct mac_acl_entry {
+@@ -1164,6 +1166,9 @@ struct hostapd_config {
+ 	int require_ht;
+ 	int obss_interval;
+ 	u32 vht_capab;
++	/* The VHT_CAP_160MHZ bits of the configuration, which a channel switch
++	 * applies at an operating channel width of 160 or 80+80 MHz */
++	u32 vht_capab_160;
+ 	int ieee80211ac;
+ 	int require_vht;
+ 	enum oper_chan_width vht_oper_chwidth;
+@@ -1379,6 +1384,22 @@ hostapd_set_oper_chwidth(struct hostapd_
+ 	conf->vht_oper_chwidth = oper_chwidth;
+ }
+ 
++static inline void
++hostapd_set_vht_capab_160(struct hostapd_config *conf,
++			  enum oper_chan_width oper_chwidth)
++{
++	u32 width_set = conf->vht_capab_160 & VHT_CAP_SUPP_CHAN_WIDTH_MASK;
++	u32 short_gi = conf->vht_capab_160 & VHT_CAP_SHORT_GI_160;
++
++	conf->vht_capab &= ~VHT_CAP_160MHZ;
++	if (oper_chwidth == CONF_OPER_CHWIDTH_160MHZ)
++		conf->vht_capab |= short_gi | (width_set ? width_set :
++					       VHT_CAP_SUPP_CHAN_WIDTH_160MHZ);
++	else if (oper_chwidth == CONF_OPER_CHWIDTH_80P80MHZ)
++		conf->vht_capab |= short_gi |
++			VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
++}
++
+ static inline u8
+ hostapd_get_oper_centr_freq_seg0_idx(struct hostapd_config *conf)
+ {
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1406,15 +1406,8 @@ void hostapd_event_ch_switch(struct host
+ #ifdef CONFIG_IEEE80211BE
+ 	hapd->iconf->punct_bitmap = punct_bitmap;
+ #endif /* CONFIG_IEEE80211BE */
+-	if (hapd->iconf->ieee80211ac) {
+-		hapd->iconf->vht_capab &= ~VHT_CAP_SUPP_CHAN_WIDTH_MASK;
+-		if (chwidth == CONF_OPER_CHWIDTH_160MHZ)
+-			hapd->iconf->vht_capab |=
+-				VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
+-		else if (chwidth == CONF_OPER_CHWIDTH_80P80MHZ)
+-			hapd->iconf->vht_capab |=
+-				VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
+-	}
++	if (hapd->iconf->ieee80211ac)
++		hostapd_set_vht_capab_160(hapd->iconf, chwidth);
+ 
+ 	is_dfs = ieee80211_is_dfs(freq, hapd->iface->hw_features,
+ 				  hapd->iface->num_hw_features);
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -4999,17 +4999,13 @@ hostapd_switch_channel_fallback(struct h
+ 		bw = CONF_OPER_CHWIDTH_USE_HT;
+ 		break;
+ 	case 80:
+-		if (freq_params->center_freq2) {
++		if (freq_params->center_freq2)
+ 			bw = CONF_OPER_CHWIDTH_80P80MHZ;
+-			iface->conf->vht_capab |=
+-				VHT_CAP_SUPP_CHAN_WIDTH_160_80PLUS80MHZ;
+-		} else {
++		else
+ 			bw = CONF_OPER_CHWIDTH_80MHZ;
+-		}
+ 		break;
+ 	case 160:
+ 		bw = CONF_OPER_CHWIDTH_160MHZ;
+-		iface->conf->vht_capab |= VHT_CAP_SUPP_CHAN_WIDTH_160MHZ;
+ 		break;
+ 	case 320:
+ 		bw = CONF_OPER_CHWIDTH_320MHZ;
+@@ -5035,6 +5031,7 @@ hostapd_switch_channel_fallback(struct h
+ 	hostapd_set_oper_centr_freq_seg0_idx(iface->conf, seg0_idx);
+ 	hostapd_set_oper_centr_freq_seg1_idx(iface->conf, seg1_idx);
+ 	hostapd_set_oper_chwidth(iface->conf, bw);
++	hostapd_set_vht_capab_160(iface->conf, bw);
+ 	iface->conf->ieee80211n = freq_params->ht_enabled;
+ 	iface->conf->ieee80211ac = freq_params->vht_enabled;
+ 	iface->conf->ieee80211ax = freq_params->he_enabled;
+--- a/wpa_supplicant/ap.c
++++ b/wpa_supplicant/ap.c
+@@ -439,6 +439,8 @@ int wpa_supplicant_conf_ap_ht(struct wpa
+ 			if (mode->vht_capab && ssid->vht) {
+ 				conf->ieee80211ac = 1;
+ 				conf->vht_capab |= mode->vht_capab;
++				conf->vht_capab_160 =
++					conf->vht_capab & VHT_CAP_160MHZ;
+ 				wpas_conf_ap_vht(wpa_s, ssid, conf, mode);
+ 			}
+ 		}

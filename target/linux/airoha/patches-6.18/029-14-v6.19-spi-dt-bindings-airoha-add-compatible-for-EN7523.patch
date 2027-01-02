@@ -1,0 +1,33 @@
+From de59a8a3a1aab3a6608777f62fa098b5abb2704a Mon Sep 17 00:00:00 2001
+From: Mikhail Kshevetskiy <mikhail.kshevetskiy@iopsys.eu>
+Date: Wed, 26 Nov 2025 02:40:46 +0300
+Subject: [PATCH] spi: dt-bindings: airoha: add compatible for EN7523
+
+Add dt-bindings documentation of SPI NAND controller
+for Airoha EN7523 SoC platform.
+
+Signed-off-by: Mikhail Kshevetskiy <mikhail.kshevetskiy@iopsys.eu>
+Reviewed-by: Krzysztof Kozlowski <krzysztof.kozlowski@linaro.org>
+Reviewed-by: AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
+Link: https://patch.msgid.link/20251125234047.1101985-3-mikhail.kshevetskiy@iopsys.eu
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ .../devicetree/bindings/spi/airoha,en7581-snand.yaml       | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+--- a/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
++++ b/Documentation/devicetree/bindings/spi/airoha,en7581-snand.yaml
+@@ -14,7 +14,12 @@ allOf:
+ 
+ properties:
+   compatible:
+-    const: airoha,en7581-snand
++    oneOf:
++      - const: airoha,en7581-snand
++      - items:
++          - enum:
++              - airoha,en7523-snand
++          - const: airoha,en7581-snand
+ 
+   reg:
+     items:

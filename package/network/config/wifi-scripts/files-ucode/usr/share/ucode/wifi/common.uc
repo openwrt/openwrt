@@ -28,6 +28,10 @@ export function wiphy_band(info, band) {
 	return info.wiphy_bands[band_idx];
 };
 
+export function wiphy_ext_feature(info, flag) {
+	return !!(info.extended_features?.[flag / 8] & (1 << (flag % 8)));
+};
+
 export function log(msg) {
 	printf(`wifi-scripts: ${msg}\n`);
 };

@@ -1,0 +1,196 @@
+From c19d882f1f409d17f9b7164489f64bfb9e47c691 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 30 Nov 2026 19:12:50 +0100
+Subject: [PATCH 5/8] clk: en7523: convert to full clk_hw implementation for
+ en7581
+
+In preparation for support of .set_rate, convert the clock register
+logic from fixed clock implementation to full clk_hw implementation with
+dedicated OPs for Airoha EN7581 SoC.
+
+While at it also rework the en7581_register_clocks() and
+en7523_register_pcie_clk() function to return error on clock register
+fail or on allocating dynamic memory.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261130181255.693022-6-ansuelsmth@gmail.com
+Signed-off-by: Brian Masney <masneyb@kernel.org>
+---
+ drivers/clk/clk-en7523.c | 105 +++++++++++++++++++++++++++------------
+ 1 file changed, 74 insertions(+), 31 deletions(-)
+
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -126,6 +126,12 @@ struct en_clk_gate {
+ 	struct clk_hw hw;
+ };
+ 
++struct en_clk {
++	struct regmap *map;
++	const struct en_clk_desc *desc;
++	struct clk_hw hw;
++};
++
+ struct en_rst_data {
+ 	const u16 *bank_ofs;
+ 	const u16 *idx_map;
+@@ -683,10 +689,11 @@ static struct clk_hw *en7523_register_pc
+ 		.ops = &soc_data->pcie_ops,
+ 	};
+ 	struct en_clk_gate *cg;
++	int ret;
+ 
+ 	cg = devm_kzalloc(dev, sizeof(*cg), GFP_KERNEL);
+ 	if (!cg)
+-		return NULL;
++		return ERR_PTR(-ENOMEM);
+ 
+ 	cg->base = np_base;
+ 	cg->hw.init = &init;
+@@ -694,8 +701,9 @@ static struct clk_hw *en7523_register_pc
+ 	if (soc_data->pci_unprepare)
+ 		soc_data->pci_unprepare(dev, cg);
+ 
+-	if (devm_clk_hw_register(dev, &cg->hw))
+-		return NULL;
++	ret = devm_clk_hw_register(dev, &cg->hw);
++	if (ret)
++		return ERR_PTR(ret);
+ 
+ 	return &cg->hw;
+ }
+@@ -773,7 +781,8 @@ static void en7523_register_clocks(struc
+ 	}
+ 
+ 	hw = en7523_register_pcie_clk(dev, np_base);
+-	clk_data->hws[EN7523_CLK_PCIE] = hw;
++	if (!IS_ERR(hw))
++		clk_data->hws[EN7523_CLK_PCIE] = hw;
+ }
+ 
+ static int en7523_clk_hw_init(struct platform_device *pdev,
+@@ -796,46 +805,77 @@ static int en7523_clk_hw_init(struct pla
+ 				     en7581_rst_ofs);
+ }
+ 
+-static void en7581_register_clocks(struct device *dev, struct clk_hw_onecell_data *clk_data,
+-				   struct regmap *map, void __iomem *base)
++static unsigned long en7581_recalc_rate(struct clk_hw *hw,
++					unsigned long parent_rate)
++{
++	struct en_clk *c = container_of(hw, struct en_clk, hw);
++	const struct en_clk_desc *desc = c->desc;
++	struct device *dev = clk_hw_get_dev(hw);
++	struct regmap *map = c->map;
++	u32 val, reg, rate;
++	int err;
++
++	err = regmap_read(map, desc->base_reg, &val);
++	if (err) {
++		dev_dbg(dev, "Failed reading fixed clk rate %s: %d\n",
++			desc->name, err);
++		return 0;
++	}
++	rate = en7523_get_base_rate(desc, val);
++
++	reg = desc->div_reg ? desc->div_reg : desc->base_reg;
++	err = regmap_read(map, reg, &val);
++	if (err) {
++		dev_dbg(dev, "Failed reading fixed clk div %s: %d\n",
++			desc->name, err);
++		return 0;
++	}
++
++	return rate / en7523_get_div(desc, val);
++}
++
++static const struct clk_ops en7581_clk_ops = {
++	.recalc_rate = en7581_recalc_rate,
++};
++
++static int en7581_register_clocks(struct device *dev, struct clk_hw_onecell_data *clk_data,
++				  struct regmap *map, void __iomem *base)
+ {
+ 	struct clk_hw *hw;
+-	u32 rate;
+ 	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(en7581_base_clks); i++) {
+ 		const struct en_clk_desc *desc = &en7581_base_clks[i];
+-		u32 val, reg = desc->div_reg ? desc->div_reg : desc->base_reg;
++		struct clk_init_data init = {
++			.ops = &en7581_clk_ops,
++		};
++		struct en_clk *en_clk;
+ 		int err;
+ 
+-		err = regmap_read(map, desc->base_reg, &val);
+-		if (err) {
+-			dev_err(dev, "Failed reading fixed clk rate %s: %d\n",
+-				desc->name, err);
+-			continue;
+-		}
+-		rate = en7523_get_base_rate(desc, val);
++		en_clk = devm_kzalloc(dev, sizeof(*en_clk), GFP_KERNEL);
++		if (!en_clk)
++			return -ENOMEM;
+ 
+-		err = regmap_read(map, reg, &val);
+-		if (err) {
+-			dev_err(dev, "Failed reading fixed clk div %s: %d\n",
+-				desc->name, err);
+-			continue;
+-		}
+-		rate /= en7523_get_div(desc, val);
++		init.name = desc->name;
++		en_clk->map = map;
++		en_clk->desc = desc;
++		en_clk->hw.init = &init;
++
++		err = devm_clk_hw_register(dev, &en_clk->hw);
++		if (err)
++			return dev_err_probe(dev, err, "Failed to register clk %s\n",
++					     desc->name);
+ 
+-		hw = devm_clk_hw_register_fixed_rate(dev, desc->name, NULL, 0, rate);
+-		if (IS_ERR(hw)) {
+-			dev_err(dev, "Failed to register clk %s: %ld\n",
+-				desc->name, PTR_ERR(hw));
+-			continue;
+-		}
+-
+-		clk_data->hws[desc->id] = hw;
++		clk_data->hws[desc->id] = &en_clk->hw;
+ 	}
+ 
+ 	hw = en7523_register_pcie_clk(dev, base);
++	if (IS_ERR(hw))
++		return PTR_ERR(hw);
++
+ 	clk_data->hws[EN7523_CLK_PCIE] = hw;
++
++	return 0;
+ }
+ 
+ static int en7523_reset_update(struct reset_controller_dev *rcdev,
+@@ -1118,7 +1158,9 @@ static int en7581_clk_hw_init(struct pla
+ 
+ 	priv->base = base;
+ 
+-	en7581_register_clocks(&pdev->dev, clk_data, map, base);
++	ret = en7581_register_clocks(&pdev->dev, clk_data, map, base);
++	if (ret)
++		return ret;
+ 
+ 	val = readl(base + REG_NP_SCU_SSTR);
+ 	val &= ~(REG_PCIE_XSI0_SEL_MASK | REG_PCIE_XSI1_SEL_MASK);
+@@ -1180,7 +1222,8 @@ static void en751221_register_clocks(str
+ 
+ 	/* PCI */
+ 	hw = en7523_register_pcie_clk(dev, np_base);
+-	clk_data->hws[EN751221_CLK_PCIE] = hw;
++	if (!IS_ERR(hw))
++		clk_data->hws[EN751221_CLK_PCIE] = hw;
+ 
+ 	/* SPI */
+ 	rate = EN751221_SPI_BASE;

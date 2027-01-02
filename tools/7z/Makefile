@@ -1,11 +1,11 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=7z
-PKG_VERSION:=26.03
+PKG_VERSION:=26.07
 
 PKG_SOURCE:=$(PKG_NAME)$(subst .,,$(PKG_VERSION))-src.tar.xz
-PKG_SOURCE_URL:=https://7-zip.org/a/
-PKG_HASH:=9cbde5099c6deb73691b0579063da5827522ccbbcba3f0020fd04e8c8c16c0d4
+PKG_SOURCE_URL:=https://github.com/ip7z/7zip/releases/download/$(PKG_VERSION)
+PKG_HASH:=f1ed25ecc098873afa6de38ebc19c796920f43b28521cd93019a4141da9bebe7
 
 PKG_CPE_ID:=cpe:/a:7-zip:7-zip
 
@@ -18,7 +18,9 @@ HOST_MAKE_PATH:=CPP/7zip/Bundles/Alone7z
 include $(INCLUDE_DIR)/host-build.mk
 
 TAR_OPTIONS := -C $(HOST_BUILD_DIR) $(TAR_OPTIONS)
-HOST_MAKE_FLAGS += -f makefile.gcc
+
+HOST_MAKE_FLAGS += -f makefile.gcc \
+	CFLAGS_WARN_WALL="-Wall -Wextra"
 
 define Host/Install
 	$(INSTALL_BIN) $(HOST_BUILD_DIR)/$(HOST_MAKE_PATH)/_o/7zr $(STAGING_DIR_HOST)/bin/

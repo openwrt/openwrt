@@ -1,0 +1,24 @@
+From f4c93b61999d4347421a017d0794e60b8377cd41 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Wed, 9 Dec 2026 22:16:41 +0000
+Subject: [PATCH] Fix OOB 1 byte heap OOB read on DHCPv6 hostname code.
+
+A malicious DHCPv6 FQDN option can cause a read one byte
+beyond the packet buffer.
+
+Thanks to Copperfault LLC for spotting this.
+---
+ src/rfc3315.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/src/rfc3315.c
++++ b/src/rfc3315.c
+@@ -517,7 +517,7 @@ static int dhcp6_no_relay(struct state *
+ 	   char *pq = daemon->dhcp_buff;
+ 	   
+ 	   pp = op;
+-	   while (*op != 0 && ((op + (*op)) - pp) < len)
++	   while ((op - pp) < len && *op != 0 && ((op + (*op)) - pp) < len)
+ 	     {
+ 	       memcpy(pq, op+1, *op);
+ 	       pq += *op;

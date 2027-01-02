@@ -1,0 +1,90 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 24 Oct 2026 16:35:55 +0200
+Subject: [PATCH] nl80211: pass a client with SCS and MSCS descriptors
+
+The kernel takes more attributes in the SCS and MSCS descriptors:
+NL80211_SCS_DESC_ATTR_CLIENT/NL80211_MSCS_DESC_ATTR_CLIENT, a host behind
+a 4-address peer that the rule applies to, and
+NL80211_MSCS_DESC_ATTR_CONFIGURED, which marks an MSCS that the AP
+configures on behalf of the network, for example for a Multi-AP
+Controller (EasyMesh 6.1 section 20.2.4), and not at the request of the
+peer. The client does not scope the SCSID: the SCSIDs of a peer are one
+space, which the caller assigns.
+
+Give struct hostapd_scs_desc a client address and struct
+hostapd_mscs_desc a client address and a configured flag, and send them
+where they are set. A descriptor without them behaves as before.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+ src/drivers/driver.h         |  9 +++++++++
+ src/drivers/driver_nl80211.c | 12 ++++++++++--
+ 2 files changed, 19 insertions(+), 2 deletions(-)
+
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -848,6 +848,8 @@ enum wps_mode {
+  * @tclas_len: Length of @tclas
+  * @qos_char: The QoS Characteristics element as received, or %NULL
+  * @qos_char_len: Length of @qos_char
++ * @client: Address of a host behind a 4-address peer that the descriptor
++ *	applies to, or %NULL for every MSDU to the peer
+  */
+ struct hostapd_scs_desc {
+ 	u8 id;
+@@ -857,6 +859,7 @@ struct hostapd_scs_desc {
+ 	size_t tclas_len;
+ 	const u8 *qos_char;
+ 	size_t qos_char_len;
++	const u8 *client;
+ };
+ 
+ /**
+@@ -867,6 +870,10 @@ struct hostapd_scs_desc {
+  * @stream_timeout: Stream Timeout in TUs
+  * @tclas_mask: The TCLAS Mask elements as received, or %NULL for a removal
+  * @tclas_mask_len: Length of @tclas_mask
++ * @client: Address of a host behind a 4-address peer that the MSCS learns
++ *	from and applies to, or %NULL for the peer itself
++ * @configured: The AP configures the MSCS on behalf of the network, not at
++ *	the request of the peer
+  */
+ struct hostapd_mscs_desc {
+ 	u8 req_type;
+@@ -875,6 +882,8 @@ struct hostapd_mscs_desc {
+ 	u32 stream_timeout;
+ 	const u8 *tclas_mask;
+ 	size_t tclas_mask_len;
++	const u8 *client;
++	bool configured;
+ };
+ 
+ /**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -13218,7 +13218,10 @@ static int nl80211_set_scs(void *priv, c
+ 		     desc->tclas)) ||
+ 	    (desc->qos_char &&
+ 	     nla_put(msg, NL80211_SCS_DESC_ATTR_QOS_CHAR, desc->qos_char_len,
+-		     desc->qos_char))) {
++		     desc->qos_char)) ||
++	    (desc->client &&
++	     nla_put(msg, NL80211_SCS_DESC_ATTR_CLIENT, ETH_ALEN,
++		     desc->client))) {
+ 		nlmsg_free(msg);
+ 		return -ENOBUFS;
+ 	}
+@@ -13276,7 +13279,12 @@ static int nl80211_set_mscs(void *priv,
+ 			desc->stream_timeout) ||
+ 	    (desc->tclas_mask &&
+ 	     nla_put(msg, NL80211_MSCS_DESC_ATTR_TCLAS_MASK,
+-		     desc->tclas_mask_len, desc->tclas_mask))) {
++		     desc->tclas_mask_len, desc->tclas_mask)) ||
++	    (desc->client &&
++	     nla_put(msg, NL80211_MSCS_DESC_ATTR_CLIENT, ETH_ALEN,
++		     desc->client)) ||
++	    (desc->configured &&
++	     nla_put_flag(msg, NL80211_MSCS_DESC_ATTR_CONFIGURED))) {
+ 		nlmsg_free(msg);
+ 		return -ENOBUFS;
+ 	}

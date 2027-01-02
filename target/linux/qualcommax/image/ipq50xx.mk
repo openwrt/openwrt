@@ -1,5 +1,28 @@
 DTS_DIR := $(DTS_DIR)/qcom
-DEVICE_VARS += BOOT_SCRIPT MERCUSYS_SUPPORT_STRING
+DEVICE_VARS += AVM_CONTAINER_CONFIG BOOT_SCRIPT MERCUSYS_SUPPORT_STRING
+
+define Build/fit-avm
+	$(call Build/fit-its,$(1))
+	$(SED) '/algo = "crc32";/a\value = <0>;' \
+		-e '/hash-2/,+2d' \
+		-e 's/compression = "none";/compression = "lzma";/g' \
+		$@.its
+	$(eval dtb=$(basename $(word 2,$(1))))
+	$(if $(dtb),$(STAGING_DIR_HOST)/bin/lzma e $(dtb) -lc3 -lp0 -pb2 $(dtb).lzma)
+	$(call Build/fit-image,$(1))
+endef
+
+define Build/avm-header
+	$(TOPDIR)/scripts/fit-add-avm-header.sh $@ > $@.new
+	mv $@.new $@
+endef
+
+define Build/avm-container
+	$(TOPDIR)/scripts/mkits-avm-container.sh \
+		$@.its $@ $(AVM_CONTAINER_CONFIG) $(KERNEL_LOADADDR)
+	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) mkimage -f $@.its $@.new
+	@mv $@.new $@
+endef
 
 define Build/mstc-header
 	$(eval version=$(word 1,$(1)))
@@ -34,6 +57,26 @@ define Build/tplink-re700x-factory
 	$(TOPDIR)/scripts/tplink-re700x-factory.py --rootfs $@ --output $@.factory
 	mv $@.factory $@
 endef
+
+define Device/avm_fritzbox-4050
+	$(call Device/FitImageLzma)
+	DEVICE_VENDOR := AVM
+	DEVICE_MODEL := FRITZ!Box 4050
+	DEVICE_DTS_CONFIG := maple_HW287_config_0
+	AVM_CONTAINER_CONFIG := maple_HW287_config_1
+	DEVICE_DTS_LOADADDR := 0x43000000
+	SOC := ipq5018
+	KERNEL = kernel-bin | lzma | fit-avm lzma $$(KDIR)/image-$$(DEVICE_DTS).dtb.lzma | avm-header | \
+		check-size $$(KERNEL_SIZE)
+	KERNEL_INITRAMFS = kernel-bin | lzma | fit-avm lzma $$(KDIR)/image-$$(DEVICE_DTS).dtb.lzma with-initrd | \
+		avm-header | avm-container | avm-header
+	KERNEL_SIZE := 8192k
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 \
+		ipq-wifi-avm_fritzbox-4050 \
+		fritz-caldata -uboot-envtools \
+		kmod-spi-gpio kmod-gpio-nxp-74hc164
+endef
+TARGET_DEVICES += avm_fritzbox-4050
 
 define Device/cmcc_mr3000d-ci
 	$(call Device/FitImageLzma)
@@ -185,6 +228,25 @@ define Device/iodata_wn-dax3000gr
 endef
 TARGET_DEVICES += iodata_wn-dax3000gr
 
+define Device/iodata_wn-dax5400qr
+	$(call Device/FitImageLzma)
+	DEVICE_VENDOR := I-O DATA
+	DEVICE_MODEL := WN-DAX5400QR
+	DEVICE_DTS_CONFIG := config@mp03.1
+	SOC := ipq5018
+	KERNEL_IN_UBI := 1
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 52480k
+	NAND_SIZE := 128m
+	IMAGES += factory.bin
+	IMAGE/factory.bin := append-ubi | qsdk-ipq-factory-nand | \
+		mstc-header 4.04(XZC.1)b90 0x480
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018 ath11k-firmware-qcn9074 \
+		ipq-wifi-iodata_wn-dax5400qr kmod-ath11k-pci kmod-phy-realtek
+endef
+TARGET_DEVICES += iodata_wn-dax5400qr
+
 define Device/linksys_ipq50xx_mx_base
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := Linksys
@@ -270,6 +332,19 @@ define Device/linksys_spnmx56
 endef
 TARGET_DEVICES += linksys_spnmx56
 
+define Device/liteon_wpx8324
+	$(call Device/FitImage)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := Lite-On
+	DEVICE_MODEL := WPX8324
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	SOC := ipq5018
+	DEVICE_DTS_CONFIG := config@mp03.5-c1
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 ipq-wifi-liteon_wpx8324
+endef
+TARGET_DEVICES += liteon_wpx8324
+
 define Device/mercusys_mr80x-v2
 	$(call Device/FitImageLzma)
 	DEVICE_VENDOR := MERCUSYS
@@ -335,6 +410,26 @@ define Device/tplink_eap650-outdoor-v1
 endef
 TARGET_DEVICES += tplink_eap650-outdoor-v1
 
+define Device/tplink_eap650-wall-v1
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := TP-Link
+	DEVICE_MODEL := EAP650-Wall
+	DEVICE_VARIANT := v1
+	# bootipq reads the volume `kernel` and boots it as
+	# bootm <addr>#config@$(tp_config_name), tp_config_name=config@EAP650-Wall_1_0_0
+	DEVICE_DTS_CONFIG := config@EAP650-Wall_1_0_0
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	SUBPAGESIZE := 512
+	VID_HDR_OFFSET := 2048
+	IMAGE_SIZE := 34816k
+	NAND_SIZE := 128m
+	SOC := ipq5018
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018-qcn6122 kmod-dsa-rtl8365mb
+endef
+TARGET_DEVICES += tplink_eap650-wall-v1
+
 define Device/tplink_re700x
 	$(call Device/FitImage)
 	$(call Device/UbiFit)
@@ -353,6 +448,23 @@ define Device/tplink_re700x
 		ipq-wifi-tplink_re700x kmod-phy-realtek
 endef
 TARGET_DEVICES += tplink_re700x
+
+define Device/ubnt_unifi-6-pro
+	$(call Device/FitImage)
+	$(call Device/EmmcImage)
+	DEVICE_VENDOR := Ubiquiti
+	DEVICE_MODEL := UniFi 6 Pro
+	DEVICE_ALT0_VENDOR := Ubiquiti
+	DEVICE_ALT0_MODEL := U6-Pro
+	SOC := ipq5018
+	DEVICE_DTS_CONFIG := config@a650
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018 \
+		kmod-ath11k-pci \
+		ath11k-firmware-qcn9074 \
+		ipq-wifi-ubnt_unifi-6-pro \
+		kmod-fs-f2fs f2fs-tools
+endef
+TARGET_DEVICES += ubnt_unifi-6-pro
 
 define Device/wallys_dr5018s
 	$(call Device/FitImage)
@@ -397,6 +509,13 @@ define Device/xiaomi_ax6000
 		ipq-wifi-xiaomi_ax6000
 endef
 TARGET_DEVICES += xiaomi_ax6000
+
+define Device/xiaomi_cr8818
+	$(call Device/xiaomi_ipq50xx_ax_base)
+	DEVICE_MODEL := CR8818
+	DEVICE_DTS_CONFIG := config@mp03.3
+endef
+TARGET_DEVICES += xiaomi_cr8818
 
 define Device/xiaomi_redmi-ax5400
 	$(call Device/xiaomi_ipq50xx_ax_base)
@@ -467,6 +586,24 @@ define Device/yuncore_ax850
 		ipq-wifi-yuncore_ax850
 endef
 TARGET_DEVICES += yuncore_ax850
+
+define Device/zte_t5400
+	$(call Device/FitImageLzma)
+	$(call Device/UbiFit)
+	DEVICE_VENDOR := ZTE
+	DEVICE_MODEL := T5400
+	DEVICE_DTS_CONFIG := config@mp03.1
+	SOC := ipq5018
+	BLOCKSIZE := 128k
+	PAGESIZE := 2048
+	IMAGE_SIZE := 61440k
+	NAND_SIZE := 256m
+	DEVICE_PACKAGES := ath11k-firmware-ipq5018 \
+		kmod-ath11k-pci \
+		ath11k-firmware-qcn9074 \
+		ipq-wifi-zte_t5400
+endef
+TARGET_DEVICES += zte_t5400
 
 define Device/zyxel_scr50axe
 	$(call Device/FitImage)

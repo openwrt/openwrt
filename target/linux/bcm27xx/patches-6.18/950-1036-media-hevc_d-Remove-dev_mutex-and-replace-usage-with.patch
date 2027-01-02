@@ -1,0 +1,112 @@
+From 7cbf99cf38b0971e4b592c73e0dae0c4e61b21cd Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 16:30:46 +0000
+Subject: [PATCH] media/hevc_d: Remove dev_mutex and replace usage
+ with ctx_mutex
+
+Remove device serialization of G_FMT and S_FMT and use the per context
+lock instead for these ops.
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c     | 5 -----
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d.h     | 5 +----
+ .../media/platform/raspberrypi/hevc_dec/hevc_d_video.c   | 9 +++++++++
+ 3 files changed, 10 insertions(+), 9 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.c
+@@ -236,10 +236,7 @@ static int hevc_d_probe(struct platform_
+ 		goto err_hw;
+ 	}
+ 
+-	mutex_init(&dev->dev_mutex);
+-
+ 	vfd = &dev->vfd;
+-	vfd->lock = &dev->dev_mutex;
+ 	vfd->v4l2_dev = &dev->v4l2_dev;
+ 
+ 	snprintf(vfd->name, sizeof(vfd->name), "%s", hevc_d_video_device.name);
+@@ -303,7 +300,6 @@ err_m2m:
+ 	media_device_cleanup(&dev->mdev);
+ 	v4l2_m2m_release(dev->m2m_dev);
+ err_v4l2:
+-	mutex_destroy(&dev->dev_mutex);
+ 	v4l2_device_unregister(&dev->v4l2_dev);
+ err_hw:
+ 	hevc_d_hw_remove(dev);
+@@ -321,7 +317,6 @@ static void hevc_d_remove(struct platfor
+ 
+ 	v4l2_m2m_release(dev->m2m_dev);
+ 	video_unregister_device(&dev->vfd);
+-	mutex_destroy(&dev->dev_mutex);
+ 	v4l2_device_unregister(&dev->v4l2_dev);
+ 
+ 	hevc_d_hw_remove(dev);
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.h
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d.h
+@@ -110,7 +110,7 @@ struct hevc_d_ctx {
+ 	 */
+ 	int fatal_err;
+ 
+-	/* Lock for queue operations */
++	/* Lock for queue operations and src_fmt / dst_fmt */
+ 	struct mutex			ctx_mutex;
+ 
+ 	struct v4l2_ctrl_handler	hdl;
+@@ -180,9 +180,6 @@ struct hevc_d_dev {
+ 	struct device		*dev;
+ 	struct v4l2_m2m_dev	*m2m_dev;
+ 
+-	/* Video device file (vfd) mutex */
+-	struct mutex		dev_mutex;
+-
+ 	void __iomem		*base_irq;
+ 	void __iomem		*base_h265;
+ 
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
+@@ -319,6 +319,7 @@ static int hevc_d_enum_fmt_vid_cap(struc
+  * default is not updated whilst CAPTURE buffers exist as they were sized
+  * from it
+  * returns a pointer to the struct as a convenience
++ * Must be called with ctx_mutex held
+  */
+ static struct v4l2_pix_format_mplane *get_dst_fmt(struct hevc_d_ctx *const ctx)
+ {
+@@ -334,6 +335,8 @@ static int hevc_d_g_fmt_vid_cap(struct f
+ {
+ 	struct hevc_d_ctx *ctx = hevc_d_file2ctx(file);
+ 
++	guard(mutex)(&ctx->ctx_mutex);
++
+ 	f->fmt.pix_mp = *get_dst_fmt(ctx);
+ 	return 0;
+ }
+@@ -343,6 +346,8 @@ static int hevc_d_g_fmt_vid_out(struct f
+ {
+ 	struct hevc_d_ctx *ctx = hevc_d_file2ctx(file);
+ 
++	guard(mutex)(&ctx->ctx_mutex);
++
+ 	f->fmt.pix_mp = ctx->src_fmt;
+ 	return 0;
+ }
+@@ -387,6 +392,8 @@ static int hevc_d_s_fmt_vid_cap(struct f
+ 	struct vb2_queue *vq;
+ 	int ret;
+ 
++	guard(mutex)(&ctx->ctx_mutex);
++
+ 	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, f->type);
+ 	if (vb2_is_busy(vq))
+ 		return -EBUSY;
+@@ -408,6 +415,8 @@ static int hevc_d_s_fmt_vid_out(struct f
+ 	struct vb2_queue *vq;
+ 	int ret;
+ 
++	guard(mutex)(&ctx->ctx_mutex);
++
+ 	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx, f->type);
+ 	if (vb2_is_streaming(vq))
+ 		return -EBUSY;

@@ -1,0 +1,106 @@
+From f033e862a32ccc62513bbc3304cd5e3d34e2578b Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Fri, 4 Sep 2026 16:01:44 -0700
+Subject: [PATCH 06/29] crypto: crypto4xx - use int for ppc4xx_trng_probe()
+
+Pass an error message to crypto4xx_probe() , which will allow handling
+failure. The inline function returns 0 as trng is optional
+functionality. Same with the of_node.
+
+Add an extra goto in crypto4xx_probe() to unregister algs as registering
+them happens before trng.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Signed-off-by: Herbert Xu <herbert@gondor.apana.org.au>
+---
+ drivers/crypto/amcc/crypto4xx_core.c |  6 +++++-
+ drivers/crypto/amcc/crypto4xx_trng.c | 15 ++++++++++-----
+ drivers/crypto/amcc/crypto4xx_trng.h |  6 +++---
+ 3 files changed, 18 insertions(+), 9 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -1388,9 +1388,13 @@ static int crypto4xx_probe(struct platfo
+ 	if (rc)
+ 		goto err_irq;
+ 
+-	ppc4xx_trng_probe(core_dev);
++	rc = ppc4xx_trng_probe(core_dev);
++	if (rc)
++		goto err_crypto;
+ 	return 0;
+ 
++err_crypto:
++	crypto4xx_unregister_alg(core_dev->dev);
+ err_irq:
+ 	free_irq(core_dev->irq, core_dev);
+ err_tasklet:
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -68,7 +68,7 @@ static const struct of_device_id ppc4xx_
+ 	{},
+ };
+ 
+-void ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev)
++int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev)
+ {
+ 	struct crypto4xx_device *dev = core_dev->dev;
+ 	struct device_node *trng = NULL;
+@@ -79,17 +79,21 @@ void ppc4xx_trng_probe(struct crypto4xx_
+ 	trng = of_find_matching_node(NULL, ppc4xx_trng_match);
+ 	if (!trng || !of_device_is_available(trng)) {
+ 		of_node_put(trng);
+-		return;
++		return 0;
+ 	}
+ 
+ 	dev->trng_base = of_iomap(trng, 0);
+ 	of_node_put(trng);
+-	if (!dev->trng_base)
++	if (!dev->trng_base) {
++		err = -EINVAL;
+ 		goto err_out;
++	}
+ 
+ 	rng = kzalloc(sizeof(*rng), GFP_KERNEL);
+-	if (!rng)
++	if (!rng) {
++		err = -ENOMEM;
+ 		goto err_out;
++	}
+ 
+ 	rng->name = KBUILD_MODNAME;
+ 	rng->data_present = ppc4xx_trng_data_present;
+@@ -105,13 +109,14 @@ void ppc4xx_trng_probe(struct crypto4xx_
+ 			err);
+ 		goto err_out;
+ 	}
+-	return;
++	return 0;
+ 
+ err_out:
+ 	iounmap(dev->trng_base);
+ 	kfree(rng);
+ 	dev->trng_base = NULL;
+ 	core_dev->trng = NULL;
++	return err;
+ }
+ 
+ void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev)
+--- a/drivers/crypto/amcc/crypto4xx_trng.h
++++ b/drivers/crypto/amcc/crypto4xx_trng.h
+@@ -13,11 +13,11 @@
+ #define __CRYPTO4XX_TRNG_H__
+ 
+ #ifdef CONFIG_HW_RANDOM_PPC4XX
+-void ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev);
++int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev);
+ void ppc4xx_trng_remove(struct crypto4xx_core_device *core_dev);
+ #else
+-static inline void ppc4xx_trng_probe(
+-	struct crypto4xx_core_device *dev __maybe_unused) { }
++static inline int ppc4xx_trng_probe(
++	struct crypto4xx_core_device *dev __maybe_unused) { return 0; }
+ static inline void ppc4xx_trng_remove(
+ 	struct crypto4xx_core_device *dev __maybe_unused) { }
+ #endif

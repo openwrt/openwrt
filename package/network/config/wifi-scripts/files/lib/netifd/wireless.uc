@@ -18,6 +18,10 @@ let wireless = netifd.wireless = {
 	path: realpath(netifd.main_path + "/wireless"),
 };
 
+// netifd runs config_init before it adds the interfaces of the reload: set
+// up no radio until config_start, which it calls after interface_start_pending()
+let config_pending;
+
 function wpad_update_mlo(service, mode)
 {
 	let config = {};
@@ -26,9 +30,13 @@ function wpad_update_mlo(service, mode)
 		if (data.mode != mode)
 			continue;
 
-		data.phy = find_phy(data.radio_config[0], true);
-		if (!data.phy)
+		let radio = data.radio_config[0];
+		data.phy = radio ? find_phy(radio, true) : null;
+		if (!data.phy) {
+			let reason = radio ? "no phy for its first radio" : "its first radio is not a known device";
+			netifd.log(netifd.L_WARNING, `wireless: ${ifname}: MLD skipped, ${reason}\n`);
 			continue;
+		}
 
 		let entry = { ...data };
 		delete entry.radio_config;
@@ -167,8 +175,25 @@ function update_config(new_devices, mlo_vifs)
 	}
 }
 
+// A service can rank the vifs it publishes for a radio by the `order` of each
+// vif, keyed by radio. Where each of them on the radio has a rank, they are set
+// up in rank order, so the order of a radio does not depend on the data of the
+// other radios; otherwise in the order of the data.
+function service_vifs_push(devices, added)
+{
+	for (let name, list in added) {
+		if (!length(filter(list, (v) => v.rank == null)))
+			list = sort(list, (a, b) => (a.rank - b.rank) || (a.seq - b.seq));
+
+		for (let v in list)
+			push(devices[name].vif, v.vif);
+	}
+}
+
 function config_init(uci)
 {
+	config_pending = true;
+
 	let config = uci.get_all("wireless");
 
 	let handlers = {};
@@ -359,6 +384,8 @@ function config_init(uci)
 	for (let svcname, svc in udata) {
 		for (let insname, ins in svc) {
 			for (let typename, data in ins) {
+				let added = {};
+
 				for (let radio, vifs in data) {
 					if (type(vifs) != "object")
 						continue;
@@ -401,10 +428,18 @@ function config_init(uci)
 								vif_data.vlan = vif.vlans;
 							if (vif.stations)
 								vif_data.sta = vif.stations;
-							push(dev.vif, vif_data);
+
+							let rank = type(vif.order) == "object" ? vif.order[device] : null;
+							added[device] ??= [];
+							push(added[device], {
+								vif: vif_data,
+								rank: type(rank) == "int" ? rank : null,
+								seq: length(added[device]),
+							});
 						}
 					}
 				}
+				service_vifs_push(devices, added);
 			}
 		}
 	}
@@ -414,14 +449,24 @@ function config_init(uci)
 
 function config_start()
 {
-	for (let name, dev in wireless.devices)
-		if (dev.autostart)
-			dev.start();
+	config_pending = false;
 
+	for (let name, dev in wireless.devices) {
+		if (!dev.autostart)
+			continue;
+
+		dev.start();
+		dev.check();
+	}
+
+	wdev.mld_start_idle();
 }
 
 function check_interfaces()
 {
+	if (config_pending)
+		return;
+
 	for (let name, dev in wireless.devices)
 		if (dev.autostart)
 			dev.check();
@@ -561,6 +606,7 @@ const ubus_obj = {
 
 			return wdev_call(req, (dev) => {
 				dev.update();
+				dev.check();
 				return 0;
 			});
 		}
@@ -625,6 +671,7 @@ const ubus_obj = {
 			ifname: "",
 			macaddr: "",
 			static: false,
+			exact: false,
 			share: "",
 			any_radio: false,
 			num_global: 0,
@@ -715,6 +762,7 @@ function wifi_reset()
 }
 
 wifi_reset();
+wdev.round_start_set(supplicant_update_mlo);
 
 wireless.obj = ubus.publish("network.wireless", ubus_obj);
 wireless.listener = ubus.listener("ubus.object.add", (event, msg) => {
@@ -722,6 +770,8 @@ wireless.listener = ubus.listener("ubus.object.add", (event, msg) => {
 		hostapd_update_mlo();
 	else if (msg.path == "wpa_supplicant")
 		supplicant_update_mlo();
+	else if (msg.path == "bridger")
+		wdev.client_bridge_sync();
 });
 wireless.owner_listener = ubus.listener("ubus.object.remove", (event, msg) => {
 	if (msg.path == "hostapd" || msg.path == "wpa_supplicant")

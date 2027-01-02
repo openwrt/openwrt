@@ -1,0 +1,87 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 17:30:00 +0100
+Subject: [PATCH] FT: Initialize the group keys on the first station of an FT
+ reassociation
+
+hostapd renews the GMK, the Key Counter and the GTK of a group when the
+4-way handshake of its first station starts. An FT reassociation has no
+4-way handshake, so a first station that arrives by FT gets the GTK
+from the start of hostapd. The next full 4-way handshake on that group
+renews the GTK. The FT station keeps the old GTK and does not receive
+group addressed frames until the next group rekey.
+
+Initialize the group keys before the FTE subelements of the
+(Re)Association Response frame are written, as the path of the
+encrypted (Re)Association does. Move wpa_auth_ensure_group_init() out
+of the CONFIG_ENC_ASSOC block, so that a build with FT and without
+CONFIG_ENC_ASSOC links.
+
+Fixes: 1bdb7ab3af9b ("Re-initialize GMK and Key Counter on first station connection")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/wpa_auth.c
++++ b/src/ap/wpa_auth.c
+@@ -8352,26 +8352,6 @@ bool wpa_auth_ap_sta_support_assoc_enc(s
+ }
+ 
+ 
+-void wpa_auth_ensure_group_init(struct wpa_state_machine *sm)
+-{
+-#ifdef CONFIG_IEEE80211BE
+-	int link_id;
+-#endif /* CONFIG_IEEE80211BE */
+-
+-	if (!sm)
+-		return;
+-
+-	wpa_group_ensure_init(sm->wpa_auth, sm->group);
+-#ifdef CONFIG_IEEE80211BE
+-	for_each_sm_auth(sm, link_id)
+-		wpa_group_ensure_init(sm->mld_links[link_id].wpa_auth,
+-				      sm->mld_links[link_id].wpa_auth->group);
+-#endif /* CONFIG_IEEE80211BE */
+-
+-	return;
+-}
+-
+-
+ u8 * wpa_auth_write_assoc_resp_eppke(struct wpa_state_machine *sm,
+ 				     u8 *pos, size_t max_len, bool is_ml)
+ {
+@@ -8393,6 +8373,26 @@ u8 * wpa_auth_write_assoc_resp_eppke(str
+ #endif /* CONFIG_ENC_ASSOC */
+ 
+ 
++void wpa_auth_ensure_group_init(struct wpa_state_machine *sm)
++{
++#ifdef CONFIG_IEEE80211BE
++	int link_id;
++#endif /* CONFIG_IEEE80211BE */
++
++	if (!sm)
++		return;
++
++	wpa_group_ensure_init(sm->wpa_auth, sm->group);
++#ifdef CONFIG_IEEE80211BE
++	for_each_sm_auth(sm, link_id)
++		wpa_group_ensure_init(sm->mld_links[link_id].wpa_auth,
++				      sm->mld_links[link_id].wpa_auth->group);
++#endif /* CONFIG_IEEE80211BE */
++
++	return;
++}
++
++
+ #ifdef CONFIG_PMKSA_PRIVACY
+ 
+ int wpa_auth_epp_derive_new_pmkid(const u8 *anonce, const u8 *snonce,
+--- a/src/ap/wpa_auth_ft.c
++++ b/src/ap/wpa_auth_ft.c
+@@ -2715,6 +2715,7 @@ u8 * wpa_sm_write_assoc_resp_ies(struct
+ 
+ 	/* Fast BSS Transition Information */
+ 	if (auth_alg == WLAN_AUTH_FT) {
++		wpa_auth_ensure_group_init(sm);
+ 		subelem = wpa_ft_gtk_subelem(sm, &subelem_len, reassoc,
+ 					     vlan_id);
+ 		if (!subelem) {

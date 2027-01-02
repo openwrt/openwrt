@@ -1,0 +1,55 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 21 Nov 2026 18:09:22 +0100
+Subject: [PATCH] wifi: mac80211: wake the queues when the device starts again
+
+ieee80211_reconfig() returns with the queues stopped for
+IEEE80211_QUEUE_STOP_REASON_SUSPEND after a failed drv_add_interface()
+and after a failed WoWLAN resume. When user space brings the interfaces
+up again to recover, TX stays stopped.
+
+Commit 220bf000530f ("wifi: mac80211: wake the queues in case of
+failure in resume") wakes them only after a failed drv_start(), so that
+this recovery works. It wakes them before the shutdown that follows.
+The shutdown thus passes frames that take no TXQ to drv_tx(), for
+example a Deauthentication on a driver without STA_MMPDU_TXQ.
+
+Wake the queues where ieee80211_do_open() starts the device from no
+open interface and resets local->reconfig_failure. This covers every
+failed reconfig, and the queues stay stopped during the shutdown. Skip
+the wake while a hardware restart is pending, since its reconfig wakes
+the queues itself.
+
+Fixes: c8fff3dc7281 ("mac80211: handle drv_add_interface failures properly during reconfig")
+Fixes: eecc48000afe ("mac80211: add basic support for WoWLAN")
+Fixes: 220bf000530f ("wifi: mac80211: wake the queues in case of failure in resume")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/iface.c
++++ b/net/mac80211/iface.c
+@@ -1466,6 +1466,14 @@ int ieee80211_do_open(struct wireless_de
+ 	if (local->open_count == 0) {
+ 		/* here we can consider everything in good order (again) */
+ 		local->reconfig_failure = false;
++		/* a failed reconfig keeps the queues stopped for the shutdown,
++		 * and the reconfig of a pending restart wakes them itself
++		 */
++		if (!local->in_reconfig)
++			ieee80211_wake_queues_by_reason(&local->hw,
++							IEEE80211_MAX_QUEUE_MAP,
++							IEEE80211_QUEUE_STOP_REASON_SUSPEND,
++							false);
+ 
+ 		res = drv_start(local);
+ 		if (res) {
+--- a/net/mac80211/util.c
++++ b/net/mac80211/util.c
+@@ -1978,9 +1978,6 @@ int ieee80211_reconfig(struct ieee80211_
+ 			WARN(1, "Hardware became unavailable upon resume. This could be a software issue prior to suspend or a hardware issue.\n");
+ 		else
+ 			WARN(1, "Hardware became unavailable during restart.\n");
+-		ieee80211_wake_queues_by_reason(hw, IEEE80211_MAX_QUEUE_MAP,
+-						IEEE80211_QUEUE_STOP_REASON_SUSPEND,
+-						false);
+ 		ieee80211_handle_reconfig_failure(local);
+ 		return res;
+ 	}

@@ -10,7 +10,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=perf
 PKG_VERSION:=$(LINUX_VERSION)
-PKG_RELEASE:=7
+PKG_RELEASE:=9
 
 PKG_BUILD_FLAGS:=no-mips16 no-lto
 PKG_BUILD_PARALLEL:=1
@@ -56,9 +56,11 @@ MAKE_FLAGS = \
 	NO_LIBCRYPTO=1 \
 	NO_LIBUNWIND=1 \
 	NO_LIBZSTD=1 \
+	feature-libelf-zstd=0 \
 	NO_LIBCAP=1 \
 	NO_JEVENTS=1 \
 	NO_SHELLCHECK=1 \
+	NO_RUST=1 \
 	BUILD_BPF_SKEL= \
 	CROSS_COMPILE="$(TARGET_CROSS)" \
 	CC="$(TARGET_CC)" \
@@ -74,10 +76,6 @@ MAKE_FLAGS = \
 	WERROR=0 \
 	O=$(PKG_BUILD_DIR) \
 	prefix=/usr
-
-ifneq ($(filter $(LINUX_KARCH),powerpc mips),)
-	MAKE_FLAGS += NO_AUXTRACE=1
-endif
 
 define Build/Compile
 	+$(MAKE) $(PKG_JOBS) $(MAKE_FLAGS) \

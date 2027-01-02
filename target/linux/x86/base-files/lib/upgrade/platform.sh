@@ -1,5 +1,8 @@
 RAMFS_COPY_BIN='grub-bios-setup grub-editenv'
 
+# The board name comes from DMI, so match images by target instead
+IMAGE_BOARD_NAME='x86'
+
 find_partname_dev() {
 	local partname="$1"
 	local uevent dev

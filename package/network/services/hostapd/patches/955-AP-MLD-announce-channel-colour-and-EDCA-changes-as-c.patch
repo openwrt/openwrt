@@ -1,0 +1,821 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 15 Nov 2026 18:29:06 +0100
+Subject: [PATCH] AP MLD: announce channel, colour and EDCA changes as critical
+ updates
+
+IEEE Std 802.11be-2024, 11.2.3.14 makes the inclusion of a Channel Switch
+Announcement or an Extended Channel Switch Announcement element, a change
+of the EDCA parameters and the inclusion of a BSS Color Change
+Announcement element critical updates of the BSS. For each, 35.3.10 has
+the affiliated AP increment its BSS Parameters Change Count, and each AP
+of the AP MLD set the Critical Update flag until and including its next
+DTIM Beacon. Only a link removal did that, so a non-AP MLD that listens
+on another link of the AP MLD did not learn of the change.
+
+Increment the count and start the critical update in one helper, which
+the link removal uses as well. A channel switch and a colour change
+start it before they build their beacons, and put its ID into the
+beacons of the command, at the top level and in the nested beacon, so
+that the driver ends the flag and reports the end with the ID that
+hostapd waits for. The partner links take the update once the driver
+accepted the command. A command that fails, such as one that a driver
+refuses while it holds the beacons of a link removal, restores the
+count and the critical update state of each link, as no frame carried
+them.
+
+A link that counts down a colour change takes no beacon update until
+the change ends, so it cannot announce the update of another link. A
+channel switch or a colour change moves every BSS of the radio, also a
+BSS that is no affiliated AP. Where the radio has no free channel
+context, mac80211 stops a BSS of the channel context that does not
+switch with the others. So where a BSS of the radio has a partner link
+that counts down, the channel switch or the colour change of each BSS
+of the radio waits until that colour change ends or that link stops,
+and then starts. A second one of the same BSS while one waits is
+refused. A BSS that stops (DISABLE, hostapd_bss_stop_ap() or a stop by
+the driver) drops its switch that waits, as a later start sets its own
+channel, and the commands that waited for its colour change start. The
+colour change that waits on its radio is dropped only where no other BSS
+of the radio beacons, as it applies to every BSS of the radio. A switch
+that waited is dropped where its BSS does not beacon at the end of the
+wait.
+
+mac80211 aborts a colour change at the start of a channel switch. The
+beacons of the switch still carried the BSS Color Change Announcement
+and BSS Color Disabled of the countdown. The colour change was lost
+although COLOR_CHANGE returned OK, and an HE AP must not move an
+announced colour change TBTT. So a channel switch waits for the colour
+change of its radio.
+
+mac80211 refuses a colour change during a channel switch. Before
+hostapd reads the end of a switch, a colour change would carry its CSA
+elements. So a colour change waits until no BSS of the radio counts
+down a channel switch, and the end of a switch starts the commands
+that waited.
+
+A switch away from a radar does not wait, and it replaces a switch
+that waits. It ends the colour change of its radio before it builds
+its beacons, as one that the driver aborted (hostapd_cca_abort()).
+ETSI EN 301 893 V2.2.1, 4.2.6.2.5.2 and table D.1: "The aggregate
+duration of all transmissions of the RLAN device on this channel
+during the channel move time shall be limited to the channel closing
+transmission time", with a channel move time of 10 s and a
+channel closing transmission time of 1 s. 47 CFR 15.407(h)(2)(iii):
+"After a radar's presence is detected, all transmissions shall cease
+on the operating channel within 10 seconds. Transmissions during this
+period shall consist of normal traffic for a maximum of 200 ms after
+detection of the radar signal." A colour change counts down 10 TBTTs,
+about 1 s at a beacon interval of 100 TU, and the wait does not stop
+the traffic of the link. For up to 10 TBTTs, the partner that counts
+down does not announce the switch.
+
+The Critical Update flag of these updates is set only on a link that
+declares WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE and is the transmitted
+BSS of its multiple BSSID set (every BSS without MBSSID); the driver
+ends it at the next DTIM Beacon. Elsewhere only the BSS Parameters
+Change Count changes.
+
+hostapd counted a change of the WMM parameters of a BSS while it built
+any frame with the WMM Parameter element, after the Capability
+Information field. Where a Probe Response or a (Re)Association Response
+frame carried the new parameters first, the next Beacon frames found no
+change. Compare the parameters of each BSS with those of its last Beacon
+frames before the build of a beacon, count the change there, and start
+the critical update where the BSS sent Beacon frames before.
+
+A modification of the DSSS Parameter Set or of the HT, VHT, HE or EHT
+Operation element is a critical update as well (11.2.3.14 e, f, k, l
+and r1): a change of the HT protection or of the 20/40 MHz state, a BSS
+colour set by hand, and the new channel or colour after a channel switch
+or a colour change. Compare these elements of each BSS with those of
+its last Beacon frames in the same place, and count one update where
+they or the EDCA parameters changed. The beacons of a channel switch and
+of a colour change are not built there, so the first beacon after the
+switch counts its end as one more update.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/beacon.c
++++ b/src/ap/beacon.c
+@@ -2933,6 +2933,68 @@ static bool hostapd_beacon_held(struct h
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211BE
++static size_t hostapd_beacon_op_elems(struct hostapd_data *hapd, u8 *buf)
++{
++	u8 *pos = buf;
++
++	pos = hostapd_eid_ds_params(hapd, pos);
++	pos = hostapd_eid_ht_operation(hapd, pos);
++#ifdef CONFIG_IEEE80211AC
++	if (hostapd_is_vht_enabled(hapd) &&
++	    !is_6ghz_op_class(hapd->iconf->op_class))
++		pos = hostapd_eid_vht_operation(hapd, pos);
++#endif /* CONFIG_IEEE80211AC */
++#ifdef CONFIG_IEEE80211AX
++	if (hostapd_is_he_enabled(hapd))
++		pos = hostapd_eid_he_operation(hapd, pos);
++#endif /* CONFIG_IEEE80211AX */
++	if (hostapd_is_eht_enabled(hapd))
++		pos = hostapd_eid_eht_operation(hapd, pos);
++
++	return pos - buf;
++}
++
++
++static bool hostapd_beacon_op_update(struct hostapd_data *hapd)
++{
++	u8 elems[sizeof(hapd->prev_op_elems)];
++	size_t len;
++	bool changed;
++
++	len = hostapd_beacon_op_elems(hapd, elems);
++	changed = len != hapd->prev_op_elems_len ||
++		os_memcmp(elems, hapd->prev_op_elems, len) != 0;
++	os_memcpy(hapd->prev_op_elems, elems, len);
++	hapd->prev_op_elems_len = len;
++
++	return changed;
++}
++#endif /* CONFIG_IEEE80211BE */
++
++
++/* A change of the EDCA parameters or of the DSSS Parameter Set, HT, VHT, HE or
++ * EHT Operation element is a critical update (IEEE Std 802.11be-2024,
++ * 11.2.3.14 c, e, f, k, l and r1), found before the build of the Capability
++ * Information field. The beacons of a channel switch or a colour change are
++ * not built here, so its end is a change against the Beacon frames before it.
++ * The first Beacon frames of a BSS change no parameter. */
++static void hostapd_beacon_param_update(struct hostapd_data *hapd)
++{
++#ifdef CONFIG_IEEE80211BE
++	bool was_set = hapd->beacon_set_done;
++	bool wmm, op;
++
++	wmm = hostapd_wmm_params_update(hapd);
++	op = hostapd_beacon_op_update(hapd);
++	if ((wmm || op) && was_set)
++		hostapd_mld_bss_param_change(hapd);
++#else /* CONFIG_IEEE80211BE */
++	hostapd_wmm_params_update(hapd);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
+ static int __ieee802_11_set_beacon(struct hostapd_data *hapd)
+ {
+ 	struct wpa_driver_ap_params params;
+@@ -2979,6 +3041,8 @@ static int __ieee802_11_set_beacon(struc
+ 	}
+ #endif /* CONFIG_IEEE80211AX */
+ 
++	hostapd_beacon_param_update(hapd);
++
+ 	hapd->beacon_set_done = 1;
+ 	hapd->beacon_started = 1;
+ 
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -1558,6 +1558,24 @@ hostapd_link_remove_nontx_partner(struct
+ }
+ 
+ 
++/* A critical update of an affiliated AP increments its BSS Parameters Change
++ * Count, modulo 256 without 255 (IEEE Std 802.11be-2024, 35.3.10) */
++void hostapd_mld_bss_param_change(struct hostapd_data *hapd)
++{
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	hapd->eht_mld_bss_param_change++;
++	if (hapd->eht_mld_bss_param_change == 255)
++		hapd->eht_mld_bss_param_change = 0;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Critical update of link_id=%u, BSS Parameters Change Count %u",
++		   hapd->mld_link_id, hapd->eht_mld_bss_param_change);
++	hostapd_mld_crit_update_start(hapd);
++}
++
++
+ static bool hostapd_link_remove_allowed(struct hostapd_data *hapd)
+ {
+ 	struct hostapd_data *nontx;
+@@ -1609,11 +1627,7 @@ static int hostapd_link_remove_start(str
+ 
+ 	hapd->eht_mld_link_removal_start = count;
+ 	hapd->eht_mld_link_removal_count = count;
+-	hapd->eht_mld_bss_param_change++;
+-	if (hapd->eht_mld_bss_param_change == 255)
+-		hapd->eht_mld_bss_param_change = 0;
+-
+-	hostapd_mld_crit_update_start(hapd);
++	hostapd_mld_bss_param_change(hapd);
+ 	hapd->eht_mld_link_removal_start_pending =
+ 		hostapd_link_remove_offload(hapd);
+ 	ieee802_11_set_beacon(hapd);
+@@ -2616,10 +2630,40 @@ void hostapd_bss_deinit_no_free(struct h
+ }
+ 
+ 
++#ifdef CONFIG_IEEE80211AX
++static bool hostapd_other_bss_beacons(struct hostapd_data *hapd)
++{
++	struct hostapd_iface *iface = hapd->iface;
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++) {
++		if (iface->bss[i] != hapd && iface->bss[i]->beacon_set_done)
++			return true;
++	}
++
++	return false;
++}
++#endif /* CONFIG_IEEE80211AX */
++
++
++/* A BSS that stops drops its channel switch that waits for a colour change:
++ * a later start sets its own channel. The colour change of the radio stays
++ * while another BSS of the radio beacons. */
++void hostapd_postponed_switches_drop(struct hostapd_data *hapd)
++{
++	hapd->cs_postponed = false;
++#ifdef CONFIG_IEEE80211AX
++	if (!hostapd_other_bss_beacons(hapd))
++		hapd->iface->cca_postponed_color = 0;
++#endif /* CONFIG_IEEE80211AX */
++}
++
++
+ /* The driver drops the stations of a BSS that stops beaconing, so tell and
+  * free them first. The keys of the BSS stay for the next start. */
+ void hostapd_bss_stop_ap(struct hostapd_data *hapd)
+ {
++	hostapd_postponed_switches_drop(hapd);
+ 	hostapd_bss_stas_leave(hapd);
+ 	hostapd_drv_stop_ap(hapd);
+ 	hapd->beacon_set_done = 0;
+@@ -2631,6 +2675,9 @@ void hostapd_bss_stop_ap(struct hostapd_
+ 	/* The stop ends a channel switch with no event */
+ 	hostapd_cleanup_cs_params(hapd);
+ #endif /* NEED_AP_MLME */
++#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
++	hostapd_postponed_switches_start(hapd->iface);
++#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
+ }
+ 
+ 
+@@ -5707,8 +5754,13 @@ int hostapd_disable_iface(struct hostapd
+ 		   WPA_DRIVER_FLAGS_AP_TEARDOWN_SUPPORT);
+ 
+ #ifdef NEED_AP_MLME
+-	for (j = 0; j < hapd_iface->num_bss; j++)
++	for (j = 0; j < hapd_iface->num_bss; j++) {
+ 		hostapd_cleanup_cs_params(hapd_iface->bss[j]);
++		hostapd_postponed_switches_drop(hapd_iface->bss[j]);
++	}
++#ifdef CONFIG_IEEE80211AX
++	hapd_iface->cca_postponed_color = 0;
++#endif /* CONFIG_IEEE80211AX */
+ #endif /* NEED_AP_MLME */
+ 
+ 	/* same as hostapd_interface_deinit without deinitializing ctrl-iface */
+@@ -5732,6 +5784,9 @@ int hostapd_disable_iface(struct hostapd
+ 	hostapd_set_state(hapd_iface, HAPD_IFACE_DISABLED);
+ 	hostapd_refresh_all_iface_beacons(hapd_iface);
+ 	hostapd_owe_update_trans(hapd_iface);
++#if defined(NEED_AP_MLME) && defined(CONFIG_IEEE80211AX)
++	hostapd_postponed_switches_start(hapd_iface);
++#endif /* NEED_AP_MLME && CONFIG_IEEE80211AX */
+ 	return 0;
+ }
+ 
+@@ -6360,6 +6415,11 @@ int hostapd_build_beacon_data(struct hos
+ 	if (ret < 0)
+ 		return ret;
+ 
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->eht_mld_crit_update)
++		beacon->crit_update_id = hapd->eht_mld_crit_update_id;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	ret = hostapd_build_ap_extra_ies(hapd, &beacon_extra,
+ 					 &proberesp_extra,
+ 					 &assocresp_extra);
+@@ -6846,9 +6906,137 @@ static void hostapd_switch_refused(struc
+ }
+ 
+ 
+-int hostapd_switch_channel(struct hostapd_data *hapd,
+-			   struct csa_settings *settings)
++/* The BSS Parameters Change Count and the critical update of each link of the
++ * AP MLD before a channel switch or a colour change */
++struct hostapd_switch_crit_update {
++	u8 bss_param_change;
++	bool active[MAX_NUM_MLD_LINKS];
++	u32 id[MAX_NUM_MLD_LINKS];
++};
++
++
++/* A channel switch and a colour change of an affiliated AP are critical
++ * updates (IEEE Std 802.11be-2024, 11.2.3.14 a, b and n), which the beacons of
++ * the command carry, so they start before the build */
++static void
++hostapd_switch_crit_update_start(struct hostapd_data *hapd,
++				 struct hostapd_switch_crit_update *saved)
++{
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	saved->bss_param_change = hapd->eht_mld_bss_param_change;
++	for_each_mld_link(link_bss, hapd) {
++		saved->active[link_bss->mld_link_id] =
++			link_bss->eht_mld_crit_update;
++		saved->id[link_bss->mld_link_id] =
++			link_bss->eht_mld_crit_update_id;
++	}
++	hostapd_mld_bss_param_change(hapd);
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
++/* The partner links announce the update once the driver took the command. A
++ * command that failed put no frame with the update on air. */
++static void
++hostapd_switch_crit_update_end(struct hostapd_data *hapd,
++			       const struct hostapd_switch_crit_update *saved,
++			       int ret)
++{
++#ifdef CONFIG_IEEE80211BE
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return;
++
++	if (!ret) {
++		hostapd_mld_beacons_update(hapd);
++		return;
++	}
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: No critical update of link_id=%u, BSS Parameters Change Count %u",
++		   hapd->mld_link_id, saved->bss_param_change);
++	hapd->eht_mld_bss_param_change = saved->bss_param_change;
++	for_each_mld_link(link_bss, hapd) {
++		link_bss->eht_mld_crit_update =
++			saved->active[link_bss->mld_link_id];
++		link_bss->eht_mld_crit_update_id =
++			saved->id[link_bss->mld_link_id];
++	}
++#endif /* CONFIG_IEEE80211BE */
++}
++
++
++/* Another link of the AP MLD counts down a colour change. It takes no beacon
++ * update until the end, so a critical update of this link waits for it. */
++static bool hostapd_mld_partner_cca(struct hostapd_data *hapd)
+ {
++#if defined(CONFIG_IEEE80211BE) && defined(CONFIG_IEEE80211AX)
++	struct hostapd_data *link_bss;
++
++	if (!hapd->conf->mld_ap || !hapd->mld)
++		return false;
++
++	for_each_mld_link(link_bss, hapd) {
++		if (link_bss != hapd && link_bss->started &&
++		    link_bss->cca_in_progress)
++			return true;
++	}
++#endif /* CONFIG_IEEE80211BE && CONFIG_IEEE80211AX */
++
++	return false;
++}
++
++
++/* A channel switch and a colour change move every BSS of the radio, so they
++ * wait where any of them has a partner link that counts down */
++static bool hostapd_iface_partner_cca(struct hostapd_iface *iface)
++{
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++) {
++		if (iface->bss[i]->started &&
++		    hostapd_mld_partner_cca(iface->bss[i]))
++			return true;
++	}
++
++	return false;
++}
++
++
++/* The driver aborts a colour change of the radio at the start of a channel
++ * switch, so the switch also waits for that colour change */
++static bool hostapd_cs_waits(struct hostapd_iface *iface)
++{
++#ifdef CONFIG_IEEE80211AX
++	if (hostapd_is_cca_in_progress(iface))
++		return true;
++#endif /* CONFIG_IEEE80211AX */
++
++	return hostapd_iface_partner_cca(iface);
++}
++
++
++#ifdef CONFIG_IEEE80211AX
++/* The Beacon frames of a colour change carry the CSA elements of a channel
++ * switch of the radio, so the colour change waits for the end of the switch */
++static bool hostapd_cca_waits(struct hostapd_iface *iface)
++{
++	return hostapd_csa_in_progress(iface) ||
++		hostapd_iface_partner_cca(iface);
++}
++#endif /* CONFIG_IEEE80211AX */
++
++
++static int hostapd_switch_channel_start(struct hostapd_data *hapd,
++					struct csa_settings *settings)
++{
++	struct hostapd_switch_crit_update crit_update;
+ 	int ret;
+ 
+ 	if (!(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_AP_CSA)) {
+@@ -6856,9 +7044,12 @@ int hostapd_switch_channel(struct hostap
+ 		return -1;
+ 	}
+ 
++	hostapd_switch_crit_update_start(hapd, &crit_update);
+ 	ret = hostapd_fill_csa_settings(hapd, settings);
+-	if (ret)
++	if (ret) {
++		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
+ 		return ret;
++	}
+ 
+ 	ret = hostapd_drv_switch_channel(hapd, settings);
+ 	free_beacon_data(&settings->beacon_csa);
+@@ -6868,6 +7059,7 @@ int hostapd_switch_channel(struct hostap
+ #endif /* CONFIG_IEEE80211AX */
+ 
+ 	if (ret) {
++		hostapd_switch_crit_update_end(hapd, &crit_update, ret);
+ 		hostapd_switch_refused(hapd, "channel switch", ret);
+ 		/* if we failed, clean cs parameters */
+ 		hostapd_cleanup_cs_params(hapd);
+@@ -6875,10 +7067,49 @@ int hostapd_switch_channel(struct hostap
+ 	}
+ 
+ 	hapd->csa_in_progress = 1;
++	hostapd_switch_crit_update_end(hapd, &crit_update, 0);
+ 	return 0;
+ }
+ 
+ 
++int hostapd_switch_channel(struct hostapd_data *hapd,
++			   struct csa_settings *settings)
++{
++	if (hostapd_cs_waits(hapd->iface)) {
++		if (hapd->cs_postponed)
++			return -EBUSY;
++		wpa_printf(MSG_INFO,
++			   "%s: The channel switch waits for a colour change",
++			   hapd->conf->iface);
++		hapd->cs_postponed_settings = *settings;
++		hapd->cs_postponed = true;
++		return 0;
++	}
++
++	return hostapd_switch_channel_start(hapd, settings);
++}
++
++
++/* The channel move time and the channel closing transmission time of the
++ * regulations run from the detection of the radar, so this switch does not
++ * wait for a colour change and replaces a switch that waits. It ends the
++ * colour change of the radio before it builds its beacons, as the driver
++ * aborts that change at the start of the switch. */
++int hostapd_switch_channel_radar(struct hostapd_data *hapd,
++				 struct csa_settings *settings)
++{
++#ifdef CONFIG_IEEE80211AX
++	size_t i;
++
++	for (i = 0; i < hapd->iface->num_bss; i++)
++		hostapd_cca_abort(hapd->iface->bss[i]);
++#endif /* CONFIG_IEEE80211AX */
++
++	hapd->cs_postponed = false;
++	return hostapd_switch_channel_start(hapd, settings);
++}
++
++
+ int hostapd_force_channel_switch(struct hostapd_iface *iface,
+ 				 struct csa_settings *settings)
+ {
+@@ -7067,10 +7298,23 @@ int hostapd_cca_start(struct hostapd_ifa
+ 	iface->cca_by_ctrl = by_ctrl;
+ 	hostapd_bss_color_disabled_save(iface);
+ 	iface->cca_retry_before = iface->bss_color_change_retry;
++
++	if (hostapd_cca_waits(iface)) {
++		if (iface->cca_postponed_color)
++			return -EBUSY;
++		wpa_printf(MSG_INFO,
++			   "%s: The colour change waits for a channel switch or the colour change of another link",
++			   iface->bss[0]->conf->iface);
++		iface->cca_postponed_color = color;
++		iface->cca_postponed_by_ctrl = by_ctrl;
++		return 0;
++	}
++
+ 	hostapd_bss_color_disabled_set(iface, 1);
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
+ 		struct hostapd_data *bss = iface->bss[i];
++		struct hostapd_switch_crit_update crit_update;
+ 		struct cca_settings settings;
+ 		int ret;
+ 
+@@ -7079,7 +7323,10 @@ int hostapd_cca_start(struct hostapd_ifa
+ 		bss->cca_color = color;
+ 		bss->cca_count = 10;
+ 
+-		if (hostapd_fill_cca_settings(bss, &settings)) {
++		hostapd_switch_crit_update_start(bss, &crit_update);
++		ret = hostapd_fill_cca_settings(bss, &settings);
++		if (ret) {
++			hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 			hostapd_cleanup_cca_params(bss);
+ 			continue;
+ 		}
+@@ -7091,6 +7338,7 @@ int hostapd_cca_start(struct hostapd_ifa
+ 		} else {
+ 			started++;
+ 		}
++		hostapd_switch_crit_update_end(bss, &crit_update, ret);
+ 		if (ret == -EOPNOTSUPP)
+ 			unsupported = true;
+ 
+@@ -7438,6 +7686,78 @@ void hostapd_switch_color(struct hostapd
+ 			       hapd, NULL);
+ }
+ 
++
++static void hostapd_postponed_cs_start(struct hostapd_data *hapd)
++{
++	struct csa_settings settings;
++
++	if (!hapd->cs_postponed || hostapd_cs_waits(hapd->iface))
++		return;
++
++	hapd->cs_postponed = false;
++	if (!hapd->beacon_set_done) {
++		wpa_printf(MSG_INFO,
++			   "%s: No channel switch that waited, the BSS does not beacon",
++			   hapd->conf->iface);
++		return;
++	}
++
++	settings = hapd->cs_postponed_settings;
++	if (hostapd_switch_channel(hapd, &settings))
++		wpa_printf(MSG_INFO,
++			   "%s: The channel switch that waited did not start",
++			   hapd->conf->iface);
++}
++
++
++static void hostapd_postponed_cca_start(struct hostapd_iface *iface)
++{
++	u8 color = iface->cca_postponed_color;
++	int ret;
++
++	if (!color || hostapd_cca_waits(iface))
++		return;
++
++	iface->cca_postponed_color = 0;
++	ret = hostapd_cca_start(iface, color, iface->cca_postponed_by_ctrl);
++	if (ret) {
++		wpa_printf(MSG_INFO,
++			   "%s: The colour change to %u that waited did not start",
++			   iface->bss[0]->conf->iface, color);
++		hostapd_cca_failed(iface, ret == -EOPNOTSUPP);
++		ieee802_11_update_beacons(iface);
++	}
++	hostapd_ubus_notify_bss_color(iface->bss[0]);
++}
++
++
++static void hostapd_iface_postponed_switches_start(struct hostapd_iface *iface)
++{
++	size_t i;
++
++	for (i = 0; i < iface->num_bss; i++)
++		hostapd_postponed_cs_start(iface->bss[i]);
++	hostapd_postponed_cca_start(iface);
++}
++
++
++/* Each channel switch and colour change that waited for a colour change or a
++ * channel switch that ended or for a link that stopped. wpa_supplicant keeps
++ * its interface in no list. */
++void hostapd_postponed_switches_start(struct hostapd_iface *iface)
++{
++	struct hapd_interfaces *interfaces = iface->interfaces;
++	size_t i;
++
++	if (!interfaces) {
++		hostapd_iface_postponed_switches_start(iface);
++		return;
++	}
++
++	for (i = 0; i < interfaces->count; i++)
++		hostapd_iface_postponed_switches_start(interfaces->iface[i]);
++}
++
+ #endif /* CONFIG_IEEE80211AX */
+ 
+ #endif /* NEED_AP_MLME */
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -273,6 +273,9 @@ struct hostapd_data {
+ 	struct dl_list erp_keys; /* struct eap_server_erp_key */
+ 
+ 	int parameter_set_count;
++	/* The operation elements of the last Beacon frames of the BSS */
++	u8 prev_op_elems[128];
++	size_t prev_op_elems_len;
+ 
+ 	/* Previous WMM element information */
+ 	struct hostapd_wmm_ac_params prev_wmm[WMM_AC_NUM];
+@@ -365,6 +368,11 @@ struct hostapd_data {
+ 			     const u8 *eap_req, size_t eap_req_len);
+ #endif /* CONFIG_IEEE8021X_AUTH */
+ 
++	/* A channel switch that waits for the end of the colour change of
++	 * another link of the AP MLD */
++	bool cs_postponed;
++	struct csa_settings cs_postponed_settings;
++
+ 	/* channel switch parameters */
+ 	struct hostapd_freq_params cs_freq_params;
+ 	u8 cs_count;
+@@ -908,6 +916,10 @@ struct hostapd_iface {
+ 	bool cca_by_ctrl;
+ 	u8 cca_disabled_before;
+ 	bool cca_retry_before;
++	/* A colour change that waits for the end of the colour change of
++	 * another link of an AP MLD of the radio */
++	u8 cca_postponed_color;
++	bool cca_postponed_by_ctrl;
+ #endif /* CONFIG_IEEE80211AX */
+ };
+ 
+@@ -962,6 +974,8 @@ void hostapd_chan_switch_config(struct h
+ 				struct hostapd_freq_params *freq_params);
+ int hostapd_switch_channel(struct hostapd_data *hapd,
+ 			   struct csa_settings *settings);
++int hostapd_switch_channel_radar(struct hostapd_data *hapd,
++				 struct csa_settings *settings);
+ int hostapd_force_channel_switch(struct hostapd_iface *iface,
+ 				 struct csa_settings *settings);
+ void
+@@ -1078,6 +1092,7 @@ struct hostapd_data * hostapd_mld_get_li
+ int hostapd_link_remove(struct hostapd_data *hapd, u32 count);
+ bool hostapd_link_remove_critical_update(struct hostapd_data *hapd);
+ void hostapd_crit_update_done(struct hostapd_data *hapd, int link_id, u32 id);
++void hostapd_mld_bss_param_change(struct hostapd_data *hapd);
+ int hostapd_adv_ttlm_request(struct hostapd_data *hapd, u16 links,
+ 			     u32 switch_time, u32 duration);
+ void hostapd_adv_ttlm_event(struct hostapd_data *hapd,
+@@ -1113,6 +1128,8 @@ int hostapd_fill_cca_settings(struct hos
+ int hostapd_cca_start(struct hostapd_iface *iface, u8 color, bool by_ctrl);
+ void hostapd_cca_failed(struct hostapd_iface *iface, bool unsupported);
+ void hostapd_cca_abort(struct hostapd_data *hapd);
++void hostapd_postponed_switches_start(struct hostapd_iface *iface);
++void hostapd_postponed_switches_drop(struct hostapd_data *hapd);
+ void hostapd_bss_color_collision_change(struct hostapd_iface *iface);
+ void hostapd_switch_color_timeout_handler(void *eloop_data, void *user_ctx);
+ void hostapd_bss_colors_in_use_timeout(void *eloop_data, void *user_ctx);
+--- a/src/ap/wmm.c
++++ b/src/ap/wmm.c
+@@ -81,17 +81,25 @@ static void wmm_calc_regulatory_limit(st
+ 						 acp, chan->wmm_rules);
+ 		break;
+ 	}
++}
+ 
+-	/*
+-	 * Check if we need to update set count. Since both were initialized to
+-	 * zero we can compare the whole array in one shot.
+-	 */
+-	if (os_memcmp(acp, hapd->prev_wmm,
+-		      sizeof(hapd->conf->wmm_ac_params)) != 0) {
+-		os_memcpy(hapd->prev_wmm, acp,
+-			  sizeof(hapd->conf->wmm_ac_params));
+-		hapd->parameter_set_count++;
+-	}
++
++/* Each BSS counts the changes of the parameters that its Beacon frames carry.
++ * Returns true where they differ from those of its last Beacon frames. */
++bool hostapd_wmm_params_update(struct hostapd_data *hapd)
++{
++	struct hostapd_wmm_ac_params acp[WMM_AC_NUM];
++
++	if (!hapd->conf->wmm_enabled)
++		return false;
++
++	wmm_calc_regulatory_limit(hapd, acp);
++	if (os_memcmp(acp, hapd->prev_wmm, sizeof(acp)) == 0)
++		return false;
++
++	os_memcpy(hapd->prev_wmm, acp, sizeof(acp));
++	hapd->parameter_set_count++;
++	return true;
+ }
+ 
+ 
+--- a/src/ap/wmm.h
++++ b/src/ap/wmm.h
+@@ -14,6 +14,7 @@ struct ieee80211_mgmt;
+ struct wmm_tspec_element;
+ 
+ u8 * hostapd_eid_wmm(struct hostapd_data *hapd, u8 *eid);
++bool hostapd_wmm_params_update(struct hostapd_data *hapd);
+ int hostapd_eid_wmm_valid(struct hostapd_data *hapd, const u8 *eid,
+ 			  size_t len);
+ void hostapd_wmm_action(struct hostapd_data *hapd,
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -3194,6 +3194,10 @@ struct beacon_data {
+ 	size_t probe_resp_len;
+ 
+ 	struct mbssid_data mbssid;
++
++	/* ID of the critical update of the Critical Update flag in head, 0 if
++	 * none (see WPA_DRIVER_FLAGS2_BEACON_CRIT_UPDATE) */
++	u32 crit_update_id;
+ };
+ 
+ /**
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -12761,7 +12761,10 @@ static int set_beacon_data(struct nl_msg
+ 		     settings->assocresp_ies_len, settings->assocresp_ies)) ||
+ 	    (settings->probe_resp &&
+ 	     nla_put(msg, NL80211_ATTR_PROBE_RESP,
+-		     settings->probe_resp_len, settings->probe_resp)))
++		     settings->probe_resp_len, settings->probe_resp)) ||
++	    (settings->crit_update_id &&
++	     nla_put_u32(msg, NL80211_ATTR_CRIT_UPDATE_ID,
++			 settings->crit_update_id)))
+ 		return -ENOBUFS;
+ 
+ #ifdef CONFIG_IEEE80211AX
+--- a/src/ap/drv_callbacks.c
++++ b/src/ap/drv_callbacks.c
+@@ -1452,6 +1452,9 @@ void hostapd_event_ch_switch(struct host
+ 		wpa_msg(hapd->msg_ctx, MSG_INFO, AP_CSA_FINISHED
+ 			"freq=%d dfs=%d", freq, is_dfs);
+ 		hostapd_ubus_notify_csa(hapd, freq);
++#ifdef CONFIG_IEEE80211AX
++		hostapd_postponed_switches_start(hapd->iface);
++#endif /* CONFIG_IEEE80211AX */
+ 	} else if (hapd->iface->drv_flags & WPA_DRIVER_FLAGS_DFS_OFFLOAD) {
+ 		/* Complete AP configuration for the first bring up. */
+ 		if (is_dfs0 > 0 &&
+@@ -2450,6 +2453,11 @@ static void hostapd_event_iface_unavaila
+ 	/* Clear beacon_set_done so that the RNR and other beacon parameters
+ 	 * are properly updated. */
+ 	hapd->beacon_set_done = 0;
++
++	hostapd_postponed_switches_drop(hapd);
++#ifdef CONFIG_IEEE80211AX
++	hostapd_postponed_switches_start(hapd->iface);
++#endif /* CONFIG_IEEE80211AX */
+ }
+ 
+ 
+@@ -2690,6 +2698,9 @@ static void hostapd_event_color_change(s
+ 	}
+ 
+ 	hostapd_ubus_notify_bss_color(hapd);
++#ifdef NEED_AP_MLME
++	hostapd_postponed_switches_start(hapd->iface);
++#endif /* NEED_AP_MLME */
+ }
+ #endif  /* CONFIG_IEEE80211AX */
+ 
+--- a/src/ap/dfs.c
++++ b/src/ap/dfs.c
+@@ -1081,7 +1081,7 @@ static int hostapd_dfs_request_channel_s
+ 	}
+ 
+ 	for (i = 0; i < iface->num_bss; i++) {
+-		err = hostapd_switch_channel(iface->bss[i], &csa_settings);
++		err = hostapd_switch_channel_radar(iface->bss[i], &csa_settings);
+ 		if (err)
+ 			num_err++;
+ 	}

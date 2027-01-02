@@ -1,0 +1,284 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 11:23:35 +0100
+Subject: [PATCH] nl80211: add the restricted TWT schedules of an AP
+
+The mac80211 patch "wifi: nl80211: add restricted TWT schedules of an
+AP" adds the restricted TWT part of the nl80211 UAPI: the TID bitmaps of
+a schedule, the start of its first service period in the reply to
+NL80211_CMD_ADD_BROADCAST_TWT and in its notification after a hardware
+restart, the event NL80211_CMD_BROADCAST_TWT_MEMBERS and
+NL80211_EXT_FEATURE_AP_RESTRICTED_TWT.
+
+Map the extended feature to the new WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT.
+add_btwt passes the TID bitmaps of a restricted schedule and returns the
+start of the first service period in the parameters. The member event
+becomes EVENT_BTWT_MEMBERS, and the notification of a new start
+EVENT_BTWT_STARTED.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -2760,6 +2760,10 @@ struct wpa_driver_capa {
+ /** Driver uses the link addresses of a non-AP MLD that the authentication and
+  * the association give */
+ #define WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR	0x0008000000000000ULL
++/** Driver supports restricted TWT schedules of an AP, a broadcast TWT schedule
++ * with the Broadcast TWT Recommendation 4, and reports their member count with
++ * EVENT_BTWT_MEMBERS */
++#define WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT	0x0010000000000000ULL
+ 	u64 flags2;
+ /** Driver supports Security Profile element (IEEE P802.11bn/D2.0, 9.4.2.369
+  * and 37.33) handling */
+@@ -3331,6 +3335,11 @@ struct broadcast_twt_param {
+ 	bool flow_type;
+ 	u8 recommendation;
+ 	u8 persist;
++	/* TIDs of a restricted TWT schedule, 0 for another schedule */
++	u8 dl_tids;
++	u8 ul_tids;
++	/* TSF of the first service period, from the driver at add_btwt */
++	u64 start_tsf;
+ };
+ 
+ /* TDLS peer capabilities for send_tdls_mgmt() */
+@@ -5346,6 +5355,9 @@ struct wpa_driver_ops {
+ 
+ 	/**
+ 	* add_btwt - add new broadcast twt service period
++	*
++	* The driver sets param->start_tsf, and reports a later change of it
++	* with EVENT_BTWT_STARTED.
+ 	*/
+ 	int (*add_btwt)(void *priv, struct broadcast_twt_param *param, s8 link_id);
+ 
+@@ -7133,6 +7145,22 @@ enum wpa_event_type {
+ 	 * Described in wpa_event_data.btwt_ended.
+ 	 */
+ 	EVENT_BTWT_ENDED,
++
++	/**
++	 * EVENT_BTWT_STARTED - A hardware restart moved the start of a
++	 * broadcast TWT schedule
++	 *
++	 * Described in wpa_event_data.btwt_started.
++	 */
++	EVENT_BTWT_STARTED,
++
++	/**
++	 * EVENT_BTWT_MEMBERS - A broadcast TWT schedule got its first member
++	 * or lost its last one
++	 *
++	 * Described in wpa_event_data.btwt_members.
++	 */
++	EVENT_BTWT_MEMBERS,
+ };
+ 
+ 
+@@ -8210,6 +8238,30 @@ union wpa_event_data {
+ 	} btwt_ended;
+ 
+ 	/**
++	 * struct btwt_started - Data for EVENT_BTWT_STARTED
++	 * @link_id: Link ID of the AP link, -1 if not an AP MLD
++	 * @id: Broadcast TWT ID of the schedule
++	 * @start_tsf: TSF of the first service period
++	 */
++	struct btwt_started {
++		int link_id;
++		u8 id;
++		u64 start_tsf;
++	} btwt_started;
++
++	/**
++	 * struct btwt_members - Data for EVENT_BTWT_MEMBERS
++	 * @link_id: Link ID of the AP link, -1 if not an AP MLD
++	 * @id: Broadcast TWT ID of the schedule
++	 * @members: Number of members of the schedule
++	 */
++	struct btwt_members {
++		int link_id;
++		u8 id;
++		u32 members;
++	} btwt_members;
++
++	/**
+ 	 * struct pasn_auth - Data for EVENT_PASN_AUTH
+ 	 */
+ 	struct pasn_auth pasn_auth;
+--- a/src/drivers/driver_common.c
++++ b/src/drivers/driver_common.c
+@@ -116,6 +116,8 @@ const char * event_to_string(enum wpa_ev
+ 	E2S(AP_REMOVAL_TIMER_EXPIRED);
+ 	E2S(AP_REMOVAL_TIMER_STARTED);
+ 	E2S(BTWT_ENDED);
++	E2S(BTWT_STARTED);
++	E2S(BTWT_MEMBERS);
+ 	}
+ 
+ 	return "UNKNOWN";
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -13259,6 +13259,28 @@ error:
+ 	return ret;
+ }
+ 
++static int nl80211_add_btwt_handler(struct nl_msg *msg, void *arg)
++{
++	struct nlattr *tb[NL80211_ATTR_MAX + 1];
++	struct nlattr *tb_btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
++	struct broadcast_twt_param *param = arg;
++
++	nla_parse(tb, NL80211_ATTR_MAX, genlmsg_attrdata(gnlh, 0),
++		  genlmsg_attrlen(gnlh, 0), NULL);
++	if (!tb[NL80211_ATTR_BROADCAST_TWT_PARAMS] ||
++	    nla_parse_nested(tb_btwt, NL80211_BROADCAST_TWT_ATTR_MAX,
++			     tb[NL80211_ATTR_BROADCAST_TWT_PARAMS], NULL) ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_START_TSF])
++		return NL_SKIP;
++
++	param->start_tsf =
++		nla_get_u64(tb_btwt[NL80211_BROADCAST_TWT_ATTR_START_TSF]);
++
++	return NL_SKIP;
++}
++
++
+ int nl80211_add_btwt(void *priv, struct broadcast_twt_param *param, s8 link_id)
+ {
+ 	struct i802_bss *bss = priv;
+@@ -13283,7 +13305,11 @@ int nl80211_add_btwt(void *priv, struct
+ 	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_RECOMMENDATION, param->recommendation) ||
+ 	    nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_PERSISTENCE, param->persist) ||
+ 	    (param->trigger && nla_put_flag(msg, NL80211_BROADCAST_TWT_ATTR_TRIGGER)) ||
+-	    (param->flow_type && nla_put_flag(msg, NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE)))
++	    (param->flow_type && nla_put_flag(msg, NL80211_BROADCAST_TWT_ATTR_FLOW_TYPE)) ||
++	    (param->dl_tids &&
++	     nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_DL_TID_BITMAP, param->dl_tids)) ||
++	    (param->ul_tids &&
++	     nla_put_u8(msg, NL80211_BROADCAST_TWT_ATTR_UL_TID_BITMAP, param->ul_tids)))
+ 		goto fail;
+ 
+ 	nla_nest_end(msg, data);
+@@ -13292,7 +13318,8 @@ int nl80211_add_btwt(void *priv, struct
+ 	    nla_put_u8(msg, NL80211_ATTR_MLO_LINK_ID, link_id))
+ 		goto fail;
+ 
+-	ret = send_and_recv_cmd(drv, msg);
++	param->start_tsf = 0;
++	ret = send_and_recv_resp(drv, msg, nl80211_add_btwt_handler, param);
+ 	if (ret)
+ 		wpa_printf(MSG_DEBUG, "Failed to add Broadcast TWT. ret=%d (%s)",
+ 			   ret, strerror(-ret));
+--- a/src/drivers/driver_nl80211_capa.c
++++ b/src/drivers/driver_nl80211_capa.c
+@@ -628,6 +628,9 @@ static void wiphy_info_ext_feature_flags
+ 			      NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_MLO_STA_LINK_ADDR;
+ 	if (ext_feature_isset(ext_features, len,
++			      NL80211_EXT_FEATURE_AP_RESTRICTED_TWT))
++		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_RESTRICTED_TWT;
++	if (ext_feature_isset(ext_features, len,
+ 			      NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD))
+ 		capa->flags2 |= WPA_DRIVER_FLAGS2_AP_REMOVAL_TIMER_OFFLOAD;
+ 	if (ext_feature_isset(ext_features, len,
+--- a/src/drivers/driver_nl80211_event.c
++++ b/src/drivers/driver_nl80211_event.c
+@@ -216,6 +216,7 @@ static const char * nl80211_command_to_s
+ 	C2S(NL80211_CMD_AP_REMOVAL_TIMER_STARTED)
+ 	C2S(NL80211_CMD_ADD_BROADCAST_TWT)
+ 	C2S(NL80211_CMD_DEL_BROADCAST_TWT)
++	C2S(NL80211_CMD_BROADCAST_TWT_MEMBERS)
+ 	C2S(__NL80211_CMD_AFTER_LAST)
+ 	}
+ #undef C2S
+@@ -5061,6 +5062,73 @@ static void nl80211_crit_update_done_eve
+ }
+ 
+ 
++static bool nl80211_btwt_event_parse(struct i802_bss *bss, struct nlattr *tb[],
++				     struct nlattr *tb_btwt[], int attr,
++				     int *link_id)
++{
++	if (!tb[NL80211_ATTR_BROADCAST_TWT_PARAMS] ||
++	    nla_parse_nested(tb_btwt, NL80211_BROADCAST_TWT_ATTR_MAX,
++			     tb[NL80211_ATTR_BROADCAST_TWT_PARAMS], NULL) ||
++	    !tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID] || !tb_btwt[attr])
++		return false;
++
++	*link_id = NL80211_DRV_LINK_ID_NA;
++	if (!tb[NL80211_ATTR_MLO_LINK_ID])
++		return true;
++
++	*link_id = nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
++	return nl80211_link_valid(bss->valid_links, *link_id);
++}
++
++
++static void nl80211_btwt_started_event(struct i802_bss *bss,
++				       struct nlattr *tb[])
++{
++	struct nlattr *tb_btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	union wpa_event_data data;
++
++	os_memset(&data, 0, sizeof(data));
++	if (!nl80211_btwt_event_parse(bss, tb, tb_btwt,
++				      NL80211_BROADCAST_TWT_ATTR_START_TSF,
++				      &data.btwt_started.link_id))
++		return;
++	data.btwt_started.id = nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID]);
++	data.btwt_started.start_tsf =
++		nla_get_u64(tb_btwt[NL80211_BROADCAST_TWT_ATTR_START_TSF]);
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Broadcast TWT started - Link ID %d ID %u start_tsf %llu",
++		   data.btwt_started.link_id, data.btwt_started.id,
++		   (unsigned long long) data.btwt_started.start_tsf);
++
++	wpa_supplicant_event(bss->ctx, EVENT_BTWT_STARTED, &data);
++}
++
++
++static void nl80211_btwt_members_event(struct i802_bss *bss,
++				       struct nlattr *tb[])
++{
++	struct nlattr *tb_btwt[NL80211_BROADCAST_TWT_ATTR_MAX + 1];
++	union wpa_event_data data;
++
++	os_memset(&data, 0, sizeof(data));
++	if (!nl80211_btwt_event_parse(bss, tb, tb_btwt,
++				      NL80211_BROADCAST_TWT_ATTR_MEMBERS,
++				      &data.btwt_members.link_id))
++		return;
++	data.btwt_members.id = nla_get_u8(tb_btwt[NL80211_BROADCAST_TWT_ATTR_ID]);
++	data.btwt_members.members =
++		nla_get_u32(tb_btwt[NL80211_BROADCAST_TWT_ATTR_MEMBERS]);
++
++	wpa_printf(MSG_DEBUG,
++		   "nl80211: Broadcast TWT members - Link ID %d ID %u members %u",
++		   data.btwt_members.link_id, data.btwt_members.id,
++		   data.btwt_members.members);
++
++	wpa_supplicant_event(bss->ctx, EVENT_BTWT_MEMBERS, &data);
++}
++
++
+ /* The driver reports CLOCK_BOOTTIME, which os_get_reltime() need not use */
+ static bool nl80211_tbtt_age(struct nlattr *attr, s64 *age_us)
+ {
+@@ -5517,6 +5585,14 @@ static void do_process_drv_event(struct
+ 		if (is_ap_interface(drv->nlmode))
+ 			nl80211_btwt_ended_event(bss, tb);
+ 		break;
++	case NL80211_CMD_ADD_BROADCAST_TWT:
++		if (is_ap_interface(drv->nlmode))
++			nl80211_btwt_started_event(bss, tb);
++		break;
++	case NL80211_CMD_BROADCAST_TWT_MEMBERS:
++		if (is_ap_interface(drv->nlmode))
++			nl80211_btwt_members_event(bss, tb);
++		break;
+ 	case NL80211_CMD_ASSOC_MLO_RECONF:
+ 		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
+ 		break;

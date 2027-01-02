@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0-or-later or MIT)
+/dts-v1/;
+
+#include "rtl9301_zyxel_xgs1930.dtsi"
+
+/ {
+	compatible = "zyxel,xgs1930-28", "realtek,rtl9301-soc";
+	model = "Zyxel XGS1930-28";
+
+	led_set@0 {
+		led_set0 = <(RTL93XX_LED_SET_1G | RTL93XX_LED_SET_LINK | RTL93XX_LED_SET_ACT)
+			    (RTL93XX_LED_SET_100M | RTL93XX_LED_SET_10M | RTL93XX_LED_SET_LINK |
+			     RTL93XX_LED_SET_ACT)>;
+	};
+};

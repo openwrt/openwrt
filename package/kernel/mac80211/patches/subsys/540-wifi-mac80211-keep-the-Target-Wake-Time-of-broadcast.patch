@@ -1,0 +1,228 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 18:00:00 +0100
+Subject: [PATCH] wifi: mac80211: keep the Target Wake Time of broadcast TWT
+ current
+
+The Target Wake Time field of a broadcast TWT parameter set holds bits
+10 to 25 of the TSF of the next service period, so it changes with each
+service period. User space builds the element, and it does not know the
+TSF.
+
+Write the field in each Beacon frame that mac80211 builds for a driver
+that gives the TBTT of the frame, before the frame is protected. The
+frame goes out at that TBTT, and IEEE Std 802.11-2024 requires a service
+period after the frame is queued, so the field names the first service
+period after the TBTT. Probe Response frames are not written: IEEE Std
+802.11-2024 permits the broadcast TWT element only in a broadcast Probe
+Response frame, and there only as an option, so the schedules are
+announced in Beacon frames.
+
+Give a driver with beacon templates the position of the element, so that
+a device that writes the field itself can find it. The position comes
+from the beacon alone, since user space can set the beacon before or
+after it adds a schedule.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/mac80211.h
++++ b/include/net/mac80211.h
+@@ -6024,6 +6024,10 @@ void ieee80211_report_low_ack(struct iee
+  * @mbssid_crit_update.bssid_index: BSSID Index of the profile
+  * @mbssid_crit_update.crit_update_id: ID of the critical update of the
+  *	nontransmitted BSSID, as @crit_update_id is for the beacon
++ * @btwt_offset: position of the first broadcast TWT element, 0 if the
++ *	beacon holds no such element or the driver does not declare
++ *	%NL80211_EXT_FEATURE_AP_BCAST_TWT. The driver keeps the Target Wake
++ *	Time field of each parameter set of a schedule that it holds current.
+  */
+ struct ieee80211_mutable_offsets {
+ 	u16 tim_offset;
+@@ -6041,6 +6045,8 @@ struct ieee80211_mutable_offsets {
+ 		u8 bssid_index;
+ 		u32 crit_update_id;
+ 	} mbssid_crit_update[IEEE80211_MAX_MBSSID_CRIT_UPDATE];
++
++	u16 btwt_offset;
+ };
+ 
+ /**
+@@ -6284,6 +6290,22 @@ void ieee80211_adv_ttlm_duration_set(str
+ 				     unsigned int link_id, s32 duration);
+ 
+ /**
++ * ieee80211_beacon_tbtt_set - set the TBTT of the next Beacon frame of an AP
++ *	link
++ * @vif: &struct ieee80211_vif pointer from the add_interface callback.
++ * @link_id: valid link_id during MLO or 0 for non-MLO
++ * @tbtt: TSF of the TBTT at which the next Beacon frame that mac80211 builds
++ *	for the link goes out, or 0 if not known
++ *
++ * A driver that gets each Beacon frame from mac80211 at its TBTT calls this
++ * before ieee80211_beacon_get(). mac80211 then writes the Target Wake Time
++ * field of each broadcast TWT parameter set of a schedule of the link, see
++ * %NL80211_CMD_ADD_BROADCAST_TWT, before it protects the Beacon frame.
++ */
++void ieee80211_beacon_tbtt_set(struct ieee80211_vif *vif,
++			       unsigned int link_id, u64 tbtt);
++
++/**
+  * ieee80211_crit_update_done - notify mac80211 that the Critical Update flag
+  *	of an AP link is clear
+  * @vif: &struct ieee80211_vif pointer from the add_interface callback.
+--- a/net/mac80211/cfg.c
++++ b/net/mac80211/cfg.c
+@@ -6080,6 +6080,24 @@ void ieee80211_adv_ttlm_duration_set(str
+ }
+ EXPORT_SYMBOL_GPL(ieee80211_adv_ttlm_duration_set);
+ 
++void ieee80211_beacon_tbtt_set(struct ieee80211_vif *vif,
++			       unsigned int link_id, u64 tbtt)
++{
++	struct ieee80211_sub_if_data *sdata = vif_to_sdata(vif);
++	struct ieee80211_link_data *link;
++
++	if (WARN_ON(vif->type != NL80211_IFTYPE_AP ||
++		    link_id >= IEEE80211_MLD_MAX_NUM_LINKS))
++		return;
++
++	rcu_read_lock();
++	link = rcu_dereference(sdata->link[link_id]);
++	if (link)
++		atomic64_set(&link->u.ap.beacon_tbtt, tbtt);
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL_GPL(ieee80211_beacon_tbtt_set);
++
+ static struct ieee80211_link_data *
+ ieee80211_crit_update_beacon_link(struct ieee80211_link_data *link)
+ {
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -1218,6 +1218,8 @@ struct ieee80211_link_data_ap {
+ 	u64 beacon_pulled;
+ 
+ 	struct ieee80211_btwt_list __rcu *btwt;
++	/* ieee80211_beacon_tbtt_set() */
++	atomic64_t beacon_tbtt;
+ };
+ 
+ struct ieee80211_link_data {
+@@ -2576,6 +2578,9 @@ void ieee80211_btwt_accept_twts(struct i
+ void ieee80211_btwt_sta_authorized(struct sta_info *sta, int link_id);
+ void ieee80211_btwt_sta_remove(struct sta_info *sta, int link_id);
+ void ieee80211_btwt_sta_reconfig(struct sta_info *sta);
++const struct element *ieee80211_btwt_find_elem(const u8 *ies, size_t len);
++void ieee80211_btwt_update_elems(u8 *ies, size_t len,
++				 struct ieee80211_btwt_list *list, u64 tsf);
+ void ieee80211_s1g_cap_to_sta_s1g_cap(struct ieee80211_sub_if_data *sdata,
+ 				      const struct ieee80211_s1g_cap *s1g_cap_ie,
+ 				      struct link_sta_info *link_sta);
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -528,6 +528,63 @@ static bool ieee80211_btwt_dur_in_tu(str
+ 	return true;
+ }
+ 
++static u8 *ieee80211_btwt_elem_sets_end(const struct element *elem)
++{
++	u8 control;
++
++	if (elem->datalen < 1)
++		return NULL;
++
++	control = elem->data[0];
++	if (u8_get_bits(control, IEEE80211_TWT_CONTROL_NEG_TYPE) !=
++	    IEEE80211_TWT_NEG_TYPE_BCAST ||
++	    control & IEEE80211_TWT_CONTROL_LINK_ID_BITMAP)
++		return NULL;
++
++	return ieee80211_btwt_sets_end((u8 *)elem->data + 1,
++				       elem->data + elem->datalen);
++}
++
++const struct element *ieee80211_btwt_find_elem(const u8 *ies, size_t len)
++{
++	const struct element *elem;
++
++	for_each_element_id(elem, WLAN_EID_S1G_TWT, ies, len)
++		if (ieee80211_btwt_elem_sets_end(elem))
++			return elem;
++
++	return NULL;
++}
++
++void ieee80211_btwt_update_elems(u8 *ies, size_t len,
++				 struct ieee80211_btwt_list *list, u64 tsf)
++{
++	const struct element *elem;
++
++	for_each_element_id(elem, WLAN_EID_S1G_TWT, ies, len) {
++		u8 *pos = (u8 *)elem->data + 1, *end;
++
++		end = ieee80211_btwt_elem_sets_end(elem);
++		if (!end)
++			continue;
++
++		while (pos < end) {
++			struct ieee80211_twt_bcast_params *p = (void *)pos;
++			struct ieee80211_btwt_sched *sched;
++			u16 twt;
++
++			pos += ieee80211_btwt_set_len(p);
++			sched = ieee80211_btwt_set_sched(list, p);
++			if (!sched)
++				continue;
++
++			/* a Beacon frame goes out at its TBTT */
++			twt = ieee80211_btwt_target_wake_time(sched, tsf, true);
++			p->twt = cpu_to_le16(twt);
++		}
++	}
++}
++
+ static bool ieee80211_btwt_demand_ok(const struct ieee80211_btwt_sched *sched,
+ 				     const struct ieee80211_twt_bcast_params *p,
+ 				     bool dur_tu)
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -6158,6 +6158,32 @@ static void ieee80211_beacon_adv_ttlm(st
+ 	}
+ }
+ 
++static void ieee80211_beacon_btwt(struct ieee80211_link_data *link,
++				  struct sk_buff *skb,
++				  struct ieee80211_mutable_offsets *offs)
++{
++	size_t hdr_len = offsetof(struct ieee80211_mgmt, u.beacon.variable);
++	struct wiphy *wiphy = link->sdata->local->hw.wiphy;
++	u64 tbtt = atomic64_read(&link->u.ap.beacon_tbtt);
++	struct ieee80211_mgmt *mgmt = (void *)skb->data;
++	struct ieee80211_btwt_list *list;
++
++	if (offs &&
++	    wiphy_ext_feature_isset(wiphy, NL80211_EXT_FEATURE_AP_BCAST_TWT)) {
++		const struct element *elem;
++
++		elem = ieee80211_btwt_find_elem(mgmt->u.beacon.variable,
++						skb->len - hdr_len);
++		if (elem)
++			offs->btwt_offset = (const u8 *)elem - skb->data;
++	}
++
++	list = rcu_dereference(link->u.ap.btwt);
++	if (list && tbtt)
++		ieee80211_btwt_update_elems(mgmt->u.beacon.variable,
++					    skb->len - hdr_len, list, tbtt);
++}
++
+ static struct sk_buff *
+ __ieee80211_beacon_get_ap(struct ieee80211_hw *hw,
+ 			  struct ieee80211_vif *vif,
+@@ -6235,6 +6261,7 @@ __ieee80211_beacon_get_ap(struct ieee802
+ 		skb_put_data(skb, beacon->tail, beacon->tail_len);
+ 
+ 	ieee80211_beacon_adv_ttlm(link, skb);
++	ieee80211_beacon_btwt(link, skb, offs);
+ 
+ 	if (ieee80211_beacon_protect(skb, local, sdata, link) < 0) {
+ 		dev_kfree_skb(skb);

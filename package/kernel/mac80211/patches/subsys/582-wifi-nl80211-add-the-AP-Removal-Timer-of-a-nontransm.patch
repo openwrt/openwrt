@@ -1,0 +1,43 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: nl80211: add the AP Removal Timer of a nontransmitted
+ BSSID profile
+
+Where an AP MLD that has an affiliated AP corresponding to a
+nontransmitted BSSID removes an affiliated AP, the Reconfiguration
+Multi-Link element of the removal goes into the Nontransmitted BSSID
+Profile of that AP MLD, in the Beacon and Probe Response frames of the
+transmitted BSSID (IEEE 802.11be-2024). Its AP Removal Timer counts the
+TBTTs before the removal, as the timer in the frame body does. A driver
+with NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD counts the element in
+the frame body of the beacon of a link only.
+
+Add NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: the driver also counts the
+timer inside a profile, for each removal that it accepts. A beacon update
+that announces a removal it cannot count fails with -EOPNOTSUPP.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -7803,6 +7803,12 @@ enum nl80211_feature_flags {
+  *	beacons of a running channel switch and keeps its count. Where the
+  *	link counts down no channel switch (no switch, a switch with a count
+  *	of 0 or 1, or a color change), the command fails with -ESRCH.
++ * @NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL: With
++ *	%NL80211_EXT_FEATURE_AP_REMOVAL_TIMER_OFFLOAD, the driver counts an AP
++ *	Removal Timer that a Reconfiguration Multi-Link element inside a
++ *	Nontransmitted BSSID Profile of the beacon of the transmitted BSSID
++ *	announces, for each removal that it accepts. A removal that it cannot
++ *	count fails with -EOPNOTSUPP at the beacon update that announces it.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7904,6 +7910,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
+ 	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
+ 	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
++	NL80211_EXT_FEATURE_MBSSID_AP_REMOVAL,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,

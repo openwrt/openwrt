@@ -1,0 +1,28 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 12:00:00 +0100
+Subject: [PATCH] wifi: mac80211: restore the default TTLM when a pending one is
+ withdrawn
+
+While an advertised TID-to-link mapping is established, the announcement
+of the next one replaces its state in ieee80211_process_adv_ttlm() and
+clears its active flag. When the AP MLD then withdraws both, a beacon
+without a TID-To-Link Mapping element only cancels the pending switch,
+and the links that the established mapping made dormant stay dormant.
+
+Keep the established mapping marked active while the next one is
+pending, so that the beacon without the element restores the default
+mapping.
+
+Fixes: 702e80470a33 ("wifi: mac80211: support handling of advertised TID-to-link mapping")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -8239,6 +8239,7 @@ static bool ieee80211_process_adv_ttlm(s
+ 			else
+ 				delay_usec = 0;
+ 
++			ttlm_info.active = cur->active;
+ 			*cur = ttlm_info;
+ 			wiphy_hrtimer_work_cancel(sdata->local->hw.wiphy,
+ 						  &sdata->u.mgd.ttlm_work);

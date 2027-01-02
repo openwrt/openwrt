@@ -1,0 +1,158 @@
+From caa483423c9de9ccbd12a8826783d460edb498db Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 16:56:30 +0000
+Subject: [PATCH] media/hevc_d: Ensure that a removed buffer is not
+ in use
+
+Add code to invalidate a capture buffer slot if the buffer is removed
+Also change sync to use wait_for_completion which is both neater and
+safer than the existing wait_queue logic
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ .../raspberrypi/hevc_dec/hevc_d_h265.c        | 57 ++++++++++++++++---
+ .../raspberrypi/hevc_dec/hevc_d_h265.h        |  1 +
+ .../raspberrypi/hevc_dec/hevc_d_video.c       | 19 +++++++
+ 3 files changed, 70 insertions(+), 7 deletions(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.c
+@@ -11,6 +11,7 @@
+  * Copyright (C) 2018 Bootlin
+  */
+ 
++#include <linux/completion.h>
+ #include <linux/math.h>
+ #include <linux/types.h>
+ 
+@@ -2001,6 +2002,10 @@ static void phase2_err_claimed(struct he
+ 	phase2_done(dev, de, VB2_BUF_STATE_ERROR);
+ }
+ 
++/*
++ * Find the dpb slot, if the slot is empty then fall back to the slot
++ * with the nearest POC
++ */
+ static const struct hevc_d_slot *find_slot(struct hevc_d_dec_env *const de,
+ 					   const struct hevc_d_ctx *ctx,
+ 					   unsigned int dpb_no)
+@@ -2252,8 +2257,7 @@ static void dec_state_delete(struct hevc
+ }
+ 
+ struct irq_sync {
+-	atomic_t done;
+-	wait_queue_head_t wq;
++	struct completion done;
+ 	struct hevc_d_hw_irq_ent irq_ent;
+ };
+ 
+@@ -2261,8 +2265,7 @@ static void phase2_sync_claimed(struct h
+ {
+ 	struct irq_sync *const sync = v;
+ 
+-	atomic_set(&sync->done, 1);
+-	wake_up(&sync->wq);
++	complete(&sync->done);
+ }
+ 
+ static void phase1_sync_claimed(struct hevc_d_dev *const dev, void *v)
+@@ -2285,11 +2288,51 @@ void hevc_d_h265_sync(struct hevc_d_dev
+ {
+ 	struct irq_sync sync;
+ 
+-	atomic_set(&sync.done, 0);
+-	init_waitqueue_head(&sync.wq);
++	init_completion(&sync.done);
+ 
+ 	hevc_d_hw_irq_active1_claim(dev, &sync.irq_ent, phase1_sync_claimed, &sync);
+-	wait_event(sync.wq, atomic_read(&sync.done));
++	wait_for_completion(&sync.done);
++}
++
++struct slot_invalidate {
++	struct completion done;
++	struct hevc_d_slot *slot;
++	struct hevc_d_hw_irq_ent irq_ent;
++};
++
++static void slot_invalidate_claimed(struct hevc_d_dev *const dev, void *v)
++{
++	struct slot_invalidate *const si = v;
++	struct hevc_d_slot *const slot = si->slot;
++
++	/* Invalidate slot but leave POC intact for fallback */
++	slot->refybase = 0;
++	slot->refcbase = 0;
++	slot->colbase = 0;
++	complete(&si->done);
++}
++
++/*
++ * Forget the reference addresses cached for a CAPTURE buffer
++ * Syncs with phase 2 so it is safe to clobber and only returns
++ * once the buffer is no longer in use by h/w.
++ *
++ * If the buffer was still in use, then an alternative will be selected by
++ * find_slot at the start of phase2
++ */
++void hevc_d_h265_invalidate_slot(struct hevc_d_ctx *ctx, unsigned int index)
++{
++	struct slot_invalidate si;
++
++	if (WARN_ON(index >= ARRAY_SIZE(ctx->slots)))
++		return;
++
++	init_completion(&si.done);
++	si.slot = ctx->slots + index;
++
++	hevc_d_hw_irq_active2_claim(ctx->dev, &si.irq_ent,
++				    slot_invalidate_claimed, &si);
++	wait_for_completion(&si.done);
+ }
+ 
+ static void h265_ctx_uninit(struct hevc_d_dev *const dev, struct hevc_d_ctx *ctx)
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.h
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_h265.h
+@@ -18,6 +18,7 @@ int hevc_d_h265_start(struct hevc_d_ctx
+ void hevc_d_h265_stop(struct hevc_d_ctx *ctx);
+ void hevc_d_h265_trigger(struct hevc_d_ctx *ctx);
+ void hevc_d_h265_sync(struct hevc_d_dev *dev);
++void hevc_d_h265_invalidate_slot(struct hevc_d_ctx *ctx, unsigned int index);
+ 
+ void hevc_d_device_run(void *priv);
+ 
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
+@@ -538,6 +538,24 @@ static int hevc_d_buf_prepare(struct vb2
+ 	return 0;
+ }
+ 
++/*
++ * Called before buffer memory is released: on free, VIDIOC_REMOVE_BUFS or
++ * when a dmabuf is replaced on QBUF.
++ * A CAPTURE buffer that userspace has dequeued may still be in use as a
++ * reference by frames in the decode pipeline so make sure the decoder has
++ * let go of it first.
++ */
++static void hevc_d_buf_cleanup(struct vb2_buffer *vb)
++{
++	struct vb2_queue *vq = vb->vb2_queue;
++	struct hevc_d_ctx *ctx = vb2_get_drv_priv(vq);
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type))
++		return;
++
++	hevc_d_h265_invalidate_slot(ctx, vb->index);
++}
++
+ static bool other_q_started(struct hevc_d_ctx *ctx, struct vb2_queue *vq)
+ {
+ 	struct vb2_queue *other_vq;
+@@ -618,6 +636,7 @@ static void hevc_d_buf_request_complete(
+ static const struct vb2_ops hevc_d_qops = {
+ 	.queue_setup		= hevc_d_queue_setup,
+ 	.buf_prepare		= hevc_d_buf_prepare,
++	.buf_cleanup		= hevc_d_buf_cleanup,
+ 	.buf_queue		= hevc_d_buf_queue,
+ 	.buf_out_validate	= hevc_d_buf_out_validate,
+ 	.buf_request_complete	= hevc_d_buf_request_complete,

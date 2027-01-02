@@ -1,0 +1,53 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: mac80211: keep QoS on a link after an EPCS teardown
+
+When ieee80211_epcs_teardown() cannot apply the EDCA parameters of the
+Beacon frames to a link, for example on a link with WMM tracking
+disabled, it falls back to ieee80211_set_wmm_default() with QoS
+disabled. EPCS priority access needs EHT on every link, so the link had
+QoS, and after the teardown it transmits without it.
+
+Keep QoS enabled with the default parameters, as the association does
+for a link whose WMM parameters are invalid.
+
+Fixes: de86c5f60839 ("wifi: mac80211: Add support for EPCS configuration")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -5881,14 +5881,14 @@ static void ieee80211_epcs_teardown(stru
+ 
+ 		if (link->u.mgd.disable_wmm_tracking) {
+ 			rcu_read_unlock();
+-			ieee80211_set_wmm_default(link, false, false);
++			ieee80211_set_wmm_default(link, false, true);
+ 			continue;
+ 		}
+ 
+ 		ies = rcu_dereference(link->conf->bss->beacon_ies);
+ 		if (!ies) {
+ 			rcu_read_unlock();
+-			ieee80211_set_wmm_default(link, false, false);
++			ieee80211_set_wmm_default(link, false, true);
+ 			continue;
+ 		}
+ 
+@@ -5898,7 +5898,7 @@ static void ieee80211_epcs_teardown(stru
+ 					       NULL);
+ 		if (!elems) {
+ 			rcu_read_unlock();
+-			ieee80211_set_wmm_default(link, false, false);
++			ieee80211_set_wmm_default(link, false, true);
+ 			continue;
+ 		}
+ 
+@@ -5911,7 +5911,7 @@ static void ieee80211_epcs_teardown(stru
+ 		rcu_read_unlock();
+ 
+ 		if (!ret) {
+-			ieee80211_set_wmm_default(link, false, false);
++			ieee80211_set_wmm_default(link, false, true);
+ 			continue;
+ 		}
+ 

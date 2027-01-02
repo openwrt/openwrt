@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include "an7589.dtsi"
+
+/ {
+	model = "Airoha AN7589 Evaluation Board";
+	compatible = "airoha,an7589-evb", "airoha,an7589";
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+		serial0 = &uart1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		button-0 {
+			label = "reset";
+			gpios = <&an7589_pinctrl 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+		};
+
+		button-1 {
+			label = "button1";
+			gpios = <&an7589_pinctrl 1 GPIO_ACTIVE_LOW>;
+			linux,code = <BTN_0>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-0 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&an7589_pinctrl 3 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x80000000>;
+	};
+
+	pwm-leds {
+		compatible = "pwm-leds";
+		pinctrl-0 = <&pwm_gpio4_pins>;
+		pinctrl-names = "default";
+
+		led-0 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			pwms = <&gpio_sysctl 4 4000000 0>;
+			max-brightness = <255>;
+			active-low;
+		};
+	};
+};
+
+&an7589_pinctrl {
+	gpio-ranges = <&an7589_pinctrl 0 0 74>;
+
+	pwm_gpio4_pins: pwm-gpio4-pins {
+		conf {
+			pins = "gpio4";
+			output-enable;
+		};
+
+		mux {
+			function = "pwm";
+			groups = "gpio4";
+		};
+	};
+};
+
+&i2c0 {
+	pinctrl-0 = <&i2c0_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&mdio0 {
+	pinctrl-0 = <&mdio0_pins>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	ethernet-phy@19 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x19>;
+		reset-gpios = <&an7589_pinctrl 26 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <200000>;
+		reset-deassert-us = <350000>;
+	};
+
+	ethernet-phy@1b {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x1b>;
+		reset-gpios = <&an7589_pinctrl 28 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <200000>;
+		reset-deassert-us = <350000>;
+	};
+
+	ethernet-phy@1d {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x1d>;
+		reset-gpios = <&an7589_pinctrl 43 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <200000>;
+		reset-deassert-us = <350000>;
+	};
+};
+
+&snfi {
+	status = "okay";
+};
+
+&spi_nand {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		bl2@0 {
+			reg = <0x00000000 0x00200000>;
+			label = "bl2";
+			read-only;
+		};
+
+		ubi@200000 {
+			compatible = "linux,ubi";
+			reg = <0x00200000 0x00000000>;
+			label = "ubi";
+
+			volumes {
+				ubi-volume-art {
+					volname = "art";
+				};
+
+				ubi-volume-fip {
+					volname = "fip";
+				};
+
+				ubi-volume-kernel {
+					volname = "kernel";
+				};
+
+				ubi-volume-kernel-alt {
+					volname = "kernel_alt";
+				};
+
+				ubi-volume-rootfs {
+					volname = "rootfs";
+				};
+
+				ubi-volume-rootfs-alt {
+					volname = "rootfs_alt";
+				};
+
+				ubi-volume-rootfs-data {
+					volname = "rootfs_data";
+				};
+
+				ubi-volume-ubootenv {
+					volname = "ubootenv";
+				};
+
+				ubi-volume-ubootenv2 {
+					volname = "ubootenv2";
+				};
+			};
+		};
+	};
+};

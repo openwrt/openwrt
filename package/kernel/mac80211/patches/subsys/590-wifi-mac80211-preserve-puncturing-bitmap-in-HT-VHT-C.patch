@@ -1,0 +1,67 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 22:00:00 +0100
+Subject: [PATCH] wifi: mac80211: preserve puncturing bitmap in HT/VHT CSA
+ validation
+
+validate_chandef_by_ht_vht_oper() rebuilds the channel definition of a
+channel switch from HT and VHT Operation elements, and
+ieee80211_chandef_ht_oper() creates that chandef without the puncturing
+bitmap that ieee80211_parse_ch_switch_ie() took from the Bandwidth
+Indication element. On 5 GHz a station therefore moves to the new
+channel without puncturing and can transmit on a punctured subchannel
+until the first beacon on the new channel corrects the chandef.
+
+Keep the announced bitmap after the VHT Operation check, like the 6 GHz
+validation does since commit b8e5b0ae8ff4 ("wifi: mac80211: preserve
+disabled subchannel bitmap in 6 GHz CSA validation"). The bitmap counts
+the subchannels of the announced width, but the check narrows a 160 MHz
+channel to the 80 MHz that hold the primary channel where the VHT
+capabilities of either side lack 160 MHz. Narrow the announced chandef
+with ieee80211_chandef_downgrade() in that case, which moves the bitmap
+to the new width. An announced chandef with an invalid bitmap is not
+used, and the switch takes the channel of the CSA elements.
+
+Fixes: b919099eba0a ("wifi: mac80211: supplement parsing of puncturing bitmap")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/spectmgmt.c
++++ b/net/mac80211/spectmgmt.c
+@@ -75,10 +75,12 @@ validate_chandef_by_ht_vht_oper(struct i
+ 				u32 vht_cap_info,
+ 				struct cfg80211_chan_def *chandef)
+ {
++	struct cfg80211_chan_def csa_chandef = *chandef;
+ 	u32 control_freq, center_freq1, center_freq2;
+ 	enum nl80211_chan_width chan_width;
+ 	struct ieee80211_ht_operation ht_oper;
+ 	struct ieee80211_vht_operation vht_oper;
++	int vht_width;
+ 
+ 	if (conn->mode < IEEE80211_CONN_MODE_HT ||
+ 	    conn->bw_limit < IEEE80211_CONN_BW_LIMIT_40) {
+@@ -135,8 +137,24 @@ validate_chandef_by_ht_vht_oper(struct i
+ 				 IEEE80211_HT_OP_MODE_CCFS2_MASK);
+ 
+ 	if (!ieee80211_chandef_vht_oper(&sdata->local->hw, vht_cap_info,
+-					&vht_oper, &ht_oper, chandef))
++					&vht_oper, &ht_oper, chandef)) {
+ 		chandef->chan = NULL;
++		return;
++	}
++
++	if (!csa_chandef.punctured)
++		return;
++
++	/* the bitmap counts the subchannels of the announced width */
++	vht_width = cfg80211_chandef_get_width(chandef);
++	*chandef = csa_chandef;
++	if (!cfg80211_chandef_valid(chandef)) {
++		chandef->chan = NULL;
++		return;
++	}
++
++	while (cfg80211_chandef_get_width(chandef) > vht_width)
++		ieee80211_chandef_downgrade(chandef, NULL);
+ }
+ 
+ static void

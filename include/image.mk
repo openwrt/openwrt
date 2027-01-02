@@ -12,7 +12,14 @@ include $(INCLUDE_DIR)/image-commands.mk
 ifndef IB
   ifdef CONFIG_TARGET_PER_DEVICE_ROOTFS
     TARGET_PER_DEVICE_ROOTFS := 1
+    package_in_rootfs = $(if $(ROOTFS_MANIFEST),$(shell \
+	cut -d' ' -f1 $(ROOTFS_MANIFEST) | grep -qxF '$(1)' && echo y),$(2))
+    $(foreach var,$(filter CONFIG_PACKAGE_%,$(.VARIABLES)),$(if $(filter y m,$($(var))), \
+      $(eval $(var) = $$(call package_in_rootfs,$(var:CONFIG_PACKAGE_%=%),$($(var))))))
   endif
+else
+  $(foreach var,$(filter CONFIG_PACKAGE_%,$(.VARIABLES)),$(eval $(var):=))
+  $(foreach pkg,$(IB_PACKAGES),$(eval CONFIG_PACKAGE_$(pkg):=y))
 endif
 
 include $(INCLUDE_DIR)/feeds.mk
@@ -326,7 +333,9 @@ endef
 define Image/mkfs/targz
 	$(TAR) -cp --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
 		$(if $(SOURCE_DATE_EPOCH),--mtime="@$(SOURCE_DATE_EPOCH)") \
-		-C $(call mkfs_target_dir,$(1)) . | gzip -9n > $@
+		-C $(call mkfs_target_dir,$(1)) -f $@.tar .
+	$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c $@.tar > $@
+	rm -f $@.tar
 endef
 
 define Image/Manifest
@@ -338,9 +347,15 @@ define Image/Manifest
 			$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest \
 	)
 ifneq ($(CONFIG_JSON_CYCLONEDX_SBOM),)
+	$(if $(CONFIG_USE_APK), \
+		$(call apk,$(TARGET_DIR_ORIG)) query --no-network --repositories-file /dev/null \
+			--format json --fields name$(comma)license --installed '*' > \
+			$(TMP_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).licenses.json \
+	)
 	$(SCRIPT_DIR)/package-metadata.pl imgcyclonedxsbom \
 		$(if $(IB),$(TOPDIR)/.packageinfo, $(TMP_DIR)/.packageinfo) \
-		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest > \
+		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).manifest \
+		$(if $(CONFIG_USE_APK),$(TMP_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).licenses.json) > \
 		$(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED)).bom.cdx.json
 endif
 endef
@@ -350,7 +365,8 @@ ifdef CONFIG_TARGET_ROOTFS_TARGZ
   define Image/Build/targz
 	$(TAR) -cp --numeric-owner --owner=0 --group=0 --mode=a-s --sort=name \
 		$(if $(SOURCE_DATE_EPOCH),--mtime="@$(SOURCE_DATE_EPOCH)") \
-		-C $(TARGET_DIR)/ . | gzip -9n > $(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED))-rootfs.tar.gz
+		-C $(TARGET_DIR)/ -f $(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED))-rootfs.tar .
+	$(STAGING_DIR_HOST)/bin/libdeflate-gzip -f -12 -n $(BIN_DIR)/$(IMG_PREFIX)$(if $(PROFILE_SANITIZED),-$(PROFILE_SANITIZED))-rootfs.tar
   endef
 endif
 endif
@@ -358,7 +374,8 @@ endif
 ifeq ($(filter-out cpiogz,$(ROOTFS_FILESYSTEM)),)
 ifdef CONFIG_TARGET_ROOTFS_CPIOGZ
   define Image/Build/cpiogz
-	( cd $(TARGET_DIR); find . | $(STAGING_DIR_HOST)/bin/cpio -o -H newc -R 0:0 | gzip -9n >$(BIN_DIR)/$(IMG_ROOTFS).cpio.gz )
+	( cd $(TARGET_DIR); find . | $(STAGING_DIR_HOST)/bin/cpio -o -H newc -R 0:0 >$(BIN_DIR)/$(IMG_ROOTFS).cpio )
+	$(STAGING_DIR_HOST)/bin/libdeflate-gzip -f -12 -n $(BIN_DIR)/$(IMG_ROOTFS).cpio
   endef
 endif
 endif
@@ -373,7 +390,7 @@ opkg_target = \
 		-f $(mkfs_cur_target_dir).conf
 
 apk_target = \
-	$(call apk,$(mkfs_cur_target_dir)) --no-scripts \
+	$(call apk,$(mkfs_cur_target_dir)) \
 		--repositories-file /dev/null --repository file://$(PACKAGE_DIR_ALL)/packages.adb
 
 
@@ -381,10 +398,14 @@ target-dir-%: FORCE
 ifneq ($(CONFIG_USE_APK),)
 	rm -rf $(mkfs_cur_target_dir)
 	$(CP) $(TARGET_DIR_ORIG) $(mkfs_cur_target_dir)
+# If mkfs_packages_remove is non-empty, but the grep results in an empty list,
+# apk del will be called without any packages to remove. This is fine, apk will
+# just return successfully in this case.
 	$(if $(mkfs_packages_remove), \
-		-$(apk_target) del $(mkfs_packages_remove))
+		$(apk_target) del --no-scripts \
+			$$($(apk_target) info | grep -xF $(foreach pkg,$(mkfs_packages_remove),-e '$(pkg)')))
 	$(if $(mkfs_packages_add), \
-		$(apk_target) add $(mkfs_packages_add))
+		$(apk_target) add --no-scripts $(mkfs_packages_add))
 else
 	rm -rf $(mkfs_cur_target_dir) $(mkfs_cur_target_dir).opkg
 	$(CP) $(TARGET_DIR_ORIG) $(mkfs_cur_target_dir)
@@ -400,6 +421,7 @@ else
 	-$(CP) -T $(mkfs_cur_target_dir).opkg/ $(mkfs_cur_target_dir)/etc/opkg/
 	rm -rf $(mkfs_cur_target_dir).opkg $(mkfs_cur_target_dir).conf
 endif
+	$(call package_manifest,$(mkfs_cur_target_dir),1) > $(mkfs_cur_target_dir).manifest
 	$(call prepare_rootfs,$(mkfs_cur_target_dir),$(TOPDIR)/files)
 
 $(KDIR)/root.%: kernel_prepare
@@ -436,6 +458,7 @@ define Device/InitProfile
   DEVICE_ALT5_MODEL :=
   DEVICE_ALT5_VARIANT :=
   DEVICE_PACKAGES :=
+  FEED_DEVICE_PACKAGES :=
   DEVICE_DESCRIPTION = Build firmware images for $$(DEVICE_TITLE)
 endef
 
@@ -509,6 +532,7 @@ define Device/Init
   DEVICE_DTS_DIR :=
   DEVICE_DTS_LOADADDR :=
   DEVICE_DTS_OVERLAY :=
+  DEVICE_DTS_MULTI :=
   DEVICE_FDT_NUM :=
   DEVICE_DTC_FLAGS :=
   DEVICE_DTCO_FLAGS :=
@@ -544,7 +568,7 @@ DEFAULT_DEVICE_VARS := \
   UIMAGE_TIME SUPPORTED_DEVICES IMAGE_METADATA KERNEL_ENTRY KERNEL_LOADADDR \
   UBOOT_PATH IMAGE_SIZE NAND_SIZE \
   FACTORY_IMG_NAME FACTORY_SIZE \
-  DEVICE_PACKAGES DEVICE_COMPAT_VERSION DEVICE_COMPAT_MESSAGE \
+  DEVICE_PACKAGES FEED_DEVICE_PACKAGES DEVICE_COMPAT_VERSION DEVICE_COMPAT_MESSAGE \
   DEVICE_VENDOR DEVICE_MODEL DEVICE_VARIANT \
   DEVICE_ALT0_VENDOR DEVICE_ALT0_MODEL DEVICE_ALT0_VARIANT \
   DEVICE_ALT1_VENDOR DEVICE_ALT1_MODEL DEVICE_ALT1_VARIANT \
@@ -560,6 +584,11 @@ endef
 define Device/Export
   $(foreach var,$(DEVICE_VARS) $(DEFAULT_DEVICE_VARS),$(call Device/ExportVar,$(1),$(var)))
   $(1) : FILESYSTEM:=$(2)
+endef
+
+define Device/ExportManifest
+  $(if $(TARGET_PER_DEVICE_ROOTFS), \
+    $(1) : private ROOTFS_MANIFEST:=$(KDIR)/target-dir-$(ROOTFS_ID/$(2)).manifest)
 endef
 
 ifdef IB
@@ -589,7 +618,10 @@ define Device/Check/Common
     endif
   endif
   ifdef TARGET_PER_DEVICE_ROOTFS
-    $$(eval $$(call merge_packages,_PACKAGES,$$(DEVICE_PACKAGES) $$(call DEVICE_EXTRA_PACKAGES,$(1))))
+    _FEED_PACKAGES := $$(foreach pkg,$$(FEED_DEVICE_PACKAGES), \
+      $$(if $$(CONFIG_PACKAGE_$$(pkg)),$$(pkg), \
+        $$(if $$(_PROFILE_SET),$$(info WARNING: $(1): feed package '$$(pkg)' is not available, skipping it))))
+    $$(eval $$(call merge_packages,_PACKAGES,$$(DEVICE_PACKAGES) $$(_FEED_PACKAGES) $$(call DEVICE_EXTRA_PACKAGES,$(1))))
     ROOTFS_ID/$(1) := $$(if $$(_PROFILE_SET),$$(call mkfs_packages_id,$$(_PACKAGES)))
     PACKAGES_$$(ROOTFS_ID/$(1)) := $$(_PACKAGES)
   endif
@@ -661,7 +693,7 @@ define Device/Build/initramfs
 	DEVICE_ALT5_MODEL="$$(DEVICE_ALT5_MODEL)" \
 	DEVICE_ALT5_VARIANT="$$(DEVICE_ALT5_VARIANT)" \
 	DEVICE_TITLE="$$(DEVICE_TITLE)" \
-	DEVICE_PACKAGES="$$(DEVICE_PACKAGES)" \
+	DEVICE_PACKAGES="$$(DEVICE_PACKAGES) $$(FEED_DEVICE_PACKAGES)" \
 	TARGET="$(BOARD)" \
 	SUBTARGET="$(SUBTARGET)" \
 	VERSION_NUMBER="$(VERSION_NUMBER)" \
@@ -690,6 +722,7 @@ define Device/Build/dtb
 	$(call Image/BuildDTB,$(strip $(2))/$(strip $(3)).dts,$$@)
 
   compile-dtb: $(KDIR)/image-$(1).dtb
+  DTBS_TO_CHECK += $(KDIR)/image-$(1).dtb
   endif
 
 endef
@@ -741,6 +774,7 @@ define Device/Build/image
 	  $(BUILD_DIR)/json_info_files/$(call DEVICE_IMG_NAME,$(1),$(2)).json, \
 	  $(BIN_DIR)/$(call DEVICE_IMG_NAME,$(1),$(2)))
   $(eval $(call Device/Export,$(KDIR)/tmp/$(call DEVICE_IMG_NAME,$(1),$(2)),$(1)))
+  $(eval $(call Device/ExportManifest,$(KDIR)/tmp/$(call DEVICE_IMG_NAME,$(1),$(2)),$(3)))
   $(3)-images: $(BIN_DIR)/$(call DEVICE_IMG_NAME,$(1),$(2))
 
   ROOTFS/$(1)/$(3) := \
@@ -793,7 +827,7 @@ define Device/Build/image
 	DEVICE_ALT5_MODEL="$(DEVICE_ALT5_MODEL)" \
 	DEVICE_ALT5_VARIANT="$(DEVICE_ALT5_VARIANT)" \
 	DEVICE_TITLE="$(DEVICE_TITLE)" \
-	DEVICE_PACKAGES="$(DEVICE_PACKAGES)" \
+	DEVICE_PACKAGES="$(DEVICE_PACKAGES) $(FEED_DEVICE_PACKAGES)" \
 	TARGET="$(BOARD)" \
 	SUBTARGET="$(SUBTARGET)" \
 	VERSION_NUMBER="$(VERSION_NUMBER)" \
@@ -810,6 +844,7 @@ define Device/Build/artifact
 	  $(BUILD_DIR)/json_info_files/$(DEVICE_IMG_PREFIX)-$(1).json, \
 	  $(BIN_DIR)/$(DEVICE_IMG_PREFIX)-$(1))
   $(eval $(call Device/Export,$(KDIR)/tmp/$(DEVICE_IMG_PREFIX)-$(1)))
+  $(eval $(call Device/ExportManifest,$(KDIR)/tmp/$(DEVICE_IMG_PREFIX)-$(1),$(2)))
   $(KDIR)/tmp/$(DEVICE_IMG_PREFIX)-$(1): $$(KDIR_KERNEL_IMAGE) $(if $(CONFIG_TARGET_ROOTFS_INITRAMFS),$(if $(IB),,$(2)-initramfs-images)) $(2)-images
 	@rm -f $$@
 	$$(call concat_cmd,$(ARTIFACT/$(1)))
@@ -849,7 +884,7 @@ define Device/Build/artifact
 	DEVICE_ALT5_MODEL="$(DEVICE_ALT5_MODEL)" \
 	DEVICE_ALT5_VARIANT="$(DEVICE_ALT5_VARIANT)" \
 	DEVICE_TITLE="$(DEVICE_TITLE)" \
-	DEVICE_PACKAGES="$(DEVICE_PACKAGES)" \
+	DEVICE_PACKAGES="$(DEVICE_PACKAGES) $(FEED_DEVICE_PACKAGES)" \
 	TARGET="$(BOARD)" \
 	SUBTARGET="$(SUBTARGET)" \
 	VERSION_NUMBER="$(VERSION_NUMBER)" \
@@ -885,7 +920,7 @@ endef
 define Device/DumpInfo
 Target-Profile: DEVICE_$(1)
 Target-Profile-Name: $(DEVICE_DISPLAY)
-Target-Profile-Packages: $(DEVICE_PACKAGES)
+Target-Profile-Packages: $(DEVICE_PACKAGES) $(FEED_DEVICE_PACKAGES)
 Target-Profile-hasImageMetadata: $(if $(foreach image,$(IMAGES),$(findstring append-metadata,$(IMAGE/$(image)))),1,0)
 Target-Profile-SupportedDevices: $(SUPPORTED_DEVICES)
 $(if $(BROKEN),Target-Profile-Broken: $(BROKEN))
@@ -963,11 +998,12 @@ define BuildImage
   prepare:
   compile:
   compile-dtb:
+  check-dtb:
   clean:
   image_prepare:
 
   ifeq ($(IB),)
-    .PHONY: download prepare compile compile-dtb clean image_prepare kernel_prepare install install-images
+    .PHONY: download prepare compile compile-dtb check-dtb clean image_prepare kernel_prepare install install-images
     compile:
 		$(call Build/Compile)
 
@@ -975,6 +1011,11 @@ define BuildImage
 		$(call Build/Clean)
 
     compile-dtb:
+    check-dtb: compile-dtb
+	@for dtb in $$(sort $$(DTBS_TO_CHECK)); do \
+		dt-validate -s $(LINUX_DIR)/Documentation/devicetree/bindings/processed-schema.json \
+			$(if $(DT_SCHEMA_FILES),-l "$(DT_SCHEMA_FILES)",-m) "$$$$dtb" || exit 1; \
+	done
     image_prepare: compile compile-dtb
 		mkdir -p $(BIN_DIR) $(KDIR)/tmp
 		rm -rf $(BUILD_DIR)/json_info_files

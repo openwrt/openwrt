@@ -1,0 +1,34 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 23 Nov 2026 10:58:10 +0100
+Subject: [PATCH] wifi: mac80211: drop a fast xmit frame whose key is not in
+ hardware
+
+ieee80211_xmit_fast_finish() sets info->control.hw_key to the key of the
+frame without a check that the key is in hardware. The key is selected
+again at dequeue. After a key change, for example a failed PTK replace,
+it can be in software only. The driver then gets a hw_key for a key it
+does not hold.
+
+Drop the frame instead, since the fast path has no software crypto.
+ieee80211_check_fast_xmit() and mesh_fast_tx_cache() set up fast xmit
+only with a key in hardware. No frame that was valid before is thus
+dropped. The check also covers a sender in ieee80211_xmit_fast() that
+still holds the old fast_tx under RCU.
+
+Fixes: bb42f2d13ffc ("mac80211: Move reorder-sensitive TX handlers to after TXQ dequeue")
+Cc: stable@vger.kernel.org
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -3770,6 +3770,10 @@ ieee80211_xmit_fast_finish(struct ieee80
+ 	struct ieee80211_hdr *hdr = (void *)skb->data;
+ 	u8 tid = IEEE80211_NUM_TIDS;
+ 
++	/* no software crypto here, and a key can leave hardware later */
++	if (unlikely(key && !(key->flags & KEY_FLAG_UPLOADED_TO_HARDWARE)))
++		return TX_DROP;
++
+ 	if (!ieee80211_hw_check(&tx->local->hw, HAS_RATE_CONTROL) &&
+ 	    ieee80211_tx_h_rate_ctrl(tx) != TX_CONTINUE)
+ 		return TX_DROP;

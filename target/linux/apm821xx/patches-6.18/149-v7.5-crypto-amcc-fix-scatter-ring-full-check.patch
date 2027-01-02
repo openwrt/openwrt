@@ -1,0 +1,37 @@
+From d018969049d172537d79c4361a6cb2aa194dbf1c Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 20:01:31 -0800
+Subject: [PATCH 1/8] crypto: amcc - fix scatter ring full check
+
+crypto4xx_get_n_sd() compares the scatter ring head with the gather
+ring tail (gdr_tail) instead of the scatter ring tail. When
+sdr_head > sdr_tail but sdr_head <= gdr_tail, neither branch of the
+full check runs, and the allocation is granted even if it wraps over
+scatter descriptors that are still in use.
+
+On an APM82181 (Meraki MX60), a stress test that keeps many
+out-of-place requests in flight stalls the engine with this: the
+engine stops at a packet descriptor that has HOST_READY set, no further
+interrupts arrive, and every later request hangs. With the check fixed,
+the same test runs to completion.
+
+Compare with sdr_tail.
+
+Fixes: 049359d65527 ("crypto: amcc - Add crypt4xx driver")
+Cc: stable@vger.kernel.org
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -403,7 +403,7 @@ static u32 crypto4xx_get_n_sd(struct cry
+ 
+ 	retval = dev->sdr_head;
+ 	tmp = (dev->sdr_head + n) % PPC4XX_NUM_SD;
+-	if (dev->sdr_head > dev->gdr_tail) {
++	if (dev->sdr_head > dev->sdr_tail) {
+ 		if (tmp < dev->sdr_head && tmp >= dev->sdr_tail)
+ 			return ERING_WAS_FULL;
+ 	} else if (dev->sdr_head < dev->sdr_tail) {

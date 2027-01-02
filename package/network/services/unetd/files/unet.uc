@@ -189,6 +189,29 @@ function network_sign_data(ctx, name, network, pw_file, upload)
 	return true;
 }
 
+// unet-tool prints a host key with a post-quantum part as "<wireguard>:<sntrup761>"
+function network_generate_host_key(pqc)
+{
+	let key_file = mkstemp();
+	if (system(`unet-tool -g ${pqc ? "-Q" : ""} >&${key_file.fileno()}`))
+		return;
+
+	key_file.seek();
+	let pubkey_file = mkstemp();
+	if (system(`unet-tool -H -K - <&${key_file.fileno()} >&${pubkey_file.fileno()}`))
+		return;
+
+	let key = split(network_get_file_string(key_file), ":");
+	let pubkey = split(network_get_file_string(pubkey_file), ":");
+
+	return {
+		key: key[0],
+		pubkey: pubkey[0],
+		pqc_key: key[1],
+		pqc_pubkey: pubkey[1],
+	};
+}
+
 function network_create_uci(model, name, iface)
 {
 	model.run_hook("unet_create", name, iface);
@@ -365,22 +388,17 @@ function network_create(ctx, argv, named) {
 
 	let pubkey = network_get_pubkey(pw_file, network);
 
-	let hostkey_file = mkstemp();
-	if (system(`unet-tool -G >&${hostkey_file.fileno()}`))
+	let host_key = network_generate_host_key(named.pqc);
+	if (!host_key)
 		return ctx.command_failed("Failed to generate host key");
 
-	hostkey_file.seek();
-	let host_pubkey_file = mkstemp();
-	if (system(`unet-tool -H -K - <&${hostkey_file.fileno()} >&${host_pubkey_file.fileno()}`))
-		return ctx.command_failed("Failed to generate host public key");
-
-	let host_key = network_get_file_string(hostkey_file);
-	let host_pubkey = network_get_file_string(host_pubkey_file);
 	network.config.id = pubkey;
 
 	network.hosts[named.host] = {
-		key: host_pubkey,
+		key: host_key.pubkey,
 	};
+	if (host_key.pqc_pubkey)
+		network.hosts[named.host]["pqc-key"] = host_key.pqc_pubkey;
 
 	if (!network_sign_data(ctx, named.network, network, pw_file))
 		return;
@@ -390,7 +408,8 @@ function network_create(ctx, argv, named) {
 		metric: named.metric,
 		zone: named.zone,
 		domain: named.domain,
-		key: host_key,
+		key: host_key.key,
+		pqc_key: host_key.pqc_key,
 		auth_key: pubkey,
 		local_network: named["local-network"],
 		connect: named["connect"],
@@ -540,7 +559,12 @@ function network_invite_peer_update(model, ctx, msg)
 		return;
 
 	netdata.json.hosts[invite.name] ??= {};
-	netdata.json.hosts[invite.name].key = data.enroll_key;
+	let host = netdata.json.hosts[invite.name];
+	host.key = data.enroll_key;
+	if (data.enroll_pqc_key)
+		host["pqc-key"] = data.enroll_pqc_key;
+	else
+		delete host["pqc-key"];
 	netdata.changed = true;
 
 	let pw_file = network_get_string_file(netdata.password);
@@ -622,6 +646,7 @@ function network_join_peer_update(model, ctx, msg)
 		connect: joinreq.connect,
 		local_network: joinreq.local_network,
 		key: data.local_key,
+		pqc_key: data.local_pqc_key,
 		auth_key: data.enroll_key,
 	};
 
@@ -669,6 +694,7 @@ function network_join(ctx, argv, named)
 
 	let req = {
 		timeout: named.timeout,
+		pqc: named.pqc,
 	};
 
 	if (named["access-key"]) {
@@ -698,6 +724,56 @@ function network_join(ctx, argv, named)
 	ctx.data.enroll = data;
 
 	return ctx.ok("Join request started");
+}
+
+function network_pqc_enable(ctx, argv, named)
+{
+	let name = argv[0];
+	let cur = uci.cursor(null, null, "");
+
+	if (cur.get("network", name, "pqc_key") && !named.force)
+		return ctx.command_failed("Network %s already has a PQC key, a new key needs force", name);
+
+	let key = network_generate_host_key(true);
+	if (!key?.pqc_key)
+		return ctx.command_failed("Failed to generate PQC key");
+
+	cur.set("network", name, "pqc_key", key.pqc_key);
+	cur.commit();
+	system("reload_config");
+
+	return ctx.ok("PQC key added, import it into the network data with 'pqc-import'");
+}
+
+function network_pqc_import(ctx, argv, named)
+{
+	let status = get_network_status()[ctx.data.network];
+	if (!status)
+		return ctx.not_found("Network %s is not active", ctx.data.network);
+
+	let hosts = ctx.data.netdata.json.hosts;
+	let imported = [];
+	let pqc_keys = {};
+
+	for (let name, peer in status.peers)
+		pqc_keys[name] = peer.pqc_key_announced;
+	if (status.local_host)
+		pqc_keys[status.local_host] = status.local_pqc_key;
+
+	for (let name, key in pqc_keys) {
+		let host = hosts[name];
+		if (!host || !key || host["pqc-key"] == key)
+			continue;
+
+		host["pqc-key"] = key;
+		push(imported, name);
+	}
+
+	if (!length(imported))
+		return ctx.ok("No new PQC keys");
+
+	ctx.data.netdata.changed = true;
+	return ctx.list("Imported PQC keys, sign them with 'apply'", imported);
 }
 
 function network_edit_exit_hook()
@@ -878,12 +954,23 @@ const network_new_password_arg = {
 	},
 };
 
+const network_pqc_arg = {
+	pqc: {
+		help: "Use a post-quantum (sntrup761) key exchange with peers that support it",
+		default: true,
+		args: {
+			type: "bool",
+		}
+	},
+};
+
 const network_config_args = editor.object_create_params(UnetConfigEdit);
 
 const network_create_args = {
 	...network_password_arg,
 	...network_config_args,
 	...network_local_args,
+	...network_pqc_arg,
 	host: {
 		help: "local host name",
 		default: "main",
@@ -931,6 +1018,7 @@ const enroll_accept_arg = [{
 const network_join_args = {
 	...network_enroll_args,
 	...network_local_args,
+	...network_pqc_arg,
 };
 
 const network_invite_args = {
@@ -961,6 +1049,12 @@ const host_editor = {
 		key: {
 			help: "Wireguard key",
 			required: true,
+			args: {
+				type: "string",
+			}
+		},
+		"pqc-key": {
+			help: "Post-quantum (sntrup761) public key",
 			args: {
 				type: "string",
 			}
@@ -1203,6 +1297,10 @@ let UnetEdit = {
 			return ctx.ok("Invitation cancelled");
 		}
 	},
+	"pqc-import": {
+		help: "Add the PQC keys of the local host and of connected peers to the network data",
+		call: network_pqc_import,
+	},
 	dump: {
 		help: "Show network json data",
 		call: function(ctx) {
@@ -1308,6 +1406,9 @@ const Unet = {
 				return ctx.not_found();
 
 			let data = {};
+			if (model.cb.opt_pretty_print && status.pqc_local_error)
+				data["Local host"] = [ [ "PQC key error", status.pqc_local_error ] ];
+
 			for (let name, host in status.peers) {
 				let cur = [];
 
@@ -1315,6 +1416,9 @@ const Unet = {
 				if (model.cb.opt_pretty_print) {
 					data[`Host '${name}'`] = cur;
 					push(cur, [ "State", host.connected ? "connected" : "disconnected" ]);
+					push(cur, [ "PQC", host.pqc?.state ?? "off" ]);
+					if (host.pqc?.last_handshake_sec != null)
+						push(cur, [ "Last PQC handshake", time_format(host.pqc.last_handshake_sec) + " ago" ]);
 					if (!host.connected)
 						continue;
 
@@ -1360,6 +1464,19 @@ const Unet = {
 		help: "Delete network",
 		args: network_args,
 		call: network_delete,
+	},
+	"pqc-enable": {
+		help: "Add a PQC key to the local host of a network",
+		args: network_args,
+		named_args: {
+			force: {
+				help: "Replace an existing PQC key",
+				args: {
+					type: "bool",
+				}
+			},
+		},
+		call: network_pqc_enable,
 	},
 	edit: {
 		help: "Edit network",

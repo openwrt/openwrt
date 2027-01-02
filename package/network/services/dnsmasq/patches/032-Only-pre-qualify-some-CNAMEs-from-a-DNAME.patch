@@ -1,0 +1,302 @@
+From cc7c34d791857fa7bde1773ff232bec6cda15fa4 Mon Sep 17 00:00:00 2001
+From: Oliver Zimmermann <mail@ozimmermann.com>
+Date: Mon, 7 Dec 2026 09:19:52 +0100
+Subject: [PATCH] Only pre-qualify CNAMEs synthesised from a DNAME that
+ validated.
+
+dnssec_validate_reply() marked any CNAME that could have been
+synthesised from a DNAME in the answer section as validated, before
+and whether or not the DNAME itself validated. In a DS reply an
+unsigned RRset only makes the reply INSECURE, so a forged, unsigned
+"<parent> DNAME <unsigned zone>" plus a matching CNAME at the DS name
+was accepted as proof that the DS does not exist. A signed zone was
+then treated as unsigned and forged records for it were accepted,
+cached and returned. In ordinary replies the unauthenticated CNAME
+was cached as validated.
+
+Validate the DNAME RRsets in the answer section first, then
+pre-qualify only CNAMEs synthesised from a DNAME that validated as
+SECURE, limited to the DNAME's signature TTL, then validate the rest.
+Also reject a CNAME RRset with more than one RR when one of them is
+pre-qualified (RFC 2181 10.1), since the second one would otherwise
+inherit the pre-qualified status.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/dnssec.c | 235 +++++++++++++++++++++++++++++++--------------------
+ 1 file changed, 145 insertions(+), 90 deletions(-)
+
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -2058,18 +2058,142 @@ static int zone_status(char *name, int c
+    Other RRs in that section missing sigs will not cause am INSECURE reply. We determine this mode
+    if the nons argument is non-NULL.
+ */
++/* Pre-qualify CNAMEs which could have been synthesised from a DNAME,
++   so they don't need their own signature (RFC 4035 3.2.3, RFC 6672 5.3.1).
++   Only a DNAME RRset which has already validated as SECURE (non-zero
++   rr_status) may do this, otherwise an attacker can supply an unsigned
++   DNAME and CNAME and have the CNAME treated as validated.
++   name, keyname, daemon->cname and daemon->workspacename are used as workspace.
++   Returns 1 on success, 0 for a bad packet or a CNAME RRset with more than one RR. */
++static int dname_prequalify(struct dns_header *header, size_t plen, unsigned char *ans_start,
++			    unsigned char **targets, int targetidx, int qclass, char *name, char *keyname)
++{
++  unsigned char *p1, *p2, *p3;
++  int i, j, k, type1, class1, rdlen1, type2, class2, rdlen2;
++  unsigned long ttl;
++
++  for (p1 = ans_start, i = 0; i < ntohs(header->ancount); i++)
++    {
++      if (!extract_name(header, plen, &p1, name, EXTR_NAME_EXTRACT, 10))
++	return 0; /* bad packet */
++
++      GETSHORT(type1, p1);
++      GETSHORT(class1, p1);
++      p1 += 4; /* TTL */
++      GETSHORT(rdlen1, p1);
++
++      /* Only DNAMEs which have been validated. */
++      if (type1 != T_DNAME || daemon->rr_status[i] == 0)
++	{
++	  if (!ADD_RDLEN(header, p1, plen, rdlen1))
++	    return 0;
++	  continue;
++	}
++
++      if (!extract_name(header, plen, &p1, keyname, EXTR_NAME_EXTRACT, 0))
++	return 0; /* bad packet */
++
++      /* We now have the name of the DNAME in name, and the target in keyname.
++	 Look for any CNAMEs which could have been synthesised from this DNAME
++	 and pre-qualify them. */
++      for (p2 = ans_start, j = 0; j < ntohs(header->ancount); j++)
++	{
++	  if (!extract_name(header, plen, &p2, daemon->cname, EXTR_NAME_EXTRACT, 10))
++	    return 0; /* bad packet */
++
++	  GETSHORT(type2, p2);
++	  GETSHORT(class2, p2);
++	  GETLONG(ttl, p2);
++	  GETSHORT(rdlen2, p2);
++
++	  if (type2 != T_CNAME || class2 != class1)
++	    {
++	      if (!ADD_RDLEN(header, p2, plen, rdlen2))
++		return 0;
++	    }
++	  else
++	    {
++	      size_t name_prefix_len = strlen(daemon->cname) - strlen(name);
++
++	      if (!extract_name(header, plen, &p2, daemon->workspacename, EXTR_NAME_EXTRACT, 0))
++		return 0; /* bad packet */
++
++	      /* We have the name of the CNAME in daemon->cname, and the target in daemon->workspacename.
++		 See if the CNAME was sythesised from the DNAME.
++		 CNAME must be <subdomain>.<dname>
++		 CNAME target must be <subdomain>.<dname_target>
++		 <subdomain>s must match for name and target. */
++	      if (hostname_issubdomain(name, daemon->cname) == 1 &&
++		  hostname_issubdomain(keyname, daemon->workspacename) == 1 &&
++		  name_prefix_len == strlen(daemon->workspacename) - strlen(keyname))
++		{
++		  char save = daemon->cname[name_prefix_len];
++		  daemon->cname[name_prefix_len] = 0;
++		  daemon->workspacename[name_prefix_len] = 0;
++
++		  if (hostname_isequal(daemon->cname, daemon->workspacename))
++		    {
++		      daemon->cname[name_prefix_len] = save;
++
++		      /* A CNAME RRset has exactly one RR (RFC 2181 10.1). Reject a second
++			 one with the same owner, otherwise it would inherit this status
++			 through the "done already" check in dnssec_validate_reply(). */
++		      for (p3 = ans_start, k = 0; k < ntohs(header->ancount); k++)
++			{
++			  int rc1, type3, class3, rdlen3;
++
++			  if (!(rc1 = extract_name(header, plen, &p3, daemon->cname, EXTR_NAME_COMPARE, 10)))
++			    return 0; /* bad packet */
++
++			  GETSHORT(type3, p3);
++			  GETSHORT(class3, p3);
++			  p3 += 4; /* TTL */
++			  GETSHORT(rdlen3, p3);
++
++			  if (k != j && rc1 == 1 && type3 == T_CNAME && class3 == class2)
++			    return 0;
++
++			  if (!ADD_RDLEN(header, p3, plen, rdlen3))
++			    return 0;
++			}
++
++		      /* pre-qualify this as validated, no longer than the DNAME's validation. */
++		      daemon->rr_status[j] = ttl > 0 ? ttl : 1;
++		      if (daemon->rr_status[j] > daemon->rr_status[i])
++			daemon->rr_status[j] = daemon->rr_status[i];
++
++		      /* and remove it from the targets we need to have validated answers to. */
++		      if (class2 == qclass)
++			for (k = 0; k < targetidx; k++)
++			  if ((p3 = targets[k]))
++			    {
++			      int rc1;
++			      if (!(rc1 = extract_name(header, plen, &p3, daemon->cname, EXTR_NAME_COMPARE, 0)))
++				return 0; /* bad packet */
++
++			      if (rc1 == 1)
++				targets[k] = NULL;
++			    }
++		    }
++		}
++	    }
++	}
++    }
++
++  return 1;
++}
++
+ int dnssec_validate_reply(time_t now, struct dns_header *header, size_t plen, char *name, char *keyname, 
+ 			  int *class, int check_unsigned, int *neganswer, int *prim_ok, int *nons, int *nsec_ttl, int *validate_counter)
+ {
+   static unsigned char **targets = NULL;
+   static int target_sz = 0;
+ 
+-  unsigned char *ans_start, *p1, *p2, *p3;
++  unsigned char *ans_start, *p1, *p2;
+   int type1, class1, rdlen1 = 0, type2, class2, rdlen2, qclass, qtype, targetidx, gotdname;
+-  int i, j, k, rc = STAT_INSECURE;
++  int i, j, rc = STAT_INSECURE, pass;
+   int secure = STAT_SECURE;
+   int rc_nsec;
+-  unsigned long ttl;
+   
+   /* extend rr_status if necessary */
+   if (daemon->rr_status_sz < ntohs(header->ancount) + ntohs(header->nscount))
+@@ -2148,93 +2272,12 @@ int dnssec_validate_reply(time_t now, st
+     }
+   
+   /* A DNAME capable of sythesising a CNAME means we don't need to validate the CNAME,
+-     we can just assume that it's valid. RFC 4035 3.2.3 */
+-  if (gotdname)
+-    for (p1 = ans_start, i = 0; i < ntohs(header->ancount); i++) 
+-      {
+-	if (!extract_name(header, plen, &p1, name, EXTR_NAME_EXTRACT, 10))
+-	  return STAT_BOGUS; /* bad packet */
+-	
+-	GETSHORT(type1, p1); 
+-	GETSHORT(class1, p1);
+-	p1 += 4; /* TTL */
+-	GETSHORT(rdlen1, p1);  
+-	
+-	if (type1 != T_DNAME)
+-	  {
+-	    if (!ADD_RDLEN(header, p1, plen, rdlen1))
+-	      return STAT_BOGUS;
+-	  }
+-	else
+-	  {
+-	    if (!extract_name(header, plen, &p1, keyname, EXTR_NAME_EXTRACT, 0))
+-	      return STAT_BOGUS; /* bad packet */
+-	    
+-	    /* We now have the name of the DNAME in name, and the target in keyname.
+-	       Look for any CNAMEs which could have been synthesised from this DNAME
+-	       and pre-qualify them. */
+-	    for (p2 = ans_start, j = 0; j < ntohs(header->ancount); j++)
+-	      {
+-		if (!extract_name(header, plen, &p2, daemon->cname, EXTR_NAME_EXTRACT, 10))
+-		  return STAT_BOGUS; /* bad packet */
+-		
+-		GETSHORT(type2, p2); 
+-		GETSHORT(class2, p2);
+-		GETLONG(ttl, p2);
+-		GETSHORT(rdlen2, p2);  
+-		
+-		if (type2 != T_CNAME || class2 != class1)
+-		  {
+-		    if (!ADD_RDLEN(header, p2, plen, rdlen2))
+-		      return STAT_BOGUS;
+-		  }
+-		else
+-		  {
+-		    size_t name_prefix_len = strlen(daemon->cname) - strlen(name);
+-		    
+-		    if (!extract_name(header, plen, &p2, daemon->workspacename, EXTR_NAME_EXTRACT, 0))
+-		      return STAT_BOGUS; /* bad packet */
+-		    
+-		    /* We have the name of the CNAME in daemon->cname, and the target in daemon->workspacename.
+-		       See if the CNAME was sythesised from the DNAME.
+-		       CNAME must be <subdomain>.<dname>
+-		       CNAME target must be <subdomain>.<dname_target>
+-		       <subdomain>s must match for name and target. */ 
+-		    if (hostname_issubdomain(name, daemon->cname) == 1 &&
+-			hostname_issubdomain(keyname, daemon->workspacename) == 1 &&
+-			name_prefix_len == strlen(daemon->workspacename) - strlen(keyname))
+-		      {
+-			char save = daemon->cname[name_prefix_len];
+-			daemon->cname[name_prefix_len] = 0;
+-			daemon->workspacename[name_prefix_len] = 0;
+-			
+-			if (hostname_isequal(daemon->cname, daemon->workspacename))
+-			  {
+-			    /* pre-qualify this as validated */
+-			    daemon->rr_status[j] = ttl > 0 ? ttl : 1;
+-			    
+-			    /* and remove it from the targets we need to have validated answers to. */
+-			    if (class2 == qclass)
+-			      {
+-				daemon->cname[name_prefix_len] = save;
+-				for (k = 0; k <targetidx; k++)
+-				  if ((p3 = targets[k]))
+-				    {
+-				      int rc1;
+-				      if (!(rc1 = extract_name(header, plen, &p3, daemon->cname, EXTR_NAME_COMPARE, 0)))
+-					return STAT_BOGUS; /* bad packet */
+-				      
+-				      if (rc1 == 1)
+-					targets[k] = NULL;
+-				    }
+-			      }
+-			  }
+-		      }
+-		  }
+-	      }
+-	  }
+-      }
+-  
++     we can just assume that it's valid. RFC 4035 3.2.3. But only once the DNAME itself
++     has validated, so pass 0 validates the DNAMEs in the answer section, then
++     dname_prequalify() marks the CNAMEs synthesised from them and pass 1 does the rest. */
++  pass = gotdname ? 0 : 1;
++
++ next_pass:
+   for (p1 = ans_start, i = 0; i < ntohs(header->ancount) + ntohs(header->nscount); i++)
+     {
+       if (i != 0 && !ADD_RDLEN(header, p1, plen, rdlen1))
+@@ -2252,6 +2295,10 @@ int dnssec_validate_reply(time_t now, st
+       if (type1 == T_RRSIG)
+ 	continue;
+ 
++      /* Pass 0 does only DNAMEs in the answer section, pass 1 doesn't do them again. */
++      if (gotdname && i < ntohs(header->ancount) && ((pass == 0) != (type1 == T_DNAME)))
++	continue;
++
+       /* Pre-validated by DNAME above don't validate. */
+       if (daemon->rr_status[i] != 0)
+ 	continue;
+@@ -2368,6 +2415,14 @@ int dnssec_validate_reply(time_t now, st
+ 	secure = STAT_INSECURE;
+     }
+ 
++  if (pass == 0)
++    {
++      if (!dname_prequalify(header, plen, ans_start, targets, targetidx, qclass, name, keyname))
++	return STAT_BOGUS;
++      pass = 1;
++      goto next_pass;
++    }
++
+ 
+   /* For a DS record, we are interested also in if the answer to the DS query was
+      a CNAME RRset which validated. That's proof that the DS doesn't exist,

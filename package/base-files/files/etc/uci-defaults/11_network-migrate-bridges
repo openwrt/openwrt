@@ -21,12 +21,21 @@ migrate_ports() {
 
 migrate_bridge() {
 	local config="$1"
-	local type ifname
+	local type ifname device
 
 	config_get type "$config" type
 	[ "$type" != "bridge" ] && return
 
 	config_get ifname "$config" ifname
+	config_get device "$config" device
+
+	# netifd uses the "device" option and ignores the bridge created
+	# for "type bridge", unless "device" names that bridge itself.
+	# Creating a bridge without ports would detach the interface.
+	if [ -z "$ifname" ] && [ -n "$device" ] && [ "$device" != "br-$config" ]; then
+		uci -q delete network.$config.type
+		return
+	fi
 
 	uci -q batch <<-EOF
 		add network device

@@ -1,0 +1,59 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sun, 29 Nov 2026 15:40:00 +0100
+Subject: [PATCH] wifi: mac80211: take the AP MLD ID of a nontransmitted BSSID
+ from its index
+
+ieee80211_mgd_update_bss_param_ch_cnt() and
+ieee80211_sta_other_link_csa_disappeared() take the AP MLD ID that
+selects the RNR entries of its own AP MLD from the Basic Multi-Link
+element alone. In a Beacon frame this element carries no AP MLD ID, also
+in a nontransmitted BSSID profile, so a station of a nontransmitted AP
+MLD reads the entries of the AP MLD of the transmitted BSSID. It then
+takes the BSS Parameters Change Count of its other links from another
+AP MLD, and during a CSA on another link it finds the wrong channel, or
+none and disconnects.
+
+For a nontransmitted BSSID, use the BSSID Index of its profile, also
+where the element carries an AP MLD ID: the RNR of the transmitted
+BSSID reports the AP MLD of a nontransmitted BSSID with its BSSID Index
+as AP MLD ID, and 802.11be-2024 allows no AP MLD ID in a Beacon frame.
+
+Fixes: 7ef8f6821d16 ("wifi: mac80211: mlme: handle cross-link CSA")
+Fixes: e21dd758cf4c ("wifi: mac80211: make bss_param_ch_cnt available for the low level driver")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -3150,6 +3150,14 @@ ieee80211_sta_abort_chanswitch(struct ie
+ 	drv_abort_channel_switch(link);
+ }
+ 
++static u8 ieee80211_mgd_ap_mld_id(const struct ieee802_11_elems *elems)
++{
++	if (elems->bssid_index && elems->bssid_index_len >= 1)
++		return elems->bssid_index->bssid_index;
++
++	return ieee80211_mle_get_mld_id((const void *)elems->ml_basic);
++}
++
+ struct sta_csa_rnr_iter_data {
+ 	struct ieee80211_link_data *link;
+ 	struct ieee80211_channel *chan;
+@@ -3226,7 +3234,7 @@ ieee80211_sta_other_link_csa_disappeared
+ 	if (WARN_ON(!elems->ml_basic))
+ 		return;
+ 
+-	data.mld_id = ieee80211_mle_get_mld_id((const void *)elems->ml_basic);
++	data.mld_id = ieee80211_mgd_ap_mld_id(elems);
+ 
+ 	/*
+ 	 * So in order to do this, iterate the RNR element(s) and see
+@@ -3609,7 +3617,7 @@ ieee80211_mgd_update_bss_param_ch_cnt(st
+ 	if (!elems->ml_basic)
+ 		return;
+ 
+-	data.mld_id = ieee80211_mle_get_mld_id((const void *)elems->ml_basic);
++	data.mld_id = ieee80211_mgd_ap_mld_id(elems);
+ 
+ 	cfg80211_iter_rnr(elems->ie_start, elems->total_len,
+ 			  ieee80211_sta_bss_param_ch_cnt_iter, &data);

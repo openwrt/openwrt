@@ -11,8 +11,7 @@ define KernelPackage/lib-crc-ccitt
   SUBMENU:=$(LIB_MENU)
   TITLE:=CRC-CCITT support
   KCONFIG:=CONFIG_CRC_CCITT
-  FILES:=$(LINUX_DIR)/lib/crc-ccitt.ko@lt6.18 \
-	$(LINUX_DIR)/lib/crc/crc-ccitt.ko@ge6.18
+  FILES:=$(LINUX_DIR)/lib/crc/crc-ccitt.ko
   AUTOLOAD:=$(call AutoProbe,crc-ccitt)
 endef
 
@@ -27,8 +26,7 @@ define KernelPackage/lib-crc-itu-t
   SUBMENU:=$(LIB_MENU)
   TITLE:=CRC ITU-T V.41 support
   KCONFIG:=CONFIG_CRC_ITU_T
-  FILES:=$(LINUX_DIR)/lib/crc-itu-t.ko@lt6.18 \
-	$(LINUX_DIR)/lib/crc/crc-itu-t.ko@ge6.18
+  FILES:=$(LINUX_DIR)/lib/crc/crc-itu-t.ko
   AUTOLOAD:=$(call AutoProbe,crc-itu-t)
 endef
 
@@ -43,8 +41,7 @@ define KernelPackage/lib-crc7
   SUBMENU:=$(LIB_MENU)
   TITLE:=CRC7 support
   KCONFIG:=CONFIG_CRC7
-  FILES:=$(LINUX_DIR)/lib/crc7.ko@lt6.18 \
-	$(LINUX_DIR)/lib/crc/crc7.ko@ge6.18
+  FILES:=$(LINUX_DIR)/lib/crc/crc7.ko
   AUTOLOAD:=$(call AutoProbe,crc7)
 endef
 
@@ -59,8 +56,7 @@ define KernelPackage/lib-crc8
   SUBMENU:=$(LIB_MENU)
   TITLE:=CRC8 support
   KCONFIG:=CONFIG_CRC8
-  FILES:=$(LINUX_DIR)/lib/crc8.ko@lt6.18 \
-	$(LINUX_DIR)/lib/crc/crc8.ko@ge6.18
+  FILES:=$(LINUX_DIR)/lib/crc/crc8.ko
   AUTOLOAD:=$(call AutoProbe,crc8)
 endef
 
@@ -75,8 +71,7 @@ define KernelPackage/lib-crc16
   SUBMENU:=$(LIB_MENU)
   TITLE:=CRC16 support
   KCONFIG:=CONFIG_CRC16
-  FILES:=$(LINUX_DIR)/lib/crc16.ko@lt6.18 \
-	$(LINUX_DIR)/lib/crc/crc16.ko@ge6.18
+  FILES:=$(LINUX_DIR)/lib/crc/crc16.ko
   AUTOLOAD:=$(call AutoLoad,20,crc16,1)
 endef
 
@@ -85,22 +80,6 @@ define KernelPackage/lib-crc16/description
 endef
 
 $(eval $(call KernelPackage,lib-crc16))
-
-
-define KernelPackage/lib-crc32c
-  SUBMENU:=$(LIB_MENU)
-  TITLE:=CRC32 support
-  KCONFIG:=CONFIG_LIBCRC32C
-  DEPENDS:=@LINUX_6_12 +kmod-crypto-crc32c
-  FILES:=$(LINUX_DIR)/lib/libcrc32c.ko
-  AUTOLOAD:=$(call AutoProbe,libcrc32c)
-endef
-
-define KernelPackage/lib-crc32c/description
- Kernel module for CRC32 support
-endef
-
-$(eval $(call KernelPackage,lib-crc32c))
 
 
 define KernelPackage/lib-lzo
@@ -255,11 +234,12 @@ define KernelPackage/lib-xor
   TITLE:=XOR blocks algorithm support
   HIDDEN:=1
   KCONFIG:=CONFIG_XOR_BLOCKS
-ifneq ($(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko),)
+XOR_NEON_FILES := $(wildcard $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon*.ko)
+ifneq ($(XOR_NEON_FILES),)
   FILES:= \
     $(LINUX_DIR)/crypto/xor.ko \
-    $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/xor-neon.ko
-  AUTOLOAD:=$(call AutoProbe,xor-neon xor)
+    $(XOR_NEON_FILES)
+  AUTOLOAD:=$(call AutoProbe,$(patsubst $(LINUX_DIR)/arch/$(LINUX_KARCH)/lib/%.ko,%,$(XOR_NEON_FILES)) xor)
 else
   FILES:=$(LINUX_DIR)/crypto/xor.ko
   AUTOLOAD:=$(call AutoProbe,xor)
@@ -403,3 +383,14 @@ define KernelPackage/lib-parman
 endef
 
 $(eval $(call KernelPackage,lib-parman))
+
+
+define KernelPackage/dimlib
+  SUBMENU:=$(LIB_MENU)
+  TITLE:=Dynamic Interrupt Moderation library
+  HIDDEN:=1
+  KCONFIG:=CONFIG_DIMLIB
+  FILES:=$(LINUX_DIR)/lib/dim/dimlib.ko
+endef
+
+$(eval $(call KernelPackage,dimlib))

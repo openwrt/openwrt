@@ -73,6 +73,8 @@
 #include <linux/genalloc.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
+#include <linux/math.h>
+#include <linux/minmax.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -455,17 +457,19 @@ static int rtcl_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long pa
 	return -ENXIO;
 }
 
-static long rtcl_round_rate(struct clk_hw *hw, unsigned long rate, unsigned long *parent_rate)
+static int rtcl_determine_rate(struct clk_hw *hw, struct clk_rate_request *req)
 {
 	struct rtcl_clk *clk = rtcl_hw_to_clk(hw);
-	unsigned long rrate = max(clk->min, min(clk->max, rate));
 	const struct rtcl_round_set *round = &rtcl_round_set[rtcl_ccu->soc][clk->idx];
+	unsigned long step = round->step;
+	unsigned long rrate;
 
-	rrate = ((rrate + (round->step >> 1)) / round->step) * round->step;
-	rrate -= (rrate > clk->max) ? round->step : 0;
-	rrate += (rrate < clk->min) ? round->step : 0;
+	rrate = clamp(req->rate, clk->min, clk->max);
+	rrate = DIV_ROUND_CLOSEST(rrate, step) * step;
+	rrate = clamp(rrate, roundup(clk->min, step), rounddown(clk->max, step));
 
-	return rrate;
+	req->rate = rrate;
+	return 0;
 }
 
 static unsigned long rtcl_960x_cpu_recalc_rate(struct clk_hw *hw,
@@ -568,7 +572,7 @@ static const struct clk_ops rtcl_960x_clk_ops = {
 
 static const struct clk_ops rtcl_clk_ops = {
 	.set_rate = rtcl_set_rate,
-	.round_rate = rtcl_round_rate,
+	.determine_rate = rtcl_determine_rate,
 	.recalc_rate = rtcl_recalc_rate,
 };
 

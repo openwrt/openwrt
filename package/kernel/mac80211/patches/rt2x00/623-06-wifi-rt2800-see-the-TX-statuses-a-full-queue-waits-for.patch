@@ -1,0 +1,72 @@
+From 3b0163028e7e908cf566155ed0f1fd9e3591fdbc Mon Sep 17 00:00:00 2001
+From: Marco Martins <marcomartins86@gmail.com>
+Date: Fri, 18 Dec 2026 02:33:08 +0000
+Subject: [PATCH] wifi: rt2800: see the TX statuses a full queue waits for
+
+rt2800_txstatus_pending() finds frames waiting for a TX status where
+the DMA done index of a TX queue is not on its done index. On
+rt2800mmio, rt2x00queue_map_txskb() marks an entry DMA done when it
+maps the frame, so in a full queue the DMA done index comes round to
+the done index, as in an empty one, and rt2800_txstatus_pending()
+finds nothing. rt2800mmio_work_txdone() then does not restart the TX
+status timer, and rt2800mmio_tx_sta_fifo_timeout() returns without
+queueing the work. If the statuses of the frames in the queue do not
+come, nothing checks their timeouts any more: the entries stay, the
+queue stays stopped, and its AC sends nothing until a restart.
+
+A queue can fill up although rt2x00 stops it when fewer than a tenth
+of its entries are free: the broadcast frames buffered for the DTIM go
+to rt2x00mac_tx() past the stop. Seen on an MT7620 AP (TP-Link
+TL-WPA7510 v2): a station left while downloading with the BE ring
+full, the device had fetched all 64 entries and sent no TX status for
+them, and the BE queue stayed stopped for 6 minutes, until a restart.
+
+Where the two indexes meet in a queue that is not empty, count it as
+waiting for TX statuses on rt2800mmio, where all its entries then do. On
+rt2800usb, where the DMA done index moves when the URB completes, look
+at the done entry: the queue waits for statuses if that entry is DMA
+done. rt2800mmio does not look at the entry: rt2x00lib_clear_entry()
+clears its flags before it moves the done index, and a TX status timer
+that ran in between would find nothing waiting in a full queue.
+
+With a test patch that lets the BE ring fill up and drops the TX
+statuses that come while a queue is full, the BE queue stopped in each
+of 5 one-minute runs without this on an earlier version of this series,
+23 times in all. With this and the next patch it stopped in none of 4,
+in which the TX status timeout completed 1088-2403 entries per run. It
+costs a test of the device type, or on rt2800usb of the done entry's
+flags, where the indexes meet.
+
+Fixes: e5ceab9df437 ("rt2800mmio: use timer and work for handling tx statuses timeouts")
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Marco Martins <marcomartins86@gmail.com>
+---
+ drivers/net/wireless/ralink/rt2x00/rt2800lib.c | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
++++ b/drivers/net/wireless/ralink/rt2x00/rt2800lib.c
+@@ -1210,10 +1210,21 @@ EXPORT_SYMBOL_GPL(rt2800_txstatus_timeou
+ bool rt2800_txstatus_pending(struct rt2x00_dev *rt2x00dev)
+ {
+ 	struct data_queue *queue;
++	struct queue_entry *entry;
+ 
+ 	tx_queue_for_each(rt2x00dev, queue) {
+-		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) !=
+-		    rt2x00queue_get_entry(queue, Q_INDEX_DONE))
++		entry = rt2x00queue_get_entry(queue, Q_INDEX_DONE);
++		if (rt2x00queue_get_entry(queue, Q_INDEX_DMA_DONE) != entry)
++			return true;
++
++		/*
++		 * A full queue has its DMA done index on its done index, as an
++		 * empty one. On MMIO devices all its entries then wait for a
++		 * status, on USB devices only if its done entry is DMA done.
++		 */
++		if (!rt2x00queue_empty(queue) &&
++		    (!rt2x00_is_usb(rt2x00dev) ||
++		     test_bit(ENTRY_DATA_STATUS_PENDING, &entry->flags)))
+ 			return true;
+ 	}
+ 	return false;

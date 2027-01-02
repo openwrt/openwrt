@@ -1,0 +1,41 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 3 Dec 2026 07:10:04 +0100
+Subject: [PATCH] AP MLD: Reset a BSS whose interface add failed
+
+hostapd_setup_bss() sets hapd->started before it calls hostapd_if_add()
+for a BSS that is not the first BSS of the interface. At that point the
+BSS holds the drv_priv of bss[0], because setup_interface() copies it to
+every BSS of the interface. If hostapd_if_add() fails before the nl80211
+driver links the new driver BSS, the driver leaves drv_priv as it was.
+hostapd_setup_bss() then returns with interface_added 0, started 1 and
+the drv_priv of bss[0].
+
+The caller then calls hostapd_free_hapd_data() for the failed BSS. The
+BSS is started, it is not bss[0] and it has no added interface, so for an
+AP MLD BSS hostapd_free_hapd_data() removes the link hapd->mld_link_id
+from the driver BSS of bss[0]. With cohosted AP MLDs on one radio, the
+first link of a new AP MLD can have the same link ID as the link of
+bss[0]. The call then removes the link of bss[0]. Where no other link
+stays, the nl80211 driver frees the driver BSS of bss[0], while bss[0]
+and the failed BSS still point to it. The next netlink event or interface
+add on that driver instance uses the freed memory.
+
+Clear drv_priv and started where hostapd_if_add() fails, so that the BSS
+holds no driver handle of another BSS and is not started. The deinit of
+the failed BSS then uses no driver handle of another BSS and skips the
+modules that the BSS did not set up.
+
+Fixes: 3d0cc612fcbd ("AP MLD: Support cohosted ML BSS")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -3365,6 +3365,8 @@ int hostapd_setup_bss(struct hostapd_dat
+ 			wpa_printf(MSG_ERROR, "Failed to add BSS (BSSID="
+ 				   MACSTR ")", MAC2STR(hapd->own_addr));
+ 			hapd->interface_added = 0;
++			hapd->drv_priv = NULL;
++			hapd->started = 0;
+ 			return -1;
+ 		}
+ 

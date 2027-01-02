@@ -1,0 +1,91 @@
+From d90106b881665dad5dfb8fe79b66b904a0c54ecb Mon Sep 17 00:00:00 2001
+From: Yegor Yefremov <yegorslists@googlemail.com>
+Date: Thu, 5 Nov 2026 14:25:15 +0100
+Subject: [PATCH] ppc64: find the signal frame's ucontext under qemu-user too
+
+unw_step() takes the ucontext of a signal frame to be __SIGNAL_FRAMESIZE
+(128) bytes above the CFA of the trampoline frame, i.e. above the stack
+pointer that the handler was entered with, which is where the kernel
+puts it.  qemu-user leaves another 16 bytes in between (newsp =
+rt_sf_addr - (SIGNAL_FRAMESIZE + 16) in linux-user/ppc/signal.c), so
+under qemu libunwind reads the interrupted registers from the wrong
+place and the unwind goes astray right after the trampoline.  That is
+why the glibc CI has to skip 13 tests on ppc64 and ppc64le, from
+Gtest-bt to Ltest-trace, and they fail on musl in the same way.
+
+Both the kernel and qemu set sigcontext.regs to point at the gp_regs
+that follow it.  Look for that at both offsets, and fall back to the
+kernel's layout if neither matches.
+
+With this, all of those tests pass on powerpc64le-linux-gnu under
+qemu-user.
+
+Refs: https://github.com/libunwind/libunwind/issues/1061
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ppc64/Gstep.c      | 34 +++++++++++++++++++++++++++++++++-
+ src/ppc64/ucontext_i.h |  2 ++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+--- a/src/ppc64/Gstep.c
++++ b/src/ppc64/Gstep.c
+@@ -38,6 +38,38 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+    __kernel_sigtramp_rt64.  */
+ #define __SIGNAL_FRAMESIZE 128
+ 
++/* Find the ucontext of the signal frame whose trampoline the cursor is
++   at.  The kernel places it __SIGNAL_FRAMESIZE bytes above the stack
++   pointer it gives the handler, i.e. above the CFA of the trampoline
++   frame.  qemu-user leaves another 16 bytes in between.  Both set
++   sigcontext.regs to point at the gp_regs that follow it, so look for
++   that at either offset, and assume the kernel's layout if neither
++   matches.  */
++static unw_word_t
++signal_frame_ucontext (struct cursor *c)
++{
++#if defined(__linux__)
++  static const unw_word_t offsets[] = { __SIGNAL_FRAMESIZE,
++                                        __SIGNAL_FRAMESIZE + 16 };
++  unsigned int i;
++
++  for (i = 0; i < sizeof (offsets) / sizeof (offsets[0]); ++i)
++    {
++      unw_word_t uc = c->dwarf.cfa + offsets[i];
++      unw_word_t regs;
++
++      if (dwarf_get (&c->dwarf, DWARF_LOC (uc + UC_MCONTEXT_REGS_PTR, 0),
++                     &regs) >= 0
++          && regs == uc + UC_MCONTEXT_GREGS_R0)
++        {
++          Debug (3, "ucontext at CFA%+ld\n", (long) offsets[i]);
++          return uc;
++        }
++    }
++#endif
++  return c->dwarf.cfa + __SIGNAL_FRAMESIZE;
++}
++
+ /* This definition comes from the document "64-bit PowerPC ELF Application
+    Binary Interface Supplement 1.9", section 3.2.2.
+    http://www.linux-foundation.org/spec/ELF/ppc64/PPC-elf64abi-1.9.html#STACK */
+@@ -384,7 +416,7 @@ signal_frame:
+          following code will likely cause a seg fault or other crash
+          condition.  */
+ 
+-      unw_word_t ucontext = c->dwarf.cfa + __SIGNAL_FRAMESIZE;
++      unw_word_t ucontext = signal_frame_ucontext (c);
+ 
+           Debug (1, "signal frame, skip over trampoline\n");
+ 
+--- a/src/ppc64/ucontext_i.h
++++ b/src/ppc64/ucontext_i.h
+@@ -52,6 +52,8 @@ WITH THE SOFTWARE OR THE USE OR OTHER DE
+ #define VRSAVE_IDX      33
+ 
+ #define UC_MCONTEXT_V_REGS ( ((void *)&dmy_ctxt.uc_mcontext.v_regs - (void *)&dmy_ctxt) )
++/* sigcontext.regs, which points at gp_regs in a signal frame.  */
++#define UC_MCONTEXT_REGS_PTR ( ((void *)&dmy_ctxt.uc_mcontext.regs - (void *)&dmy_ctxt) )
+ 
+ #define _UC_MCONTEXT_GPR(x) ( ((void *)&dmy_ctxt.uc_mcontext.gp_regs[x] - (void *)&dmy_ctxt) )
+ #define _UC_MCONTEXT_FPR(x) ( ((void *)&dmy_ctxt.uc_mcontext.fp_regs[x] - (void *)&dmy_ctxt) )

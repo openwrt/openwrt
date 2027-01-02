@@ -1,0 +1,27 @@
+From 2d8368e2fb2d7d042c0181c16ebeea9215ae8949 Mon Sep 17 00:00:00 2001
+From: Yanase Yuki <dev@zpc.st>
+Date: Sun, 20 Dec 2026 15:16:16 +0900
+Subject: [PATCH userspace] libsemanage: add unistd.h to modules.c
+
+libsemanage 3.12.1 with musl causes the following compile error:
+modules.c: In function 'semanage_module_find_path':
+modules.c:582:21: error: implicit declaration of function 'access' [-Wimplicit-function-declaration]
+  582 |                 if (access(path, F_OK) != 0)
+
+Adding unistd.h fixes this error.
+
+Signed-off-by: Yanase Yuki <dev@zpc.st>
+---
+ src/modules.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/src/modules.c
++++ b/src/modules.c
+@@ -38,6 +38,7 @@
+ #include <sys/mman.h>
+ #include <errno.h>
+ #include <ctype.h>
++#include <unistd.h>
+ 
+ #include "handle.h"
+ #include "sha256.h"

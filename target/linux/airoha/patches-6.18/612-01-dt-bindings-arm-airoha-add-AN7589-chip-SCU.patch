@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: John Crispin <john@phrozen.org>
+Date: Thu, 3 Sep 2026 12:41:11 +0200
+Subject: [PATCH] dt-bindings: arm: airoha: add AN7589 chip SCU
+
+Add the compatible for the AN7589 chip SCU. As on the EN7581 and AN7583
+it carries the clock source and divider registers used by the SCU clock
+controller.
+
+Signed-off-by: John Crispin <john@phrozen.org>
+Acked-by: Rob Herring (Arm) <robh@kernel.org>
+---
+ .../devicetree/bindings/arm/airoha,en7581-chip-scu.yaml          | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/Documentation/devicetree/bindings/arm/airoha,en7581-chip-scu.yaml
++++ b/Documentation/devicetree/bindings/arm/airoha,en7581-chip-scu.yaml
+@@ -20,6 +20,7 @@ properties:
+       - enum:
+           - airoha,en7581-chip-scu
+           - airoha,an7583-chip-scu
++          - airoha,an7589-chip-scu
+       - const: syscon
+ 
+   reg:

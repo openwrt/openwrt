@@ -1,0 +1,32 @@
+From 541bc36903dd345af2ff8327a75f8349f56fc93e Mon Sep 17 00:00:00 2001
+From: Peter Bailey <peter.bailey@raspberrypi.com>
+Date: Fri, 14 Aug 2026 14:22:55 +0100
+Subject: [PATCH] gpio-brcmstb: Enable hibernation support
+
+Use the suspend/resume methods for hibernation.
+
+Signed-off-by: Peter Bailey <peter.bailey@raspberrypi.com>
+---
+ drivers/gpio/gpio-brcmstb.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpio/gpio-brcmstb.c
++++ b/drivers/gpio/gpio-brcmstb.c
+@@ -10,6 +10,7 @@
+ #include <linux/irqchip/chained_irq.h>
+ #include <linux/interrupt.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/string_choices.h>
+ 
+ enum gio_reg_index {
+@@ -577,8 +578,7 @@ static int brcmstb_gpio_resume(struct de
+ #endif /* CONFIG_PM_SLEEP */
+ 
+ static const struct dev_pm_ops brcmstb_gpio_pm_ops = {
+-	.suspend_noirq	= brcmstb_gpio_suspend,
+-	.resume_noirq = brcmstb_gpio_resume,
++	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(brcmstb_gpio_suspend, brcmstb_gpio_resume)
+ };
+ 
+ static int brcmstb_gpio_probe(struct platform_device *pdev)

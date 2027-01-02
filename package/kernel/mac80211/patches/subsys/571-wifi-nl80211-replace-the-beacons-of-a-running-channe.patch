@@ -1,0 +1,341 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Sat, 5 Dec 2026 22:32:01 +0100
+Subject: [PATCH] wifi: nl80211: replace the beacons of a running channel
+ switch
+
+User space rebuilds the beacons of each link of an AP MLD when another
+link changes, for example when a partner link finishes its own channel
+switch. A link that counts down its own channel switch refuses that
+rebuild with -EBUSY, so its countdown template and its beacon after the
+switch keep a per-STA profile that no longer applies until its own
+switch ends.
+
+Let NL80211_CMD_SET_BEACON carry NL80211_ATTR_CSA_IES in the attribute
+layout of NL80211_CMD_CHANNEL_SWITCH: the beacon attributes give the
+beacon after the switch, and the nested attributes the countdown
+template with its counter offsets. Both commands parse the nested
+attributes with nl80211_parse_csa_ies(). A driver declares
+NL80211_EXT_FEATURE_CSA_BEACON_UPDATE where it takes such an update.
+
+Where the link counts down no channel switch, the update fails with
+an error that no parse error returns, so that user space can tell the
+two apart. The counters of the new template are not checked against a
+count, as the running switch keeps its own. The beacon after the switch
+is checked against the channel the link runs, as cfg80211 does not keep
+the target of the switch.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -1721,6 +1721,15 @@ struct cfg80211_ap_settings {
+  * @s1g_short_beacon: S1G short beacon data
+  * @he_obss_pd: OBSS Packet Detection settings, applied if @he_obss_pd.enable
+  *	is set
++ * @csa_update: replace the beacons of the channel switch that runs on the
++ *	link: @beacon is the beacon after the switch and @beacon_csa the beacon
++ *	while the switch runs; the other fields are not used
++ * @beacon_csa: beacon data while performing the switch
++ * @counter_offsets_beacon: offsets of the counters within @beacon_csa (tail)
++ * @counter_offsets_presp: offsets of the counters within the probe response
++ *	of @beacon_csa
++ * @n_counter_offsets_beacon: number of counters in @beacon_csa (tail)
++ * @n_counter_offsets_presp: number of counters in the probe response
+  */
+ struct cfg80211_ap_update {
+ 	struct cfg80211_beacon_data beacon;
+@@ -1728,6 +1737,12 @@ struct cfg80211_ap_update {
+ 	struct cfg80211_unsol_bcast_probe_resp unsol_bcast_probe_resp;
+ 	struct cfg80211_s1g_short_beacon s1g_short_beacon;
+ 	struct ieee80211_he_obss_pd he_obss_pd;
++	bool csa_update;
++	struct cfg80211_beacon_data beacon_csa;
++	const u16 *counter_offsets_beacon;
++	const u16 *counter_offsets_presp;
++	unsigned int n_counter_offsets_beacon;
++	unsigned int n_counter_offsets_presp;
+ };
+ 
+ /**
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -467,6 +467,11 @@
+  *	attributes. For drivers that generate the beacon and probe responses
+  *	internally, the following attributes must be provided: %NL80211_ATTR_IE,
+  *	%NL80211_ATTR_IE_PROBE_RESP and %NL80211_ATTR_IE_ASSOC_RESP.
++ *	With %NL80211_ATTR_CSA_IES it replaces the beacons of the channel switch
++ *	that runs on the link, in the attribute layout of
++ *	%NL80211_CMD_CHANNEL_SWITCH: the beacon attributes give the beacon
++ *	after the switch, and %NL80211_ATTR_CSA_IES the beacon while the switch
++ *	runs, see %NL80211_EXT_FEATURE_CSA_BEACON_UPDATE.
+  * @NL80211_CMD_START_AP: Start AP operation on an AP interface, parameters
+  *	are like for %NL80211_CMD_SET_BEACON, and additionally parameters that
+  *	do not change are used, these include %NL80211_ATTR_BEACON_INTERVAL,
+@@ -7793,6 +7798,11 @@ enum nl80211_feature_flags {
+  *	Broadcast TWT Persistence of the restricted TWT parameter sets with the
+  *	Broadcast TWT ID 31 that announce a schedule of another AP in its
+  *	countdown, see %NL80211_ATTR_BTWT_ID31_SOURCES.
++ * @NL80211_EXT_FEATURE_CSA_BEACON_UPDATE: The driver accepts
++ *	%NL80211_CMD_SET_BEACON with %NL80211_ATTR_CSA_IES, which replaces the
++ *	beacons of a running channel switch and keeps its count. Where the
++ *	link counts down no channel switch (no switch, a switch with a count
++ *	of 0 or 1, or a color change), the command fails with -ESRCH.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7893,6 +7903,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 	NL80211_EXT_FEATURE_AP_RESTRICTED_TWT,
+ 	NL80211_EXT_FEATURE_BTWT_ID31_COUNTDOWN,
++	NL80211_EXT_FEATURE_CSA_BEACON_UPDATE,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -7829,6 +7829,93 @@ out:
+ 	return err;
+ }
+ 
++static int nl80211_parse_counter_offsets(struct cfg80211_registered_device *rdev,
++					 const u8 *data, size_t datalen,
++					 int first_count, struct nlattr *attr,
++					 const u16 **offsets, unsigned int *n_offsets)
++{
++	int i;
++
++	*n_offsets = 0;
++
++	if (!attr)
++		return 0;
++
++	if (!nla_len(attr) || (nla_len(attr) % sizeof(u16)))
++		return -EINVAL;
++
++	*n_offsets = nla_len(attr) / sizeof(u16);
++	if (rdev->wiphy.max_num_csa_counters &&
++	    (*n_offsets > rdev->wiphy.max_num_csa_counters))
++		return -EINVAL;
++
++	*offsets = nla_data(attr);
++
++	/* sanity checks - counters should fit and be the same */
++	for (i = 0; i < *n_offsets; i++) {
++		u16 offset = (*offsets)[i];
++
++		if (offset >= datalen)
++			return -EINVAL;
++
++		if (first_count != -1 && data[offset] != first_count)
++			return -EINVAL;
++	}
++
++	return 0;
++}
++
++/* the beacon while a channel switch runs, in NL80211_ATTR_CSA_IES; a @count
++ * of -1 takes the counters as they are
++ */
++static int nl80211_parse_csa_ies(struct cfg80211_registered_device *rdev,
++				 struct genl_info *info, unsigned int link_id,
++				 struct ieee80211_channel *chan, int count,
++				 struct cfg80211_beacon_data *beacon,
++				 const u16 **offsets_beacon,
++				 unsigned int *n_offsets_beacon,
++				 const u16 **offsets_presp,
++				 unsigned int *n_offsets_presp)
++{
++	struct nlattr **csa_attrs;
++	int err;
++
++	csa_attrs = kzalloc_objs(*csa_attrs, NL80211_ATTR_MAX + 1);
++	if (!csa_attrs)
++		return -ENOMEM;
++
++	err = nla_parse_nested_deprecated(csa_attrs, NL80211_ATTR_MAX,
++					  info->attrs[NL80211_ATTR_CSA_IES],
++					  nl80211_policy, info->extack);
++	if (err)
++		goto free;
++
++	err = nl80211_parse_beacon(rdev, csa_attrs, link_id, beacon, chan,
++				   info->extack);
++	if (err)
++		goto free;
++
++	if (!csa_attrs[NL80211_ATTR_CNTDWN_OFFS_BEACON]) {
++		err = -EINVAL;
++		goto free;
++	}
++
++	err = nl80211_parse_counter_offsets(rdev, beacon->tail,
++					    beacon->tail_len, count,
++					    csa_attrs[NL80211_ATTR_CNTDWN_OFFS_BEACON],
++					    offsets_beacon, n_offsets_beacon);
++	if (err)
++		goto free;
++
++	err = nl80211_parse_counter_offsets(rdev, beacon->probe_resp,
++					    beacon->probe_resp_len, count,
++					    csa_attrs[NL80211_ATTR_CNTDWN_OFFS_PRESP],
++					    offsets_presp, n_offsets_presp);
++free:
++	kfree(csa_attrs);
++	return err;
++}
++
+ static int nl80211_set_beacon(struct sk_buff *skb, struct genl_info *info)
+ {
+ 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+@@ -7860,6 +7947,29 @@ static int nl80211_set_beacon(struct sk_
+ 	if (err)
+ 		goto out;
+ 
++	/* the beacons of a running channel switch, as for its start */
++	if (info->attrs[NL80211_ATTR_CSA_IES]) {
++		if (!wiphy_ext_feature_isset(&rdev->wiphy,
++					     NL80211_EXT_FEATURE_CSA_BEACON_UPDATE)) {
++			err = -EOPNOTSUPP;
++			goto out;
++		}
++
++		params->csa_update = true;
++		err = nl80211_parse_csa_ies(rdev, info, link_id,
++					    wdev->links[link_id].ap.chandef.chan,
++					    -1, &params->beacon_csa,
++					    &params->counter_offsets_beacon,
++					    &params->n_counter_offsets_beacon,
++					    &params->counter_offsets_presp,
++					    &params->n_counter_offsets_presp);
++		if (err)
++			goto out;
++
++		err = rdev_change_beacon(rdev, dev, params);
++		goto out;
++	}
++
+ 	/* recheck beaconing is permitted with possibly changed power type */
+ 	beacon_check.iftype = wdev->iftype;
+ 	beacon_check.relax = true;
+@@ -7911,6 +8021,10 @@ out:
+ 	kfree(params->beacon.mbssid_crit_update);
+ 	kfree(params->beacon.btwt_id31_sources);
+ 	kfree(params->beacon.rnr_ies);
++	kfree(params->beacon_csa.mbssid_ies);
++	kfree(params->beacon_csa.mbssid_crit_update);
++	kfree(params->beacon_csa.btwt_id31_sources);
++	kfree(params->beacon_csa.rnr_ies);
+ 	kfree(params);
+ 	return err;
+ }
+@@ -12531,42 +12645,6 @@ static int nl80211_notify_radar_detectio
+ 	return 0;
+ }
+ 
+-static int nl80211_parse_counter_offsets(struct cfg80211_registered_device *rdev,
+-					 const u8 *data, size_t datalen,
+-					 int first_count, struct nlattr *attr,
+-					 const u16 **offsets, unsigned int *n_offsets)
+-{
+-	int i;
+-
+-	*n_offsets = 0;
+-
+-	if (!attr)
+-		return 0;
+-
+-	if (!nla_len(attr) || (nla_len(attr) % sizeof(u16)))
+-		return -EINVAL;
+-
+-	*n_offsets = nla_len(attr) / sizeof(u16);
+-	if (rdev->wiphy.max_num_csa_counters &&
+-	    (*n_offsets > rdev->wiphy.max_num_csa_counters))
+-		return -EINVAL;
+-
+-	*offsets = nla_data(attr);
+-
+-	/* sanity checks - counters should fit and be the same */
+-	for (i = 0; i < *n_offsets; i++) {
+-		u16 offset = (*offsets)[i];
+-
+-		if (offset >= datalen)
+-			return -EINVAL;
+-
+-		if (first_count != -1 && data[offset] != first_count)
+-			return -EINVAL;
+-	}
+-
+-	return 0;
+-}
+-
+ static int nl80211_channel_switch(struct sk_buff *skb, struct genl_info *info)
+ {
+ 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+@@ -12574,7 +12652,6 @@ static int nl80211_channel_switch(struct
+ 	struct net_device *dev = info->user_ptr[1];
+ 	struct wireless_dev *wdev = dev->ieee80211_ptr;
+ 	struct cfg80211_csa_settings params;
+-	struct nlattr **csa_attrs = NULL;
+ 	int err;
+ 	bool need_new_beacon = false;
+ 	bool need_handle_dfs_flag = true;
+@@ -12653,44 +12730,13 @@ static int nl80211_channel_switch(struct
+ 	if (err)
+ 		goto free;
+ 
+-	csa_attrs = kzalloc_objs(*csa_attrs, NL80211_ATTR_MAX + 1);
+-	if (!csa_attrs) {
+-		err = -ENOMEM;
+-		goto free;
+-	}
+-
+-	err = nla_parse_nested_deprecated(csa_attrs, NL80211_ATTR_MAX,
+-					  info->attrs[NL80211_ATTR_CSA_IES],
+-					  nl80211_policy, info->extack);
+-	if (err)
+-		goto free;
+-
+-	err = nl80211_parse_beacon(rdev, csa_attrs, link_id, &params.beacon_csa,
+-				   wdev->links[link_id].ap.chandef.chan,
+-				   info->extack);
+-	if (err)
+-		goto free;
+-
+-	if (!csa_attrs[NL80211_ATTR_CNTDWN_OFFS_BEACON]) {
+-		err = -EINVAL;
+-		goto free;
+-	}
+-
+-	err = nl80211_parse_counter_offsets(rdev, params.beacon_csa.tail,
+-					    params.beacon_csa.tail_len,
+-					    params.count,
+-					    csa_attrs[NL80211_ATTR_CNTDWN_OFFS_BEACON],
+-					    &params.counter_offsets_beacon,
+-					    &params.n_counter_offsets_beacon);
+-	if (err)
+-		goto free;
+-
+-	err = nl80211_parse_counter_offsets(rdev, params.beacon_csa.probe_resp,
+-					    params.beacon_csa.probe_resp_len,
+-					    params.count,
+-					    csa_attrs[NL80211_ATTR_CNTDWN_OFFS_PRESP],
+-					    &params.counter_offsets_presp,
+-					    &params.n_counter_offsets_presp);
++	err = nl80211_parse_csa_ies(rdev, info, link_id,
++				    wdev->links[link_id].ap.chandef.chan,
++				    params.count, &params.beacon_csa,
++				    &params.counter_offsets_beacon,
++				    &params.n_counter_offsets_beacon,
++				    &params.counter_offsets_presp,
++				    &params.n_counter_offsets_presp);
+ 	if (err)
+ 		goto free;
+ 
+@@ -12741,7 +12787,6 @@ free:
+ 	kfree(params.beacon_csa.btwt_id31_sources);
+ 	kfree(params.beacon_after.rnr_ies);
+ 	kfree(params.beacon_csa.rnr_ies);
+-	kfree(csa_attrs);
+ 	return err;
+ }
+ 

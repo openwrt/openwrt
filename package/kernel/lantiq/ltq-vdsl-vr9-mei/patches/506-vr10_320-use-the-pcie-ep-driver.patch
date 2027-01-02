@@ -1,0 +1,60 @@
+From a2a5276e77d075aabdb2e2e0ecb82c63631896fc Mon Sep 17 00:00:00 2001
+From: David Woodhouse <dwmw2@infradead.org>
+Subject: mei: vr10_320: attach through the PCIe endpoint driver
+
+The compat patch for the SoC-integrated modems stubs out the code which
+asks the PCIe endpoint driver for the device, so no line can be opened:
+
+  MEIX_DRV[--]: ERROR Cntrl Struct Allocate - invalid device num
+
+Build that code again for the VRX320, which is a PCIe device.
+
+--- a/src/drv_mei_cpe_device_vrx.c
++++ b/src/drv_mei_cpe_device_vrx.c
+@@ -28,6 +28,10 @@
+ #include "drv_mei_cpe_api.h"
+ #include "drv_mei_cpe_mei_vrx.h"
+ 
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
++#include <lantiq_pcie.h>
++#endif
++
+ 
+ IFX_int32_t MEI_GPIntProcess(MEI_MeiRegVal_t processInt, MEI_DEV_T *pMeiDev)
+ {
+@@ -75,7 +79,7 @@
+ */
+ IFX_int32_t MEI_VR10_PcieEntitiesCheck(IFX_uint8_t nEntityNum)
+ {
+-#if 0
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
+    IFX_uint32_t pcie_entitiesNum;
+ 
+    /* get information from pcie driver */
+@@ -117,7 +121,7 @@
+ */
+ IFX_int32_t MEI_VR10_PcieEntityInit(MEI_MEI_DRV_CNTRL_T *pMeiDrvCntrl)
+ {
+-#if 0
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
+    IFX_uint8_t entityNum;
+ #if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+    ifx_pcie_ep_dev_t MEI_pcie_ep_dev;
+@@ -167,7 +171,7 @@
+ */
+ IFX_int32_t MEI_VR10_PcieEntityFree(IFX_uint8_t entityNum)
+ {
+-#if 0
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
+ #if (MEI_SUPPORT_DEVICE_VR10_320 != 1)
+    if (ifx_pcie_ep_dev_info_release(entityNum))
+ #else
+@@ -198,7 +202,7 @@
+ */
+ IFX_int32_t MEI_VR10_InternalInitDevice(MEI_DYN_CNTRL_T *pMeiDynCntrl)
+ {
+-#if 0
++#if (MEI_SUPPORT_DEVICE_VR10_320 == 1)
+    IFX_int32_t         retVal;
+    IOCTL_MEI_devInit_t InitDev;
+    MEI_DEV_T           *pMeiDev = pMeiDynCntrl->pMeiDev;

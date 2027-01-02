@@ -1,0 +1,80 @@
+From eec81142537b0d31747e9437ae7d5fa42e540c15 Mon Sep 17 00:00:00 2001
+From: Christian Marangi <ansuelsmth@gmail.com>
+Date: Mon, 30 Nov 2026 19:12:48 +0100
+Subject: [PATCH 3/8] clk: en7523: don't call PCI clk OPs for early unprepare
+
+It's wrong to call clk OPs before actually registering a clock. This was
+done for the PCI early unprepare.
+
+Rework the function to a more internal helper also in preparation for
+global spinlock protection.
+
+Signed-off-by: Christian Marangi <ansuelsmth@gmail.com>
+Link: https://patch.msgid.link/20261130181255.693022-4-ansuelsmth@gmail.com
+Signed-off-by: Brian Masney <masneyb@kernel.org>
+---
+ drivers/clk/clk-en7523.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+--- a/drivers/clk/clk-en7523.c
++++ b/drivers/clk/clk-en7523.c
+@@ -150,6 +150,7 @@ struct en_clk_soc_data {
+ 	const struct clk_ops pcie_ops;
+ 	int (*hw_init)(struct platform_device *pdev,
+ 		       struct clk_hw_onecell_data *clk_data);
++	void (*pci_unprepare)(struct en_clk_gate *cg);
+ };
+ 
+ static const u32 gsw_base[] = { 400000000, 500000000 };
+@@ -620,9 +621,8 @@ static int en7523_pci_prepare(struct clk
+ 	return 0;
+ }
+ 
+-static void en7523_pci_unprepare(struct clk_hw *hw)
++static void __en7523_pci_unprepare(struct en_clk_gate *cg)
+ {
+-	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
+ 	void __iomem *np_base = cg->base;
+ 	u32 val;
+ 
+@@ -631,6 +631,13 @@ static void en7523_pci_unprepare(struct
+ 	writel(val, np_base + REG_PCI_CONTROL);
+ }
+ 
++static void en7523_pci_unprepare(struct clk_hw *hw)
++{
++	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
++
++	__en7523_pci_unprepare(cg);
++}
++
+ static struct clk_hw *en7523_register_pcie_clk(struct device *dev,
+ 					       void __iomem *np_base)
+ {
+@@ -648,8 +655,8 @@ static struct clk_hw *en7523_register_pc
+ 	cg->base = np_base;
+ 	cg->hw.init = &init;
+ 
+-	if (init.ops->unprepare)
+-		init.ops->unprepare(&cg->hw);
++	if (soc_data->pci_unprepare)
++		soc_data->pci_unprepare(cg);
+ 
+ 	if (devm_clk_hw_register(dev, &cg->hw))
+ 		return NULL;
+@@ -1222,6 +1229,7 @@ static const struct en_clk_soc_data en75
+ 		.unprepare = en7523_pci_unprepare,
+ 	},
+ 	.hw_init = en7523_clk_hw_init,
++	.pci_unprepare = __en7523_pci_unprepare,
+ };
+ 
+ static const struct en_clk_soc_data en7581_data = {
+@@ -1243,6 +1251,7 @@ static const struct en_clk_soc_data en75
+ 		.unprepare = en7523_pci_unprepare,
+ 	},
+ 	.hw_init = en751221_clk_hw_init,
++	.pci_unprepare = __en7523_pci_unprepare,
+ };
+ 
+ static const struct of_device_id of_match_clk_en7523[] = {

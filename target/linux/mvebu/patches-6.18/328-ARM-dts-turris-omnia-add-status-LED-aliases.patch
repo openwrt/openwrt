@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Thu, 26 Nov 2026 13:30:00 +0100
+Subject: [PATCH] ARM: dts: turris-omnia: Add OpenWrt status LED aliases
+
+OpenWrt shows the boot, failsafe and upgrade state on the LED that the
+led-boot, led-failsafe, led-running and led-upgrade aliases point to.
+Point them at the power LED.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+--- a/arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts
++++ b/arch/arm/boot/dts/marvell/armada-385-turris-omnia.dts
+@@ -27,6 +27,10 @@
+ 		ethernet0 = &eth0;
+ 		ethernet1 = &eth1;
+ 		ethernet2 = &eth2;
++		led-boot = &led_power;
++		led-failsafe = &led_power;
++		led-running = &led_power;
++		led-upgrade = &led_power;
+ 	};
+ 
+ 	memory {
+@@ -348,7 +352,7 @@
+ 					function-enumerator = <0>;
+ 				};
+ 
+-				multi-led@b {
++				led_power: multi-led@b {
+ 					reg = <0xb>;
+ 					color = <LED_COLOR_ID_RGB>;
+ 					function = LED_FUNCTION_POWER;

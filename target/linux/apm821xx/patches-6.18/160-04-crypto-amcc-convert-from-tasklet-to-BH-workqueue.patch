@@ -1,0 +1,126 @@
+From fdb8976f7c17767b1e1ad70ec8ec5dd504d00289 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Wed, 25 Nov 2026 18:59:07 -0800
+Subject: [PATCH] crypto: amcc - convert from tasklet to BH workqueue
+
+The only generic interface to execute asynchronously in the BH context
+is tasklet; however, it's marked deprecated and has some design flaws
+such as the execution code accessing the tasklet item after the
+execution is complete which can lead to subtle use-after-free in certain
+usage scenarios and less-developed flush and cancel mechanisms.
+
+To replace tasklets, BH workqueue support was recently added. A BH
+workqueue behaves similarly to regular workqueues except that the queued
+work items are executed in the BH context.
+
+Convert crypto4xx from tasklet to BH workqueue. The completion path
+still runs in softirq context, so crypto request completion callbacks
+see the same execution context as before. The work item gets the core
+device via from_work() instead of going through the device's drvdata.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 27 +++++++++++++--------------
+ drivers/crypto/amcc/crypto4xx_core.h |  3 ++-
+ 2 files changed, 15 insertions(+), 15 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -856,7 +856,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	}
+ 
+ 	pd->pd_ctl_len.w = 0x00400000 | (assoclen + datalen);
+-	/* Pairs with smp_load_acquire() in crypto4xx_bh_tasklet_cb(). */
++	/* Pairs with smp_load_acquire() in crypto4xx_bh_work(). */
+ 	smp_store_release(&pd_uinfo->state,
+ 			  PD_ENTRY_INUSE | (is_busy ? PD_ENTRY_BUSY : 0));
+ 
+@@ -1028,10 +1028,10 @@ static void crypto4xx_unregister_alg(str
+ 	}
+ }
+ 
+-static void crypto4xx_bh_tasklet_cb(unsigned long data)
++static void crypto4xx_bh_work(struct work_struct *work)
+ {
+-	struct device *dev = (struct device *)data;
+-	struct crypto4xx_core_device *core_dev = dev_get_drvdata(dev);
++	struct crypto4xx_core_device *core_dev =
++		from_work(core_dev, work, bh_work);
+ 	struct pd_uinfo *pd_uinfo;
+ 	struct ce_pd *pd;
+ 	u32 tail = core_dev->dev.pdr_tail;
+@@ -1065,7 +1065,7 @@ static inline irqreturn_t crypto4xx_inte
+ 	struct crypto4xx_core_device *core_dev = data;
+ 
+ 	writel(clr_val, core_dev->dev.ce_base + CRYPTO4XX_INT_CLR);
+-	tasklet_schedule(&core_dev->tasklet);
++	queue_work(system_bh_wq, &core_dev->bh_work);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -1303,9 +1303,8 @@ static int crypto4xx_probe(struct platfo
+ 	if (rc)
+ 		return rc;
+ 
+-	/* Init tasklet for bottom half processing */
+-	tasklet_init(&core_dev->tasklet, crypto4xx_bh_tasklet_cb,
+-		     (unsigned long) dev);
++	/* Init BH work for bottom half processing */
++	INIT_WORK(&core_dev->bh_work, crypto4xx_bh_work);
+ 
+ 	/* Register for Crypto isr, Crypto Engine IRQ */
+ 	core_dev->irq = irq;
+@@ -1314,7 +1313,7 @@ static int crypto4xx_probe(struct platfo
+ 				   crypto4xx_ce_interrupt_handler,
+ 			 0, KBUILD_MODNAME, core_dev);
+ 	if (rc)
+-		goto err_tasklet;
++		goto err_bh_work;
+ 
+ 	/* need to setup pdr, rdr, gdr and sdr before this */
+ 	crypto4xx_hw_init(&core_dev->dev);
+@@ -1338,8 +1337,8 @@ err_trng:
+ 	ppc4xx_trng_remove(core_dev);
+ err_irq:
+ 	free_irq(core_dev->irq, core_dev);
+-err_tasklet:
+-	tasklet_kill(&core_dev->tasklet);
++err_bh_work:
++	cancel_work_sync(&core_dev->bh_work);
+ 	return rc;
+ }
+ 
+@@ -1351,11 +1350,11 @@ static void crypto4xx_remove(struct plat
+ 	ppc4xx_trng_remove(core_dev);
+ 
+ 	/*
+-	 * Free IRQ before killing the tasklet to prevent the interrupt
+-	 * handler from rescheduling the tasklet after it has been killed.
++	 * Free IRQ before cancelling the BH work to prevent the interrupt
++	 * handler from requeueing it after it has been cancelled.
+ 	 */
+ 	free_irq(core_dev->irq, core_dev);
+-	tasklet_kill(&core_dev->tasklet);
++	cancel_work_sync(&core_dev->bh_work);
+ 	/* Un-register with Linux CryptoAPI */
+ 	crypto4xx_unregister_alg(&core_dev->dev);
+ }
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -14,6 +14,7 @@
+ #define __CRYPTO4XX_CORE_H__
+ 
+ #include <linux/scatterlist.h>
++#include <linux/workqueue.h>
+ #include <crypto/internal/aead.h>
+ #include <crypto/internal/skcipher.h>
+ #include "crypto4xx_reg_def.h"
+@@ -109,7 +110,7 @@ struct crypto4xx_core_device {
+ 	struct hwrng *trng;
+ 	u32 int_status;
+ 	int irq;
+-	struct tasklet_struct tasklet;
++	struct work_struct bh_work;
+ 	spinlock_t lock;
+ 	struct crypto4xx_device dev;
+ };

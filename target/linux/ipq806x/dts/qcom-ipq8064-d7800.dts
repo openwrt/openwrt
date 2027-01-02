@@ -239,6 +239,20 @@
 	pinctrl-names = "default";
 };
 
+&qcom_pinmux {
+	/*
+	 * SW_RESET of the VRX320 xDSL modem on PCIe2.  The stock
+	 * firmware muxes GPIO 21 away from gsbi5_spi_clk and drives it
+	 * low at boot; the modem stays in reset otherwise.
+	 */
+	vrx320-reset-hog {
+		gpio-hog;
+		gpios = <21 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "vrx320-sw-reset";
+	};
+};
+
 &nand {
 	status = "okay";
 
@@ -342,6 +356,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		reg = <0x10>;
+		qca,mac-pwr-sel-rgmii1-1p8v;
 
 		ports {
 			#address-cells = <1>;
@@ -353,7 +368,7 @@
 				ethernet = <&gmac1>;
 				phy-mode = "rgmii";
 				tx-internal-delay-ps = <1000>;
-				rx-internal-delay-ps = <1000>;
+				rx-internal-delay-ps = <2000>;
 
 				fixed-link {
 					speed = <1000>;

@@ -1,0 +1,36 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 11:27:46 +0100
+Subject: [PATCH] AP: Deinit every BSS after a failed MBSSID Beacon start
+
+With multiple BSSID advertisement, hostapd_setup_interface_complete_sync()
+sets up every BSS of the interface before it starts the Beacon frames.
+If hostapd_start_beacon() fails for bss[j], the cleanup loop deinitialises
+only bss[j] down to bss[0]. The BSSs after bss[j] stay set up, and their
+driver BSSs stay in the nl80211 driver instance of the interface.
+
+hostapd_enable_iface() then calls hostapd_deinit_driver(). The driver
+instance still holds other BSSs, so hostapd_cleanup_driver() removes only
+the driver BSS of bss[0] and keeps the driver instance. At the later
+removal of the interface, hostapd_free_hapd_data() removes the driver BSS
+of each remaining BSS, but the last one stays as the first BSS of the
+driver instance with its hostapd_data as context, and
+hostapd_cleanup_driver() returns early because bss[0] has no drv_priv.
+hostapd_interface_free() then frees the hostapd_data, and the
+RTM_NEWLINK event of the removed netdev reaches hostapd_wpa_event() with
+the freed hostapd_data as context.
+
+Deinitialise every BSS of the interface, as all of them were set up.
+
+Fixes: 931e5d4f9e2e ("mbssid: Configure all BSSes before beacon setup")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/hostapd.c
++++ b/src/ap/hostapd.c
+@@ -4649,6 +4649,7 @@ static int hostapd_setup_interface_compl
+ 		for (j = 0; hapd->iconf->mbssid && j < iface->num_bss; j++) {
+ 			hapd = iface->bss[j];
+ 			if (hostapd_start_beacon(hapd, true)) {
++				j = iface->num_bss - 1;
+ 				for (;;) {
+ 					hapd = iface->bss[j];
+ 					hostapd_bss_deinit_no_free(hapd);

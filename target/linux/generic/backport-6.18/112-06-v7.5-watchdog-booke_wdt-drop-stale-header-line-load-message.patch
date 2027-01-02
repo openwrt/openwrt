@@ -1,0 +1,42 @@
+From 679a863b3e2f20e25e510d628fc27b610d618517 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Sat, 12 Dec 2026 15:37:10 -0800
+Subject: watchdog: booke_wdt: drop stale header line, load message and alias
+
+The maintainer named at the top of the file has not maintained the
+driver for years, the "driver loaded" message says nothing the driver
+being registered does not, and the MODULE_ALIAS() only repeats the
+module name.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+Link: https://patch.msgid.link/20261212233710.415874-7-rosenp@gmail.com
+Signed-off-by: Guenter Roeck <linux@roeck-us.net>
+---
+ drivers/watchdog/booke_wdt.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+--- a/drivers/watchdog/booke_wdt.c
++++ b/drivers/watchdog/booke_wdt.c
+@@ -3,7 +3,6 @@
+  * Watchdog timer for PowerPC Book-E systems
+  *
+  * Author: Matthew McClintock
+- * Maintainer: Kumar Gala <galak@kernel.crashing.org>
+  *
+  * Copyright 2005, 2008, 2010-2011 Freescale Semiconductor Inc.
+  */
+@@ -326,7 +325,6 @@ static int __init booke_wdt_init(void)
+ 	bool running = false;
+ 	int ret = 0;
+ 
+-	pr_info("powerpc book-e watchdog driver loaded\n");
+ 	booke_wdt_info.firmware_version = cur_cpu_spec->pvr_value;
+ 
+ 	/*
+@@ -377,6 +375,5 @@ static int __init booke_wdt_init(void)
+ module_init(booke_wdt_init);
+ module_exit(booke_wdt_exit);
+ 
+-MODULE_ALIAS("booke_wdt");
+ MODULE_DESCRIPTION("PowerPC Book-E watchdog driver");
+ MODULE_LICENSE("GPL");

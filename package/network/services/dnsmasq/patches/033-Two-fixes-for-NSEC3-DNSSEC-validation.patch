@@ -1,0 +1,66 @@
+From 212956a16a2a2336811af04591c0f0f06ec0af67 Mon Sep 17 00:00:00 2001
+From: Oliver Zimmermann <mail@ozimmermann.com>
+Date: Sat, 12 Dec 2026 14:48:26 +0000
+Subject: [PATCH] Two fixes for NSEC3 DNSSEC validation.
+
+1. Stale labels pointer in prove_non_existence(). rrsig_labels[] is filled
+   at index nsecs_found before the signer check. When a deeper signer
+   resets nsecs_found to 0, nsecset[0] becomes the new record, but
+   rrsig_labels[0] still belongs to the discarded one. In
+   prove_non_existence_nsec() the shallower signature's labels count is
+   then applied to the deeper NSEC, and its owner gets rewritten as a
+   wildcard, which widens the range it covers.
+
+2  Wildcard step when the closest encloser is the root. The loop now
+   reaches the root, but the wildcard check does strchr(next_closest, '.'),
+   which is NULL for a one-label next closer. So an NXDOMAIN for "nope" or
+   "login.nope" under a non-opt-out NSEC3 root is BOGUS even with NSEC3s
+   for the root apex, the next closer and "*". Opt-out proofs skip that
+   step, which is why optout-root-full passes. Fails closed, same scope as
+   before (NSEC3-signed root of the tree, master failed these too). The
+   patch hashes "*" in that case.
+---
+ src/dnssec.c | 24 +++++++++++++++++-------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+--- a/src/dnssec.c
++++ b/src/dnssec.c
+@@ -1746,13 +1746,19 @@ static int prove_non_existence_nsec3(str
+   /* Finally, check that there's no seat of wildcard synthesis */
+   if (wild_offset == 0 && *nons)
+     {
+-      if (!(wildcard = strchr(next_closest, '.')) || wildcard == next_closest)
+-	return DNSSEC_FAIL_NONSEC;
+-      
+-      wildcard--;
+-      *wildcard = '*';
+-      /* move our name to the start of the buffer to avoid pathalogical cases over-running the end in to_wire(). */
+-      memmove(name, wildcard, strlen(wildcard) + 1);
++      if ((wildcard = strchr(next_closest, '.')))
++	{
++	  if (wildcard == next_closest)
++	    return DNSSEC_FAIL_NONSEC;
++
++	  wildcard--;
++	  *wildcard = '*';
++	  /* move our name to the start of the buffer to avoid pathalogical cases over-running the end in to_wire(). */
++	  memmove(name, wildcard, strlen(wildcard) + 1);
++	}
++      else
++	/* closest encloser is the root, so the wildcard is "*" */
++	strcpy(name, "*");
+       
+       if (dec_counter(validate_counter, NULL))
+ 	return DNSSEC_FAIL_WORK;
+@@ -1911,7 +1917,11 @@ static int prove_non_existence(struct dn
+ 		{
+ 		  if (labels > signer_labels)
+ 		    {
++		      /* Deeper zone: discard the NSEC/NSEC3s collected so far.
++			 The labels pointer for this record was stored at the old
++			 index, so move it down with the record. */
+ 		      signer_labels = labels;
++		      rrsig_labels[0] = rrsig_labels[nsecs_found];
+ 		      nsecs_found = 0;
+ 		    }
+ 		  nsecset[nsecs_found++] = pstart;

@@ -37,7 +37,6 @@
 #include <linux/ethtool.h>
 #include <linux/phy.h>
 #include <linux/switch.h>
-#include <linux/version.h>
 
 #include <asm/io.h>
 #include <asm/irq.h>

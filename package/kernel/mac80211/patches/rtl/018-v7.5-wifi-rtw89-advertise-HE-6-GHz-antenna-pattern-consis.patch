@@ -1,0 +1,33 @@
+From cd9fe44da8bd609ee36bce9c57b393a49376db27 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 9 Dec 2026 17:28:10 +0200
+Subject: [PATCH] wifi: rtw89: advertise HE 6 GHz antenna pattern consistency
+
+hostapd by default requires the Rx and Tx antenna pattern consistency
+bits in the HE 6 GHz capabilities and refuses to start an AP on 6 GHz
+without them. rtw89 does not set them.
+
+The bits tell a peer that the antenna pattern does not change during the
+association. Set them for station and AP, as mt7915 and mt7996 do on
+6 GHz, but not when antenna diversity or Tx path diversity can switch
+antennas at runtime.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261209152812.61713-2-pepe.schlehofer@gmail.com
+---
+ drivers/net/wireless/realtek/rtw89/core.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -6163,6 +6163,9 @@ static void rtw89_init_he_cap(struct rtw
+ 					IEEE80211_HE_6GHZ_CAP_MAX_AMPDU_LEN_EXP) |
+ 		       le16_encode_bits(chip->max_vht_mpdu_cap,
+ 					IEEE80211_HE_6GHZ_CAP_MAX_MPDU_LEN);
++		if (!hal->ant_diversity && !hal->tx_path_diversity)
++			capa |= cpu_to_le16(IEEE80211_HE_6GHZ_CAP_RX_ANTPAT_CONS |
++					    IEEE80211_HE_6GHZ_CAP_TX_ANTPAT_CONS);
+ 		iftype_data->he_6ghz_capa.capa = capa;
+ 	}
+ }

@@ -1,3 +1,4 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Balázs Triszka <info@balika011.hu>
 Date: Sat, 18 Oct 2025 23:09:23 +0200
 Subject: net: phy: realtek: add 5G and 10G PHY support
@@ -50,7 +51,7 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
  #endif /* REALTEK_H */
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
-@@ -231,6 +231,9 @@
+@@ -232,6 +232,9 @@
  #define RTL_8261C				0x001cc890
  #define RTL_8261C_CG				0x001cc898
  #define RTL_8261CE_CG				0x001cc899
@@ -60,7 +61,7 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
  
  #define RTL8261C_CE_MODEL		0x00
  #define RTL8261D_MODEL			0x81
-@@ -311,6 +314,26 @@ struct rtl8261x_fw_entry {
+@@ -312,6 +315,26 @@ struct rtl8261x_fw_entry {
  /* RTL8211E and RTL8211F support up to three LEDs */
  #define RTL8211x_LED_COUNT			3
  
@@ -87,8 +88,8 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
  MODULE_DESCRIPTION("Realtek PHY driver");
  MODULE_AUTHOR("Johnson Leung");
  MODULE_LICENSE("GPL");
-@@ -2888,6 +2911,125 @@ static int rtl8251b_c45_match_phy_device
- 	return rtlgen_is_c45_match(phydev, RTL_8251B, true);
+@@ -2906,6 +2929,125 @@ static int rtl8251b_c45_probe(struct phy
+ 	return 0;
  }
  
 +static int rtl8251l_match_phy_device(struct phy_device *phydev,
@@ -213,7 +214,7 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
  static int rtlgen_resume(struct phy_device *phydev)
  {
  	int ret = genphy_resume(phydev);
-@@ -3109,6 +3251,485 @@ static int rtlgen_sfp_config_aneg(struct
+@@ -3127,6 +3269,485 @@ static int rtlgen_sfp_config_aneg(struct
  	return 0;
  }
  
@@ -699,7 +700,7 @@ Signed-off-by: Balázs Triszka <info@balika011.hu>
  static struct phy_driver realtek_drvs[] = {
  	{
  		PHY_ID_MATCH_EXACT(0x00008201),
-@@ -3459,6 +4080,108 @@ static struct phy_driver realtek_drvs[]
+@@ -3486,6 +4107,108 @@ static struct phy_driver realtek_drvs[]
  		.led_hw_control_get	= rtl8261x_led_hw_control_get,
  		.led_hw_control_set	= rtl8261x_led_hw_control_set,
  		.led_polarity_set	= rtl8261x_led_polarity_set,

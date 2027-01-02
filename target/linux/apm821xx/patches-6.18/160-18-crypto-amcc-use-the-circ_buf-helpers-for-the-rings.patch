@@ -1,0 +1,184 @@
+From 3db7876c04d754467700853494452f61515eade9 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:24:08 -0800
+Subject: [PATCH] crypto: amcc - use the circ_buf helpers for the rings
+
+crypto4xx_get_n_gd() and crypto4xx_get_n_sd() are copies of the same
+hand-written ring-space check: a three-way comparison of head, tail
+and the new head that only lets the ring fill to size - 1 entries, so
+that head == tail always means empty. The scatter copy had a typo in
+it until recently. crypto4xx_get_pd_from_pdr_nolock() does the same
+for one entry, and crypto4xx_build_pd() computes the packet ring's
+fill level by hand.
+
+All three ring sizes are powers of two, so this is exactly what
+CIRC_SPACE() and CIRC_CNT() compute. Replace the three get functions
+with one crypto4xx_ring_get() built on CIRC_SPACE(), use CIRC_CNT()
+for the fill level, and assert at build time that the ring sizes
+stay powers of two.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 95 ++++++++--------------------
+ 1 file changed, 27 insertions(+), 68 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <linux/kernel.h>
++#include <linux/circ_buf.h>
+ #include <linux/interrupt.h>
+ #include <linux/spinlock.h>
+ #include <linux/random.h>
+@@ -169,20 +170,27 @@ static int crypto4xx_build_pdr(struct cr
+ 	return 0;
+ }
+ 
+-static u32 crypto4xx_get_pd_from_pdr_nolock(struct crypto4xx_device *dev)
+-{
+-	u32 retval;
+-	u32 tmp;
++/* The ring index arithmetic below needs power-of-two ring sizes. */
++static_assert(!(PPC4XX_NUM_PD & (PPC4XX_NUM_PD - 1)));
++static_assert(!(PPC4XX_NUM_GD & (PPC4XX_NUM_GD - 1)));
++static_assert(!(PPC4XX_NUM_SD & (PPC4XX_NUM_SD - 1)));
+ 
+-	retval = dev->pdr_head;
+-	tmp = (dev->pdr_head + 1) % PPC4XX_NUM_PD;
++/*
++ * Take n entries from the head of a ring of size entries, size being a
++ * power of two. head == tail means the ring is empty, so at most
++ * size - 1 entries can be in use. Returns the first entry taken, or
++ * ERING_WAS_FULL. Called with the device lock held.
++ */
++static u32 crypto4xx_ring_get(u32 *head, u32 tail, u32 size, u32 n)
++{
++	u32 first = *head;
+ 
+-	if (tmp == dev->pdr_tail)
++	if (CIRC_SPACE(first, tail, size) < n)
+ 		return ERING_WAS_FULL;
+ 
+-	dev->pdr_head = tmp;
++	*head = (first + n) % size;
+ 
+-	return retval;
++	return first;
+ }
+ 
+ static u32 crypto4xx_put_pd_to_pdr(struct crypto4xx_device *dev, u32 idx)
+@@ -216,32 +224,6 @@ static int crypto4xx_build_gdr(struct cr
+ 	return 0;
+ }
+ 
+-/*
+- * when this function is called.
+- * preemption or interrupt must be disabled
+- */
+-static u32 crypto4xx_get_n_gd(struct crypto4xx_device *dev, int n)
+-{
+-	u32 retval;
+-	u32 tmp;
+-
+-	if (n >= PPC4XX_NUM_GD)
+-		return ERING_WAS_FULL;
+-
+-	retval = dev->gdr_head;
+-	tmp = (dev->gdr_head + n) % PPC4XX_NUM_GD;
+-	if (dev->gdr_head > dev->gdr_tail) {
+-		if (tmp < dev->gdr_head && tmp >= dev->gdr_tail)
+-			return ERING_WAS_FULL;
+-	} else if (dev->gdr_head < dev->gdr_tail) {
+-		if (tmp < dev->gdr_head || tmp >= dev->gdr_tail)
+-			return ERING_WAS_FULL;
+-	}
+-	dev->gdr_head = tmp;
+-
+-	return retval;
+-}
+-
+ static inline struct ce_gd *crypto4xx_get_gdp(struct crypto4xx_device *dev,
+ 					      dma_addr_t *gd_dma, u32 idx)
+ {
+@@ -281,32 +263,6 @@ static int crypto4xx_build_sdr(struct cr
+ 	return 0;
+ }
+ 
+-/*
+- * when this function is called.
+- * preemption or interrupt must be disabled
+- */
+-static u32 crypto4xx_get_n_sd(struct crypto4xx_device *dev, int n)
+-{
+-	u32 retval;
+-	u32 tmp;
+-
+-	if (n >= PPC4XX_NUM_SD)
+-		return ERING_WAS_FULL;
+-
+-	retval = dev->sdr_head;
+-	tmp = (dev->sdr_head + n) % PPC4XX_NUM_SD;
+-	if (dev->sdr_head > dev->sdr_tail) {
+-		if (tmp < dev->sdr_head && tmp >= dev->sdr_tail)
+-			return ERING_WAS_FULL;
+-	} else if (dev->sdr_head < dev->sdr_tail) {
+-		if (tmp < dev->sdr_head || tmp >= dev->sdr_tail)
+-			return ERING_WAS_FULL;
+-	} /* the head = tail, or empty case is already take cared */
+-	dev->sdr_head = tmp;
+-
+-	return retval;
+-}
+-
+ static inline struct ce_sd *crypto4xx_get_sdp(struct crypto4xx_device *dev,
+ 					      dma_addr_t *sd_dma, u32 idx)
+ {
+@@ -613,16 +569,16 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	 * 31 more contexts. Before new requests have to be rejected.
+ 	 */
+ 	if (req->flags & CRYPTO_TFM_REQ_MAY_BACKLOG) {
+-		is_busy = ((dev->pdr_head - dev->pdr_tail) % PPC4XX_NUM_PD) >=
+-			((PPC4XX_NUM_PD * 13) / 16);
++		is_busy = CIRC_CNT(dev->pdr_head, dev->pdr_tail,
++				   PPC4XX_NUM_PD) >= (PPC4XX_NUM_PD * 13) / 16;
+ 	} else {
+ 		/*
+ 		 * To fix contention issues between ipsec (no blacklog) and
+ 		 * dm-crypto (backlog) reserve 32 entries for "no backlog"
+ 		 * data contexts.
+ 		 */
+-		is_busy = ((dev->pdr_head - dev->pdr_tail) % PPC4XX_NUM_PD) >=
+-			((PPC4XX_NUM_PD * 15) / 16);
++		is_busy = CIRC_CNT(dev->pdr_head, dev->pdr_tail,
++				   PPC4XX_NUM_PD) >= (PPC4XX_NUM_PD * 15) / 16;
+ 
+ 		if (is_busy) {
+ 			rc = -EBUSY;
+@@ -632,19 +588,22 @@ int crypto4xx_build_pd(struct crypto_asy
+ 
+ 	rc = -EAGAIN;
+ 	if (num_gd) {
+-		fst_gd = crypto4xx_get_n_gd(dev, num_gd);
++		fst_gd = crypto4xx_ring_get(&dev->gdr_head, dev->gdr_tail,
++					    PPC4XX_NUM_GD, num_gd);
+ 		if (fst_gd == ERING_WAS_FULL)
+ 			goto err_unlock;
+ 	}
+ 	if (num_sd) {
+-		fst_sd = crypto4xx_get_n_sd(dev, num_sd);
++		fst_sd = crypto4xx_ring_get(&dev->sdr_head, dev->sdr_tail,
++					    PPC4XX_NUM_SD, num_sd);
+ 		if (fst_sd == ERING_WAS_FULL) {
+ 			if (num_gd)
+ 				dev->gdr_head = fst_gd;
+ 			goto err_unlock;
+ 		}
+ 	}
+-	pd_entry = crypto4xx_get_pd_from_pdr_nolock(dev);
++	pd_entry = crypto4xx_ring_get(&dev->pdr_head, dev->pdr_tail,
++				      PPC4XX_NUM_PD, 1);
+ 	if (pd_entry == ERING_WAS_FULL) {
+ 		if (num_gd)
+ 			dev->gdr_head = fst_gd;

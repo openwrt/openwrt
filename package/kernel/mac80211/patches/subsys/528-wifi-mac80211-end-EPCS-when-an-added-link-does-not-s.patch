@@ -1,0 +1,90 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 01 Dec 2026 15:57:40 +0100
+Subject: [PATCH] wifi: mac80211: end EPCS when an added link does not
+ support it
+
+When a link is added to the association and its AP does not support
+EPCS priority access, ieee80211_assoc_config_link() applies the EDCA
+parameters of the Beacon frames but leaves the EPCS state enabled. The
+station then ignores the EDCA parameter updates of the Beacon frames
+on every link, user space is not told that EPCS ended, and the AP MLD
+gets no EPCS Priority Access Teardown frame, which 802.11be-2024
+requires of a non-AP MLD that tears EPCS priority access down. An added
+link without EHT does not even get that check. A teardown by user space
+then fails too, since ieee80211_mgd_set_epcs() requires that every link
+supports EPCS priority access.
+
+Tear EPCS priority access down with ieee80211_mgd_set_epcs() for any
+added link without support, which sends the Teardown frame and reports
+the change to user space. Check the support of every link only for an
+enable, since a teardown needs no support of the links. Tear down and
+report the change before the Teardown frame is allocated, so that EPCS
+also ends where the allocation fails; the frame is then not sent, and
+ieee80211_mgd_set_epcs() returns -ENOBUFS.
+
+Fixes: de86c5f60839 ("wifi: mac80211: Add support for EPCS configuration")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -6210,14 +6210,6 @@ static bool ieee80211_assoc_config_link(
+ 			bss_conf->epcs_support = bss_conf->eht_support &&
+ 				!!(elems->eht_cap->fixed.mac_cap_info[0] &
+ 				   IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS);
+-
+-			/* EPCS might be already enabled but a new added link
+-			 * does not support EPCS. This should not really happen
+-			 * in practice.
+-			 */
+-			if (sdata->u.mgd.epcs.enabled &&
+-			    !bss_conf->epcs_support)
+-				ieee80211_epcs_teardown(sdata);
+ 		} else {
+ 			bss_conf->eht_support = false;
+ 			bss_conf->epcs_support = false;
+@@ -6230,6 +6222,13 @@ static bool ieee80211_assoc_config_link(
+ 		bss_conf->epcs_support = false;
+ 	}
+ 
++	/* EPCS might be already enabled but a new added link
++	 * does not support EPCS. This should not really happen
++	 * in practice.
++	 */
++	if (sdata->u.mgd.epcs.enabled && !bss_conf->epcs_support)
++		ieee80211_mgd_set_epcs(sdata, false);
++
+ 	if (elems->uhr_operation && elems->uhr_cap &&
+ 	    link->u.mgd.conn.mode >= IEEE80211_CONN_MODE_UHR) {
+ 		int omp_to_us;
+@@ -11738,7 +11737,8 @@ int ieee80211_mgd_set_epcs(struct ieee80
+ 	struct ieee80211_mgmt *mgmt;
+ 	struct sk_buff *skb;
+ 
+-	if (!ieee80211_mgd_epcs_supp(sdata))
++	if (!ieee80211_vif_is_mld(&sdata->vif) ||
++	    (enable && !ieee80211_mgd_epcs_supp(sdata)))
+ 		return -EINVAL;
+ 
+ 	if (sdata->u.mgd.epcs.enabled == enable &&
+@@ -11751,6 +11751,11 @@ int ieee80211_mgd_set_epcs(struct ieee80
+ 	if (sdata->u.mgd.epcs.dialog_token && enable)
+ 		return -EALREADY;
+ 
++	if (!enable) {
++		ieee80211_epcs_teardown(sdata);
++		ieee80211_epcs_changed(sdata, false);
++	}
++
+ 	skb = dev_alloc_skb(local->hw.extra_tx_headroom + frame_len);
+ 	if (!skb)
+ 		return -ENOBUFS;
+@@ -11775,9 +11780,6 @@ int ieee80211_mgd_set_epcs(struct ieee80
+ 	} else {
+ 		mgmt->u.action.action_code =
+ 			WLAN_PROTECTED_EHT_ACTION_EPCS_ENABLE_TEARDOWN;
+-
+-		ieee80211_epcs_teardown(sdata);
+-		ieee80211_epcs_changed(sdata, false);
+ 	}
+ 
+ 	ieee80211_tx_skb(sdata, skb);

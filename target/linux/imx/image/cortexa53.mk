@@ -83,7 +83,8 @@ define Device/gateworks_venice
 	kmod-can kmod-can-flexcan kmod-can-mcp251x \
 	kmod-dsa-ksz9477-i2c
   IMAGES := img.gz
-  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | gzip | append-metadata
+  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | libdeflate-gzip | append-metadata
+  DEFAULT := n
 endef
 TARGET_DEVICES += gateworks_venice
 
@@ -104,7 +105,7 @@ define Device/olimex_imx8mp-som
 	kmod-can kmod-can-flexcan
   UBOOT := imx8mp_olimex_som_evb
   IMAGES := img.gz
-  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | sdcard-img-add-uboot | gzip | append-metadata
+  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | sdcard-img-add-uboot | libdeflate-gzip | append-metadata
 endef
 TARGET_DEVICES += olimex_imx8mp-som
 
@@ -126,6 +127,6 @@ define Device/kontron_osm-s-imx8mp
 	kmod-rtc-rv3028
   UBOOT := kontron-osm-s-mx8mp
   IMAGES := img.gz
-  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | sdcard-img-add-uboot | gzip | append-metadata
+  IMAGE/img.gz := boot-scr | boot-img-ext4 | sdcard-img-ext4 | sdcard-img-add-uboot | libdeflate-gzip | append-metadata
 endef
 TARGET_DEVICES += kontron_osm-s-imx8mp

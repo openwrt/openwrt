@@ -13,6 +13,7 @@ proto_unet_init_config() {
 	proto_config_add_string type
 	proto_config_add_string auth_key
 	proto_config_add_string key
+	proto_config_add_string pqc_key
 	proto_config_add_string file
 	proto_config_add_int keepalive
 	proto_config_add_string domain
@@ -40,8 +41,8 @@ add_array() {
 proto_unet_setup() {
 	local config="$1"
 
-	local device type key file keepalive domain tunnels
-	json_get_vars device type auth_key key file keepalive domain dht
+	local device type key pqc_key file keepalive domain tunnels
+	json_get_vars device type auth_key key pqc_key file keepalive domain dht
 	json_get_values tunnels tunnels
 	json_get_values connect connect
 	json_get_values peer_data peer_data
@@ -57,6 +58,7 @@ proto_unet_setup() {
 	json_add_string interface "$config"
 	json_add_string auth_key "$auth_key"
 	json_add_string key "$key"
+	[ -n "$pqc_key" ] && json_add_string pqc_key "$pqc_key"
 	json_add_string file "$file"
 	[ -n "$keepalive" ] && json_add_int keepalive "$keepalive"
 	[ -n "$dht" ] && json_add_boolean dht "$dht"

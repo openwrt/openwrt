@@ -1,0 +1,91 @@
+From de5f5ca3d3bfcdcc38c10eb9246eca3687cd2261 Mon Sep 17 00:00:00 2001
+From: Benjamin Berg <benjamin.berg@intel.com>
+Date: Tue, 15 Sep 2026 15:19:31 +0200
+Subject: [PATCH] wifi: cfg80211: add attribute for TX/RX denoting there is no
+ station
+
+For MLD stations, userspace may need to explicitly transmit a frame to
+a specific link address. In that case, it needs to ensure that no
+address translation happens.
+
+In the reverse case of an RX, userspace may need to know the link
+address for a frame. By passing the information whether a STA is known
+for the frame, userspace knows whether link translation happened and
+can do the reverse lookup when needed.
+
+This is important for flows where a STA is still registered but the
+connection has been lost and it is returning again.
+
+Signed-off-by: Benjamin Berg <benjamin.berg@intel.com>
+Link: https://patch.msgid.link/20260915151925.f12af80b1972.I4cfd3db83ba3dc0267575f919ba613ea5d10abd5@changeid
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ include/net/cfg80211.h | 4 ++++
+ net/wireless/nl80211.c | 8 +++++++-
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -3991,6 +3991,7 @@ struct cfg80211_update_ft_ies_params {
+  * @link_id: for MLO, the link ID to transmit on, -1 if not given; note
+  *	that the link ID isn't validated (much), it's in range but the
+  *	link might not exist (or be used by the receiver STA)
++ * @no_sta: set if the frame should not be transmitted using an existing STA
+  */
+ struct cfg80211_mgmt_tx_params {
+ 	struct ieee80211_channel *chan;
+@@ -4003,6 +4004,7 @@ struct cfg80211_mgmt_tx_params {
+ 	int n_csa_offsets;
+ 	const u16 *csa_offsets;
+ 	int link_id;
++	bool no_sta;
+ };
+ 
+ /**
+@@ -9479,6 +9481,7 @@ void cfg80211_conn_failed(struct net_dev
+  * @flags: flags, as defined in &enum nl80211_rxmgmt_flags
+  * @rx_tstamp: Hardware timestamp of frame RX in nanoseconds
+  * @ack_tstamp: Hardware timestamp of ack TX in nanoseconds
++ * @no_sta: set if no station is known for the frame (relevant for MLD)
+  */
+ struct cfg80211_rx_info {
+ 	int freq;
+@@ -9490,6 +9493,7 @@ struct cfg80211_rx_info {
+ 	u32 flags;
+ 	u64 rx_tstamp;
+ 	u64 ack_tstamp;
++	bool no_sta;
+ };
+ 
+ /**
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -1096,6 +1096,7 @@ static const struct nla_policy nl80211_p
+ 	[NL80211_ATTR_NPCA_PUNCT_BITMAP] =
+ 		NLA_POLICY_FULL_RANGE(NLA_U32, &nl80211_punct_bitmap_range),
+ 	[NL80211_ATTR_STA_DUMP_LINK_STATS] = { .type = NLA_FLAG },
++	[NL80211_ATTR_FRAME_NO_STA] = { .type = NLA_FLAG },
+ };
+ 
+ /* policy for the key attributes */
+@@ -14858,6 +14859,9 @@ static int nl80211_tx_mgmt(struct sk_buf
+ 	    !(wdev->valid_links & BIT(params.link_id)))
+ 		return -EINVAL;
+ 
++	params.no_sta =
++		nla_get_flag(info->attrs[NL80211_ATTR_FRAME_NO_STA]);
++
+ 	params.buf = nla_data(info->attrs[NL80211_ATTR_FRAME]);
+ 	params.len = nla_len(info->attrs[NL80211_ATTR_FRAME]);
+ 
+@@ -22003,7 +22007,9 @@ int nl80211_send_mgmt(struct cfg80211_re
+ 	    (info->ack_tstamp && nla_put_u64_64bit(msg,
+ 						   NL80211_ATTR_TX_HW_TIMESTAMP,
+ 						   info->ack_tstamp,
+-						   NL80211_ATTR_PAD)))
++						   NL80211_ATTR_PAD)) ||
++	    (info->no_sta &&
++	     nla_put_flag(msg, NL80211_ATTR_FRAME_NO_STA)))
+ 		goto nla_put_failure;
+ 
+ 	genlmsg_end(msg, hdr);

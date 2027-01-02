@@ -1,0 +1,35 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 9 Dec 2026 16:00:00 +0100
+Subject: [PATCH] wifi: cfg80211: allow the IGTK on a mesh interface
+
+Since commit 8ff047b9c7b2 ("wifi: cfg80211: clarify and tighten key
+checks"), cfg80211_valid_key_idx() accepts only key indices 0 to 3 on a
+mesh interface. A mesh STA with management frame protection installs
+its own IGTK and the IGTK of each peer, with key index 4 or 5. Both
+installations now fail, and the mesh runs without BIP protection of
+group addressed robust management frames.
+
+Allow the IGTK indices on a mesh interface where the wiphy supports an
+IGTK cipher, as for an AP_VLAN.
+
+Fixes: 8ff047b9c7b2 ("wifi: cfg80211: clarify and tighten key checks")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/wireless/util.c
++++ b/net/wireless/util.c
+@@ -321,10 +321,13 @@ bool cfg80211_valid_key_idx(struct wirel
+ 	case NL80211_IFTYPE_ADHOC:
+ 		if (!(wdev->wiphy->flags & WIPHY_FLAG_IBSS_RSN))
+ 			return false;
+-		fallthrough;
+-	case NL80211_IFTYPE_MESH_POINT:
+ 		/* no support for IGTK/BIGTK (yet?) */
+ 		return key_idx < 4;
++	case NL80211_IFTYPE_MESH_POINT:
++		/* mesh PMF uses the IGTK, no BIGTK (yet?) */
++		if (cfg80211_igtk_cipher_supported(wdev->wiphy))
++			return key_idx <= 5;
++		return key_idx < 4;
+ 	case NL80211_IFTYPE_NAN_DATA:
+ 		/* these always need to support per-STA GTK */
+ 		return key_idx < 4;

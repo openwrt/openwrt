@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Damien Mascord <tusker@tusker.org>
+Subject: [PATCH] powerpc: dts: firebox-t30: add OpenWrt aliases
+
+Add the LED aliases used by OpenWrt for the boot, failsafe, running
+and upgrade states. They are OpenWrt specific and therefore not part
+of the upstream device tree.
+
+Also delete the ethernet aliases, so the stock U-Boot cannot overwrite
+the MAC address of eth0 with its built-in default. The MAC address is
+then taken from NVMEM, as on the Firebox T10/T15.
+
+Signed-off-by: Damien Mascord <tusker@tusker.org>
+Signed-off-by: Lefteris Koutrakis <lefteris.koutrakis@gmail.com>
+---
+--- a/arch/powerpc/boot/dts/fsl/firebox-t30.dts
++++ b/arch/powerpc/boot/dts/fsl/firebox-t30.dts
+@@ -18,6 +18,16 @@
+ 		bootargs-override = "root=/dev/mmcblk0p2 rootfstype=squashfs,ext4 rootwait console=ttyS0,115200";
+ 	};
+ 
++	aliases {
++		led-boot = &led2;
++		led-failsafe = &led1;
++		led-running = &led2;
++		led-upgrade = &led0;
++		/delete-property/ ethernet0;
++		/delete-property/ ethernet1;
++		/delete-property/ ethernet2;
++	};
++
+ 	memory {
+ 		device_type = "memory";
+ 	};

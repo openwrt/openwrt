@@ -1,0 +1,155 @@
+From cc32bce779f26abc6ade6b479ea15ae563b25cd1 Mon Sep 17 00:00:00 2001
+From: Simon Kelley <simon@thekelleys.org.uk>
+Date: Sun, 29 Nov 2026 14:59:34 +0000
+Subject: [PATCH] connect() UDP sockets to upstream DNS servers to mitigate SAD
+ DNS attack.
+
+https://www.saddns.net/
+
+When making a socket to talk to an upstream DNS server via UDP,
+call connect() to bind the socket to receiving replies from only that
+one server. This mitigates the SAD poisoning attack.
+
+Note that in some circumstances, this will slightly increase resource
+use: previously, when forwarding the a query to multiple servers in
+parallel, one socket would commonly be used. Now, a socket has to be
+created and connect()ed for each server.
+---
+ src/forward.c | 53 +++++++++++++++++++++++++++------------------------
+ src/loop.c    |  3 +--
+ 2 files changed, 29 insertions(+), 27 deletions(-)
+
+--- a/src/forward.c
++++ b/src/forward.c
+@@ -134,14 +134,6 @@ static void log_query_mysockaddr(unsigne
+     }
+ }
+ 
+-static void server_send(struct server *server, int fd,
+-			const void *header, size_t plen)
+-{
+-  while (retry_send(sendto(fd, header, plen, 0,
+-			   &server->addr.sa,
+-			   sa_len(&server->addr))));
+-}
+-
+ static int domain_no_rebind(char *domain)
+ {
+   struct rebind_domain *rbd;
+@@ -533,9 +525,8 @@ static void forward_query(int udpfd, uni
+ 	  if (option_bool(OPT_CONNTRACK))
+ 	    set_outgoing_mark(forward, fd);
+ #endif
+-	  if (retry_send(sendto(fd, (char *)header, plen, 0,
+-				&srv->addr.sa,
+-				sa_len(&srv->addr))))
++	  /* fd is connect()ed by random_sock) */
++	  if (retry_send(send(fd, (char *)header, plen, 0)))
+ 	    continue;
+ 	  
+ 	  if (errno == 0)
+@@ -1092,7 +1083,7 @@ static void dnssec_validate(struct frec
+ 		    set_outgoing_mark(orig, fd);
+ #endif
+ 
+-		  server_send(server, fd, header, nn);
++		  while(retry_send(send(fd, (char *)header, nn, 0)));
+ 		  server->queries++;
+ #ifdef HAVE_DUMPFILE
+ 		  dump_packet_udp(DUMP_SEC_QUERY, (void *)header, (size_t)nn, NULL, &server->addr, fd);
+@@ -2821,6 +2812,8 @@ static int random_sock(struct server *s)
+ 
+   if ((fd = socket(s->source_addr.sa.sa_family, SOCK_DGRAM, 0)) != -1)
+     {
++      int connecterr = 0;
++     
+       /* We need to set IPV6ONLY so we can use the same ports
+ 	 for IPv4 and IPV6, otherwise, in restriced port situations,
+ 	 we can end up with all our available ports in use for 
+@@ -2828,27 +2821,37 @@ static int random_sock(struct server *s)
+       if (s->source_addr.sa.sa_family == AF_INET6)
+ 	{
+ 	  int opt = 1;
+-
++	  
+ 	  if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt)) == -1)
+ 	    {
+ 	      close(fd);
+ 	      return -1;
+ 	    }
+ 	}
+-      
+-      if (local_bind(fd, &s->source_addr, s->interface, s->ifindex, 0))
++
++      if (connect(fd, &s->addr.sa, sa_len(&s->addr)) == -1)
++	connecterr = 1;
++      else if (local_bind(fd, &s->source_addr, s->interface, s->ifindex, 0))
+ 	return fd;
+ 
+       /* don't log errors due to running out of available ports, we handle those. */
+-      if (!sockaddr_isnull(&s->source_addr) || errno != EADDRINUSE)
++      if (connecterr || !sockaddr_isnull(&s->source_addr) || errno != EADDRINUSE)
+ 	{
+-	  if (s->interface[0] == 0)
++	  char *mess;
++
++	  if (connecterr)
++	    mess = _("failed to connect server socket to %s: %s");
++	  else
++	    mess = _("failed to bind server socket to %s: %s");
++
++	  if (connecterr)
++	    (void)prettyprint_addr(&s->addr, daemon->addrbuff);
++	  else if (s->interface[0] == 0)
+ 	    (void)prettyprint_addr(&s->source_addr, daemon->addrbuff);
+ 	  else
+ 	    safe_strncpy(daemon->addrbuff, s->interface, ADDRSTRLEN);
+ 	  
+-	  my_syslog(LOG_ERR, _("failed to bind server socket to %s: %s"),
+-		    daemon->addrbuff, strerror(errno));
++	  my_syslog(LOG_ERR, mess, daemon->addrbuff, strerror(errno));
+ 	}
+ 	  
+       close(fd);
+@@ -2857,14 +2860,15 @@ static int random_sock(struct server *s)
+   return -1;
+ }
+ 
+-/* compare source addresses and interface, serv2 can be null. */
++/* compare source/dest addresses and interface, serv2 can be null. */
+ static int server_isequal(const struct server *serv1,
+ 			 const struct server *serv2)
+ {
+   return (serv2 &&
+-    serv2->ifindex == serv1->ifindex &&
+-    sockaddr_isequal(&serv2->source_addr, &serv1->source_addr) &&
+-    strncmp(serv2->interface, serv1->interface, IF_NAMESIZE) == 0);
++	  serv2->ifindex == serv1->ifindex &&
++	  sockaddr_isequal(&serv2->source_addr, &serv1->source_addr) &&
++	  sockaddr_isequal(&serv2->addr, &serv1->addr) &&
++	  strncmp(serv2->interface, serv1->interface, IF_NAMESIZE) == 0);
+ }
+ 
+ /* fdlp points to chain of randomfds already in use by transaction.
+@@ -3310,8 +3314,7 @@ static struct frec *lookup_frec(time_t n
+ void resend_query(void)
+ {
+   if (daemon->srv_save)
+-    server_send(daemon->srv_save, daemon->fd_save,
+-		daemon->packet, daemon->packet_len);
++    while(retry_send(send(daemon->fd_save, (char *)daemon->packet, daemon->packet_len, 0)));
+ }
+ 
+ /* A server record is going away, remove references to it */
+--- a/src/loop.c
++++ b/src/loop.c
+@@ -41,8 +41,7 @@ void loop_send_probes(void)
+ 	 if ((fd = allocate_rfd(&rfds, serv)) == -1)
+ 	   continue;
+ 	 
+-	 while (retry_send(sendto(fd, daemon->packet, len, 0, 
+-				  &serv->addr.sa, sa_len(&serv->addr))));
++	 while (retry_send(send(fd, daemon->packet, len, 0)));
+        }
+ 
+    free_rfds(&rfds);

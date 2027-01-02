@@ -1,0 +1,37 @@
+From 1f203d273382f9fd00fa9911d5b56dba066bafd0 Mon Sep 17 00:00:00 2001
+From: DL6ER <dl6er@dl6er.de>
+Date: Sat, 5 Dec 2026 21:29:57 +0100
+Subject: [PATCH] Check the SOA's numeric fields against RDLENGTH in
+ find_soa().
+
+035eaa2 ("Fix OOB read in find SOA - attacker-controlled minTTL")
+keeps MNAME and RNAME within RDLENGTH, but the 20 bytes of SERIAL,
+REFRESH, RETRY, EXPIRE and MINIMUM after them are still checked
+against the end of the packet only. An SOA whose RDLENGTH covers just
+the two names thus takes its numbers, MINIMUM included, from the next
+record in the packet. For an NXDOMAIN with such an SOA followed by an
+A record, the answer from the cache carries
+
+    test. 3600 IN SOA ns.test. h.test. 23135348 1702065152 65537 60 311296
+
+made from the bytes of that A record.
+
+Require the numbers to fit within RDLENGTH, too.
+
+Signed-off-by: DL6ER <dl6er@dl6er.de>
+---
+ src/rfc1035.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/src/rfc1035.c
++++ b/src/rfc1035.c
+@@ -592,7 +592,8 @@ static int find_soa(struct dns_header *h
+ 		    }
+ 		}
+ 
+-	      if (!CHECK_LEN(header, p, qlen, 20))
++	      if (!CHECK_LEN(header, p, qlen, 20) ||
++		  (p - psave + 20 > rdlen))
+ 		{
+ 		  if (cache)
+ 		    blockdata_free(addr.rrblock.rrdata);

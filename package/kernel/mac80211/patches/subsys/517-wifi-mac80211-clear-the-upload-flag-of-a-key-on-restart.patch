@@ -1,0 +1,32 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 25 Nov 2026 19:35:31 +0100
+Subject: [PATCH] wifi: mac80211: clear the upload flag of a key on restart
+
+ieee80211_reenable_keys() uploads each key again after a hardware
+restart, but leaves KEY_FLAG_UPLOADED_TO_HARDWARE set where the upload
+fails. mac80211 then takes a key in software as a key in hardware: the
+decapsulation offload of its station stays on, and the removal of the
+key sends a key removal to the driver and leaves the key in the
+tailroom count.
+
+Clear the flag of each untainted key before its upload. Upstream does
+the same in commit 6f62f17a1534 ("wifi: mac80211: simplify tailroom
+accounting"); this patch drops out when backports carry that commit.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/key.c
++++ b/net/mac80211/key.c
+@@ -990,8 +990,11 @@ void ieee80211_reenable_keys(struct ieee
+ 
+ 	if (ieee80211_sdata_running(sdata)) {
+ 		list_for_each_entry(key, &sdata->key_list, list) {
+-			if (!(key->flags & KEY_FLAG_TAINTED))
++			if (!(key->flags & KEY_FLAG_TAINTED)) {
++				/* the device was reset, it's no longer uploaded */
++				key->flags &= ~KEY_FLAG_UPLOADED_TO_HARDWARE;
+ 				increment_tailroom_need_count(sdata);
++			}
+ 			ieee80211_key_enable_hw_accel(key);
+ 		}
+ 

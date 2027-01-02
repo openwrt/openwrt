@@ -204,6 +204,11 @@ TARGET_DEVICES += asus_rt-ac56u
 define Device/asus_rt-ac68u
   $(call Device/asus)
   DEVICE_MODEL := RT-AC68U
+  DEVICE_ALT0_VENDOR := ASUS
+  DEVICE_ALT0_MODEL := RT-AC66U
+  DEVICE_ALT0_VARIANT := B1
+  DEVICE_ALT1_VENDOR := ASUS
+  DEVICE_ALT1_MODEL := RT-AC68W
   DEVICE_PACKAGES := $(USB3_PACKAGES)
   ASUS_PRODUCTID := RT-AC68U
 endef
@@ -339,6 +344,14 @@ define Device/linksys_ea6500-v2
   DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
 endef
 TARGET_DEVICES += linksys_ea6500-v2
+
+define Device/linksys_ea6900
+  DEVICE_VENDOR := Linksys
+  DEVICE_MODEL := EA6900
+  DEVICE_VARIANT := v1
+  DEVICE_PACKAGES := $(USB3_PACKAGES)
+endef
+TARGET_DEVICES += linksys_ea6900
 
 define Device/linksys_ea9200
   DEVICE_VENDOR := Linksys
@@ -510,6 +523,26 @@ define Device/netgear_r6400-v1
   NETGEAR_BOARD_ID := U12H332T00_NETGEAR
 endef
 TARGET_DEVICES += netgear_r6400-v1
+
+define Device/netgear_r6400-v2
+  DEVICE_MODEL := R6400
+  DEVICE_VARIANT := v2
+  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+  $(Device/netgear)
+  NETGEAR_BOARD_ID := U12H332T20_NETGEAR
+endef
+TARGET_DEVICES += netgear_r6400-v2
+
+define Device/netgear_r6400-v2-otp
+  DEVICE_MODEL := R6400
+  DEVICE_VARIANT := v2 OTP
+  DEVICE_PACKAGES := $(B43) $(USB3_PACKAGES)
+  DEVICE_DTS := bcm47094-netgear-r6400-v2
+  SUPPORTED_DEVICES := netgear,r6400-v2
+  $(Device/netgear)
+  NETGEAR_BOARD_ID := U12H332T30_NETGEAR
+endef
+TARGET_DEVICES += netgear_r6400-v2-otp
 
 define Device/netgear_r7000
   DEVICE_MODEL := R7000

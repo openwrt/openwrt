@@ -1,0 +1,469 @@
+From 642e5a8bba7326b777f2c130e7110aefe6894c64 Mon Sep 17 00:00:00 2001
+From: Rosen Penev <rosenp@gmail.com>
+Date: Thu, 26 Nov 2026 17:28:34 -0800
+Subject: [PATCH] crypto: amcc - merge the core device into the device context
+
+The driver keeps its state in two structures: struct
+crypto4xx_core_device holds the struct device, the hwrng, the BH work
+and the lock, and embeds struct crypto4xx_device, which holds
+everything else plus a pointer back to the structure it is embedded
+in. Every ring operation goes through dev->core_dev to get at the
+lock or the struct device, and the BH work, the IRQ handler and the
+TRNG go through core_dev->dev the other way.
+
+There is one of each per engine and neither is ever used without the
+other. Move the four fields into struct crypto4xx_device, drop the
+back-pointer and struct crypto4xx_core_device, and pass struct
+crypto4xx_device everywhere.
+
+While at it, align the continuation lines of the coherent allocations
+whose first lines change.
+
+No functional change.
+
+Signed-off-by: Rosen Penev <rosenp@gmail.com>
+---
+ drivers/crypto/amcc/crypto4xx_core.c | 127 ++++++++++++++-------------
+ drivers/crypto/amcc/crypto4xx_core.h |  11 +--
+ drivers/crypto/amcc/crypto4xx_trng.c |  18 ++--
+ drivers/crypto/amcc/crypto4xx_trng.h |   4 +-
+ 4 files changed, 77 insertions(+), 83 deletions(-)
+
+--- a/drivers/crypto/amcc/crypto4xx_core.c
++++ b/drivers/crypto/amcc/crypto4xx_core.c
+@@ -133,22 +133,25 @@ static void crypto4xx_hw_init(struct cry
+ static int crypto4xx_build_pdr(struct crypto4xx_device *dev)
+ {
+ 	int i;
+-	dev->pdr = dmam_alloc_coherent(dev->core_dev->device,
++	dev->pdr = dmam_alloc_coherent(dev->device,
+ 				       sizeof(struct ce_pd) * PPC4XX_NUM_PD,
+ 				       &dev->pdr_pa, GFP_KERNEL);
+ 	if (!dev->pdr)
+ 		return -ENOMEM;
+ 
+-	dev->shadow_sa_pool = dmam_alloc_coherent(dev->core_dev->device,
+-				   sizeof(union shadow_sa_buf) * PPC4XX_NUM_PD,
+-				   &dev->shadow_sa_pool_pa,
+-				   GFP_KERNEL);
++	dev->shadow_sa_pool = dmam_alloc_coherent(dev->device,
++						  sizeof(union shadow_sa_buf) *
++						  PPC4XX_NUM_PD,
++						  &dev->shadow_sa_pool_pa,
++						  GFP_KERNEL);
+ 	if (!dev->shadow_sa_pool)
+ 		return -ENOMEM;
+ 
+-	dev->shadow_sr_pool = dmam_alloc_coherent(dev->core_dev->device,
+-			 sizeof(struct sa_state_record) * PPC4XX_NUM_PD,
+-			 &dev->shadow_sr_pool_pa, GFP_KERNEL);
++	dev->shadow_sr_pool = dmam_alloc_coherent(dev->device,
++						  sizeof(struct sa_state_record) *
++						  PPC4XX_NUM_PD,
++						  &dev->shadow_sr_pool_pa,
++						  GFP_KERNEL);
+ 	if (!dev->shadow_sr_pool)
+ 		return -ENOMEM;
+ 	for (i = 0; i < PPC4XX_NUM_PD; i++) {
+@@ -199,11 +202,11 @@ static u32 crypto4xx_put_pd_to_pdr(struc
+ 	u32 tail;
+ 	unsigned long flags;
+ 
+-	spin_lock_irqsave(&dev->core_dev->lock, flags);
++	spin_lock_irqsave(&dev->lock, flags);
+ 	pd_uinfo->state = PD_ENTRY_FREE;
+ 	dev->pdr_tail = (dev->pdr_tail + 1) % PPC4XX_NUM_PD;
+ 	tail = dev->pdr_tail;
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
++	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+ 	return tail;
+ }
+@@ -215,7 +218,7 @@ static u32 crypto4xx_put_pd_to_pdr(struc
+  */
+ static int crypto4xx_build_gdr(struct crypto4xx_device *dev)
+ {
+-	dev->gdr = dmam_alloc_coherent(dev->core_dev->device,
++	dev->gdr = dmam_alloc_coherent(dev->device,
+ 				       sizeof(struct ce_gd) * PPC4XX_NUM_GD,
+ 				       &dev->gdr_pa, GFP_KERNEL);
+ 	if (!dev->gdr)
+@@ -242,14 +245,14 @@ static int crypto4xx_build_sdr(struct cr
+ 	int i;
+ 
+ 	dev->scatter_buffer_va =
+-		dmam_alloc_coherent(dev->core_dev->device,
+-			PPC4XX_SD_BUFFER_SIZE * PPC4XX_NUM_SD,
+-			&dev->scatter_buffer_pa, GFP_KERNEL);
++		dmam_alloc_coherent(dev->device,
++				    PPC4XX_SD_BUFFER_SIZE * PPC4XX_NUM_SD,
++				    &dev->scatter_buffer_pa, GFP_KERNEL);
+ 	if (!dev->scatter_buffer_va)
+ 		return -ENOMEM;
+ 
+ 	/* alloc memory for scatter descriptor ring */
+-	dev->sdr = dmam_alloc_coherent(dev->core_dev->device,
++	dev->sdr = dmam_alloc_coherent(dev->device,
+ 				       sizeof(struct ce_sd) * PPC4XX_NUM_SD,
+ 				       &dev->sdr_pa, GFP_KERNEL);
+ 	if (!dev->sdr)
+@@ -319,14 +322,14 @@ static void crypto4xx_unmap(struct crypt
+ 			    unsigned long attrs)
+ {
+ 	if (dst_len)
+-		dma_unmap_page_attrs(dev->core_dev->device, dst_dma, dst_len,
++		dma_unmap_page_attrs(dev->device, dst_dma, dst_len,
+ 				     DMA_FROM_DEVICE, attrs);
+ 	/*
+ 	 * The engine only reads the source, so there is nothing to sync
+ 	 * back. Without the attribute, the non-coherent 4xx DMA ops would
+ 	 * clean the whole source from the dcache a second time.
+ 	 */
+-	dma_unmap_sg_attrs(dev->core_dev->device, src, src_nents,
++	dma_unmap_sg_attrs(dev->device, src, src_nents,
+ 			   DMA_TO_DEVICE, DMA_ATTR_SKIP_CPU_SYNC);
+ }
+ 
+@@ -350,10 +353,10 @@ static void crypto4xx_ret_sg_desc(struct
+ 	if (!pd_uinfo->num_gd && !pd_uinfo->num_sd)
+ 		return;
+ 
+-	spin_lock_irqsave(&dev->core_dev->lock, flags);
++	spin_lock_irqsave(&dev->lock, flags);
+ 	dev->gdr_tail = (dev->gdr_tail + pd_uinfo->num_gd) % PPC4XX_NUM_GD;
+ 	dev->sdr_tail = (dev->sdr_tail + pd_uinfo->num_sd) % PPC4XX_NUM_SD;
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
++	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+ 	pd_uinfo->num_gd = 0;
+ 	pd_uinfo->first_sd = 0xffffffff;
+@@ -430,7 +433,7 @@ static void crypto4xx_aead_done(struct c
+ 	crypto4xx_ret_sg_desc(dev, pd_uinfo);
+ 
+ 	if (pd->pd_ctl.bf.status & 0xff) {
+-		dev_err_ratelimited(dev->core_dev->device,
++		dev_err_ratelimited(dev->device,
+ 				    "aead error status 0x%02x%s%s%s, pad_ctl 0x%08x\n",
+ 				    pd->pd_ctl.bf.status & 0xff,
+ 				    pd->pd_ctl.bf.status & 2 ? " (pad fail)" : "",
+@@ -537,7 +540,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	 * Map the buffers before reserving any descriptors, so a mapping
+ 	 * failure has nothing to give back to the rings.
+ 	 */
+-	nmapped = dma_map_sg(dev->core_dev->device, src, src_nents,
++	nmapped = dma_map_sg(dev->device, src, src_nents,
+ 			     DMA_TO_DEVICE);
+ 	if (!nmapped)
+ 		return -ENOMEM;
+@@ -545,10 +548,10 @@ int crypto4xx_build_pd(struct crypto_asy
+ 
+ 	if (!num_sd) {
+ 		dst_len = min(datalen, dst->length);
+-		dst_dma = dma_map_page(dev->core_dev->device, sg_page(dst),
++		dst_dma = dma_map_page(dev->device, sg_page(dst),
+ 				       dst->offset, dst_len, DMA_FROM_DEVICE);
+-		if (dma_mapping_error(dev->core_dev->device, dst_dma)) {
+-			dma_unmap_sg(dev->core_dev->device, src, src_nents,
++		if (dma_mapping_error(dev->device, dst_dma)) {
++			dma_unmap_sg(dev->device, src, src_nents,
+ 				     DMA_TO_DEVICE);
+ 			return -ENOMEM;
+ 		}
+@@ -560,7 +563,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	 * In case of run out of any kind of descriptor, the descriptor
+ 	 * already got must be return the original place.
+ 	 */
+-	spin_lock_irqsave(&dev->core_dev->lock, flags);
++	spin_lock_irqsave(&dev->lock, flags);
+ 	/*
+ 	 * Let the caller know to slow down, once more than 13/16ths = 81%
+ 	 * of the available data contexts are being used simultaneously.
+@@ -611,7 +614,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 			dev->sdr_head = fst_sd;
+ 		goto err_unlock;
+ 	}
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
++	spin_unlock_irqrestore(&dev->lock, flags);
+ 
+ 	pd = &dev->pdr[pd_entry];
+ 	/*
+@@ -742,7 +745,7 @@ int crypto4xx_build_pd(struct crypto_asy
+ 	return is_busy ? -EBUSY : -EINPROGRESS;
+ 
+ err_unlock:
+-	spin_unlock_irqrestore(&dev->core_dev->lock, flags);
++	spin_unlock_irqrestore(&dev->lock, flags);
+ 	/* The engine never saw the buffers, so there is nothing to sync. */
+ 	crypto4xx_unmap(dev, src, src_nents, dst_dma, dst_len,
+ 			DMA_ATTR_SKIP_CPU_SYNC);
+@@ -856,7 +859,7 @@ static int crypto4xx_register_alg(struct
+ 		}
+ 
+ 		if (rc) {
+-			dev_warn(sec_dev->core_dev->device,
++			dev_warn(sec_dev->device,
+ 				 "failed to register %s: %d\n",
+ 				 crypto_alg[i].type == CRYPTO_ALG_TYPE_AEAD ?
+ 				 crypto_alg[i].u.aead.base.cra_driver_name :
+@@ -892,16 +895,15 @@ static void crypto4xx_unregister_alg(str
+ 
+ static void crypto4xx_bh_work(struct work_struct *work)
+ {
+-	struct crypto4xx_core_device *core_dev =
+-		from_work(core_dev, work, bh_work);
++	struct crypto4xx_device *dev = from_work(dev, work, bh_work);
+ 	struct pd_uinfo *pd_uinfo;
+ 	struct ce_pd *pd;
+-	u32 tail = core_dev->dev.pdr_tail;
+-	u32 head = core_dev->dev.pdr_head;
++	u32 tail = dev->pdr_tail;
++	u32 head = dev->pdr_head;
+ 
+ 	do {
+-		pd_uinfo = &core_dev->dev.pdr_uinfo[tail];
+-		pd = &core_dev->dev.pdr[tail];
++		pd_uinfo = &dev->pdr_uinfo[tail];
++		pd = &dev->pdr[tail];
+ 		/*
+ 		 * Pairs with smp_store_release() in crypto4xx_build_pd(): an
+ 		 * in-use entry has its stale PE_DONE cleared.
+@@ -913,16 +915,16 @@ static void crypto4xx_bh_work(struct wor
+ 			break;
+ 		/* Read the results only after seeing PE_DONE. */
+ 		dma_rmb();
+-		crypto4xx_pd_done(&core_dev->dev, tail);
+-		tail = crypto4xx_put_pd_to_pdr(&core_dev->dev, tail);
++		crypto4xx_pd_done(dev, tail);
++		tail = crypto4xx_put_pd_to_pdr(dev, tail);
+ 	} while (head != tail);
+ }
+ 
+ static void crypto4xx_cancel_bh_work(void *data)
+ {
+-	struct crypto4xx_core_device *core_dev = data;
++	struct crypto4xx_device *dev = data;
+ 
+-	cancel_work_sync(&core_dev->bh_work);
++	cancel_work_sync(&dev->bh_work);
+ }
+ 
+ /*
+@@ -931,10 +933,10 @@ static void crypto4xx_cancel_bh_work(voi
+ static inline irqreturn_t crypto4xx_interrupt_handler(int irq, void *data,
+ 						      u32 clr_val)
+ {
+-	struct crypto4xx_core_device *core_dev = data;
++	struct crypto4xx_device *dev = data;
+ 
+-	writel(clr_val, core_dev->dev.ce_base + CRYPTO4XX_INT_CLR);
+-	queue_work(system_bh_wq, &core_dev->bh_work);
++	writel(clr_val, dev->ce_base + CRYPTO4XX_INT_CLR);
++	queue_work(system_bh_wq, &dev->bh_work);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -1113,7 +1115,7 @@ static int crypto4xx_probe(struct platfo
+ 	int rc;
+ 	struct device *dev = &ofdev->dev;
+ 	const struct crypto4xx_soc_data *soc;
+-	struct crypto4xx_core_device *core_dev;
++	struct crypto4xx_device *sec_dev;
+ 	void __iomem *ce_base;
+ 	int irq;
+ 	u32 pvr;
+@@ -1136,13 +1138,13 @@ static int crypto4xx_probe(struct platfo
+ 	mtdcri(SDR0, soc->srst_reg, mfdcri(SDR0, soc->srst_reg) & ~soc->ce_reset);
+ 	is_revb = soc->is_revb;
+ 
+-	core_dev = devm_kzalloc(
+-		&ofdev->dev, sizeof(struct crypto4xx_core_device), GFP_KERNEL);
+-	if (!core_dev)
++	sec_dev = devm_kzalloc(
++		&ofdev->dev, sizeof(struct crypto4xx_device), GFP_KERNEL);
++	if (!sec_dev)
+ 		return -ENOMEM;
+ 
+-	dev_set_drvdata(dev, core_dev);
+-	core_dev->dev.ce_base = ce_base;
++	dev_set_drvdata(dev, sec_dev);
++	sec_dev->ce_base = ce_base;
+ 
+ 	/*
+ 	 * Older version of 460EX/GT have a hardware bug.
+@@ -1158,19 +1160,18 @@ static int crypto4xx_probe(struct platfo
+ 		}
+ 	}
+ 
+-	core_dev->dev.core_dev = core_dev;
+-	core_dev->dev.is_revb = is_revb;
+-	core_dev->device = dev;
+-	spin_lock_init(&core_dev->lock);
+-	INIT_LIST_HEAD(&core_dev->dev.alg_list);
+-	rc = crypto4xx_build_sdr(&core_dev->dev);
++	sec_dev->is_revb = is_revb;
++	sec_dev->device = dev;
++	spin_lock_init(&sec_dev->lock);
++	INIT_LIST_HEAD(&sec_dev->alg_list);
++	rc = crypto4xx_build_sdr(sec_dev);
+ 	if (rc)
+ 		return rc;
+-	rc = crypto4xx_build_pdr(&core_dev->dev);
++	rc = crypto4xx_build_pdr(sec_dev);
+ 	if (rc)
+ 		return rc;
+ 
+-	rc = crypto4xx_build_gdr(&core_dev->dev);
++	rc = crypto4xx_build_gdr(sec_dev);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -1179,8 +1180,8 @@ static int crypto4xx_probe(struct platfo
+ 	 * reverse order, so the IRQ requested below is freed before the
+ 	 * work is cancelled and the handler cannot queue it again.
+ 	 */
+-	INIT_WORK(&core_dev->bh_work, crypto4xx_bh_work);
+-	rc = devm_add_action_or_reset(dev, crypto4xx_cancel_bh_work, core_dev);
++	INIT_WORK(&sec_dev->bh_work, crypto4xx_bh_work);
++	rc = devm_add_action_or_reset(dev, crypto4xx_cancel_bh_work, sec_dev);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -1188,14 +1189,14 @@ static int crypto4xx_probe(struct platfo
+ 	rc = devm_request_irq(dev, irq,
+ 			      is_revb ? crypto4xx_ce_interrupt_handler_revb :
+ 					crypto4xx_ce_interrupt_handler,
+-			      0, KBUILD_MODNAME, core_dev);
++			      0, KBUILD_MODNAME, sec_dev);
+ 	if (rc)
+ 		return rc;
+ 
+ 	/* need to setup pdr, rdr, gdr and sdr before this */
+-	crypto4xx_hw_init(&core_dev->dev);
++	crypto4xx_hw_init(sec_dev);
+ 
+-	rc = ppc4xx_trng_probe(core_dev);
++	rc = ppc4xx_trng_probe(sec_dev);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -1204,16 +1205,16 @@ static int crypto4xx_probe(struct platfo
+ 	 * the last step: their self-tests may start running on the engine
+ 	 * right away, so nothing after this point may fail and unwind.
+ 	 */
+-	return crypto4xx_register_alg(&core_dev->dev, crypto4xx_alg,
++	return crypto4xx_register_alg(sec_dev, crypto4xx_alg,
+ 				      ARRAY_SIZE(crypto4xx_alg));
+ }
+ 
+ static void crypto4xx_remove(struct platform_device *ofdev)
+ {
+-	struct crypto4xx_core_device *core_dev = platform_get_drvdata(ofdev);
++	struct crypto4xx_device *sec_dev = platform_get_drvdata(ofdev);
+ 
+ 	/* The TRNG, the IRQ and the BH work are torn down by devres. */
+-	crypto4xx_unregister_alg(&core_dev->dev);
++	crypto4xx_unregister_alg(sec_dev);
+ }
+ 
+ static const struct of_device_id crypto4xx_match[] = {
+--- a/drivers/crypto/amcc/crypto4xx_core.h
++++ b/drivers/crypto/amcc/crypto4xx_core.h
+@@ -69,7 +69,7 @@ struct pd_uinfo {
+ };
+ 
+ struct crypto4xx_device {
+-	struct crypto4xx_core_device *core_dev;
++	struct device *device;
+ 	void __iomem *ce_base;
+ 	void __iomem *trng_base;
+ 
+@@ -95,16 +95,11 @@ struct crypto4xx_device {
+ 	struct list_head alg_list;	/* List of algorithm supported
+ 					by this device */
+ 	bool is_revb;
+-
+-	struct pd_uinfo pdr_uinfo[PPC4XX_NUM_PD];
+-};
+-
+-struct crypto4xx_core_device {
+-	struct device *device;
+ 	struct hwrng trng;
+ 	struct work_struct bh_work;
+ 	spinlock_t lock;
+-	struct crypto4xx_device dev;
++
++	struct pd_uinfo pdr_uinfo[PPC4XX_NUM_PD];
+ };
+ 
+ /* The largest SA any of the algorithms builds: AES-256-GCM. */
+--- a/drivers/crypto/amcc/crypto4xx_trng.c
++++ b/drivers/crypto/amcc/crypto4xx_trng.c
+@@ -38,9 +38,8 @@ static bool ppc4xx_trng_ready(struct cry
+ static int ppc4xx_trng_read(struct hwrng *rng, void *data, size_t max,
+ 			    bool wait)
+ {
+-	struct crypto4xx_core_device *core_dev =
+-		container_of(rng, struct crypto4xx_core_device, trng);
+-	struct crypto4xx_device *dev = &core_dev->dev;
++	struct crypto4xx_device *dev =
++		container_of(rng, struct crypto4xx_device, trng);
+ 	u32 *buf = data;
+ 	size_t read = 0;
+ 
+@@ -76,11 +75,10 @@ static const struct of_device_id ppc4xx_
+ 	{},
+ };
+ 
+-int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev)
++int ppc4xx_trng_probe(struct crypto4xx_device *dev)
+ {
+-	struct crypto4xx_device *dev = &core_dev->dev;
+ 	struct device_node *trng = NULL;
+-	struct hwrng *rng = &core_dev->trng;
++	struct hwrng *rng = &dev->trng;
+ 	int err;
+ 
+ 	/* Find the TRNG device node and map it */
+@@ -90,7 +88,7 @@ int ppc4xx_trng_probe(struct crypto4xx_c
+ 		return 0;
+ 	}
+ 
+-	dev->trng_base = devm_of_iomap(core_dev->device, trng, 0, NULL);
++	dev->trng_base = devm_of_iomap(dev->device, trng, 0, NULL);
+ 	of_node_put(trng);
+ 	if (IS_ERR(dev->trng_base))
+ 		return PTR_ERR(dev->trng_base);
+@@ -99,15 +97,15 @@ int ppc4xx_trng_probe(struct crypto4xx_c
+ 	rng->read = ppc4xx_trng_read;
+ 	ppc4xx_trng_enable(dev, true);
+ 	/* Registered first, so it runs after the hwrng is unregistered. */
+-	err = devm_add_action_or_reset(core_dev->device, ppc4xx_trng_disable,
++	err = devm_add_action_or_reset(dev->device, ppc4xx_trng_disable,
+ 				       dev);
+ 	if (err)
+ 		return err;
+ 
+ 	writel(PPC4XX_TRNG_CTRL_DALM, dev->trng_base + PPC4XX_TRNG_CTRL);
+-	err = devm_hwrng_register(core_dev->device, rng);
++	err = devm_hwrng_register(dev->device, rng);
+ 	if (err)
+-		return dev_err_probe(core_dev->device, err,
++		return dev_err_probe(dev->device, err,
+ 				     "failed to register hwrng\n");
+ 	return 0;
+ }
+--- a/drivers/crypto/amcc/crypto4xx_trng.h
++++ b/drivers/crypto/amcc/crypto4xx_trng.h
+@@ -13,10 +13,10 @@
+ #define __CRYPTO4XX_TRNG_H__
+ 
+ #ifdef CONFIG_HW_RANDOM_PPC4XX
+-int ppc4xx_trng_probe(struct crypto4xx_core_device *core_dev);
++int ppc4xx_trng_probe(struct crypto4xx_device *dev);
+ #else
+ static inline int ppc4xx_trng_probe(
+-	struct crypto4xx_core_device *dev __maybe_unused) { return 0; }
++	struct crypto4xx_device *dev __maybe_unused) { return 0; }
+ #endif
+ 
+ #endif

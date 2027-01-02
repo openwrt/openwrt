@@ -4,7 +4,7 @@ define Build/dongwon-header
 	tail -c +9 $@ >> $@.tmp
 	( \
 		header_crc="$$(head -c 68 $@.tmp | gzip -c | \
-			tail -c 8 | od -An -N4 -tx4 --endian little | tr -d ' \n')"; \
+			tail -c 8 | od -An -tx4 --endian little | tr -d ' \n' | cut -c1-8)"; \
 		head -c 4 $@.tmp; \
 		printf "$$(echo $$header_crc | sed 's/../\\x&/g')"; \
 		tail -c +9 $@.tmp; \
@@ -349,6 +349,22 @@ define Device/meraki_z1
 endef
 TARGET_DEVICES += meraki_z1
 
+define Device/motorola_ncap-500
+  SOC := ar7242
+  DEVICE_VENDOR := Motorola Solutions
+  DEVICE_MODEL := NCAP-500
+  DEVICE_ALT0_VENDOR := Motorola Solutions
+  DEVICE_ALT0_MODEL := AP-0621
+  KERNEL_SIZE := 6656k
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  VID_HDR_OFFSET := 2048
+  IMAGES := sysupgrade.bin factory.ubi
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  IMAGE/factory.ubi := append-ubi
+endef
+TARGET_DEVICES += motorola_ncap-500
+
 # fake rootfs is mandatory, pad-offset 129 equals (2 * uimage_header + '\0')
 define Device/netgear_ath79_nand
   DEVICE_VENDOR := NETGEAR
@@ -553,7 +569,7 @@ define Device/zyxel_nbg6716
   IMAGE/sysupgrade.tar/squashfs := append-rootfs | pad-to $$$$(BLOCKSIZE) | \
 	sysupgrade-tar rootfs=$$$$@ | append-metadata
   IMAGE/sysupgrade-4M-Kernel.bin/squashfs := append-kernel | \
-	pad-to $$$$(KERNEL_SIZE) | append-ubi | pad-to 263192576 | gzip
+	pad-to $$$$(KERNEL_SIZE) | append-ubi | pad-to 263192576 | libdeflate-gzip
   IMAGE/factory.bin := append-kernel | pad-to $$$$(KERNEL_SIZE) | append-ubi | \
 	zyxel-factory
   UBINIZE_OPTS := -E 5

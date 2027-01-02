@@ -1,0 +1,55 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Wed, 2 Dec 2026 16:48:14 +0100
+Subject: [PATCH] TWT: Send TWT Setup and Teardown frames in the Unprotected
+ S1G category
+
+TWT_SETUP and TWT_TEARDOWN send their frames with the category
+WLAN_ACTION_S1G and the action codes S1G_ACT_TWT_SETUP and
+S1G_ACT_TWT_TEARDOWN. TWT Setup (6) and TWT Teardown (7) are actions of
+the Unprotected S1G category (22) (IEEE Std 802.11-2024, Table 9-610).
+WLAN_ACTION_S1G is the S1G category (23), where the values 6 and 7 are
+Protected TWT Information and Protected AID Switch Request (Table 9-622).
+The frames had the right category until the definitions were corrected
+and WLAN_ACTION_S1G took the value 23.
+
+An AP therefore does not take the frames as TWT frames: mac80211 handles
+TWT Setup and TWT Teardown only in the Unprotected S1G category, so the
+AP never answers a TWT_SETUP request.
+
+Use WLAN_ACTION_UNPROTECTED_S1G for both frames, and name that category
+in the comment of the S1G_ACT_* values.
+
+Fixes: 0cc6f985d17a ("wlantest: Recognize additional not-Robust Action categories")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/common/ieee802_11_defs.h
++++ b/src/common/ieee802_11_defs.h
+@@ -1011,7 +1011,7 @@ enum nai_realm_eap_cred_type {
+ 	NAI_REALM_CRED_TYPE_VENDOR_SPECIFIC = 10
+ };
+ 
+-/* Unprotected S1G Action field values for WLAN_ACTION_S1G */
++/* Unprotected S1G Action field values for WLAN_ACTION_UNPROTECTED_S1G */
+ #define S1G_ACT_AID_SWITCH_REQUEST   0
+ #define S1G_ACT_AID_SWITCH_RESPONSE  1
+ #define S1G_ACT_SYNC_CONTROL         2
+--- a/wpa_supplicant/twt.c
++++ b/wpa_supplicant/twt.c
+@@ -58,7 +58,7 @@ int wpas_twt_send_setup(struct wpa_suppl
+ 		   "TWT: Setup request, dtok: %d  exponent: %d  mantissa: %d  min-twt: %d",
+ 		   dtok, exponent, mantissa, min_twt);
+ 
+-	wpabuf_put_u8(buf, WLAN_ACTION_S1G);
++	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
+ 	wpabuf_put_u8(buf, S1G_ACT_TWT_SETUP);
+ 	wpabuf_put_u8(buf, dtok);
+ 
+@@ -127,7 +127,7 @@ int wpas_twt_send_teardown(struct wpa_su
+ 
+ 	wpa_printf(MSG_DEBUG, "TWT: Teardown request, flags: 0x%x", flags);
+ 
+-	wpabuf_put_u8(buf, WLAN_ACTION_S1G);
++	wpabuf_put_u8(buf, WLAN_ACTION_UNPROTECTED_S1G);
+ 	wpabuf_put_u8(buf, S1G_ACT_TWT_TEARDOWN);
+ 	wpabuf_put_u8(buf, flags);
+ 

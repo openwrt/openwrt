@@ -1,0 +1,58 @@
+From b8e5b0ae8ff47240366d38e5d12c65f878724316 Mon Sep 17 00:00:00 2001
+From: Hongcheng Zhang <hongcheng.zhang@oss.qualcomm.com>
+Date: Mon, 26 Oct 2026 11:00:11 +0530
+Subject: [PATCH] wifi: mac80211: preserve disabled subchannel bitmap in 6 GHz
+ CSA validation
+
+During 6 GHz Channel Switch Announcement (CSA) handling, mac80211
+parses the disabled subchannel bitmap from the Bandwidth Indication
+element into the new channel definition.
+
+The channel definition is subsequently validated by reconstructing a
+local EHT operation element and passing it to
+ieee80211_chandef_he_6ghz_oper(). However, the reconstructed element
+does not include the disabled subchannel bitmap or its presence flag.
+Consequently, ieee80211_chandef_he_6ghz_oper() overwrites the parsed
+puncturing configuration with zero.
+
+Preserve the parsed puncturing configuration by carrying the disabled
+subchannel bitmap presence flag into the reconstructed EHT operation
+element and populating its bitmap from the channel definition.
+
+Signed-off-by: Hongcheng Zhang <hongcheng.zhang@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261026053012.1668561-1-hongcheng.zhang@oss.qualcomm.com
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/spectmgmt.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+--- a/net/mac80211/spectmgmt.c
++++ b/net/mac80211/spectmgmt.c
+@@ -152,7 +152,12 @@ validate_chandef_by_6ghz_he_eht_oper(str
+ 	struct ieee80211_he_6ghz_oper *_6ghz_oper =
+ 				(struct ieee80211_he_6ghz_oper *)he->optional;
+ 	DEFINE_RAW_FLEX(struct ieee80211_eht_operation, eht, optional,
+-			sizeof(struct ieee80211_eht_operation_info));
++			sizeof(struct ieee80211_eht_operation_info) +
++			/*
++			 * Additional space for the optional
++			 * Disabled Subchannel Bitmap
++			 */
++			sizeof(u16));
+ 	struct ieee80211_eht_operation_info *_oper_info =
+ 			(struct ieee80211_eht_operation_info *)eht->optional;
+ 	const struct ieee80211_eht_operation *eht_oper;
+@@ -207,6 +212,13 @@ validate_chandef_by_6ghz_he_eht_oper(str
+ 		eht_oper = NULL;
+ 	} else {
+ 		eht->params = IEEE80211_EHT_OPER_INFO_PRESENT;
++
++		if (chandef->punctured) {
++			eht->params |=
++				IEEE80211_EHT_OPER_DISABLED_SUBCHANNEL_BITMAP_PRESENT;
++			put_unaligned_le16(chandef->punctured, _oper_info->optional);
++		}
++
+ 		_oper_info->control = _6ghz_oper->control;
+ 		_oper_info->ccfs0 = _6ghz_oper->ccfs0;
+ 		_oper_info->ccfs1 = _6ghz_oper->ccfs1;

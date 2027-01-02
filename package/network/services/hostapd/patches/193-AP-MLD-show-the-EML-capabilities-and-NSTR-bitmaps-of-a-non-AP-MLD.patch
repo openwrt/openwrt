@@ -1,0 +1,66 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Tue, 8 Dec 2026 18:00:00 +0100
+Subject: [PATCH] AP MLD: Show the EML capabilities and NSTR bitmaps of a non-AP MLD
+
+The STA command shows the link addresses and the maximum number of
+simultaneous links of a non-AP MLD, but not the EML Capabilities and
+the NSTR Indication Bitmap that hostapd parses from the Basic
+Multi-Link element of its (Re)Association Request frame.
+
+Show the EMLSR Support and EMLMR Support subfields as emlsr_support and
+emlmr_support, and the NSTR Indication Bitmap of each link that carries
+one as nstr_bitmap[<link ID>].
+
+Based on the MediaTek feed patch 0162.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+
+--- a/src/ap/ctrl_iface_ap.c
++++ b/src/ap/ctrl_iface_ap.c
+@@ -491,22 +491,42 @@ static int hostapd_ctrl_iface_sta_mib(st
+ #ifdef CONFIG_IEEE80211BE
+ 	if (sta->mld_info.mld_sta) {
+ 		u16 mld_sta_capa = sta->mld_info.common_info.mld_capa;
++		u16 eml_capa = sta->mld_info.common_info.eml_capa;
+ 		u8 max_simul_links = mld_sta_capa &
+ 			EHT_ML_MLD_CAPA_MAX_NUM_SIM_LINKS_MASK;
+ 
+ 		for (i = 0; i < MAX_NUM_MLD_LINKS; ++i) {
+-			if (!sta->mld_info.links[i].valid)
++			struct mld_link_info *link = &sta->mld_info.links[i];
++			u16 nstr_bitmap;
++
++			if (!link->valid)
+ 				continue;
+ 			ret = os_snprintf(
+ 				buf + len, buflen - len,
+ 				"peer_addr[%d]=" MACSTR "\n",
+-				i, MAC2STR(sta->mld_info.links[i].peer_addr));
++				i, MAC2STR(link->peer_addr));
++			if (!os_snprintf_error(buflen - len, ret))
++				len += ret;
++
++			if (!link->nstr_bitmap_len)
++				continue;
++			nstr_bitmap = link->nstr_bitmap_len == 2 ?
++				WPA_GET_LE16(link->nstr_bitmap) :
++				link->nstr_bitmap[0];
++			ret = os_snprintf(buf + len, buflen - len,
++					  "nstr_bitmap[%d]=0x%x\n",
++					  i, nstr_bitmap);
+ 			if (!os_snprintf_error(buflen - len, ret))
+ 				len += ret;
+ 		}
+ 
+ 		ret = os_snprintf(buf + len, buflen - len,
+-				  "max_simul_links=%d\n", max_simul_links);
++				  "max_simul_links=%d\n"
++				  "emlsr_support=%d\n"
++				  "emlmr_support=%d\n",
++				  max_simul_links,
++				  !!(eml_capa & EHT_ML_EML_CAPA_EMLSR_SUPP),
++				  !!(eml_capa & EHT_ML_EML_CAPA_EMLMR_SUPP));
+ 		if (!os_snprintf_error(buflen - len, ret))
+ 			len += ret;
+ 	}

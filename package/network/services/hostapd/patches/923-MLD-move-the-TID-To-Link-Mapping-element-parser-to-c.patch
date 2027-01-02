@@ -1,0 +1,140 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 16 Nov 2026 22:24:22 +0100
+Subject: [PATCH] MLD: move the TID-To-Link Mapping element parser to common
+ code
+
+hostapd_neg_ttlm_parse() reads the fields of a TID-To-Link Mapping
+element inline, together with the rules of a negotiated mapping. The
+station needs the same fields from an advertised mapping, which carries
+the Mapping Switch Time and Expected Duration fields that a negotiation
+refuses.
+
+Parse the element in ieee802_11_parse_ttlm(), which follows the
+presence flags of the Control field and gives the map of each present
+TID. hostapd_neg_ttlm_parse() keeps its own rules: one element, both
+directions, no Mapping Switch Time, no Expected Duration and a map for
+every TID. Its results do not change.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -3036,37 +3036,25 @@ static u16 hostapd_neg_ttlm_parse(struct
+ 				  struct eht_neg_ttlm *ttlm, bool *dflt)
+ {
+ 	u16 capa = hostapd_mld_neg_ttlm_capa(hapd);
+-	u8 control, map_size;
+-	const u8 *pos, *end;
++	struct ieee802_11_ttlm parsed;
+ 	int tid;
+ 
+-	if (!capa || elems->ttlm_num != 1 || elems->ttlm_len[0] < 1)
+-		return WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
+-
+-	pos = elems->ttlm[0];
+-	end = pos + elems->ttlm_len[0];
+-	control = *pos++;
+-
+-	if ((control & EHT_TID_TO_LINK_MAP_DIRECTION_MSK) !=
++	if (!capa || elems->ttlm_num != 1 ||
++	    ieee802_11_parse_ttlm(elems->ttlm[0], elems->ttlm_len[0],
++				  &parsed) ||
++	    (parsed.control & EHT_TID_TO_LINK_MAP_DIRECTION_MSK) !=
+ 	    EHT_TID_TO_LINK_MAP_DIRECTION_BOTH ||
+-	    (control & (EHT_TID_TO_LINK_MAP_SWITCH_TIME_PRESENT |
+-			EHT_TID_TO_LINK_MAP_EXPECT_DUR_PRESENT)))
++	    (parsed.control & (EHT_TID_TO_LINK_MAP_SWITCH_TIME_PRESENT |
++			       EHT_TID_TO_LINK_MAP_EXPECT_DUR_PRESENT)))
+ 		return WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
+ 
+-	*dflt = !!(control & EHT_TID_TO_LINK_MAP_DEFAULT);
++	*dflt = !!(parsed.control & EHT_TID_TO_LINK_MAP_DEFAULT);
+ 	if (*dflt)
+-		return pos == end ? WLAN_STATUS_SUCCESS :
+-			WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
+-
+-	map_size = (control & EHT_TID_TO_LINK_MAP_LINK_MAPPING_SIZE) ? 1 : 2;
+-	if (end - pos != 1 + EHT_TTLM_NUM_TIDS * map_size || *pos != 0xff)
+-		return WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
+-	pos++;
++		return WLAN_STATUS_SUCCESS;
+ 
+ 	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++) {
+-		u16 map = map_size == 1 ? *pos : WPA_GET_LE16(pos);
++		u16 map = parsed.map[tid];
+ 
+-		pos += map_size;
+ 		if (!hostapd_neg_ttlm_map_valid(hapd, sta, capa, map,
+ 						tid ? ttlm->dlink[0] : map))
+ 			return WLAN_STATUS_DENIED_TID_TO_LINK_MAPPING;
+--- a/src/common/ieee802_11_common.c
++++ b/src/common/ieee802_11_common.c
+@@ -1319,6 +1319,49 @@ ParseRes ieee802_11_parse_link_assoc_res
+ }
+ 
+ 
++/* IEEE Std 802.11be-2024, 9.4.2.324. @pos and @len cover the element from
++ * the TID-To-Link Mapping Control field on. */
++int ieee802_11_parse_ttlm(const u8 *pos, size_t len,
++			  struct ieee802_11_ttlm *ttlm)
++{
++	const u8 *end = pos + len;
++	size_t skip = 0, map_size;
++	int tid;
++
++	os_memset(ttlm, 0, sizeof(*ttlm));
++	if (end - pos < 1)
++		return -1;
++	ttlm->control = *pos++;
++
++	if (!(ttlm->control & EHT_TID_TO_LINK_MAP_DEFAULT)) {
++		if (end - pos < 1)
++			return -1;
++		ttlm->presence = *pos++;
++	}
++
++	if (ttlm->control & EHT_TID_TO_LINK_MAP_SWITCH_TIME_PRESENT)
++		skip += 2;
++	if (ttlm->control & EHT_TID_TO_LINK_MAP_EXPECT_DUR_PRESENT)
++		skip += 3;
++	if ((size_t) (end - pos) < skip)
++		return -1;
++	pos += skip;
++
++	map_size = (ttlm->control & EHT_TID_TO_LINK_MAP_LINK_MAPPING_SIZE) ?
++		1 : 2;
++	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++) {
++		if (!(ttlm->presence & BIT(tid)))
++			continue;
++		if ((size_t) (end - pos) < map_size)
++			return -1;
++		ttlm->map[tid] = map_size == 1 ? *pos : WPA_GET_LE16(pos);
++		pos += map_size;
++	}
++
++	return pos == end ? 0 : -1;
++}
++
++
+ int ieee802_11_ie_count(const u8 *ies, size_t ies_len)
+ {
+ 	const struct element *elem;
+--- a/src/common/ieee802_11_common.h
++++ b/src/common/ieee802_11_common.h
+@@ -280,6 +280,16 @@ ParseRes ieee802_11_parse_link_assoc_req
+ ParseRes ieee802_11_parse_link_assoc_resp(struct ieee802_11_elems *elems,
+ 					  struct wpabuf *mlbuf,
+ 					  u8 link_id, bool show_errors);
++
++struct ieee802_11_ttlm {
++	u8 control;
++	u8 presence;
++	/* 0 for a TID without a Link Mapping Of TID n field */
++	u16 map[EHT_TTLM_NUM_TIDS];
++};
++
++int ieee802_11_parse_ttlm(const u8 *pos, size_t len,
++			  struct ieee802_11_ttlm *ttlm);
+ int ieee802_11_ie_count(const u8 *ies, size_t ies_len);
+ struct wpabuf * ieee802_11_vendor_ie_concat(const u8 *ies, size_t ies_len,
+ 					    u32 oui_type);

@@ -1,0 +1,27 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 4 Dec 2026 15:02:34 +0100
+Subject: [PATCH] EHT: Clear the Control subfield of the EHT Operation
+ Information
+
+hostapd_eid_eht_operation() sets the Channel Width in the Control
+subfield of the EHT Operation Information with "|=" and never writes the
+octet before. The callers build the element into buffers that are not
+cleared, for example the tail of the Beacon frame, so the Channel Width
+and the reserved bits can hold what the buffer held before, and two
+builds of the same element can differ in that octet.
+
+Clear the octet before the Channel Width is set.
+
+Fixes: d54e3d049574 ("EHT: Add operation element in AP mode Management frames")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ieee802_11_eht.c
++++ b/src/ap/ieee802_11_eht.c
+@@ -169,6 +169,7 @@ u8 * hostapd_eid_eht_operation(struct ho
+ 		return pos + elen;
+ 
+ 	oper->oper_params |= EHT_OPER_INFO_PRESENT;
++	oper->oper_info.control = 0;
+ 	seg0 = hostapd_get_oper_centr_freq_seg0_idx(conf);
+ 
+ 	switch (chwidth) {

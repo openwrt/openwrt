@@ -1,0 +1,162 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Fri, 28 Aug 2026 10:04:33 +0200
+Subject: [PATCH] wifi: mac80211: classify transmitted MSDUs with SCS
+
+Hook the evaluator into ieee80211_select_queue(), which every data
+transmit path of an AP reaches, including 802.11 encapsulation offload
+and the unicast copies of a multicast frame. The TID it produces
+selects the TXQ, the AC and the block ack session, so the
+classification has to run before the frame is queued.
+
+It runs before cfg80211_classify8021d(), which preserves the priority
+that a frame already carries. A frame forwarded between two stations
+of the same AP carries its received TID that way and has to be
+classified like any other MSDU.
+
+The hook is limited to AP and AP_VLAN interfaces, because only the AP
+side classifies downlink MSDUs.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2280,6 +2280,7 @@ int ieee80211_set_scs(struct wiphy *wiph
+ int ieee80211_set_mscs(struct wiphy *wiphy, struct net_device *dev,
+ 		       const u8 *peer, struct cfg80211_mscs_desc *desc);
+ void ieee80211_sta_scs_free(struct sta_info *sta);
++bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb);
+ 
+ /* link handling */
+ void ieee80211_link_setup(struct ieee80211_link_data *link);
+--- a/net/mac80211/scs.c
++++ b/net/mac80211/scs.c
+@@ -84,6 +84,37 @@ ieee80211_scs_sta_build(struct cfg80211_
+ 	return scs;
+ }
+ 
++/**
++ * ieee80211_flow_classify - give an MSDU the user priority of its stream
++ *
++ * @sta: the receiver
++ * @skb: the MSDU, in IEEE 802.3 format
++ *
++ * Return: %true when it set skb->priority, %false to leave the frame to the
++ *	QoS map.
++ */
++bool ieee80211_flow_classify(struct sta_info *sta, struct sk_buff *skb)
++{
++	struct cfg80211_scs_verdict verdict;
++	struct cfg80211_flow_info info;
++	struct ieee80211_scs_sta *scs;
++
++	scs = rcu_dereference(sta->scs);
++	if (!scs)
++		return false;
++
++	if (!cfg80211_flow_parse(skb, &info))
++		return false;
++
++	cfg80211_scs_evaluate(scs->rule, scs->n_rules, &info, &verdict);
++	if (!verdict.match)
++		return false;
++
++	skb->priority = verdict.up;
++
++	return true;
++}
++
+ int ieee80211_set_scs(struct wiphy *wiphy, struct net_device *dev,
+ 		      const u8 *peer, struct cfg80211_scs_desc * const *desc,
+ 		      u16 *status, u8 n_desc)
+--- a/net/mac80211/wme.c
++++ b/net/mac80211/wme.c
+@@ -145,7 +145,8 @@ u16 ieee80211_select_queue_80211(struct
+ }
+ 
+ u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
+-			   struct sta_info *sta, struct sk_buff *skb)
++			   struct sta_info *sta, struct sk_buff *skb,
++			   u32 *ctrl_flags)
+ {
+ 	const struct ethhdr *eth = (void *)skb->data;
+ 	struct mac80211_qos_map *qos_map;
+@@ -174,6 +175,13 @@ u16 ieee80211_select_queue(struct ieee80
+ 		goto downgrade;
+ 	}
+ 
++	/* A stream priority overrides the received one of a forwarded frame */
++	if (sta &&
++	    (sdata->vif.type == NL80211_IFTYPE_AP ||
++	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
++	    ieee80211_flow_classify(sta, skb))
++		goto downgrade;
++
+ 	/* use the data classifier to determine what 802.1d tag the
+ 	 * data frame has */
+ 	qos_map = rcu_dereference(sdata->qos_map);
+--- a/net/mac80211/mesh.c
++++ b/net/mac80211/mesh.c
+@@ -800,7 +800,8 @@ bool ieee80211_mesh_xmit_fast(struct iee
+ 	if (!skb)
+ 		return true;
+ 
+-	skb_set_queue_mapping(skb, ieee80211_select_queue(sdata, sta, skb));
++	skb_set_queue_mapping(skb,
++			      ieee80211_select_queue(sdata, sta, skb, NULL));
+ 
+ 	meshhdr = (struct ieee80211s_hdr *)entry->hdr;
+ 	if ((meshhdr->flags & MESH_FLAGS_AE) == MESH_FLAGS_AE_A5_A6) {
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -4462,7 +4462,8 @@ void __ieee80211_subif_start_xmit(struct
+ 	if (IS_ERR(sta))
+ 		sta = NULL;
+ 
+-	skb_set_queue_mapping(skb, ieee80211_select_queue(sdata, sta, skb));
++	skb_set_queue_mapping(skb,
++			      ieee80211_select_queue(sdata, sta, skb, NULL));
+ 	ieee80211_aggr_check(sdata, sta, skb);
+ 
+ 	if (sta) {
+@@ -4773,10 +4774,11 @@ static void ieee80211_8023_xmit(struct i
+ 	struct tid_ampdu_tx *tid_tx = NULL;
+ 	struct sk_buff *seg, *next;
+ 	unsigned int skbs = 0, len = 0;
++	u32 ctrl_flags = 0;
+ 	u16 queue;
+ 	u8 tid;
+ 
+-	queue = ieee80211_select_queue(sdata, sta, skb);
++	queue = ieee80211_select_queue(sdata, sta, skb, &ctrl_flags);
+ 	skb_set_queue_mapping(skb, queue);
+ 
+ 	if (unlikely(test_bit(SCAN_SW_SCANNING, &local->scanning)) &&
+@@ -4831,6 +4833,7 @@ static void ieee80211_8023_xmit(struct i
+ 
+ 	info->flags |= IEEE80211_TX_CTL_HW_80211_ENCAP;
+ 	info->control.vif = &sdata->vif;
++	info->control.flags |= ctrl_flags;
+ 
+ 	if (key)
+ 		info->control.hw_key = &key->conf;
+@@ -6781,7 +6784,7 @@ int ieee80211_tx_control_port(struct wip
+ 	}
+ 
+ 	if (!IS_ERR(sta)) {
+-		u16 queue = ieee80211_select_queue(sdata, sta, skb);
++		u16 queue = ieee80211_select_queue(sdata, sta, skb, NULL);
+ 
+ 		skb_set_queue_mapping(skb, queue);
+ 
+--- a/net/mac80211/wme.h
++++ b/net/mac80211/wme.h
+@@ -14,7 +14,8 @@ u16 ieee80211_select_queue_80211(struct
+ 				 struct sk_buff *skb,
+ 				 struct ieee80211_hdr *hdr);
+ u16 ieee80211_select_queue(struct ieee80211_sub_if_data *sdata,
+-			   struct sta_info *sta, struct sk_buff *skb);
++			   struct sta_info *sta, struct sk_buff *skb,
++			   u32 *ctrl_flags);
+ void ieee80211_set_qos_hdr(struct ieee80211_sub_if_data *sdata,
+ 			   struct sk_buff *skb);
+ 

@@ -1,0 +1,44 @@
+From a28fcce6ee74be8a4526e6cfa16dc7786d62a784 Mon Sep 17 00:00:00 2001
+From: Zhao Li <enderaoelyther@gmail.com>
+Date: Thu, 30 Jul 2026 01:36:07 +0800
+Subject: [PATCH] wifi: mac80211: send TWT teardown to peer after setup TX
+ failure
+
+When an AP's TWT Setup response is not acknowledged,
+ieee80211_s1g_tx_twt_setup_fail() asks the driver to tear down the local
+agreement and sends a TWT teardown action as the peer notification. It
+uses the response SA as the destination, but
+ieee80211_s1g_send_twt_setup() built that response with SA set to the
+AP's address. The teardown is therefore queued with DA, SA and BSSID all
+set to the AP address and never reaches the station.
+
+The in-tree driver callbacks update local hardware state and emit no
+action frame. The station receives no notification that mac80211 asked
+the driver to remove the agreement and can keep following the TWT
+schedule, leaving the peers' power-save state desynchronized.
+
+Address the teardown to the response DA, the station to which the failed
+response was sent. This also matches the station lookup the transmit
+status path already performs on the same frame.
+
+Fixes: f5a4c24e689f ("mac80211: introduce individual TWT support in AP mode")
+Assisted-by: Codex:gpt-5.6-sol
+Assisted-by: Kimi:K3
+Signed-off-by: Zhao Li <enderaoelyther@gmail.com>
+Link: https://patch.msgid.link/20260729173607.13340-1-enderaoelyther@gmail.com
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/s1g.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/net/mac80211/s1g.c
++++ b/net/mac80211/s1g.c
+@@ -147,7 +147,7 @@ ieee80211_s1g_tx_twt_setup_fail(struct i
+ 
+ 	drv_twt_teardown_request(sdata->local, sdata, &sta->sta, flowid);
+ 
+-	ieee80211_s1g_send_twt_teardown(sdata, mgmt->sa, sdata->vif.addr,
++	ieee80211_s1g_send_twt_teardown(sdata, mgmt->da, sdata->vif.addr,
+ 					flowid);
+ }
+ 

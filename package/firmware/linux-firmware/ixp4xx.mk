@@ -4,7 +4,7 @@
 
 # Ethernet or WAN support, pick one
 
-Package/ixp4xx-microcode-ethernet = $(call Package/firmware-default,IXP4xx ethernet firmware,@TARGET_ixp4xx,LICENSE.ixp4xx,,nonshared)
+Package/ixp4xx-microcode-ethernet = $(call Package/firmware-default,IXP4xx ethernet firmware,@TARGET_ixp4xx,nonshared)
 define Package/ixp4xx-microcode-ethernet/install
 	$(INSTALL_DIR) $(1)/lib/firmware/
 	$(INSTALL_DATA) \
@@ -15,7 +15,7 @@ define Package/ixp4xx-microcode-ethernet/install
 endef
 $(eval $(call BuildPackage,ixp4xx-microcode-ethernet))
 
-Package/ixp4xx-microcode-wan = $(call Package/firmware-default,IXP4xx WAN firmware,@TARGET_ixp4xx,LICENSE.ixp4xx,,nonshared)
+Package/ixp4xx-microcode-wan = $(call Package/firmware-default,IXP4xx WAN firmware,@TARGET_ixp4xx,nonshared)
 define Package/ixp4xx-microcode-wan/install
 	$(INSTALL_DIR) $(1)/lib/firmware/
 	$(INSTALL_DATA) \

@@ -1,0 +1,34 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 7 Dec 2026 06:07:15 +0100
+Subject: [PATCH] wifi: mac80211: check the EML link bitmap against the
+ station's links
+
+ieee80211_rx_eml_op_mode_notif() accepts an EMLSR or EMLMR link bitmap
+that holds any active link of the AP MLD. 802.11be-2024 limits the
+bitmap to the enabled links of the non-AP MLD, so a station can name a
+link that it did not set up, and the driver then enables EMLSR on that
+link for the station. The function also accepts a bitmap without a
+link, and a station that associated without MLO can enable the mode
+with the link of its association.
+
+Refuse a bitmap without a link or with a link that the station does
+not hold, and refuse the mode for a station without MLO. The check
+against the active links of the AP goes, since an AP keeps all its
+links active and the links of a station are links of its AP.
+
+Fixes: 0d95280a2d54 ("wifi: mac80211: Add eMLSR/eMLMR action frame parsing support")
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/net/mac80211/ap.c
++++ b/net/mac80211/ap.c
+@@ -176,8 +176,8 @@ ieee80211_rx_eml_op_mode_notif(struct ie
+ 	if ((control & IEEE80211_EML_CTRL_EMLSR_MODE) ||
+ 	    (control & IEEE80211_EML_CTRL_EMLMR_MODE)) {
+ 		eml_params.link_bitmap = get_unaligned_le16(ptr);
+-		if ((eml_params.link_bitmap & sdata->vif.active_links) !=
+-		    eml_params.link_bitmap)
++		if (!sta->sta.mlo || !eml_params.link_bitmap ||
++		    eml_params.link_bitmap & ~sta->sta.valid_links)
+ 			return;
+ 	}
+ 

@@ -17,6 +17,7 @@
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
 #include <linux/resource.h>
 #include <linux/signal.h>
 #include <linux/types.h>
@@ -77,7 +78,6 @@ static const struct reg_field pcie1_sysm_regs[SYSM_REGFIELD_MAX] = {
 
 struct sf_pcie {
 	struct dw_pcie			pci;
-	void __iomem			*elbi;
 	struct clk			*csr_clk;
 	struct clk			*ref_clk;
 	struct phy			*phy;
@@ -158,31 +158,18 @@ static void sf_pcie_ltssm_set_en(struct sf_pcie *pcie, bool enable)
 {
 	u32 val;
 
-	val = readl(pcie->elbi + ELBI_REG0);
+	val = readl(pcie->pci.elbi_base + ELBI_REG0);
 	if (enable)
 		val |= APP_LTSSM_ENABLE;
 	else
 		val &= ~APP_LTSSM_ENABLE;
-	writel(val, pcie->elbi + ELBI_REG0);
+	writel(val, pcie->pci.elbi_base + ELBI_REG0);
 }
 
 static void sf_pcie_set_reset(struct sf_pcie *pcie, bool assert) {
 	regmap_field_write(pcie->pciesys_reg[PERST_N], !assert);
 	regmap_field_write(pcie->pciesys_reg[BUTTON_RSTN], !assert);
 	regmap_field_write(pcie->pciesys_reg[POWER_UP_RSTN], !assert);
-}
-
-/*
- * The bus interconnect subtracts address offset from the request
- * before sending it to PCIE slave port. Since DT puts config space
- * at the beginning, we can obtain the address offset from there and
- * subtract it.
- */
-static u64 sf_pcie_cpu_addr_fixup(struct dw_pcie *pci, u64 cpu_addr)
-{
-	struct dw_pcie_rp *pp = &pci->pp;
-
-	return cpu_addr - pp->cfg0_base;
 }
 
 static int sf_pcie_host_init(struct dw_pcie_rp *pp)
@@ -209,6 +196,7 @@ static int sf_pcie_host_init(struct dw_pcie_rp *pp)
 		return ret;
 
 	/* TODO: release power-down */
+	/* Keep PERST# asserted for 100 ms after power stabilizes (T_PVPERL). */
 	msleep(100);
 
 	sf_pcie_set_reset(sf_pcie, false);
@@ -217,6 +205,13 @@ static int sf_pcie_host_init(struct dw_pcie_rp *pp)
 	sf_pcie_enable_part_lanes_rxei_exit(sf_pcie);
 
 	gpiod_set_value_cansleep(sf_pcie->reset_gpio, 0);
+
+	/*
+	 * PCIe r6.0, sec 6.6.1: below a port limited to 5.0 GT/s, software
+	 * must wait 100 ms after exit from Conventional Reset before sending
+	 * a Configuration Request. The DWC core only waits for faster ports.
+	 */
+	msleep(PCIE_RESET_CONFIG_WAIT_MS);
 	return 0;
 }
 
@@ -260,7 +255,6 @@ static void sf_pcie_stop_link(struct dw_pcie *pci) {
 }
 
 static const struct dw_pcie_ops dw_pcie_ops = {
-	.cpu_addr_fixup = sf_pcie_cpu_addr_fixup,
 	.start_link = sf_pcie_start_link,
 	.stop_link = sf_pcie_stop_link,
 };
@@ -279,6 +273,8 @@ static int sf_pcie_probe(struct platform_device *pdev)
 
 	sf_pcie->pci.dev = dev;
 	sf_pcie->pci.ops = &dw_pcie_ops;
+	/* The interconnect address offset is described by DT ranges. */
+	sf_pcie->pci.use_parent_dt_ranges = true;
 	sf_pcie->pci.pp.ops = &sf_pcie_host_ops;
 
 	platform_set_drvdata(pdev, sf_pcie);
@@ -298,6 +294,14 @@ static int sf_pcie_probe(struct platform_device *pdev)
 				     "unable to get reset gpio\n");
 	}
 
+	/*
+	 * Power up the slot while PERST# is still asserted. host_init waits
+	 * at least 100 ms (T_PVPERL) before releasing PERST#.
+	 */
+	ret = devm_regulator_get_enable_optional(dev, "vpcie3v3");
+	if (ret && ret != -ENODEV)
+		return dev_err_probe(dev, ret, "failed to enable vpcie3v3 supply\n");
+
 	sf_pcie->pciesys = syscon_regmap_lookup_by_phandle(
 		pdev->dev.of_node, "siflower,pcie-sysm");
 	if (IS_ERR(sf_pcie->pciesys))
@@ -306,11 +310,6 @@ static int sf_pcie_probe(struct platform_device *pdev)
 	sf_pcie->phy = devm_phy_get(dev, NULL);
 	if (IS_ERR(sf_pcie->phy))
 		return PTR_ERR(sf_pcie->phy);
-
-	sf_pcie->elbi = devm_platform_ioremap_resource_byname(pdev, "elbi");
-	if (IS_ERR(sf_pcie->elbi)) {
-		return PTR_ERR(sf_pcie->elbi);
-	}
 
 	ret = of_property_read_u32(node, "siflower,ctlr-idx", &ctlr_id);
 	if (ret) {

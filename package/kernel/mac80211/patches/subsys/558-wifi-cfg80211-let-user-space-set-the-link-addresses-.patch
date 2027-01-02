@@ -1,0 +1,183 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Thu, 3 Dec 2026 16:49:10 +0100
+Subject: [PATCH] wifi: cfg80211: let user space set the link addresses of
+ a non-AP MLD
+
+In IEEE Std 802.11be-2024, the MIC of an FT protocol Reassociation
+Request of a non-AP MLD covers the address of each requested link of the
+station. User space computes the MIC when the FT Authentication Response
+arrives, before the association, but the driver chooses the link
+addresses and reports them only with the connection result.
+
+Add an attribute with which user space gives the address of the link
+that authenticates with NL80211_CMD_AUTHENTICATE and the address of each
+link with NL80211_CMD_ASSOCIATE. A driver declares support with an
+extended feature, so that user space knows that the addresses are used
+and not ignored by an older kernel. A multi-link reconfiguration
+refuses an address for now.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -3456,6 +3456,9 @@ static inline const u8 *ieee80211_bss_ge
+  *	given an MLD address) by the driver
+  * @ap_mld_addr: AP MLD address in case of authentication request with
+  *	an AP MLD, valid iff @link_id >= 0
++ * @link_addr: own address of the link that authenticates, or %NULL to let
++ *	the driver choose it, see %NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR;
++ *	valid iff @link_id >= 0
+  */
+ struct cfg80211_auth_request {
+ 	struct cfg80211_bss *bss;
+@@ -3471,6 +3474,7 @@ struct cfg80211_auth_request {
+ 	size_t auth_data_len;
+ 	s8 link_id;
+ 	const u8 *ap_mld_addr;
++	const u8 *link_addr;
+ };
+ 
+ /**
+@@ -3481,12 +3485,15 @@ struct cfg80211_auth_request {
+  * @elems_len: length of the elements
+  * @error: per-link error code, must be <= 0. If there is an error, then the
+  *	operation as a whole must fail.
++ * @addr: own address of this link, or %NULL to let the driver choose it,
++ *	see %NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR
+  */
+ struct cfg80211_assoc_link {
+ 	struct cfg80211_bss *bss;
+ 	const u8 *elems;
+ 	size_t elems_len;
+ 	int error;
++	const u8 *addr;
+ };
+ 
+ /**
+--- a/include/uapi/linux/nl80211.h
++++ b/include/uapi/linux/nl80211.h
+@@ -3534,6 +3534,12 @@ enum nl80211_commands {
+  *	Used with %NL80211_CMD_ADD_BROADCAST_TWT and
+  *	%NL80211_CMD_DEL_BROADCAST_TWT.
+  *
++ * @NL80211_ATTR_MLO_LINK_ADDR: Own address of a link of a non-AP MLD (6
++ *	octets): with %NL80211_ATTR_MLO_LINK_ID in %NL80211_CMD_AUTHENTICATE
++ *	for the link that authenticates, and in an entry of
++ *	%NL80211_ATTR_MLO_LINKS in %NL80211_CMD_ASSOCIATE, see
++ *	%NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR.
++ *
+  * @NUM_NL80211_ATTR: total number of nl80211_attrs available
+  * @NL80211_ATTR_MAX: highest attribute number currently defined
+  * @__NL80211_ATTR_AFTER_LAST: internal use
+@@ -4162,6 +4168,8 @@ enum nl80211_attrs {
+ 
+ 	NL80211_ATTR_BROADCAST_TWT_PARAMS,
+ 
++	NL80211_ATTR_MLO_LINK_ADDR,
++
+ 	/* add attributes here, update the policy in nl80211.c */
+ 
+ 	__NL80211_ATTR_AFTER_LAST,
+@@ -7689,6 +7697,10 @@ enum nl80211_feature_flags {
+  *	element of the AP MLD to the Nontransmitted BSSID Profile of that
+  *	affiliated AP, and the driver counts its Expected Duration field down
+  *	in the Beacon frames of the transmitted BSSID.
++ * @NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR: The driver uses the link addresses
++ *	of a non-AP MLD that %NL80211_ATTR_MLO_LINK_ADDR gives in
++ *	%NL80211_CMD_AUTHENTICATE and %NL80211_CMD_ASSOCIATE. The address of
++ *	the link that authenticated does not change until the association.
+  *
+  * @NUM_NL80211_EXT_FEATURES: number of extended features.
+  * @MAX_NL80211_EXT_FEATURES: highest extended feature index.
+@@ -7786,6 +7798,7 @@ enum nl80211_ext_feature_index {
+ 	NL80211_EXT_FEATURE_EPCS_STA_RESP,
+ 	NL80211_EXT_FEATURE_AP_BCAST_TWT,
+ 	NL80211_EXT_FEATURE_MBSSID_ADV_TTLM,
++	NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR,
+ 
+ 	/* add new features before the definition below */
+ 	NUM_NL80211_EXT_FEATURES,
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -1168,6 +1168,7 @@ static const struct nla_policy nl80211_p
+ 		NLA_POLICY_NESTED_ARRAY(nl80211_mbssid_crit_update_policy),
+ 	[NL80211_ATTR_BROADCAST_TWT_PARAMS] =
+ 		NLA_POLICY_NESTED(nl80211_broadcast_twt_policy),
++	[NL80211_ATTR_MLO_LINK_ADDR] = NLA_POLICY_EXACT_LEN(ETH_ALEN),
+ };
+ 
+ /* policy for the key attributes */
+@@ -13003,6 +13004,26 @@ static int nl80211_dump_survey(struct sk
+ 	return res;
+ }
+ 
++static int nl80211_parse_sta_link_addr(struct cfg80211_registered_device *rdev,
++				       struct nlattr *attr,
++				       struct netlink_ext_ack *extack,
++				       const u8 **addr)
++{
++	if (!wiphy_ext_feature_isset(&rdev->wiphy,
++				     NL80211_EXT_FEATURE_MLO_STA_LINK_ADDR)) {
++		NL_SET_ERR_MSG_ATTR(extack, attr, "link address not supported");
++		return -EOPNOTSUPP;
++	}
++
++	if (!is_valid_ether_addr(nla_data(attr))) {
++		NL_SET_ERR_MSG_ATTR(extack, attr, "invalid link address");
++		return -EINVAL;
++	}
++
++	*addr = nla_data(attr);
++	return 0;
++}
++
+ static int nl80211_authenticate(struct sk_buff *skb, struct genl_info *info)
+ {
+ 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
+@@ -13142,6 +13163,17 @@ static int nl80211_authenticate(struct s
+ 		req.ap_mld_addr = nla_data(info->attrs[NL80211_ATTR_MLD_ADDR]);
+ 		if (!is_valid_ether_addr(req.ap_mld_addr))
+ 			return -EINVAL;
++
++		if (info->attrs[NL80211_ATTR_MLO_LINK_ADDR]) {
++			err = nl80211_parse_sta_link_addr(rdev,
++							  info->attrs[NL80211_ATTR_MLO_LINK_ADDR],
++							  info->extack,
++							  &req.link_addr);
++			if (err)
++				return err;
++		}
++	} else if (info->attrs[NL80211_ATTR_MLO_LINK_ADDR]) {
++		return -EINVAL;
+ 	}
+ 
+ 	req.bss = cfg80211_get_bss(&rdev->wiphy, chan, bssid, ssid, ssid_len,
+@@ -13371,6 +13403,15 @@ static int nl80211_process_links(struct
+ 			return err;
+ 		}
+ 
++		if (attrs[NL80211_ATTR_MLO_LINK_ADDR]) {
++			err = nl80211_parse_sta_link_addr(rdev,
++							  attrs[NL80211_ATTR_MLO_LINK_ADDR],
++							  info->extack,
++							  &links[link_id].addr);
++			if (err)
++				return err;
++		}
++
+ 		if (attrs[NL80211_ATTR_IE]) {
+ 			links[link_id].elems = nla_data(attrs[NL80211_ATTR_IE]);
+ 			links[link_id].elems_len =
+@@ -20205,6 +20246,12 @@ static int nl80211_assoc_ml_reconf(struc
+ 		     link_id++) {
+ 			if (!req.add_links[link_id].bss)
+ 				continue;
++			if (req.add_links[link_id].addr) {
++				GENL_SET_ERR_MSG(info,
++						 "cannot set the address of an added link");
++				err = -EINVAL;
++				goto out;
++			}
+ 			add_links |= BIT(link_id);
+ 		}
+ 	}

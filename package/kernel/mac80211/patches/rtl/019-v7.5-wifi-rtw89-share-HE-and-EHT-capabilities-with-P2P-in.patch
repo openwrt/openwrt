@@ -1,0 +1,51 @@
+From 68d1e3e59ebb6eda1a6140d94fea43eee4a22e01 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Wed, 9 Dec 2026 17:28:11 +0200
+Subject: [PATCH] wifi: rtw89: share HE and EHT capabilities with P2P
+ interfaces
+
+rtw89 registers its HE and EHT capabilities for station and AP
+interfaces only, so mac80211 finds none for a P2P client or a P2P GO.
+A station that joins a P2P GO is then handled as a station without HE.
+A GO on 5 GHz sent to an HE phone at HT rates.
+
+Let a P2P client use the station capabilities and a P2P GO the AP
+capabilities.
+
+Suggested-by: Zong-Zhe Yang <kevin_yang@realtek.com>
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Reviewed-by: Zong-Zhe Yang <kevin_yang@realtek.com>
+Signed-off-by: Ping-Ke Shih <pkshih@realtek.com>
+Link: https://patch.msgid.link/20261209152812.61713-3-pepe.schlehofer@gmail.com
+---
+ drivers/net/wireless/realtek/rtw89/core.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -6279,9 +6279,16 @@ static int rtw89_init_he_eht_cap(struct
+ 		return -ENOMEM;
+ 
+ 	for (iftype = 0; iftype < NUM_NL80211_IFTYPES; iftype++) {
++		u16 types_mask;
++
+ 		switch (iftype) {
+ 		case NL80211_IFTYPE_STATION:
++			types_mask = BIT(NL80211_IFTYPE_STATION) |
++				     BIT(NL80211_IFTYPE_P2P_CLIENT);
++			break;
+ 		case NL80211_IFTYPE_AP:
++			types_mask = BIT(NL80211_IFTYPE_AP) |
++				     BIT(NL80211_IFTYPE_P2P_GO);
+ 			break;
+ 		default:
+ 			continue;
+@@ -6292,7 +6299,7 @@ static int rtw89_init_he_eht_cap(struct
+ 			break;
+ 		}
+ 
+-		iftype_data[idx].types_mask = BIT(iftype);
++		iftype_data[idx].types_mask = types_mask;
+ 
+ 		rtw89_init_he_cap(rtwdev, band, iftype, &iftype_data[idx]);
+ 		rtw89_init_eht_cap(rtwdev, band, iftype, &iftype_data[idx]);

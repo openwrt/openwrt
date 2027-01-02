@@ -1,0 +1,25 @@
+From fb41333d17c7fa6f571e452e2a3c25cd157c9c4c Mon Sep 17 00:00:00 2001
+From: John Cox <jc@kynesim.co.uk>
+Date: Thu, 19 Nov 2026 17:43:06 +0000
+Subject: [PATCH] media/hevc_d: Remove min_queued_buffers = 1 from
+ CAPTURE queue
+
+min_queued_buffers = 1 is unneeded and Claude asserts that it can cause
+a (unlikely) race such that a job can be started before _start has
+completed so remove it. (Hantro doesn't have this line)
+
+Signed-off-by: John Cox <jc@kynesim.co.uk>
+---
+ drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+--- a/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
++++ b/drivers/media/platform/raspberrypi/hevc_dec/hevc_d_video.c
+@@ -674,7 +674,6 @@ int hevc_d_queue_init(void *priv, struct
+ 	dst_vq->dma_attrs = DMA_ATTR_NO_KERNEL_MAPPING;
+ 	dst_vq->drv_priv = ctx;
+ 	dst_vq->buf_struct_size = sizeof(struct hevc_d_buffer);
+-	dst_vq->min_queued_buffers = 1;
+ 	dst_vq->ops = &hevc_d_qops;
+ 	dst_vq->mem_ops = &vb2_dma_contig_memops;
+ 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;

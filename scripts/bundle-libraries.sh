@@ -19,6 +19,8 @@
 #   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 DIR="$1"; shift
+# Unbundled programs may search lib/ through their RUNPATH.
+BUNDLE_DIR="$DIR/lib/bundled"
 
 _cp() {
 	cp ${VERBOSE:+-v} -L "$1" "$2" || {
@@ -105,7 +107,8 @@ _patch_ldso() {
 	_cp "$1" "$1.patched"
 	sed -i -e 's,/\(usr\|lib\|etc\)/,/###/,g' "$1.patched"
 
-	if "$1.patched" 2>&1 | grep -q -- --library-path; then
+	# Since glibc 2.33 only --help prints the usage.
+	if { "$1.patched"; "$1.patched" --help; } 2>&1 | grep -q -- --library-path; then
 		_mv "$1.patched" "$1"
 	else
 		echo "binary patched ${1##*/} not executable, using original" >&2
@@ -161,8 +164,10 @@ for BIN in "$@"; do
 		_ln "../lib" "$DIR/usr/lib"
 	}
 
-	[ ! -x "$DIR/lib/runas.so" ] && {
-		_runas_so "$DIR/lib/runas.so"
+	[ ! -d "$BUNDLE_DIR" ] && _md "$BUNDLE_DIR"
+
+	[ ! -x "$BUNDLE_DIR/runas.so" ] && {
+		_runas_so "$BUNDLE_DIR/runas.so"
 	}
 
 	LDSO=""
@@ -170,14 +175,14 @@ for BIN in "$@"; do
 	[ -n "$LDD" ] && should_be_patched "$BIN" && {
 		for token in $("$LDD" "$BIN" 2>/dev/null); do
 			case "$token" in */*.so*)
-				dest="$DIR/lib/${token##*/}"
+				dest="$BUNDLE_DIR/${token##*/}"
 				ddir="${dest%/*}"
 
 				case "$token" in
 					*/ld-*.so*) LDSO="${token##*/}" ;;
 				esac
 
-				[ -f "$token" -a ! -f "$dest" ] && {
+				[ -f "$token" -a ! -f "$dest" -a ! -f "$DIR/lib/${token##*/}" ] && {
 					_md "$ddir"
 					_cp "$token" "$dest"
 					case "$token" in
@@ -195,7 +200,8 @@ for BIN in "$@"; do
 
 		RUNDIR="$(readlink -f "$BIN")"; RUNDIR="${RUNDIR%/*}"
 		RUN="${LDSO#ld-}"; RUN="run-${RUN%%.so*}.sh"
-		REL="$(_relpath "$DIR/lib" "$BIN")"
+		REL="$(_relpath "$BUNDLE_DIR" "$BIN")"
+		LIB_REL="$(_relpath "$DIR/lib" "$BIN")"
 
 		_mv "$BIN" "$RUNDIR/.${BIN##*/}.bin"
 
@@ -204,7 +210,7 @@ for BIN in "$@"; do
 			dir="\$(dirname "\$0")"
 			export RUNAS_ARG0="\$0"
 			export LD_PRELOAD="\${LD_PRELOAD:+\$LD_PRELOAD:}\$dir/${REL:+$REL/}runas.so"
-			exec "\$dir/${REL:+$REL/}$LDSO" --library-path "\$dir/${REL:+$REL/}" "\$dir/.${BIN##*/}.bin" "\$@"
+			exec "\$dir/${REL:+$REL/}$LDSO" --library-path "\$dir/${REL:+$REL/}:\$dir/${LIB_REL:+$LIB_REL/}" "\$dir/.${BIN##*/}.bin" "\$@"
 		EOF
 
 		chmod ${VERBOSE:+-v} 0755 "$BIN"

@@ -1,0 +1,243 @@
+From: Felix Fietkau <nbd@nbd.name>
+Date: Mon, 16 Nov 2026 22:25:26 +0100
+Subject: [PATCH] MLD STA: do not pick a disabled link as the association link
+
+wpa_supplicant takes the BSS of any link of an AP MLD as the
+association link, also where the AP MLD advertises a TID-to-link
+mapping that maps no TID to that link. The station then authenticates
+and associates on a disabled link. Where the driver refuses the links of
+the mapping, mac80211 disconnects after the association, and the next
+scan can pick the same link again. IEEE Std 802.11be-2024, 35.3.7.5.2
+says: "A non-AP STA affiliated with a non-AP MLD that is not associated
+with the AP MLD shall not transmit multi-link probe request,
+Authentication, and (Re)association Request frames to the AP affiliated
+with the AP MLD while the link is disabled".
+
+Skip a link as the association link where the BSS entry of the link
+holds an advertised mapping without that link, or where a newer entry
+of the same AP MLD reports the link with the Disabled Link Indication.
+An AP that sends no Beacon frame on a disabled link leaves the entry of
+that link from before the mapping, so only the Reduced Neighbor Report
+of a partner link shows it. A pending mapping, with a Mapping Switch
+Time (35.3.7.2.4), counts as well: a link that becomes disabled at the
+switch would drop the station right after the association. The same
+check keeps the testing preference of the association link and the
+reconnect to the same BSS after a disconnect off such a link. The link
+stays usable as a partner link, which the mapping of the Association
+Response makes dormant.
+
+With CONFIG_TESTING_OPTIONS, "SET ignore_link_disabled 1" keeps the old
+choice for tests that associate through a disabled link on purpose, as
+ignore_assoc_disallow does for the MBO indication. FLUSH clears it.
+
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/wpa_supplicant/bss.c
++++ b/wpa_supplicant/bss.c
+@@ -2523,6 +2523,97 @@ out:
+ }
+ 
+ 
++/* An advertised TTLM maps every TID to the same links in both directions
++ * (IEEE Std 802.11be-2024, 35.3.7.2.4). The default mapping has no presence
++ * bitmap. */
++static bool wpa_bss_adv_ttlm_disables(const u8 *pos, size_t len, u8 link_id)
++{
++	struct ieee802_11_ttlm ttlm;
++	int tid;
++
++	if (ieee802_11_parse_ttlm(pos, len, &ttlm) ||
++	    (ttlm.control & EHT_TID_TO_LINK_MAP_DIRECTION_MSK) !=
++	    EHT_TID_TO_LINK_MAP_DIRECTION_BOTH ||
++	    ttlm.presence != 0xff)
++		return false;
++
++	for (tid = 0; tid < EHT_TTLM_NUM_TIDS; tid++) {
++		if (ttlm.map[tid] & BIT(link_id))
++			return false;
++	}
++
++	return true;
++}
++
++
++/* A pending mapping counts as well: where its switch disables the link, the
++ * association through that link ends at the switch. */
++static bool wpa_bss_ttlm_disables_link(struct wpa_bss *bss)
++{
++	struct ieee802_11_elems elems;
++	u8 i;
++
++	if (ieee802_11_parse_elems(wpa_bss_ie_ptr(bss),
++				   bss->ie_len ? bss->ie_len :
++				   bss->beacon_ie_len,
++				   &elems, 0) == ParseFailed)
++		return false;
++
++	for (i = 0; i < elems.ttlm_num && i < EHT_TTLM_MAX_ELEMS; i++) {
++		if (wpa_bss_adv_ttlm_disables(elems.ttlm[i], elems.ttlm_len[i],
++					      bss->mld_link_id))
++			return true;
++	}
++
++	return false;
++}
++
++
++/* Some APs send no Beacon frame on a disabled link, so the entry of that link
++ * can predate the mapping, and only the RNR of a partner link shows it. */
++static bool wpa_bss_rnr_disables_link(struct wpa_supplicant *wpa_s,
++				      struct wpa_bss *bss)
++{
++	struct wpa_bss *other;
++
++	dl_list_for_each(other, &wpa_s->bss, struct wpa_bss, list) {
++		if (ether_addr_equal(other->mld_addr, bss->mld_addr) &&
++		    os_reltime_before(&bss->last_update, &other->last_update) &&
++		    (other->valid_links & BIT(bss->mld_link_id)) &&
++		    other->mld_links[bss->mld_link_id].disabled)
++			return true;
++	}
++
++	return false;
++}
++
++
++/**
++ * wpa_bss_assoc_link_disabled - Whether the link of a BSS is disabled
++ * @wpa_s: Pointer to wpa_supplicant data
++ * @bss: BSS table entry
++ * Returns: true if the AP MLD of @bss advertises the link of @bss as disabled
++ *
++ * A non-AP MLD that is not associated shall not send an Authentication or a
++ * (Re)Association Request frame on a disabled link (IEEE Std 802.11be-2024,
++ * 35.3.7.5.2), so such a link cannot be the association link.
++ */
++bool wpa_bss_assoc_link_disabled(struct wpa_supplicant *wpa_s,
++				 struct wpa_bss *bss)
++{
++#ifdef CONFIG_TESTING_OPTIONS
++	if (wpa_s->ignore_link_disabled)
++		return false;
++#endif /* CONFIG_TESTING_OPTIONS */
++
++	if (!bss->valid_links)
++		return false;
++
++	return wpa_bss_ttlm_disables_link(bss) ||
++		wpa_bss_rnr_disables_link(wpa_s, bss);
++}
++
++
+ #ifndef CONFIG_NO_WPA
+ 
+ static bool wpa_bss_supported_cipher(struct wpa_supplicant *wpa_s,
+--- a/wpa_supplicant/bss.h
++++ b/wpa_supplicant/bss.h
+@@ -236,6 +236,8 @@ void wpa_bss_parse_basic_ml_element(stru
+ 				    struct wpa_bss *bss);
+ u16 wpa_bss_parse_reconf_ml_element(struct wpa_supplicant *wpa_s,
+ 				    struct wpa_bss *bss);
++bool wpa_bss_assoc_link_disabled(struct wpa_supplicant *wpa_s,
++				 struct wpa_bss *bss);
+ 
+ const u8 * wpa_bss_get_rsne(struct wpa_supplicant *wpa_s,
+ 			    const struct wpa_bss *bss, struct wpa_ssid *ssid,
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -766,6 +766,8 @@ static int wpa_supplicant_ctrl_iface_set
+ 		wpa_s->ignore_assoc_disallow = !!atoi(value);
+ 		wpa_drv_ignore_assoc_disallow(wpa_s,
+ 					      wpa_s->ignore_assoc_disallow);
++	} else if (os_strcasecmp(cmd, "ignore_link_disabled") == 0) {
++		wpa_s->ignore_link_disabled = !!atoi(value);
+ 	} else if (os_strcasecmp(cmd, "disable_sa_query") == 0) {
+ 		wpa_s->disable_sa_query = !!atoi(value);
+ 	} else if (os_strcasecmp(cmd, "ignore_sae_h2e_only") == 0) {
+@@ -9269,6 +9271,7 @@ static void wpa_supplicant_ctrl_iface_fl
+ 	wpa_s->p2p_go_csa_on_inv = 0;
+ 	wpa_s->ignore_auth_resp = 0;
+ 	wpa_s->ignore_assoc_disallow = 0;
++	wpa_s->ignore_link_disabled = 0;
+ 	wpa_s->disable_sa_query = 0;
+ 	wpa_s->testing_resend_assoc = 0;
+ 	wpa_s->ignore_sae_h2e_only = 0;
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -1843,6 +1843,13 @@ skip_assoc_disallow:
+ 		return false;
+ 	}
+ 
++	if (!link && wpa_bss_assoc_link_disabled(wpa_s, bss)) {
++		if (debug_print)
++			wpa_dbg(wpa_s, MSG_DEBUG,
++				"   skip - ML link disabled by the AP MLD");
++		return false;
++	}
++
+ 	/* Matching configuration found */
+ 	return true;
+ }
+@@ -5610,7 +5617,8 @@ static void wpa_supplicant_event_disasso
+ 	    !disallowed_ssid(wpa_s, fast_reconnect->ssid,
+ 			     fast_reconnect->ssid_len) &&
+ 	    !wpas_temp_disabled(wpa_s, fast_reconnect_ssid) &&
+-	    !wpa_is_bss_tmp_disallowed(wpa_s, fast_reconnect)) {
++	    !wpa_is_bss_tmp_disallowed(wpa_s, fast_reconnect) &&
++	    !wpa_bss_assoc_link_disabled(wpa_s, fast_reconnect)) {
+ #ifndef CONFIG_NO_SCAN_PROCESSING
+ 		wpa_dbg(wpa_s, MSG_DEBUG, "Try to reconnect to the same BSS");
+ 		if (wpa_supplicant_connect(wpa_s, fast_reconnect,
+--- a/wpa_supplicant/sme.c
++++ b/wpa_supplicant/sme.c
+@@ -1357,6 +1357,20 @@ static void wpas_ml_handle_removed_links
+ 
+ 
+ #ifdef CONFIG_TESTING_OPTIONS
++static bool wpas_ml_link_disabled(struct wpa_supplicant *wpa_s, u8 link_id)
++{
++	struct wpa_bss *bss = wpa_s->links[link_id].bss;
++
++	if (!bss || !wpa_bss_assoc_link_disabled(wpa_s, bss))
++		return false;
++
++	wpa_printf(MSG_DEBUG,
++		   "MLD: Link %u disabled by the AP MLD, not the association link",
++		   link_id);
++	return true;
++}
++
++
+ static struct wpa_bss * wpas_ml_connect_pref(struct wpa_supplicant *wpa_s,
+ 					     struct wpa_bss *bss,
+ 					     struct wpa_ssid *ssid)
+@@ -1375,7 +1389,8 @@ static struct wpa_bss * wpas_ml_connect_
+ 
+ 	if (!is_zero_ether_addr(wpa_s->conf->mld_connect_bssid_pref)) {
+ 		for_each_link(wpa_s->valid_links, i) {
+-			if (wpa_s->mlo_assoc_link_id == i)
++			if (wpa_s->mlo_assoc_link_id == i ||
++			    wpas_ml_link_disabled(wpa_s, i))
+ 				continue;
+ 
+ 			if (ether_addr_equal(
+@@ -1406,7 +1421,8 @@ static struct wpa_bss * wpas_ml_connect_
+ 	}
+ 
+ 	for_each_link(wpa_s->valid_links, i) {
+-		if (wpa_s->mlo_assoc_link_id == i)
++		if (wpa_s->mlo_assoc_link_id == i ||
++		    wpas_ml_link_disabled(wpa_s, i))
+ 			continue;
+ 
+ 		if (wpa_s->links[i].freq >= low && wpa_s->links[i].freq <= high)
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -1498,6 +1498,7 @@ struct wpa_supplicant {
+ 	unsigned int p2p_go_csa_on_inv:1;
+ 	unsigned int ignore_auth_resp:1;
+ 	unsigned int ignore_assoc_disallow:1;
++	unsigned int ignore_link_disabled:1;
+ 	unsigned int disable_sa_query:1;
+ 	unsigned int testing_resend_assoc:1;
+ 	unsigned int ignore_sae_h2e_only:1;

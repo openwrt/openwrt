@@ -1,0 +1,167 @@
+From ec27695b0e5ca5360c7ed6d677fbc8e3cb13057b Mon Sep 17 00:00:00 2001
+From: Benjamin Berg <benjamin.berg@intel.com>
+Date: Tue, 15 Sep 2026 15:19:33 +0200
+Subject: [PATCH] wifi: mac80211: pass station to ieee80211_tx_skb_tid
+
+The station may be relevant for queuing and will also generally be
+resolved in some cases. However, we want to be able to prevent looking
+up the station based on the address.
+
+Add a station parameter, which can be set to the correct station, to an
+error value to prevent station lookup or to NULL to get the old
+behaviour where the address is used to find the appropriate station.
+
+Also disable the station lookup for ieee80211_tx_skb_tid_band already as
+it does not make any sense to find a station when doing an off-channel
+transmit.
+
+Signed-off-by: Benjamin Berg <benjamin.berg@intel.com>
+Link: https://patch.msgid.link/20260915151925.759b6144ddf9.Ib7be90db0d3712d14e7a292023ff3d922baef860@changeid
+Signed-off-by: Johannes Berg <johannes.berg@intel.com>
+---
+ net/mac80211/agg-tx.c      |  4 ++--
+ net/mac80211/ht.c          |  2 +-
+ net/mac80211/ieee80211_i.h | 11 +++++++----
+ net/mac80211/offchannel.c  |  2 +-
+ net/mac80211/rx.c          |  2 +-
+ net/mac80211/tdls.c        |  2 +-
+ net/mac80211/tx.c          | 10 ++++++----
+ 7 files changed, 19 insertions(+), 14 deletions(-)
+
+--- a/net/mac80211/agg-tx.c
++++ b/net/mac80211/agg-tx.c
+@@ -98,7 +98,7 @@ static void ieee80211_send_addba_request
+ 	if (sta->sta.deflink.he_cap.has_he)
+ 		ieee80211_add_addbaext(skb, 0, agg_size);
+ 
+-	ieee80211_tx_skb_tid(sdata, skb, tid, -1);
++	ieee80211_tx_skb_tid(sdata, skb, NULL, tid, -1);
+ }
+ 
+ void ieee80211_send_bar(struct ieee80211_vif *vif, u8 *ra, u16 tid, u16 ssn)
+@@ -127,7 +127,7 @@ void ieee80211_send_bar(struct ieee80211
+ 
+ 	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_INTFL_DONT_ENCRYPT |
+ 					IEEE80211_TX_CTL_REQ_TX_STATUS;
+-	ieee80211_tx_skb_tid(sdata, skb, tid, -1);
++	ieee80211_tx_skb_tid(sdata, skb, NULL, tid, -1);
+ }
+ EXPORT_SYMBOL(ieee80211_send_bar);
+ 
+--- a/net/mac80211/ht.c
++++ b/net/mac80211/ht.c
+@@ -545,7 +545,7 @@ int ieee80211_send_smps_action(struct ie
+ 	info->status_data = IEEE80211_STATUS_TYPE_SMPS |
+ 			    u16_encode_bits(status_link_id << 2 | smps,
+ 					    IEEE80211_STATUS_SUBDATA_MASK);
+-	ieee80211_tx_skb_tid(sdata, skb, 7, link_id);
++	ieee80211_tx_skb_tid(sdata, skb, NULL, 7, link_id);
+ 
+ 	return 0;
+ }
+--- a/net/mac80211/ieee80211_i.h
++++ b/net/mac80211/ieee80211_i.h
+@@ -2476,7 +2476,8 @@ void ieee80211_xmit(struct ieee80211_sub
+ 		    struct sta_info *sta, struct sk_buff *skb);
+ 
+ void __ieee80211_tx_skb_tid_band(struct ieee80211_sub_if_data *sdata,
+-				 struct sk_buff *skb, int tid, int link_id,
++				 struct sk_buff *skb, struct sta_info *sta,
++				 int tid, int link_id,
+ 				 enum nl80211_band band);
+ 
+ static inline bool ieee80211_require_encrypted_assoc(__le16 fc,
+@@ -2498,18 +2499,20 @@ ieee80211_tx_skb_tid_band(struct ieee802
+ 			  enum nl80211_band band)
+ {
+ 	rcu_read_lock();
+-	__ieee80211_tx_skb_tid_band(sdata, skb, tid, -1, band);
++	__ieee80211_tx_skb_tid_band(sdata, skb, ERR_PTR(-ENOENT),
++				    tid, -1, band);
+ 	rcu_read_unlock();
+ }
+ 
+ void ieee80211_tx_skb_tid(struct ieee80211_sub_if_data *sdata,
+-			  struct sk_buff *skb, int tid, int link_id);
++			  struct sk_buff *skb, struct sta_info *sta,
++			  int tid, int link_id);
+ 
+ static inline void ieee80211_tx_skb(struct ieee80211_sub_if_data *sdata,
+ 				    struct sk_buff *skb)
+ {
+ 	/* Send all internal mgmt frames on VO. Accordingly set TID to 7. */
+-	ieee80211_tx_skb_tid(sdata, skb, 7, -1);
++	ieee80211_tx_skb_tid(sdata, skb, NULL, 7, -1);
+ }
+ 
+ /**
+--- a/net/mac80211/offchannel.c
++++ b/net/mac80211/offchannel.c
+@@ -1031,7 +1031,7 @@ int ieee80211_mgmt_tx(struct wiphy *wiph
+ 	}
+ 
+ 	if (!need_offchan) {
+-		ieee80211_tx_skb_tid(sdata, skb, 7, link_id);
++		ieee80211_tx_skb_tid(sdata, skb, NULL, 7, link_id);
+ 		ret = 0;
+ 		goto out_unlock;
+ 	}
+--- a/net/mac80211/rx.c
++++ b/net/mac80211/rx.c
+@@ -4128,7 +4128,7 @@ ieee80211_rx_h_action_return(struct ieee
+ 					local->hw.offchannel_tx_hw_queue;
+ 		}
+ 
+-		__ieee80211_tx_skb_tid_band(rx->sdata, nskb, 7, -1,
++		__ieee80211_tx_skb_tid_band(rx->sdata, nskb, rx->sta, 7, -1,
+ 					    status->band);
+ 	}
+ 
+--- a/net/mac80211/tdls.c
++++ b/net/mac80211/tdls.c
+@@ -1066,7 +1066,7 @@ ieee80211_tdls_prep_mgmt_packet(struct w
+ 	}
+ 
+ 	if (action_code == WLAN_PUB_ACTION_TDLS_DISCOVER_RES) {
+-		ieee80211_tx_skb_tid(sdata, skb, 7, link_id);
++		ieee80211_tx_skb_tid(sdata, skb, sta, 7, link_id);
+ 		return 0;
+ 	}
+ 
+--- a/net/mac80211/tx.c
++++ b/net/mac80211/tx.c
+@@ -6480,7 +6480,8 @@ void ieee80211_unreserve_tid(struct ieee
+ EXPORT_SYMBOL(ieee80211_unreserve_tid);
+ 
+ void __ieee80211_tx_skb_tid_band(struct ieee80211_sub_if_data *sdata,
+-				 struct sk_buff *skb, int tid, int link_id,
++				 struct sk_buff *skb, struct sta_info *sta,
++				 int tid, int link_id,
+ 				 enum nl80211_band band)
+ {
+ 	const struct ieee80211_hdr *hdr = (void *)skb->data;
+@@ -6532,12 +6533,13 @@ void __ieee80211_tx_skb_tid_band(struct
+ 	 */
+ 	local_bh_disable();
+ 	IEEE80211_SKB_CB(skb)->band = band;
+-	ieee80211_xmit(sdata, NULL, skb);
++	ieee80211_xmit(sdata, sta, skb);
+ 	local_bh_enable();
+ }
+ 
+ void ieee80211_tx_skb_tid(struct ieee80211_sub_if_data *sdata,
+-			  struct sk_buff *skb, int tid, int link_id)
++			  struct sk_buff *skb, struct sta_info *sta,
++			  int tid, int link_id)
+ {
+ 	struct ieee80211_chanctx_conf *chanctx_conf;
+ 	enum nl80211_band band;
+@@ -6563,7 +6565,7 @@ void ieee80211_tx_skb_tid(struct ieee802
+ 		band = 0;
+ 	}
+ 
+-	__ieee80211_tx_skb_tid_band(sdata, skb, tid, link_id, band);
++	__ieee80211_tx_skb_tid_band(sdata, skb, sta, tid, link_id, band);
+ 	rcu_read_unlock();
+ }
+ 

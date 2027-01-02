@@ -1,0 +1,114 @@
+From ff908191c22959118c0577e87722e0d51934ff03 Mon Sep 17 00:00:00 2001
+From: Georgi Valkov <gvalkov@gmail.com>
+Date: Wed, 16 Dec 2026 17:41:39 +0200
+Subject: [PATCH 1/2] wifi: mwifiex: sdio: fix NULL dereference and deadlock in
+ mwifiex_sdio_work()
+
+When a firmware command times out during initialization (seen on
+88W8887 with a FUNC_INIT command), mwifiex_cmd_timeout_func() requests
+both a device dump and a card reset. Both are handled by the same
+work item, mwifiex_sdio_work(), which first runs the (slow) firmware
+dump and afterwards the card reset.
+
+At the same time the failed command wakes up _mwifiex_fw_dpc(), which
+takes its error path and calls mwifiex_unregister_dev(). That sets
+card->adapter to NULL while the work is still running the dump. The
+work then re-reads card->adapter for the card reset and passes NULL to
+mwifiex_sdio_card_reset_work(), which dereferences adapter->card:
+
+  Unable to handle kernel NULL pointer dereference at virtual address
+    00000068
+  PC is at mwifiex_sdio_work+0x1d4/0x88c [mwifiex_sdio]
+  Workqueue: events mwifiex_sdio_work [mwifiex_sdio]
+  Kernel panic - not syncing: Fatal exception
+
+If the dump finishes before mwifiex_unregister_dev() runs, the work
+reaches mwifiex_shutdown_sw() with a valid adapter instead, and blocks
+in wait_for_completion(adapter->fw_done). That completion is only
+signalled at the very end of _mwifiex_fw_dpc(), after mwifiex_unregister()
+has called cancel_work_sync() on this same work, so both sides wait
+for each other forever.
+
+Fix both by reading card->adapter only once in the work, and by waiting
+for fw_done in short slices, giving up as soon as the device has been
+unregistered. Also clear a pending card reset request in
+mwifiex_unregister_dev().
+
+Using the adapter pointer after it has been read is safe because the
+adapter is only freed after mwifiex_cleanup_sdio() has called
+cancel_work_sync() on this work.
+
+Signed-off-by: Georgi Valkov <gvalkov@gmail.com>
+---
+ drivers/net/wireless/marvell/mwifiex/sdio.c | 50 ++++++++++++++++++---
+ 1 file changed, 45 insertions(+), 5 deletions(-)
+
+--- a/drivers/net/wireless/marvell/mwifiex/sdio.c
++++ b/drivers/net/wireless/marvell/mwifiex/sdio.c
+@@ -2468,7 +2468,16 @@ mwifiex_unregister_dev(struct mwifiex_ad
+ 	struct sdio_mmc_card *card = adapter->card;
+ 
+ 	if (adapter->card) {
+-		card->adapter = NULL;
++		/*
++		 * mwifiex_sdio_work() may be running or queued at this point
++		 * (e.g. started by the command timeout handler while the
++		 * firmware init is failing). Tell it that the adapter is gone.
++		 * The adapter itself stays allocated until cleanup_if() has
++		 * returned from cancel_work_sync(), so a pointer the work has
++		 * already read remains valid.
++		 */
++		clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET, &card->work_flags);
++		WRITE_ONCE(card->adapter, NULL);
+ 		sdio_claim_host(card->func);
+ 		sdio_disable_func(card->func);
+ 		sdio_release_host(card->func);
+@@ -3018,13 +3027,44 @@ static void mwifiex_sdio_work(struct wor
+ {
+ 	struct sdio_mmc_card *card =
+ 		container_of(work, struct sdio_mmc_card, work);
++	struct mwifiex_adapter *adapter;
++
++	/*
++	 * card->adapter is cleared by mwifiex_unregister_dev() when the
++	 * firmware init fails or the device is removed, which can happen
++	 * at any time while this work runs. Read it only once and bail out
++	 * if the adapter is already gone.
++	 */
++	adapter = READ_ONCE(card->adapter);
++	if (!adapter)
++		return;
+ 
+ 	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_DEVICE_DUMP,
+ 			       &card->work_flags))
+-		mwifiex_sdio_device_dump_work(card->adapter);
+-	if (test_and_clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET,
+-			       &card->work_flags))
+-		mwifiex_sdio_card_reset_work(card->adapter);
++		mwifiex_sdio_device_dump_work(adapter);
++
++	if (!test_and_clear_bit(MWIFIEX_IFACE_WORK_CARD_RESET,
++				&card->work_flags))
++		return;
++
++	/*
++	 * mwifiex_shutdown_sw() waits for the firmware init to finish. If
++	 * the init failed, _mwifiex_fw_dpc() only completes fw_done after
++	 * mwifiex_unregister() has called cancel_work_sync() on this work,
++	 * so waiting unconditionally would deadlock. Wait in slices and give
++	 * up once the device has been unregistered: the adapter is about to
++	 * be freed, so there is nothing left to reset.
++	 */
++	while (!wait_for_completion_timeout(adapter->fw_done,
++					    msecs_to_jiffies(100))) {
++		if (!READ_ONCE(card->adapter))
++			return;
++	}
++
++	if (!READ_ONCE(card->adapter))
++		return;
++
++	mwifiex_sdio_card_reset_work(adapter);
+ }
+ 
+ /* This function resets the card */

@@ -1,0 +1,96 @@
+#!/usr/bin/ucode
+import * as nl from "nl80211";
+
+let verbose = false;
+for (let arg in ARGV) {
+	switch (arg) {
+	case "-v":
+	case "--verbose":
+		verbose = true;
+		break;
+	case "-h":
+	case "--help":
+		printf("Usage: iwregget [-v|--verbose] [-h|--help]\n" +
+		       "  -v, --verbose  Show channel ranges and exact dBm\n" +
+		       "  -h, --help     Display this help message\n");
+		exit(0);
+	default:
+		warn(`Unknown option: ${arg}\n`);
+		exit(1);
+	}
+}
+
+function add_chans(chans, f_start, f_end, c_min, c_max, step, base, hw) {
+	for (let c = c_min; c <= c_max; c += step) {
+		let freq = base + c * 5;
+		if (freq - hw >= f_start && freq + hw <= f_end)
+			push(chans, c);
+	}
+}
+
+function get_chan_range(f_start, f_end) {
+	let chans = [];
+	if (f_end <= 2500) {
+		add_chans(chans, f_start, f_end, 1, 13, 1, 2407, 10);
+		if (2474 >= f_start && 2494 <= f_end)
+			push(chans, 14);
+	} else if (f_start >= 5000 && f_end <= 5900) {
+		add_chans(chans, f_start, f_end, 36, 64, 4, 5000, 10);
+		add_chans(chans, f_start, f_end, 100, 144, 4, 5000, 10);
+		add_chans(chans, f_start, f_end, 149, 177, 4, 5000, 10);
+	} else if (f_start >= 5900 && f_end <= 7200) {
+		add_chans(chans, f_start, f_end, 1, 233, 4, 5950, 10);
+	} else if (f_start >= 57000) {
+		for (let c = 1; c <= 6; c++) {
+			let freq = 56160 + c * 2160;
+			if (freq - 1080 >= f_start && freq + 1080 <= f_end)
+				push(chans, c);
+		}
+	}
+
+	if (!length(chans))
+		return "";
+	return (length(chans) == 1) ? ` [ch ${chans[0]}]` : ` [ch ${chans[0]}-${chans[-1]}]`;
+}
+
+let dfs_regions = ["DFS-UNSET", "DFS-FCC", "DFS-ETSI", "DFS-JP"];
+let flag_list = [
+	"NO-OFDM", "NO-CCK", "NO-INDOOR", "NO-OUTDOOR", "DFS", "PTP-ONLY",
+	"PTMP-ONLY", "NO-IR", null, null, null, "AUTO-BW", "IR-CONCURRENT",
+	"NO-HT40MINUS", "NO-HT40PLUS", "NO-80MHZ", "NO-160MHZ", "NO-HE",
+	"NO-320MHZ", "NO-EHT", "PSD", "DFS-CONCURRENT", "NO-6GHZ-VLP-CLIENT",
+	"NO-6GHZ-AFC-CLIENT", "ALLOW-6GHZ-VLP-AP", "ALLOW-20MHZ-ACTIVITY", "NO-UHR"
+];
+
+function print_reg(res, label) {
+	let dfs = (res.dfs_region != null && dfs_regions[res.dfs_region]) ? ` ${dfs_regions[res.dfs_region]}` : "";
+	printf("%s\ncountry %s:%s\n", label, res.reg_alpha2 || "00", dfs);
+
+	for (let r in (res.reg_rules || [])) {
+		let s = r.freq_range_start / 1000, e = r.freq_range_end / 1000, bw = r.freq_range_max_bw / 1000;
+		let pwr = r.power_rule_max_eirp, gain = r.power_rule_max_ant_gain, f = r.reg_rule_flags || 0;
+		let flags = filter(flag_list, (name, bit) => name && (f & (1 << bit)));
+		let f_str = length(flags) ? ", " + join(", ", flags) : "";
+		let has_cac = ((f & 16) || r.dfs_cac_time > 0);
+
+		if (verbose) {
+			let p_str = (gain > 0) ? sprintf("(%.2f dBi, %.2f dBm)", gain / 100.0, pwr / 100.0) : sprintf("%.2f dBm", pwr / 100.0);
+			printf(" (%d-%d @ %d)%s, %s%s%s\n", s, e, bw, get_chan_range(s, e), p_str, has_cac ? `, (${r.dfs_cac_time || 0} ms)` : "", f_str);
+		} else {
+			printf("\t(%d - %d @ %d), (%s, %d), %s%s\n", s, e, bw, (gain > 0) ? gain / 100 : "N/A", pwr / 100, has_cac ? `(${r.dfs_cac_time || 0} ms)` : "(N/A)", f_str);
+		}
+	}
+	printf("\n");
+}
+
+let regs = nl.request(nl.const.NL80211_CMD_GET_REG, nl.const.NLM_F_DUMP);
+if (!regs) {
+	warn(`Failed to get regulatory domain: ${nl.error()}\n`);
+	exit(1);
+}
+
+for (let res in regs) {
+	if (res) {
+		print_reg(res, (res.wiphy != null) ? `phy#${res.wiphy}` : "global");
+	}
+}

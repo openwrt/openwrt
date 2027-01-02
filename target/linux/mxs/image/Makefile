@@ -74,7 +74,7 @@ define Device/i2se_duckbill
   SOC := imx28
   KERNEL := kernel-bin
   DEVICE_DTS := imx28-duckbill imx28-duckbill-2 imx28-duckbill-2-485 imx28-duckbill-2-spi
-  IMAGE/sdcard.img.gz = mxs-ext4-rootfs-with-boot | mxs-sdcard-ext4-ext4 | append-metadata | gzip
+  IMAGE/sdcard.img.gz = mxs-ext4-rootfs-with-boot | mxs-sdcard-ext4-ext4 | append-metadata | libdeflate-gzip
 endef
 TARGET_DEVICES += i2se_duckbill
 
@@ -82,11 +82,12 @@ define Device/olinuxino_maxi
   DEVICE_VENDOR := Olimex
   DEVICE_MODEL := OLinuXino Maxi
   DEVICE_PACKAGES := kmod-usb-net-smsc95xx kmod-pinctrl-mcp23s08-i2c \
-	kmod-pinctrl-mcp23s08-spi kmod-leds-gpio kmod-sound-core audio-support
+	kmod-pinctrl-mcp23s08-spi kmod-leds-gpio kmod-sound-core \
+	kmod-sound-soc-mxs-builtin audio-support
   SUPPORTED_DEVICES := olimex,imx23-olinuxino
   SOC := imx23
   DEVICE_DTS := imx23-olinuxino
-  IMAGE/sdcard.img.gz = mxs-sdcard-vfat-ext4 | append-metadata | gzip
+  IMAGE/sdcard.img.gz = mxs-sdcard-vfat-ext4 | append-metadata | libdeflate-gzip
 endef
 TARGET_DEVICES += olinuxino_maxi
 
@@ -98,7 +99,7 @@ define Device/olinuxino_micro
   SUPPORTED_DEVICES := olimex,imx23-olinuxino
   SOC := imx23
   DEVICE_DTS := imx23-olinuxino
-  IMAGE/sdcard.img.gz = mxs-sdcard-vfat-ext4 | append-metadata | gzip
+  IMAGE/sdcard.img.gz = mxs-sdcard-vfat-ext4 | append-metadata | libdeflate-gzip
 endef
 TARGET_DEVICES += olinuxino_micro
 

@@ -1,0 +1,515 @@
+From: Ramasamy Kaliappan <ramasamy.kaliappan@oss.qualcomm.com>
+Date: Thu, 6 Aug 2026 22:01:43 +0530
+Subject: [PATCH] hostapd: Handle no_sta flag in auth
+
+Use the driver-provided no_sta indication on received authentication
+frames to determine the correct reply address and whether replies
+should be sent to the MLD address or to the source address.
+
+The no_sta flag is set when the kernel has no station entry for the
+received frame or when a frame should be transmitted without using a
+known station entry.
+
+When handling authentication frames, this flag is used to determine
+whether MLD address translation was applied and to ensure that responses
+are sent to the corresponding MLD address. Otherwise,
+the response is sent to the source address of the received frame.
+
+Signed-off-by: Ramasamy Kaliappan <ramasamy.kaliappan@oss.qualcomm.com>
+Link: https://patchwork.ozlabs.org/project/hostap/patch/20260806163147.808172-3-ramasamy.kaliappan@oss.qualcomm.com/
+[nbd: use the attribute name NL80211_ATTR_FRAME_NO_STA of the merged
+ kernel series; read sta->auth_reply_addr in handle_auth_sae() only for
+ a STA entry; declare mld_addr only with CONFIG_IEEE80211BE]
+Signed-off-by: Felix Fietkau <nbd@nbd.name>
+---
+--- a/src/ap/ap_drv_ops.c
++++ b/src/ap/ap_drv_ops.c
+@@ -925,6 +925,26 @@ int hostapd_drv_set_key(const char *ifna
+ }
+ 
+ 
++int hostapd_drv_send_mgmt_resp(struct hostapd_data *hapd,
++			  const void *msg, size_t len, int noack,
++			  const u16 *csa_offs, size_t csa_offs_len,
++			  int no_encrypt, bool drv_no_sta)
++{
++	int link_id = -1;
++
++#ifdef CONFIG_IEEE80211BE
++	if (hapd->conf->mld_ap)
++		link_id = hapd->mld_link_id;
++#endif /* CONFIG_IEEE80211BE */
++
++	if (!hapd->driver || !hapd->driver->send_mlme || !hapd->drv_priv)
++		return 0;
++	return hapd->driver->send_mlme(hapd->drv_priv, msg, len, noack, 0,
++				       csa_offs, csa_offs_len, no_encrypt, 0,
++				       link_id, drv_no_sta);
++}
++
++
+ int hostapd_drv_send_mlme(struct hostapd_data *hapd,
+ 			  const void *msg, size_t len, int noack,
+ 			  const u16 *csa_offs, size_t csa_offs_len,
+@@ -941,7 +961,7 @@ int hostapd_drv_send_mlme(struct hostapd
+ 		return 0;
+ 	return hapd->driver->send_mlme(hapd->drv_priv, msg, len, noack, 0,
+ 				       csa_offs, csa_offs_len, no_encrypt, 0,
+-				       link_id);
++				       link_id, false);
+ }
+ 
+ 
+--- a/src/ap/ap_drv_ops.h
++++ b/src/ap/ap_drv_ops.h
+@@ -103,6 +103,10 @@ int hostapd_drv_set_key(const char *ifna
+ 			int key_idx, int vlan_id, int set_tx,
+ 			const u8 *seq, size_t seq_len,
+ 			const u8 *key, size_t key_len, enum key_flag key_flag);
++int hostapd_drv_send_mgmt_resp(struct hostapd_data *hapd,
++			       const void *msg, size_t len, int noack,
++			       const u16 *csa_offs, size_t csa_offs_len,
++			       int no_encrypt, bool drv_no_sta);
+ int hostapd_drv_send_mlme(struct hostapd_data *hapd,
+ 			  const void *msg, size_t len, int noack,
+ 			  const u16 *csa_offs, size_t csa_offs_len,
+--- a/src/ap/hostapd.h
++++ b/src/ap/hostapd.h
+@@ -173,6 +173,7 @@ struct hostapd_neighbor_entry {
+ struct hostapd_sae_commit_queue {
+ 	struct dl_list list;
+ 	int rssi;
++	bool no_sta;
+ 	size_t len;
+ 	u8 msg[];
+ };
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -88,7 +88,7 @@ static void pasn_fils_auth_resp(struct h
+ 
+ static void handle_auth(struct hostapd_data *hapd,
+ 			const struct ieee80211_mgmt *mgmt, size_t len,
+-			int rssi, int from_queue);
++			int rssi, int from_queue, bool no_sta);
+ static int add_associated_sta(struct hostapd_data *hapd,
+ 			      struct sta_info *sta, int reassoc);
+ #ifdef CONFIG_IEEE8021X_AUTH
+@@ -1012,10 +1012,10 @@ static int send_auth_reply(struct hostap
+ 		    sta && sta->sae_postponed_commit) {
+ 			wpa_printf(MSG_DEBUG,
+ 				   "TESTING: Send postponed SAE Commit first, immediately followed by SAE Confirm");
+-			if (hostapd_drv_send_mlme(hapd,
+-						  sta->sae_postponed_commit,
+-						  sta->sae_postponed_commit_len,
+-						  0, NULL, 0, 0) < 0)
++			if (hostapd_drv_send_mgmt_resp(hapd,
++						       sta->sae_postponed_commit,
++						       sta->sae_postponed_commit_len,
++						       0, NULL, 0, 0, sta->no_sta) < 0)
+ 				wpa_printf(MSG_INFO, "send_auth_reply: send failed");
+ 			else
+ 				sta->last_tx_auth_status =
+@@ -1093,7 +1093,8 @@ static int send_auth_reply(struct hostap
+ 
+ #endif /* CONFIG_IEEE8021X_AUTH */
+ 
+-	if (hostapd_drv_send_mlme(hapd, reply, rlen, 0, NULL, 0, 0) < 0) {
++	if (hostapd_drv_send_mgmt_resp(hapd, reply, rlen, 0, NULL, 0, 0,
++				       sta ? sta->no_sta : false) < 0) {
+ 		wpa_printf(MSG_INFO, "send_auth_reply: send failed");
+ 	} else {
+ 		if (sta)
+@@ -1101,6 +1102,9 @@ static int send_auth_reply(struct hostap
+ 		reply_res = WLAN_STATUS_SUCCESS;
+ 	}
+ 
++	if (sta)
++		sta->no_sta = false;
++
+ 	os_free(buf);
+ 
+ 	return reply_res;
+@@ -1136,11 +1140,12 @@ static void handle_auth_ft_finish(void *
+ 	struct sta_info *sta;
+ 	int reply_res;
+ 
+-	reply_res = send_auth_reply(hapd, NULL, dst, WLAN_AUTH_FT,
++	sta = ap_get_sta(hapd, dst);
++	reply_res = send_auth_reply(hapd, NULL,
++				    sta ? sta->auth_reply_addr : dst,
++				    WLAN_AUTH_FT,
+ 				    auth_transaction, status, ies, ies_len,
+ 				    "auth-ft-finish");
+-
+-	sta = ap_get_sta(hapd, dst);
+ 	if (sta == NULL)
+ 		return;
+ 
+@@ -1713,7 +1718,7 @@ static int auth_sae_send_commit(struct h
+ 		status = hapd->conf->sae_commit_status;
+ 	}
+ #endif /* CONFIG_TESTING_OPTIONS */
+-	reply_res = send_auth_reply(hapd, sta, sta->addr,
++	reply_res = send_auth_reply(hapd, sta, sta->auth_reply_addr,
+ 				    WLAN_AUTH_SAE, 1,
+ 				    status, wpabuf_head(data),
+ 				    wpabuf_len(data), "sae-send-commit");
+@@ -1734,7 +1739,7 @@ static int auth_sae_send_confirm(struct
+ 	if (data == NULL)
+ 		return WLAN_STATUS_UNSPECIFIED_FAILURE;
+ 
+-	reply_res = send_auth_reply(hapd, sta, sta->addr,
++	reply_res = send_auth_reply(hapd, sta, sta->auth_reply_addr,
+ 				    WLAN_AUTH_SAE, 2,
+ 				    WLAN_STATUS_SUCCESS, wpabuf_head(data),
+ 				    wpabuf_len(data), "sae-send-confirm");
+@@ -2365,6 +2370,10 @@ static void handle_auth_sae(struct hosta
+ 	const u8 *pos, *end;
+ 	int sta_removed = 0;
+ 	bool success_status;
++	const u8 *dst = NULL;
++
++	if (sta)
++		dst = sta->no_sta ? mgmt->sa : sta->auth_reply_addr;
+ 
+ 	if (!groups) {
+ 		groups = default_groups;
+@@ -2379,7 +2388,7 @@ static void handle_auth_sae(struct hosta
+ 		pos = mgmt->u.auth.variable;
+ 		end = ((const u8 *) mgmt) + len;
+ 		resp = status_code;
+-		send_auth_reply(hapd, sta, sta->addr,
++		send_auth_reply(hapd, sta, dst,
+ 				WLAN_AUTH_SAE,
+ 				auth_transaction, resp, pos, end - pos,
+ 				"auth-sae-reflection-attack");
+@@ -2389,7 +2398,7 @@ static void handle_auth_sae(struct hosta
+ 	if (hapd->conf->sae_commit_override &&
+ 	    auth_transaction == WLAN_AUTH_TR_SEQ_SAE_COMMIT) {
+ 		wpa_printf(MSG_DEBUG, "SAE: TESTING - commit override");
+-		send_auth_reply(hapd, sta, sta->addr,
++		send_auth_reply(hapd, sta, dst,
+ 				WLAN_AUTH_SAE,
+ 				auth_transaction, resp,
+ 				wpabuf_head(hapd->conf->sae_commit_override),
+@@ -2705,7 +2714,7 @@ reply:
+ 		    !data && end - pos >= 2)
+ 			data = wpabuf_alloc_copy(pos, 2);
+ 
+-		send_auth_reply(hapd, sta, sta->addr,
++		send_auth_reply(hapd, sta, dst,
+ 				WLAN_AUTH_SAE,
+ 				auth_transaction, resp,
+ 				data ? wpabuf_head(data) : (u8 *) "",
+@@ -2773,7 +2782,7 @@ void auth_sae_process_commit(void *eloop
+ 		   "SAE: Process next available message from queue");
+ 	dl_list_del(&q->list);
+ 	handle_auth(hapd, (const struct ieee80211_mgmt *) q->msg, q->len,
+-		    q->rssi, 1);
++		    q->rssi, 1, q->no_sta);
+ 	os_free(q);
+ 
+ 	if (eloop_is_timeout_registered(auth_sae_process_commit, hapd, NULL))
+@@ -2786,7 +2795,7 @@ void auth_sae_process_commit(void *eloop
+ 
+ static void auth_sae_queue(struct hostapd_data *hapd,
+ 			   const struct ieee80211_mgmt *mgmt, size_t len,
+-			   int rssi)
++			   int rssi, bool no_sta)
+ {
+ 	struct hostapd_sae_commit_queue *q, *q2;
+ 	unsigned int queue_len;
+@@ -2808,6 +2817,7 @@ static void auth_sae_queue(struct hostap
+ 		return;
+ 	q->rssi = rssi;
+ 	q->len = len;
++	q->no_sta = no_sta;
+ 	os_memcpy(q->msg, mgmt, len);
+ 
+ 	/* Check whether there is already a queued Authentication frame from the
+@@ -4652,7 +4662,7 @@ static void handle_auth_fils_finish(stru
+ 	auth_alg = (pub ||
+ 		    resp == WLAN_STATUS_FINITE_CYCLIC_GROUP_NOT_SUPPORTED) ?
+ 		WLAN_AUTH_FILS_SK_PFS : WLAN_AUTH_FILS_SK;
+-	send_auth_reply(hapd, sta, sta->addr, auth_alg, 2, resp,
++	send_auth_reply(hapd, sta, sta->auth_reply_addr, auth_alg, 2, resp,
+ 			data ? wpabuf_head(data) : (u8 *) "",
+ 			data ? wpabuf_len(data) : 0, "auth-fils-finish");
+ 	wpabuf_free(data);
+@@ -5585,7 +5595,7 @@ static void handle_auth_pasn(struct host
+ 
+ static void handle_auth(struct hostapd_data *hapd,
+ 			const struct ieee80211_mgmt *mgmt, size_t len,
+-			int rssi, int from_queue)
++			int rssi, int from_queue, bool frame_no_sta)
+ {
+ 	u16 auth_alg, auth_transaction, status_code;
+ 	u16 resp = WLAN_STATUS_SUCCESS;
+@@ -5598,6 +5608,9 @@ static void handle_auth(struct hostapd_d
+ 	u16 seq_ctrl;
+ 	struct radius_sta rad_info;
+ 	const u8 *dst, *sa;
++#ifdef CONFIG_IEEE80211BE
++	const u8 *mld_addr;
++#endif /* CONFIG_IEEE80211BE */
+ 	bool mld_sta = false;
+ 
+ 	if (len < IEEE80211_HDRLEN + sizeof(mgmt->u.auth)) {
+@@ -5623,11 +5636,11 @@ static void handle_auth(struct hostapd_d
+ 	 * the driver so that the station MLD MAC address would be used in both
+ 	 * hostapd and the driver.
+ 	 */
+-	sa = hostapd_process_ml_auth(hapd, mgmt, len);
+-	if (sa)
++	mld_addr = hostapd_process_ml_auth(hapd, mgmt, len);
++	if (mld_addr) {
+ 		mld_sta = true;
+-	else
+-		sa = mgmt->sa;
++		sa = mld_addr;
++	}
+ #endif /* CONFIG_IEEE80211BE */
+ 
+ 	auth_alg = le_to_host16(mgmt->u.auth.auth_alg);
+@@ -5644,12 +5657,12 @@ static void handle_auth(struct hostapd_d
+ 
+ 	wpa_printf(MSG_DEBUG, "authentication: STA=" MACSTR " auth_alg=%d "
+ 		   "auth_transaction=%d status_code=%d protected=%d%s "
+-		   "seq_ctrl=0x%x%s%s",
++		   "seq_ctrl=0x%x%s%s frame_no_sta=%d",
+ 		   MAC2STR(sa), auth_alg, auth_transaction,
+ 		   status_code, !!(fc & WLAN_FC_PROTECTED),
+ 		   challenge ? " challenge" : "",
+ 		   seq_ctrl, (fc & WLAN_FC_RETRY) ? " retry" : "",
+-		   from_queue ? " (from queue)" : "");
++		   from_queue ? " (from queue)" : "", frame_no_sta);
+ 
+ #ifdef CONFIG_NO_RC4
+ 	if (auth_alg == WLAN_AUTH_SHARED_KEY) {
+@@ -5852,7 +5865,7 @@ static void handle_auth(struct hostapd_d
+ 		 * be a queued commit message from the same peer. This is needed
+ 		 * to avoid reordering Authentication frames within the same
+ 		 * SAE exchange. */
+-		auth_sae_queue(hapd, mgmt, len, rssi);
++		auth_sae_queue(hapd, mgmt, len, rssi, frame_no_sta);
+ 		return;
+ 	}
+ #endif /* CONFIG_SAE */
+@@ -5964,6 +5977,9 @@ static void handle_auth(struct hostapd_d
+ #ifdef CONFIG_MBO
+ 	sta->auth_rssi = rssi;
+ #endif /* CONFIG_MBO */
++	os_memcpy(sta->auth_reply_addr,
++		  frame_no_sta ? mgmt->sa : sa, ETH_ALEN);
++	sta->no_sta = frame_no_sta;
+ 
+ 	res = ieee802_11_set_radius_info(hapd, sta, res, &rad_info);
+ 	if (res) {
+@@ -6137,14 +6153,10 @@ static void handle_auth(struct hostapd_d
+ 	}
+ 
+  fail:
+-	dst = mgmt->sa;
+-
+-#ifdef CONFIG_IEEE80211BE
+-	if (ap_sta_is_mld(hapd, sta))
+-		dst = sta->addr;
+-#endif /* CONFIG_IEEE80211BE */
++	dst = frame_no_sta ? mgmt->sa : sa;
+ 
+-	reply_res = send_auth_reply(hapd, sta, dst, auth_alg,
++	reply_res = send_auth_reply(hapd, sta, dst,
++				    auth_alg,
+ 				    auth_alg == WLAN_AUTH_SAE ?
+ 				    auth_transaction : auth_transaction + 1,
+ 				    resp, resp_ies, resp_ies_len,
+@@ -9902,6 +9914,7 @@ int ieee802_11_mgmt(struct hostapd_data
+ 	int ret = 0;
+ 	unsigned int freq;
+ 	int ssi_signal = fi ? fi->ssi_signal : 0;
++	bool no_sta = fi ? fi->no_sta : false;
+ 
+ 	if (len < 24)
+ 		return 0;
+@@ -9994,7 +10007,7 @@ int ieee802_11_mgmt(struct hostapd_data
+ 	switch (stype) {
+ 	case WLAN_FC_STYPE_AUTH:
+ 		wpa_printf(MSG_DEBUG, "mgmt::auth");
+-		handle_auth(hapd, mgmt, len, ssi_signal, 0);
++		handle_auth(hapd, mgmt, len, ssi_signal, 0, no_sta);
+ 		ret = 1;
+ 		break;
+ 	case WLAN_FC_STYPE_ASSOC_REQ:
+--- a/src/ap/sta_info.h
++++ b/src/ap/sta_info.h
+@@ -360,6 +360,10 @@ struct sta_info {
+ 	struct link_reconf_req_list *reconf_req;
+ #endif /* CONFIG_IEEE80211BE */
+ 
++	u8 auth_reply_addr[ETH_ALEN];
++	/* Last received auth/assoc frame from driver had no_sta flag */
++	bool no_sta;
++
+ 	u16 max_idle_period; /* if nonzero, the granted BSS max idle period in
+ 			      * units of 1000 TUs */
+ 
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -3974,12 +3974,14 @@ struct wpa_driver_ops {
+ 	 *	(used only for testing purposes)
+ 	 * @wait: Time to wait off-channel for a response (in ms), or zero
+ 	 * @link_id: Link ID to use for TX, or -1 if not set
++	 * @no_sta: Valid when the kernel has no corresponding station entry
++	 *	    for the received frame
+ 	 * Returns: 0 on success, -1 on failure
+ 	 */
+ 	int (*send_mlme)(void *priv, const u8 *data, size_t data_len,
+ 			 int noack, unsigned int freq, const u16 *csa_offs,
+ 			 size_t csa_offs_len, int no_encrypt,
+-			 unsigned int wait, int link_id);
++			 unsigned int wait, int link_id, bool no_sta);
+ 
+ 	/**
+ 	 * update_ft_ies - Update FT (IEEE 802.11r) IEs
+--- a/src/drivers/driver_nl80211.c
++++ b/src/drivers/driver_nl80211.c
+@@ -173,7 +173,8 @@ static int nl80211_send_frame_cmd(struct
+ 				  const u8 *buf, size_t buf_len,
+ 				  int save_cookie, int no_cck, int no_ack,
+ 				  int offchanok, const u16 *csa_offs,
+-				  size_t csa_offs_len, int link_id);
++				  size_t csa_offs_len, int link_id,
++				  bool no_sta);
+ static int wpa_driver_nl80211_probe_req_report(struct i802_bss *bss,
+ 					       int report);
+ 
+@@ -4953,7 +4954,7 @@ static int wpa_driver_nl80211_send_mlme(
+ 					unsigned int wait_time,
+ 					const u16 *csa_offs,
+ 					size_t csa_offs_len, int no_encrypt,
+-					int link_id)
++					int link_id, bool no_sta)
+ {
+ 	struct wpa_driver_nl80211_data *drv = bss->drv;
+ 	struct ieee80211_mgmt *mgmt;
+@@ -4969,10 +4970,11 @@ static int wpa_driver_nl80211_send_mlme(
+ 	fc = le_to_host16(mgmt->frame_control);
+ 	wpa_printf(MSG_DEBUG, "nl80211: send_mlme - da=" MACSTR " sa=" MACSTR
+ 		   " bssid=" MACSTR
+-		   " noack=%d freq=%u no_cck=%d offchanok=%d wait_time=%u no_encrypt=%d fc=0x%x (%s) nlmode=%d",
++		   " noack=%d freq=%u no_cck=%d offchanok=%d wait_time=%u no_encrypt=%d fc=0x%x (%s) nlmode=%d"
++		   " no_sta=%d",
+ 		   MAC2STR(mgmt->da), MAC2STR(mgmt->sa), MAC2STR(mgmt->bssid),
+ 		   noack, freq, no_cck, offchanok, wait_time,
+-		   no_encrypt, fc, fc2str(fc), drv->nlmode);
++		   no_encrypt, fc, fc2str(fc), drv->nlmode, no_sta);
+ 
+ #ifdef CONFIG_PR
+ 	/* Route MLME TX via PD wdev if source address matches */
+@@ -5085,7 +5087,7 @@ send_frame_cmd:
+ 	wpa_printf(MSG_DEBUG, "nl80211: send_mlme -> send_frame_cmd");
+ 	res = nl80211_send_frame_cmd(bss, freq, wait_time, data, data_len,
+ 				     use_cookie, no_cck, noack, offchanok,
+-				     csa_offs, csa_offs_len, link_id);
++				     csa_offs, csa_offs_len, link_id, no_sta);
+ 	if (!res)
+ 		drv->send_frame_link_id = link_id;
+ 
+@@ -9318,7 +9320,7 @@ static int i802_sta_deauth(void *priv, c
+ 	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
+ 					    IEEE80211_HDRLEN +
+ 					    sizeof(mgmt.u.deauth), 0, 0, 0, 0,
+-					    0, NULL, 0, 0, link_id);
++					    0, NULL, 0, 0, link_id, false);
+ }
+ 
+ 
+@@ -9345,7 +9347,7 @@ static int i802_sta_disassoc(void *priv,
+ 	return wpa_driver_nl80211_send_mlme(bss, (u8 *) &mgmt,
+ 					    IEEE80211_HDRLEN +
+ 					    sizeof(mgmt.u.disassoc), 0, 0, 0, 0,
+-					    0, NULL, 0, 0, link_id);
++					    0, NULL, 0, 0, link_id, false);
+ }
+ 
+ 
+@@ -10108,7 +10110,8 @@ static int nl80211_send_frame_cmd(struct
+ 				  const u8 *buf, size_t buf_len,
+ 				  int save_cookie, int no_cck, int no_ack,
+ 				  int offchanok, const u16 *csa_offs,
+-				  size_t csa_offs_len, int link_id)
++				  size_t csa_offs_len, int link_id,
++				  bool no_sta)
+ {
+ 	struct wpa_driver_nl80211_data *drv = bss->drv;
+ 	struct nl_msg *msg;
+@@ -10132,7 +10135,8 @@ static int nl80211_send_frame_cmd(struct
+ 	    (no_ack && nla_put_flag(msg, NL80211_ATTR_DONT_WAIT_FOR_ACK)) ||
+ 	    (csa_offs && nla_put(msg, NL80211_ATTR_CSA_C_OFFSETS_TX,
+ 				 csa_offs_len * sizeof(u16), csa_offs)) ||
+-	    nla_put(msg, NL80211_ATTR_FRAME, buf_len, buf))
++	    nla_put(msg, NL80211_ATTR_FRAME, buf_len, buf) ||
++	    (no_sta && nla_put_flag(msg, NL80211_ATTR_FRAME_NO_STA)))
+ 		goto fail;
+ 
+ 	cookie = 0;
+@@ -10259,11 +10263,11 @@ static int wpa_driver_nl80211_send_actio
+ 		ret = wpa_driver_nl80211_send_mlme(bss, buf, 24 + data_len,
+ 						   0, freq, no_cck, offchanok,
+ 						   wait_time, NULL, 0, 0,
+-						   link_id);
++						   link_id, false);
+ 	else
+ 		ret = nl80211_send_frame_cmd(bss, freq, wait_time, buf,
+ 					     24 + data_len, 1, no_cck, 0,
+-					     offchanok, NULL, 0, link_id);
++					     offchanok, NULL, 0, link_id, false);
+ 
+ 	os_free(buf);
+ 	return ret;
+@@ -11554,7 +11558,7 @@ static void nl80211_send_null_frame(stru
+ 	os_memcpy(nulldata.hdr.IEEE80211_SA_FROMDS, own_addr, ETH_ALEN);
+ 
+ 	if (wpa_driver_nl80211_send_mlme(bss, (u8 *) &nulldata, size, 0, 0, 0,
+-					 0, 0, NULL, 0, 0, -1) < 0)
++					 0, 0, NULL, 0, 0, -1, false) < 0)
+ 		wpa_printf(MSG_DEBUG, "nl80211_send_null_frame: Failed to "
+ 			   "send poll frame");
+ }
+@@ -12054,12 +12058,13 @@ static int driver_nl80211_send_mlme(void
+ 				    unsigned int freq,
+ 				    const u16 *csa_offs, size_t csa_offs_len,
+ 				    int no_encrypt, unsigned int wait,
+-				    int link_id)
++				    int link_id, bool no_sta)
+ {
+ 	struct i802_bss *bss = priv;
+ 	return wpa_driver_nl80211_send_mlme(bss, data, data_len, noack,
+ 					    freq, 0, 0, wait, csa_offs,
+-					    csa_offs_len, no_encrypt, link_id);
++					    csa_offs_len, no_encrypt, link_id,
++					    no_sta);
+ }
+ 
+ 
+--- a/wpa_supplicant/driver_i.h
++++ b/wpa_supplicant/driver_i.h
+@@ -341,7 +341,7 @@ static inline int wpa_drv_send_mlme(stru
+ 	if (wpa_s->driver->send_mlme)
+ 		return wpa_s->driver->send_mlme(wpa_s->drv_priv,
+ 						data, data_len, noack,
+-						freq, NULL, 0, 0, wait, -1);
++						freq, NULL, 0, 0, wait, -1, false);
+ 	return -1;
+ }
+ 
+--- a/wpa_supplicant/mesh_mpm.c
++++ b/wpa_supplicant/mesh_mpm.c
+@@ -800,6 +800,7 @@ static struct sta_info * mesh_mpm_add_pe
+ 		return NULL;
+ 	}
+ 
++	os_memcpy(sta->auth_reply_addr, addr, ETH_ALEN);
+ 	/* insert into driver */
+ 	os_memset(&params, 0, sizeof(params));
+ 	params.supp_rates = sta->supported_rates;
