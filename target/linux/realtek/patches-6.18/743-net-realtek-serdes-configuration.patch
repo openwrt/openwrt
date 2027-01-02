@@ -52,7 +52,7 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
  #define RTL8221B_PHYCR1				0xa430
  #define RTL8221B_PHYCR1_ALDPS_EN		BIT(2)
  #define RTL8221B_PHYCR1_ALDPS_XTAL_OFF_EN	BIT(12)
-@@ -3007,6 +3042,147 @@ static int rtl8224_get_base_addr(struct
+@@ -3007,6 +3042,194 @@ static int rtl8224_get_base_addr(struct
  	return 0;
  }
  
@@ -68,7 +68,7 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
 +
 +	ret = phy_read_mmd_poll_timeout(phydev, MDIO_MMD_VEND1,
 +					RTL8224_VND1_SERDES_CMD, val,
-+					!(val & BIT(15)), 500, 500000000,
++					!(val & BIT(15)), 500, 500000,
 +					false);
 +	if (ret < 0)
 +		return ret;
@@ -93,7 +93,7 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
 +
 +	return phy_read_mmd_poll_timeout(phydev, MDIO_MMD_VEND1,
 +					 RTL8224_VND1_SERDES_CMD, tmp,
-+					 !(tmp & BIT(15)), 500, 500000000,
++					 !(tmp & BIT(15)), 500, 500000,
 +					 false);
 +}
 +
@@ -116,91 +116,138 @@ Signed-off-by: Damien Dejean <dam.dejean@gmail.com>
 +	return 0;
 +}
 +
++struct rtl8224_sds_reg {
++	u8 page;
++	u8 reg;
++	u16 val;
++};
++
++static const struct rtl8224_sds_reg rtl8224_sds_am_regs[] = {
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_PERIOD_REG, 0x00a4 },
++	/* Set all AM markers to 0 */
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG0_REG, 0x0000 },
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG1_REG, 0x0000 },
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG2_REG, 0x0000 },
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG3_REG, 0x0000 },
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG4_REG, 0x0000 },
++	{ RTL8224_SDS_AM_PAGE, RTL8224_SDS_AM_CFG5_REG, 0x0000 },
++};
++
++static const struct rtl8224_sds_reg rtl8224_sds_tx_regs[] = {
++	{ 0x21, 0x10, 0x4480 },
++	{ 0x21, 0x13, 0x0400 },
++	{ 0x21, 0x18, 0x6d02 },
++	{ 0x21, 0x1b, 0x424e },
++	{ 0x21, 0x1d, 0x0002 },
++	{ 0x36, 0x1c, 0x1390 },
++	{ 0x2e, 0x04, 0x0080 },
++	{ RTL8224_SDS_REG0_TX_PAGE, RTL8224_SDS_REG0_TX_POST1_REG, 0x0408 },
++	{ RTL8224_SDS_REG0_TX_PAGE, RTL8224_SDS_REG0_TX_REG, 0x020d },
++	{ 0x2e, 0x09, 0x0601 },
++	{ RTL8224_SDS_REG0_TX_PAGE, RTL8224_SDS_REG0_TX_Z0_REG, 0x222c },
++	{ 0x2e, 0x0c, 0xa217 },
++	{ 0x2e, 0x0d, 0xfe40 },
++	{ 0x2e, 0x15, 0xf5f1 },
++	{ 0x2e, 0x16, 0x0443 },
++	{ 0x2e, 0x1d, 0xabb0 },
++};
++
++static int rtl8224_sds_write_regs(struct phy_device *phydev,
++				  const struct rtl8224_sds_reg *regs, int count)
++{
++	int i, ret;
++
++	for (i = 0; i < count; i++) {
++		ret = rtl8224_sds_write(phydev, regs[i].page, regs[i].reg, regs[i].val);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
 +static int rtl8224_serdes_config(struct phy_device *phydev, u8 port_offset)
 +{
++	int ret;
++
 +	if (port_offset != 0)
 +		return 0;
 +
 +	/* Turn SerDes OFF */
-+	phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
-+		       RTL8224_VND1_SERDES_MODE_MASK,
-+		       RTL8224_VND1_SERDES_MODE_OFF);
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
++			     RTL8224_VND1_SERDES_MODE_MASK,
++			     RTL8224_VND1_SERDES_MODE_OFF);
++	if (ret)
++		return ret;
 +
 +	/* Use generic/standard-compliant AN mode */
-+	rtl8224_sds_modify(phydev, RTL8224_SDS_NWAY_PAGE,
-+			   RTL8224_SDS_NWAY_OPCODE_REG,
-+			   RTL8224_SDS_NWAY_OPCODE_MASK, 0x0003);
++	ret = rtl8224_sds_modify(phydev, RTL8224_SDS_NWAY_PAGE,
++				 RTL8224_SDS_NWAY_OPCODE_REG,
++				 RTL8224_SDS_NWAY_OPCODE_MASK, 0x0003);
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_PERIOD_REG, 0x00a4);
-+
-+	/* Set all AM markers to 0 */
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG0_REG, 0);
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG1_REG, 0);
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG2_REG, 0);
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG3_REG, 0);
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG4_REG, 0);
-+	rtl8224_sds_write(phydev, RTL8224_SDS_AM_PAGE,
-+			  RTL8224_SDS_AM_CFG5_REG, 0);
++	ret = rtl8224_sds_write_regs(phydev, rtl8224_sds_am_regs,
++				     ARRAY_SIZE(rtl8224_sds_am_regs));
++	if (ret)
++		return ret;
 +
 +	/* Enable USXGMII autoneg on all 4 channels */
-+	rtl8224_sds_modify(phydev, RTL8224_SDS_NWAY_PAGE,
-+			   RTL8224_SDS_NWAY_AN_REG,
-+			   RTL8224_SDS_NWAY_AN_EN_MASK, 0xf);
++	ret = rtl8224_sds_modify(phydev, RTL8224_SDS_NWAY_PAGE,
++				 RTL8224_SDS_NWAY_AN_REG,
++				 RTL8224_SDS_NWAY_AN_EN_MASK, 0xf);
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_modify(phydev, 0x06, 0x03, BIT(15), BIT(15));
-+	rtl8224_sds_modify(phydev, 0x06, 0x1d, BIT(9), BIT(9));
-+	rtl8224_sds_modify(phydev, 0x06, 0x1f, BIT(13), BIT(13));
-+	rtl8224_sds_write(phydev, 0x21, 0x10, 0x4480);
-+	rtl8224_sds_write(phydev, 0x21, 0x13, 0x0400);
-+	rtl8224_sds_write(phydev, 0x21, 0x18, 0x6d02);
-+	rtl8224_sds_write(phydev, 0x21, 0x1b, 0x424e);
-+	rtl8224_sds_write(phydev, 0x21, 0x1d, 0x0002);
-+	rtl8224_sds_write(phydev, 0x36, 0x1c, 0x1390);
-+	rtl8224_sds_write(phydev, 0x2e, 0x04, 0x0080);
++	ret = rtl8224_sds_modify(phydev, 0x06, 0x03, BIT(15), BIT(15));
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_write(phydev, RTL8224_SDS_REG0_TX_PAGE,
-+			  RTL8224_SDS_REG0_TX_POST1_REG, 0x0408);
++	ret = rtl8224_sds_modify(phydev, 0x06, 0x1d, BIT(9), BIT(9));
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_write(phydev, RTL8224_SDS_REG0_TX_PAGE,
-+			  RTL8224_SDS_REG0_TX_REG, 0x020d);
++	ret = rtl8224_sds_modify(phydev, 0x06, 0x1f, BIT(13), BIT(13));
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_write(phydev, 0x2e, 0x09, 0x0601);
-+
-+	rtl8224_sds_write(phydev, RTL8224_SDS_REG0_TX_PAGE,
-+			  RTL8224_SDS_REG0_TX_Z0_REG, 0x222c);
-+
-+	rtl8224_sds_write(phydev, 0x2e, 0x0c, 0xa217);
-+	rtl8224_sds_write(phydev, 0x2e, 0x0d, 0xfe40);
-+	rtl8224_sds_write(phydev, 0x2e, 0x15, 0xf5f1);
-+	rtl8224_sds_write(phydev, 0x2e, 0x16, 0x0443);
-+	rtl8224_sds_write(phydev, 0x2e, 0x1d, 0xabb0);
++	ret = rtl8224_sds_write_regs(phydev, rtl8224_sds_tx_regs,
++				     ARRAY_SIZE(rtl8224_sds_tx_regs));
++	if (ret)
++		return ret;
 +
 +	/* Turn SerDes ON in 10G_QXGMII mode */
-+	phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
-+		       RTL8224_VND1_SERDES_SUBMODE_MASK,
-+		       RTL8224_VND1_SERDES_SUBMODE_10G_QXGMII);
-+	phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
-+		       RTL8224_VND1_SERDES_MODE_MASK,
-+		       RTL8224_VND1_SERDES_MODE_USXGMII);
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
++			     RTL8224_VND1_SERDES_SUBMODE_MASK,
++			     RTL8224_VND1_SERDES_SUBMODE_10G_QXGMII);
++	if (ret)
++		return ret;
 +
-+	rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x30);
-+	rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x10);
-+	rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x30);
-+	rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x00);
++	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL8224_VND1_SERDES_MODE,
++			     RTL8224_VND1_SERDES_MODE_MASK,
++			     RTL8224_VND1_SERDES_MODE_USXGMII);
++	if (ret)
++		return ret;
 +
-+	return 0;
++	ret = rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x30);
++	if (ret)
++		return ret;
++
++	ret = rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x10);
++	if (ret)
++		return ret;
++
++	ret = rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x30);
++	if (ret)
++		return ret;
++
++	return rtl8224_sds_modify(phydev, 0x20, 0x00, GENMASK(5, 4), 0x00);
 +}
 +
  static int rtl8224_mdi_config_order(struct phy_device *phydev, u8 port_offset)
  {
  	struct device_node *np = phydev->mdio.dev.of_node;
-@@ -3067,6 +3243,10 @@ static int rtl8224_config_init(struct ph
+@@ -3067,6 +3290,10 @@ static int rtl8224_config_init(struct ph
  		return ret;
  
  	port_offset = phydev->mdio.addr - base_addr;
