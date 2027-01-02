@@ -1,0 +1,45 @@
+From b4ab97cbfbc740a25517292ffdd5b9a3843c2b9e Mon Sep 17 00:00:00 2001
+From: Lucian CRISTIAN <lucian.cristian@gmail.com>
+Date: Tue, 24 Nov 2026 06:18:26 +0200
+Subject: [PATCH] net: phy: sfp: retry truncated Clause 22 IDs from MDIO-I2C
+
+MDIO-over-I2C converts failed register transfers to 0xffff. When only
+one PHY ID register fails, Linux can construct a PHY with a truncated
+ID (for example 0xffff0cc1 instead of Marvell 0x01410cc1). It then
+registers without a matching PHY driver and the SFP attach fails with
+-EINVAL. That error moves the SFP state machine to SFP_S_FAIL, whereas
+-ENODEV already receives bounded retries.
+
+Detect this invalid ID pattern for Clause 22 SFP PHYs, free the
+unregistered device, and return -ENODEV for the existing retry path.
+This does not match a valid hardware ID and does not change Clause 45.
+
+
+--- a/drivers/net/phy/sfp.c
++++ b/drivers/net/phy/sfp.c
+@@ -1823,6 +1823,24 @@ static int sfp_sm_probe_phy(struct sfp *sfp, int addr, bool is_c45)
+ 		return PTR_ERR(phy);
+ 	}
+ 
++	/*
++	 * mdio-i2c returns 0xffff when an I2C register read fails. A
++	 * transient failure of only one PHY ID register may produce an
++	 * apparently present PHY with an invalid, partially read ID.
++	 * Reject it before registration so that the SFP state machine
++	 * uses its existing bounded -ENODEV probe retry path.
++	 */
++	if (!is_c45 &&
++	    ((phy->phy_id >> 16) == 0xffff ||
++	     (phy->phy_id & 0xffff) == 0xffff)) {
++		if (sfp->sm_phy_retries == R_PHY_RETRY)
++			dev_warn(sfp->dev,
++				 "invalid SFP PHY ID 0x%08x, retrying\n",
++				 phy->phy_id);
++		phy_device_free(phy);
++		return -ENODEV;
++	}
++
+ 	/* Mark this PHY as being on a SFP module */
+ 	phy->is_on_sfp_module = true;
+ 	err = phy_device_register(phy);
+
