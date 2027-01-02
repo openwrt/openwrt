@@ -1,0 +1,90 @@
+From 39da7d4702587bc82e62e14f74fdc7cc897b9d6f Mon Sep 17 00:00:00 2001
+From: Rani Hod <rani.hod@gmail.com>
+Date: Fri, 1 Jan 2027 23:00:00 +0200
+Subject: [PATCH] gpio: 74xx-mmio: select the chip only for reading
+
+The reset button of the WD My Book Live is read through a 74244 that replaces
+the boot flash on the bus while a GPIO is set. If it stays set, the board
+can't boot after a reset, so the button was never enabled.
+
+Add an optional select GPIO and set it only for the moment of reading, as the
+driver in WD's 2.6.32 kernel does. Interrupts are off meanwhile, so the flash
+driver can't access the flash, which is enough on a single CPU.
+
+Tested on a My Book Live Duo: the button works, the flash reads the same while
+the button is polled, and the board restarts normally.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Rani Hod <rani.hod@gmail.com>
+---
+--- a/drivers/gpio/gpio-74xx-mmio.c
++++ b/drivers/gpio/gpio-74xx-mmio.c
+@@ -6,9 +6,12 @@
+  */
+ 
+ #include <linux/bits.h>
++#include <linux/cpumask.h>
+ #include <linux/err.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/gpio/driver.h>
+ #include <linux/gpio/generic.h>
++#include <linux/irqflags.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -21,6 +24,8 @@
+ struct mmio_74xx_gpio_priv {
+ 	struct gpio_generic_chip gen_gc;
+ 	unsigned int flags;
++	struct gpio_desc *select;
++	int (*get)(struct gpio_chip *gc, unsigned int gpio);
+ };
+ 
+ static const struct of_device_id mmio_74xx_gpio_ids[] = {
+@@ -106,6 +111,25 @@ static int mmio_74xx_dir_out(struct gpio
+ 	return -ENOTSUPP;
+ }
+ 
++/* The chip can't be on the bus together with another one, e.g. the boot flash,
++ * and a GPIO selects it. Only do that for the moment of reading, so that a reset
++ * finds the flash, and with interrupts off, so that nobody else accesses it.
++ */
++static int mmio_74xx_get_selected(struct gpio_chip *gc, unsigned int gpio)
++{
++	struct mmio_74xx_gpio_priv *priv = gpiochip_get_data(gc);
++	unsigned long flags;
++	int val;
++
++	local_irq_save(flags);
++	gpiod_set_value(priv->select, 1);
++	val = priv->get(gc, gpio);
++	gpiod_set_value(priv->select, 0);
++	local_irq_restore(flags);
++
++	return val;
++}
++
+ static int mmio_74xx_gpio_probe(struct platform_device *pdev)
+ {
+ 	struct gpio_generic_chip_config config = { };
+@@ -137,6 +161,20 @@ static int mmio_74xx_gpio_probe(struct p
+ 	priv->gen_gc.gc.ngpio = MMIO_74XX_BIT_CNT(priv->flags);
+ 	priv->gen_gc.gc.owner = THIS_MODULE;
+ 
++	priv->select = devm_gpiod_get_optional(&pdev->dev, "select",
++					       GPIOD_OUT_LOW);
++	if (IS_ERR(priv->select))
++		return dev_err_probe(&pdev->dev, PTR_ERR(priv->select),
++				     "can't get the select GPIO\n");
++	if (priv->select) {
++		if (!(priv->flags & MMIO_74XX_DIR_IN) ||
++		    gpiod_cansleep(priv->select) || num_possible_cpus() > 1)
++			return -EINVAL;
++		priv->get = priv->gen_gc.gc.get;
++		priv->gen_gc.gc.get = mmio_74xx_get_selected;
++		priv->gen_gc.gc.get_multiple = NULL;
++	}
++
+ 	return devm_gpiochip_add_data(&pdev->dev, &priv->gen_gc.gc, priv);
+ }
+ 
