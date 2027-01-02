@@ -66,7 +66,7 @@
 
 		usb-reset {
 			gpio-export,name = "usb-reset";
-			gpio-export,output = <0>;
+			gpio-export,output = <1>;
 			gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;
 		};
 	};
@@ -120,6 +120,10 @@
 
 					macaddr_art_0: macaddr@0 {
 						reg = <0x0 0x6>;
+					};
+
+					macaddr_art_6: macaddr@6 {
+						reg = <0x6 0x6>;
 					};
 
 					cal_art_1000: calibration@1000 {
@@ -207,4 +211,19 @@
 		nvmem-cell-names = "pre-calibration";
 		qcom,ath10k-calibration-variant = "Xiaomi-AIoT-AC2350";
 	};
+};
+
+&usb_phy0 {
+	status = "okay";
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&hub_port0 {
+	compatible = "usbcf3,9372";
+	nvmem-cells = <&macaddr_art_6>;
+	nvmem-cell-names = "mac-address";
+	ieee80211-freq-limit = <2400000 2483000>;
 };

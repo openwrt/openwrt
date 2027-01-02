@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josef Schlehofer <pepe.schlehofer@gmail.com>
+Date: Tue, 29 Dec 2026 21:00:26 +0100
+Subject: [PATCH] wifi: ath6kl: serve waiting voice traffic on shared USB pipes
+
+On AR6006 all data endpoints share one USB pipe without HTC credit flow
+control, and a completed transfer only retries the endpoint that it
+belongs to. So while best effort traffic occupies every URB, an EAPOL
+frame on the voice endpoint can wait there indefinitely.
+
+Use a single sender for the endpoints without credit flow control. On
+every new frame and every completed transfer it checks all of them, in
+the order WMI control, voice, video, best effort and background.
+Background traffic still waits for a gap while best effort traffic
+fills the pipe.
+
+The number of free URBs is read without the lock of the USB code, so
+mark these accesses.
+
+Signed-off-by: Josef Schlehofer <pepe.schlehofer@gmail.com>
+---
+ drivers/net/wireless/ath/ath6kl/htc.h      |   3 +
+ drivers/net/wireless/ath/ath6kl/htc_pipe.c | 118 +++++++++++++++------
+ drivers/net/wireless/ath/ath6kl/usb.c      |   8 +-
+ 3 files changed, 91 insertions(+), 38 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath6kl/htc.h
++++ b/drivers/net/wireless/ath/ath6kl/htc.h
+@@ -633,6 +633,9 @@ struct htc_target {
+ 		int ctrl_response_len;
+ 		bool ctrl_response_valid;
+ 		struct htc_pipe_txcredit_alloc txcredit_alloc[ENDPOINT_MAX];
++
++		/* htc_send_by_priority() is running, protected by tx_lock */
++		bool tx_busy;
+ 	} pipe;
+ };
+ 
+--- a/drivers/net/wireless/ath/ath6kl/htc_pipe.c
++++ b/drivers/net/wireless/ath/ath6kl/htc_pipe.c
+@@ -296,16 +296,83 @@ static int htc_issue_packets(struct htc_
+ 	return status;
+ }
+ 
++/*
++ * Endpoints without credit flow control are only limited by the free URBs of
++ * their pipe, and all access categories can share one pipe. So every sender and
++ * every completion serves all of them, the highest priority first. Otherwise
++ * bulk traffic takes each URB that gets free, and an EAPOL frame waits until
++ * the traffic is over.
++ */
++static struct htc_endpoint *htc_next_tx_ep(struct htc_target *target,
++					   int *tx_resources)
++{
++	struct ath6kl *ar = target->dev->ar;
++	const enum htc_endpoint_id eids[] = {
++		ar->ctrl_ep,
++		ar->ac2ep_map[WMM_AC_VO],
++		ar->ac2ep_map[WMM_AC_VI],
++		ar->ac2ep_map[WMM_AC_BE],
++		ar->ac2ep_map[WMM_AC_BK],
++	};
++	struct htc_endpoint *ep;
++	u8 pipeid;
++	int i;
++
++	lockdep_assert_held(&target->tx_lock);
++
++	for (i = 0; i < ARRAY_SIZE(eids); i++) {
++		ep = &target->endpoint[eids[i]];
++		if (ep->pipe.tx_credit_flow_enabled || list_empty(&ep->txq))
++			continue;
++
++		pipeid = ep->pipe.pipeid_ul;
++		*tx_resources = ath6kl_hif_pipe_get_free_queue_number(ar,
++								      pipeid);
++		if (*tx_resources)
++			return ep;
++	}
++
++	return NULL;
++}
++
++static void htc_send_by_priority(struct htc_target *target)
++{
++	struct list_head send_queue;
++	struct htc_endpoint *ep;
++	int tx_resources;
++
++	INIT_LIST_HEAD(&send_queue);
++
++	spin_lock_bh(&target->tx_lock);
++
++	/* the one that is sending looks at all queues again before it leaves */
++	if (target->pipe.tx_busy) {
++		spin_unlock_bh(&target->tx_lock);
++		return;
++	}
++	target->pipe.tx_busy = true;
++
++	while ((ep = htc_next_tx_ep(target, &tx_resources))) {
++		get_htc_packet(target, ep, &send_queue, tx_resources);
++		spin_unlock_bh(&target->tx_lock);
++
++		htc_issue_packets(target, ep, &send_queue);
++
++		spin_lock_bh(&target->tx_lock);
++	}
++
++	target->pipe.tx_busy = false;
++	spin_unlock_bh(&target->tx_lock);
++}
++
+ static enum htc_send_queue_result htc_try_send(struct htc_target *target,
+ 					       struct htc_endpoint *ep,
+ 					       struct list_head *txq)
+ {
+ 	struct list_head send_queue;	/* temp queue to hold packets */
+ 	struct htc_packet *packet, *tmp_pkt;
+-	struct ath6kl *ar = target->dev->ar;
+ 	enum htc_send_full_action action;
+-	int tx_resources, overflow, txqueue_depth, i, good_pkts;
+-	u8 pipeid;
++	int overflow, txqueue_depth, i, good_pkts;
+ 
+ 	ath6kl_dbg(ATH6KL_DBG_HTC, "%s: (queue:0x%p depth:%d)\n",
+ 		   __func__, txq,
+@@ -406,14 +473,6 @@ static enum htc_send_queue_result htc_tr
+ 		}
+ 	}
+ 
+-	if (!ep->pipe.tx_credit_flow_enabled) {
+-		tx_resources =
+-		    ath6kl_hif_pipe_get_free_queue_number(ar,
+-							  ep->pipe.pipeid_ul);
+-	} else {
+-		tx_resources = 0;
+-	}
+-
+ 	spin_lock_bh(&target->tx_lock);
+ 	if (!list_empty(&send_queue)) {
+ 		/* transfer packets to tail */
+@@ -426,6 +485,12 @@ static enum htc_send_queue_result htc_tr
+ 		INIT_LIST_HEAD(&send_queue);
+ 	}
+ 
++	if (!ep->pipe.tx_credit_flow_enabled) {
++		spin_unlock_bh(&target->tx_lock);
++		htc_send_by_priority(target);
++		return HTC_SEND_QUEUE_OK;
++	}
++
+ 	/* increment tx processing count on entry */
+ 	ep->tx_proc_cnt++;
+ 
+@@ -450,22 +515,13 @@ static enum htc_send_queue_result htc_tr
+ 		if (get_queue_depth(&ep->txq) == 0)
+ 			break;
+ 
+-		if (ep->pipe.tx_credit_flow_enabled) {
+-			/*
+-			 * Credit based mechanism provides flow control
+-			 * based on target transmit resource availability,
+-			 * we assume that the HIF layer will always have
+-			 * bus resources greater than target transmit
+-			 * resources.
+-			 */
+-			get_htc_packet_credit_based(target, ep, &send_queue);
+-		} else {
+-			/*
+-			 * Get all packets for this endpoint that we can
+-			 * for this pass.
+-			 */
+-			get_htc_packet(target, ep, &send_queue, tx_resources);
+-		}
++		/*
++		 * Credit based mechanism provides flow control based on
++		 * target transmit resource availability, we assume that the
++		 * HIF layer will always have bus resources greater than
++		 * target transmit resources.
++		 */
++		get_htc_packet_credit_based(target, ep, &send_queue);
+ 
+ 		if (get_queue_depth(&send_queue) == 0) {
+ 			/*
+@@ -480,12 +536,6 @@ static enum htc_send_queue_result htc_tr
+ 		/* send what we can */
+ 		htc_issue_packets(target, ep, &send_queue);
+ 
+-		if (!ep->pipe.tx_credit_flow_enabled) {
+-			pipeid = ep->pipe.pipeid_ul;
+-			tx_resources =
+-			    ath6kl_hif_pipe_get_free_queue_number(ar, pipeid);
+-		}
+-
+ 		spin_lock_bh(&target->tx_lock);
+ 	}
+ 
+@@ -771,7 +821,7 @@ static int ath6kl_htc_pipe_tx_complete(s
+ 		 * happens when credits flow back from the target. in the
+ 		 * non-TX credit case, we recheck after the packet completes
+ 		 */
+-		htc_try_send(target, ep, NULL);
++		htc_send_by_priority(target);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/net/wireless/ath/ath6kl/usb.c
++++ b/drivers/net/wireless/ath/ath6kl/usb.c
+@@ -143,7 +143,7 @@ ath6kl_usb_alloc_urb_from_pipe(struct at
+ 		    list_first_entry(&pipe->urb_list_head,
+ 				     struct ath6kl_urb_context, link);
+ 		list_del(&urb_context->link);
+-		pipe->urb_cnt--;
++		WRITE_ONCE(pipe->urb_cnt, pipe->urb_cnt - 1);
+ 	}
+ 	spin_unlock_irqrestore(&pipe->ar_usb->cs_lock, flags);
+ 
+@@ -160,7 +160,7 @@ static void ath6kl_usb_free_urb_to_pipe(
+ 		return;
+ 
+ 	spin_lock_irqsave(&pipe->ar_usb->cs_lock, flags);
+-	pipe->urb_cnt++;
++	WRITE_ONCE(pipe->urb_cnt, pipe->urb_cnt + 1);
+ 
+ 	list_add(&urb_context->link, &pipe->urb_list_head);
+ 	spin_unlock_irqrestore(&pipe->ar_usb->cs_lock, flags);
+@@ -550,7 +550,7 @@ cleanup_recv_urb:
+ 	ath6kl_usb_cleanup_recv_urb(urb_context);
+ 
+ 	if (status == 0 &&
+-	    pipe->urb_cnt >= pipe->urb_cnt_thresh) {
++	    READ_ONCE(pipe->urb_cnt) >= pipe->urb_cnt_thresh) {
+ 		/* our free urbs are piling up, post more transfers */
+ 		ath6kl_usb_post_recv_transfers(pipe, ATH6KL_USB_RX_BUFFER_SIZE);
+ 	}
+@@ -881,7 +881,7 @@ static u16 ath6kl_usb_get_free_queue_num
+ {
+ 	struct ath6kl_usb *device = ath6kl_usb_priv(ar);
+ 
+-	return device->pipes[pipe_id].urb_cnt;
++	return READ_ONCE(device->pipes[pipe_id].urb_cnt);
+ }
+ 
+ static void hif_detach_htc(struct ath6kl *ar)
