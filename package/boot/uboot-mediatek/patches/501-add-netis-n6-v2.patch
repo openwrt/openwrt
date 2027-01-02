@@ -124,7 +124,7 @@
 + * live LED-toggle testing with visual confirmation:
 + *   pio 0 = wps/mesh button, pio 1 = reset button
 + *   pio 4 = PWR LED, pio 5 = MESH/status LED, pio 9 = INTERNET/WAN LED
-+ *   pio 34 = WLAN 2.4G LED, pio 35 = WLAN 5G LED
++ *   pio 13 = USB LED, pio 34 = WLAN 2.4G LED, pio 35 = WLAN 5G LED
 + */
 +
 +/dts-v1/;
@@ -168,33 +168,33 @@
 +		compatible = "gpio-leds";
 +
 +		led-0 {
-+			label = "blue:wlan2g";
-+			gpios = <&pio 34 GPIO_ACTIVE_LOW>;
-+		};
-+
-+		led-1 {
-+			label = "blue:power";
++			label = "green:power";
 +			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
 +		};
 +
-+		led-2 {
-+			label = "blue:status";
++		led-1 {
++			label = "green:status";
 +			gpios = <&pio 5 GPIO_ACTIVE_LOW>;
 +		};
 +
-+		led-3 {
-+			label = "blue:wan";
++		led-2 {
++			label = "green:wan";
 +			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 +		};
 +
++		led-3 {
++			label = "green:usb";
++			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
++		};
++
 +		led-4 {
-+			label = "blue:wlan5g";
-+			gpios = <&pio 35 GPIO_ACTIVE_LOW>;
++			label = "green:wlan2g";
++			gpios = <&pio 34 GPIO_ACTIVE_LOW>;
 +		};
 +
 +		led-5 {
-+			label = "blue:usb";
-+			gpios = <&pio 13 GPIO_ACTIVE_LOW>;
++			label = "green:wlan5g";
++			gpios = <&pio 35 GPIO_ACTIVE_LOW>;
 +		};
 +	};
 +};
@@ -307,7 +307,7 @@
 +bootfile_bl2=openwrt-mediatek-filogic-netis_n6-v2-preloader.bin
 +bootfile_fip=openwrt-mediatek-filogic-netis_n6-v2-bl31-uboot.fip
 +bootfile_upg=openwrt-mediatek-filogic-netis_n6-v2-squashfs-sysupgrade.itb
-+bootled_status=blue:status
++bootled_status=green:power
 +bootmenu_confirm_return=askenv - Press ENTER to return to menu ; bootmenu 60
 +bootmenu_default=0
 +bootmenu_delay=0
@@ -325,8 +325,8 @@
 +bootmenu_9=Reset all settings to factory defaults.=run reset_factory ; reset
 +boot_first=if button reset ; then led $bootled_status on ; run boot_default ; fi ; bootmenu
 +boot_default=if env exists flag_recover ; then else run bootcmd ; fi ; run boot_recovery ; setenv replacevol 1 ; run boot_tftp_forever
-+boot_production=led $bootled_status on ; run ubi_read_production && bootm $loadaddr#$bootconf ; led bootled_status off
-+boot_recovery=led $bootled_status on ; run ubi_read_recovery && bootm $loadaddr#$bootconf ; led bootled_status off
++boot_production=led $bootled_status on ; run ubi_read_production && bootm $loadaddr#$bootconf ; led $bootled_status off
++boot_recovery=led $bootled_status on ; run ubi_read_recovery && bootm $loadaddr#$bootconf ; led $bootled_status off
 +boot_ubi=run boot_production ; run boot_recovery ; run boot_tftp_forever
 +boot_tftp_forever=led $bootled_status on ; while true ; do run boot_tftp ; sleep 1 ; done
 +boot_tftp_production=tftpboot $loadaddr $bootfile_upg && env exists replacevol && iminfo $loadaddr && run ubi_write_production ; if env exists noboot ; then else bootm $loadaddr#$bootconf ; fi
