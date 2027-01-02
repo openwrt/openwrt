@@ -5,4 +5,49 @@
 / {
 	model = "Fortinet FortiGate 30E";
 	compatible = "fortinet,fg-30e", "marvell,armada385", "marvell,armada380";
+
+	aliases {
+		label-mac-device = &eth1;
+	};
+};
+
+/* RGMII link to switch port 6, corrupts frames at 1 Gbps */
+&eth0 {
+	status = "disabled";
+};
+
+/* SGMII link to switch port 5 */
+&eth1 {
+	status = "okay";
+
+	phy-connection-type = "sgmii";
+	buffer-manager = <&bm>;
+	bm,pool-long = <0>;
+	bm,pool-short = <1>;
+	nvmem-cells = <&macaddr_bdinfo_d880 0>;
+	nvmem-cell-names = "mac-address";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};
+
+&mdio {
+	switch@2 {
+		ports {
+			/delete-node/ port@6;
+
+			port@5 {
+				reg = <5>;
+				ethernet = <&eth1>;
+				phy-connection-type = "sgmii";
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+		};
+	};
 };
