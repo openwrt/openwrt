@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Daniel Boos <danielboos37@gmail.com>
+Date: Sat, 2 Jan 2027 18:00:00 +1100
+Subject: [PATCH] arm64: dts: broadcom: bcm4908: add PCIe, enable it on GT-AC5300
+
+Describe the PCIe root complexes and enable them on the Asus GT-AC5300,
+where each of them connects one BCM43664 radio.
+
+Signed-off-by: Daniel Boos <danielboos37@gmail.com>
+---
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-asus-gt-ac5300.dts
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908-asus-gt-ac5300.dts
+@@ -67,6 +67,29 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * PCI domains follow the vendor firmware, which scans the cores in the order
++ * 1, 2, 0. Per-radio calibration data is matched by domain number.
++ */
++
++/* 5 GHz radio, upper channels */
++&pcie0 {
++	linux,pci-domain = <2>;
++	status = "okay";
++};
++
++/* 2.4 GHz radio */
++&pcie1 {
++	linux,pci-domain = <0>;
++	status = "okay";
++};
++
++/* 5 GHz radio, lower channels */
++&pcie2 {
++	linux,pci-domain = <1>;
++	status = "okay";
++};
++
+ &ports {
+ 	port@0 {
+ 		label = "lan2";
+--- a/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
++++ b/arch/arm64/boot/dts/broadcom/bcmbca/bcm4908.dtsi
+@@ -323,6 +323,75 @@
+ 		};
+ 	};
+ 
++	pcie0: pcie@80040000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x00 0x80040000 0x00 0xa000>,
++		      <0x00 0x80280050 0x00 0x10>;
++		device_type = "pci";
++		bus-range = <0x00 0xff>;
++		linux,pci-domain = <0>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges = <0x02000000 0x00 0xc0000000 0x00 0xc0000000 0x00 0x10000000>;
++		dma-ranges = <0x02000000 0x00 0x00 0x00 0x00 0x00 0x40000000>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
++		power-domains = <&pmb BCM_PMB_PCIE0>;
++		resets = <&pcie_reset 0>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
++	pcie1: pcie@80050000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x00 0x80050000 0x00 0xa000>,
++		      <0x00 0x80280050 0x00 0x10>;
++		device_type = "pci";
++		bus-range = <0x00 0xff>;
++		linux,pci-domain = <1>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges = <0x02000000 0x00 0xd0000000 0x00 0xd0000000 0x00 0x10000000>;
++		dma-ranges = <0x02000000 0x00 0x00 0x00 0x00 0x00 0x40000000>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++		power-domains = <&pmb BCM_PMB_PCIE1>;
++		resets = <&pcie_reset 1>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
++	pcie2: pcie@80060000 {
++		compatible = "brcm,bcm4908-pcie";
++		reg = <0x00 0x80060000 0x00 0xa000>,
++		      <0x00 0x80280050 0x00 0x10>;
++		device_type = "pci";
++		bus-range = <0x00 0xff>;
++		linux,pci-domain = <2>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		ranges = <0x02000000 0x00 0xe0000000 0x00 0xe0000000 0x00 0x10000000>;
++		dma-ranges = <0x02000000 0x00 0x00 0x00 0x00 0x00 0x40000000>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
++		power-domains = <&pmb BCM_PMB_PCIE2>;
++		resets = <&pcie_reset 2>;
++		reset-names = "perst";
++		status = "disabled";
++	};
++
+ 	/* PERF Peripherals */
+ 	bus@ff800000 {
+ 		compatible = "simple-bus";
+@@ -727,7 +796,7 @@
+ 			#size-cells = <1>;
+ 			ranges = <0x00 0x2600 0xe4>;
+ 
+-			reset-controller@2644 {
++			pcie_reset: reset-controller@2644 {
+ 				compatible = "brcm,bcm4908-misc-pcie-reset";
+ 				reg = <0x44 0x04>;
+ 				#reset-cells = <1>;
