@@ -1,0 +1,343 @@
+From cfafd5075efb10e629b0d2d9e463b82f60052987 Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 30 Dec 2026 15:50:39 +0100
+Subject: [PATCH 4/5] watchdog: Add Hasivo switch management MCU watchdog
+
+The management MCU on many Hasivo switches resets the board unless the
+host pings it. Without a driver, the board resets 10 to 30 seconds
+after the MCU is armed.
+
+The protocol has no public documentation. It was found by reading the
+stock switch firmware. An earlier version of this driver is used in
+OpenWrt on several Hasivo switches.
+
+The MCU firmware sets its own reset time, and the host cannot change
+it. The exact value is not known: tests showed 10 to 30 seconds on some
+boards, and it may differ on others. So the driver tells the watchdog
+core that the hardware needs a ping at least every 4 seconds, which is
+well below the shortest time seen. The core then pings the MCU every 2
+seconds, like the stock firmware, and handles the timeout that user
+space sets. The default is 15 seconds. The core sends its last ping 4
+seconds before that timeout ends, and the MCU then waits its own 10 to
+30 seconds. So with the default, the board resets 21 to 41 seconds
+after the last ping from user space.
+
+The MCU cannot report whether it is armed. It is normally armed when
+Linux starts, but to be sure, the driver arms it at probe and marks it
+as running. So the watchdog protects the board from the start.
+
+The driver disarms the MCU on reboot, halt and power off, also with
+nowayout. These boards cannot power off, so an armed MCU would
+otherwise reset a halted board.
+
+When arming fails, when probe fails later, or when the driver is
+unbound, the driver disarms the MCU again, unless nowayout is set.
+Otherwise nothing would ping it any more, and the board would reset.
+
+Co-developed-by: Manuel Stocker <mensi@mensi.ch>
+Signed-off-by: Manuel Stocker <mensi@mensi.ch>
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+[Carlo: include linux/mod_devicetable.h instead of
+ linux/device-id/platform.h and use devm_kzalloc() instead of
+ devm_kzalloc_obj(); 6.18 has neither]
+---
+ .../watchdog/watchdog-parameters.rst          |  12 +
+ MAINTAINERS                                   |   1 +
+ drivers/watchdog/Kconfig                      |  19 ++
+ drivers/watchdog/Makefile                     |   1 +
+ drivers/watchdog/hasivo_mcu_wdt.c             | 220 ++++++++++++++++++
+ 5 files changed, 253 insertions(+)
+ create mode 100644 drivers/watchdog/hasivo_mcu_wdt.c
+
+--- a/Documentation/watchdog/watchdog-parameters.rst
++++ b/Documentation/watchdog/watchdog-parameters.rst
+@@ -190,6 +190,18 @@ geodewdt:
+ 
+ -------------------------------------------------
+ 
++hasivo_mcu_wdt:
++    timeout:
++	Watchdog timeout in seconds. The watchdog core pings the MCU
++	every 2 seconds and provides this timeout (default=15). The MCU
++	resets the board 10 to 30 seconds after the last ping, so the
++	reset comes up to about 26 seconds later than the timeout.
++    nowayout:
++	Watchdog cannot be stopped once started
++	(default=kernel config parameter)
++
++-------------------------------------------------
++
+ i6300esb:
+     heartbeat:
+ 	Watchdog heartbeat in seconds. (1<heartbeat<2046, default=30)
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -10989,6 +10989,7 @@ HASIVO SWITCH MANAGEMENT MCU
+ M:	Carlo Szelinsky <github@szelinsky.de>
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
++F:	drivers/watchdog/hasivo_mcu_wdt.c
+ 
+ HDPVR USB VIDEO ENCODER DRIVER
+ M:	Hans Verkuil <hverkuil@kernel.org>
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -267,6 +267,25 @@ config GPIO_WATCHDOG_ARCH_INITCALL
+ 	  arch_initcall.
+ 	  If in doubt, say N.
+ 
++config HASIVO_MCU_WATCHDOG
++	tristate "Hasivo switch management MCU watchdog"
++	depends on MFD_HASIVO_MGMT_MCU || COMPILE_TEST
++	select REGMAP
++	select WATCHDOG_CORE
++	help
++	  Watchdog driver for the management MCU found on many Hasivo
++	  Ethernet switches. The MCU resets the board unless the host
++	  pings it regularly. It resets the board 10 to 30 seconds after
++	  the last ping. So the reset comes up to about 26 seconds later
++	  than the watchdog timeout.
++
++	  If the driver loads late, the board may reset before it does.
++	  So the safe choice is to build this driver, MFD_HASIVO_MGMT_MCU
++	  and the driver of its I2C controller into the kernel.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called hasivo_mcu_wdt.
++
+ config LENOVO_SE10_WDT
+ 	tristate "Lenovo SE10 Watchdog"
+ 	depends on (X86 && DMI) || COMPILE_TEST
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -238,6 +238,7 @@ obj-$(CONFIG_MAX77620_WATCHDOG) += max77
+ obj-$(CONFIG_NCT6694_WATCHDOG) += nct6694_wdt.o
+ obj-$(CONFIG_ZIIRAVE_WATCHDOG) += ziirave_wdt.o
+ obj-$(CONFIG_SOFT_WATCHDOG) += softdog.o
++obj-$(CONFIG_HASIVO_MCU_WATCHDOG) += hasivo_mcu_wdt.o
+ obj-$(CONFIG_MENF21BMC_WATCHDOG) += menf21bmc_wdt.o
+ obj-$(CONFIG_MENZ069_WATCHDOG) += menz69_wdt.o
+ obj-$(CONFIG_RAVE_SP_WATCHDOG) += rave-sp-wdt.o
+--- /dev/null
++++ b/drivers/watchdog/hasivo_mcu_wdt.c
+@@ -0,0 +1,220 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Watchdog driver for the Hasivo switch management MCU
++ *
++ * The MCU resets the board unless the host pings it. Its firmware has no
++ * public documentation. The commands below come from the stock switch
++ * firmware:
++ *
++ *   arm:     0x4f -> reg 0x09 (unlock), then 0x4f -> reg 0x0a
++ *   disarm:  0x4f -> reg 0x09 (unlock), then 0x3f -> reg 0x0a
++ *   ping:    0xee -> reg 0x0b
++ *
++ * Copyright (C) 2026 Manuel Stocker <mensi@mensi.ch>
++ * Copyright (C) 2026 Carlo Szelinsky <github@szelinsky.de>
++ */
++
++#include <linux/array_size.h>
++#include <linux/bitops.h>
++#include <linux/dev_printk.h>
++#include <linux/device/devres.h>
++#include <linux/mod_devicetable.h>
++#include <linux/errno.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/stringify.h>
++#include <linux/types.h>
++#include <linux/watchdog.h>
++
++#define HASIVO_WDT_REG_UNLOCK		0x09
++#define HASIVO_WDT_UNLOCK_MAGIC		0x4f
++
++#define HASIVO_WDT_REG_CMD		0x0a
++#define HASIVO_WDT_CMD_ARM		0x4f
++#define HASIVO_WDT_CMD_DISARM		0x3f
++
++#define HASIVO_WDT_REG_PING		0x0b
++#define HASIVO_WDT_PING_MAGIC		0xee
++
++/*
++ * The MCU firmware sets its own reset time, and the host cannot change
++ * it. The exact value is not known: tests showed 10 to 30 seconds on
++ * some boards, and it may be shorter on others. The stock firmware pings
++ * every 2 seconds.
++ *
++ * So tell the watchdog core that the hardware needs a ping at least
++ * every 4 seconds. The core then pings the MCU every 2 seconds, like the
++ * stock firmware, and provides the timeout that user space asks for.
++ */
++#define HASIVO_WDT_TIMEOUT		15
++#define HASIVO_WDT_HW_HEARTBEAT_MS	4000
++
++static unsigned int timeout;
++module_param(timeout, uint, 0);
++MODULE_PARM_DESC(timeout, "Watchdog timeout in seconds (default="
++		 __stringify(HASIVO_WDT_TIMEOUT) ")");
++
++static bool nowayout = WATCHDOG_NOWAYOUT;
++module_param(nowayout, bool, 0);
++MODULE_PARM_DESC(nowayout,
++		 "Watchdog cannot be stopped once started (default="
++		 __stringify(WATCHDOG_NOWAYOUT) ")");
++
++struct hasivo_mcu_wdt {
++	struct regmap *regmap;
++	struct watchdog_device wdd;
++};
++
++static int hasivo_mcu_wdt_cmd(struct hasivo_mcu_wdt *wdt, u8 cmd)
++{
++	/*
++	 * Write unlock and command as one regmap sequence, so that no
++	 * other user of the MCU can write in between.
++	 */
++	const struct reg_sequence seq[] = {
++		{ HASIVO_WDT_REG_UNLOCK, HASIVO_WDT_UNLOCK_MAGIC },
++		{ HASIVO_WDT_REG_CMD, cmd },
++	};
++
++	return regmap_multi_reg_write(wdt->regmap, seq, ARRAY_SIZE(seq));
++}
++
++static int hasivo_mcu_wdt_ping(struct watchdog_device *wdd)
++{
++	struct hasivo_mcu_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	return regmap_write(wdt->regmap, HASIVO_WDT_REG_PING,
++			    HASIVO_WDT_PING_MAGIC);
++}
++
++static void hasivo_mcu_wdt_disarm(void *data)
++{
++	struct hasivo_mcu_wdt *wdt = data;
++	int ret;
++
++	/* nowayout may also have been set at run time, through sysfs */
++	if (test_bit(WDOG_NO_WAY_OUT, &wdt->wdd.status))
++		return;
++
++	/* If disarming fails, the board will reset soon, so say why */
++	ret = hasivo_mcu_wdt_cmd(wdt, HASIVO_WDT_CMD_DISARM);
++	if (ret)
++		dev_warn(wdt->wdd.parent, "failed to disarm watchdog: %d\n",
++			 ret);
++}
++
++static int hasivo_mcu_wdt_start(struct watchdog_device *wdd)
++{
++	struct hasivo_mcu_wdt *wdt = watchdog_get_drvdata(wdd);
++	int ret;
++
++	ret = hasivo_mcu_wdt_cmd(wdt, HASIVO_WDT_CMD_ARM);
++	/*
++	 * It is not known whether arming restarts the MCU timer, so ping
++	 * it as well.
++	 */
++	if (!ret)
++		ret = hasivo_mcu_wdt_ping(wdd);
++	/*
++	 * After a failed start the core does not ping, so disarm again,
++	 * unless nowayout is set.
++	 */
++	if (ret)
++		hasivo_mcu_wdt_disarm(wdt);
++
++	return ret;
++}
++
++static int hasivo_mcu_wdt_stop(struct watchdog_device *wdd)
++{
++	struct hasivo_mcu_wdt *wdt = watchdog_get_drvdata(wdd);
++
++	return hasivo_mcu_wdt_cmd(wdt, HASIVO_WDT_CMD_DISARM);
++}
++
++static const struct watchdog_info hasivo_mcu_wdt_info = {
++	.identity	= "Hasivo MCU Watchdog",
++	.options	= WDIOF_SETTIMEOUT | WDIOF_KEEPALIVEPING |
++			  WDIOF_MAGICCLOSE,
++};
++
++static const struct watchdog_ops hasivo_mcu_wdt_ops = {
++	.owner		= THIS_MODULE,
++	.start		= hasivo_mcu_wdt_start,
++	.stop		= hasivo_mcu_wdt_stop,
++	.ping		= hasivo_mcu_wdt_ping,
++};
++
++static int hasivo_mcu_wdt_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct hasivo_mcu_wdt *wdt;
++	int ret;
++
++	wdt = devm_kzalloc(dev, sizeof(*wdt), GFP_KERNEL);
++	if (!wdt)
++		return -ENOMEM;
++
++	wdt->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!wdt->regmap)
++		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
++
++	wdt->wdd.info = &hasivo_mcu_wdt_info;
++	wdt->wdd.ops = &hasivo_mcu_wdt_ops;
++	wdt->wdd.parent = dev;
++	wdt->wdd.timeout = HASIVO_WDT_TIMEOUT;
++	/* A timeout of 0 would stop the pings of the watchdog core */
++	wdt->wdd.min_timeout = 1;
++	wdt->wdd.max_hw_heartbeat_ms = HASIVO_WDT_HW_HEARTBEAT_MS;
++	watchdog_init_timeout(&wdt->wdd, timeout, dev);
++	watchdog_set_drvdata(&wdt->wdd, wdt);
++	watchdog_set_nowayout(&wdt->wdd, nowayout);
++	watchdog_stop_on_reboot(&wdt->wdd);
++	watchdog_stop_on_unregister(&wdt->wdd);
++
++	/*
++	 * The MCU is normally already armed when Linux starts, but it cannot
++	 * tell us whether it is. So arm it here, to be sure. Then mark it as
++	 * running, so the watchdog core pings it until user space opens the
++	 * device. If it were only marked as running, nothing would ever arm
++	 * it.
++	 */
++	ret = hasivo_mcu_wdt_start(&wdt->wdd);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to arm watchdog\n");
++
++	/*
++	 * Once the driver is gone, nothing pings the MCU any more. So unless
++	 * nowayout is set, disarm it when the driver is unbound or when probe
++	 * fails from here on. Otherwise the board would reset.
++	 */
++	ret = devm_add_action_or_reset(dev, hasivo_mcu_wdt_disarm, wdt);
++	if (ret)
++		return ret;
++
++	set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++
++	return devm_watchdog_register_device(dev, &wdt->wdd);
++}
++
++static const struct platform_device_id hasivo_mcu_wdt_id[] = {
++	{ .name = "hasivo-mcu-wdt" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, hasivo_mcu_wdt_id);
++
++static struct platform_driver hasivo_mcu_wdt_driver = {
++	.driver = {
++		.name = "hasivo-mcu-wdt",
++	},
++	.probe = hasivo_mcu_wdt_probe,
++	.id_table = hasivo_mcu_wdt_id,
++};
++module_platform_driver(hasivo_mcu_wdt_driver);
++
++MODULE_AUTHOR("Manuel Stocker <mensi@mensi.ch>");
++MODULE_AUTHOR("Carlo Szelinsky <github@szelinsky.de>");
++MODULE_DESCRIPTION("Hasivo switch management MCU watchdog driver");
++MODULE_LICENSE("GPL");

@@ -30,7 +30,7 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/mfd/hasivo,stc8-mfd.yaml
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,108 @@
 +# SPDX-License-Identifier: GPL-2.0
 +# STC8 MFD binding for Hasivo STC8 microcontroller used in managed switches
 +
@@ -81,6 +81,15 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 +      applied.
 +      If not specified, no registers will have the execute-bit mask applied.
 +    type: array of unsigned integers
++    required: false
++
++  watchdog:
++    description: >
++      Optional child node with compatible "hasivo,mcu-wdt". On boards where
++      this MCU is also the management watchdog (Hasivo F1100WP-4SX-4XGT),
++      the MFD driver registers the Hasivo switch management MCU watchdog
++      (drivers/watchdog/hasivo_mcu_wdt.c) as a child device for it.
++    type: object
 +    required: false
 +
 +required:
@@ -160,7 +169,7 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 +obj-$(CONFIG_MFD_HASIVO_STC8)	+= hasivo-stc8-mfd.o
 --- /dev/null
 +++ b/drivers/mfd/hasivo-stc8-mfd.c
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,197 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Hasivo STC8 MFD driver with configurable write ORing for execute bit
@@ -169,9 +178,11 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 +
 +#include <linux/module.h>
 +#include <linux/i2c.h>
++#include <linux/mfd/core.h>
 +#include <linux/regmap.h>
 +#include <linux/of.h>
 +#include <linux/of_platform.h>
++#include <linux/platform_device.h>
 +#include <linux/slab.h>
 +#include <linux/mfd/syscon.h>
 +
@@ -232,9 +243,20 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 +	.reg_write = stc8_child_reg_write,
 +};
 +
++/*
++ * On some boards (Hasivo F1100WP-4SX-4XGT) the MCU behind this driver is
++ * also the management watchdog. Its driver is the Hasivo switch management
++ * MCU watchdog, a platform driver without OF match table that takes the
++ * regmap from its parent device.
++ */
++static const struct mfd_cell stc8_wdt_cell = {
++	.name = "hasivo-mcu-wdt",
++};
++
 +static int stc8_i2c_probe(struct i2c_client *client)
 +{
 +	struct device_node *np = client->dev.of_node;
++	struct device_node *wdt_np;
 +	struct stc8_mfd *mfd;
 +	u32 exec_bit;
 +	int count;
@@ -289,6 +311,21 @@ Signed-off-by: Bevan Weiss <bevan.weiss@gmail.com>
 +	}
 +	/* Set the child regmap as the syscon regmap */
 +	ret = of_syscon_register_regmap(mfd->dev->of_node, mfd->child_regmap);
++	if (ret)
++		return ret;
++
++	/*
++	 * Register the watchdog as an MFD cell when the node has a
++	 * "hasivo,mcu-wdt" child, and keep of_platform_populate() from
++	 * creating a second, unbound device for that child.
++	 */
++	wdt_np = of_get_compatible_child(np, "hasivo,mcu-wdt");
++	if (wdt_np && of_device_is_available(wdt_np)) {
++		of_node_set_flag(wdt_np, OF_POPULATED);
++		ret = devm_mfd_add_devices(mfd->dev, PLATFORM_DEVID_NONE,
++					   &stc8_wdt_cell, 1, NULL, 0, NULL);
++	}
++	of_node_put(wdt_np);
 +	if (ret)
 +		return ret;
 +

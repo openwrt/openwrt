@@ -8,19 +8,56 @@
 MFD_MENU:=MultiFunction Device (MFD) Support
 WATCHDOG_MENU:=Watchdog Timer Support
 
+define KernelPackage/leds-hasivo-mcu
+  SUBMENU:=$(LEDS_MENU)
+  TITLE:=Hasivo switch PoE LED MCU support
+  KCONFIG:=CONFIG_LEDS_HASIVO_MCU
+  FILES:=$(LINUX_DIR)/drivers/leds/leds-hasivo-mcu.ko
+  DEPENDS:=@TARGET_realtek +kmod-i2c-core +kmod-regmap-i2c
+  AUTOLOAD:=$(call AutoProbe,leds-hasivo-mcu,1)
+endef
+
+define KernelPackage/leds-hasivo-mcu/description
+ LED driver for the microcontroller that drives the PoE LEDs on many
+ Hasivo / Horaco network switches.
+endef
+
+$(eval $(call KernelPackage,leds-hasivo-mcu))
+
+define KernelPackage/mfd-hasivo-mgmt-mcu
+  SUBMENU:=$(MFD_MENU)
+  TITLE:=Hasivo switch management MCU support
+  KCONFIG:= \
+	CONFIG_MFD_HASIVO_MGMT_MCU \
+	CONFIG_MFD_SIMPLE_MFD_I2C
+  FILES:=$(LINUX_DIR)/drivers/mfd/simple-mfd-i2c.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd +kmod-regmap-i2c
+  AUTOLOAD:=$(call AutoLoad,19,simple-mfd-i2c,1)
+endef
+
+define KernelPackage/mfd-hasivo-mgmt-mcu/description
+ Core support for the management MCU found on many Hasivo network
+ switches, through the simple MFD I2C driver. The MCU is a board
+ watchdog and also reads the board temperatures and drives the fan.
+ The watchdog and hwmon drivers are separate packages.
+endef
+
+$(eval $(call KernelPackage,mfd-hasivo-mgmt-mcu))
+
 define KernelPackage/hasivo-mcu-wdt
   SUBMENU:=$(WATCHDOG_MENU)
-  TITLE:=Hasivo MCU watchdog driver
+  TITLE:=Hasivo switch management MCU watchdog
   KCONFIG:=CONFIG_HASIVO_MCU_WATCHDOG
-  FILES:=$(LINUX_DIR)/drivers/watchdog/hasivo-mcu-wdt.ko
-  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-stc8
-  AUTOLOAD:=$(call AutoLoad,20,hasivo-mcu-wdt,1)
+  FILES:=$(LINUX_DIR)/drivers/watchdog/hasivo_mcu_wdt.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-mgmt-mcu
+  AUTOLOAD:=$(call AutoLoad,20,hasivo_mcu_wdt,1)
 endef
 
 define KernelPackage/hasivo-mcu-wdt/description
- Hardware watchdog driver for the external management MCU found on
- Hasivo / Horaco network switches. Registers a Linux watchdog device;
- the kernel watchdog core feeds it automatically via its own timer.
+ Watchdog driver for the management MCU found on many Hasivo / Horaco
+ network switches. The MCU resets the board unless the host pings it.
+ The driver arms the MCU at probe, and the watchdog core pings it every
+ 2 seconds until user space opens the watchdog device.
 endef
 
 $(eval $(call KernelPackage,hasivo-mcu-wdt))
@@ -40,19 +77,19 @@ endef
 
 $(eval $(call KernelPackage,mfd-hasivo-stc8))
 
-define KernelPackage/hasivo-mcu-sensor
+define KernelPackage/hwmon-hasivo-mcu
   SUBMENU:=$(HWMON_MENU)
-  TITLE:=Hasivo management MCU sensor driver
+  TITLE:=Hasivo switch management MCU hwmon driver
   KCONFIG:=CONFIG_SENSORS_HASIVO_MCU
-  FILES:=$(LINUX_DIR)/drivers/hwmon/hasivo-mcu-sensor.ko
-  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-stc8
-  AUTOLOAD:=$(call AutoProbe,hasivo-mcu-sensor,1)
+  FILES:=$(LINUX_DIR)/drivers/hwmon/hasivo-mcu-hwmon.ko
+  DEPENDS:=@TARGET_realtek +kmod-mfd-hasivo-mgmt-mcu +kmod-hwmon-core
+  AUTOLOAD:=$(call AutoProbe,hasivo-mcu-hwmon,1)
 endef
 
-define KernelPackage/hasivo-mcu-sensor/description
- sensor driver for the Hasivo management MCU (CPU/system
- temperatures and fan control) on Hasivo / Horaco network switches.
- A child of the hasivo MCU MFD.
+define KernelPackage/hwmon-hasivo-mcu/description
+ Hardware monitoring driver for the management MCU found on many
+ Hasivo / Horaco network switches. Reports the CPU and system
+ temperatures and controls the fan (automatic or manual on/off).
 endef
 
-$(eval $(call KernelPackage,hasivo-mcu-sensor))
+$(eval $(call KernelPackage,hwmon-hasivo-mcu))

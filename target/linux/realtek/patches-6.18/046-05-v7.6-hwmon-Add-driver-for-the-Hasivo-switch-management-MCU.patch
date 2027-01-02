@@ -1,0 +1,543 @@
+From 0f0b6e52828a9ff1e78052a935b862bc2670b1ac Mon Sep 17 00:00:00 2001
+From: Carlo Szelinsky <github@szelinsky.de>
+Date: Wed, 30 Dec 2026 17:43:42 +0100
+Subject: [PATCH 5/5] hwmon: Add driver for the Hasivo switch management MCU
+
+The management MCU on Hasivo switches reads two board temperatures and
+drives the fan by itself. Add a driver so that user space can read the
+temperatures and control the fan.
+
+The MCU reports which temperature sensors the board has, and whether
+it has a fan. Only those attributes are shown.
+
+The fan has no tachometer, and the MCU can only turn it on or off, or
+let its own regulation decide. So the driver offers only the manual and
+automatic modes, and pwm1 is either 0 or 255. Writing pwm1 in automatic
+mode fails with -EBUSY, as the MCU would overwrite it anyway. Mode 0
+(fan at full speed) is not offered. It would be the same as manual mode
+with pwm1 at 255, and it would read back as that.
+
+A fan mode set by user space stays in effect after the driver is gone,
+even across a reboot, so a fan that was turned off would stay off. To
+prevent that, the driver puts the fan into automatic mode when it
+loads, when it is unbound and when the system shuts down.
+
+The registers come from the stock switch firmware. An earlier version
+of this driver is used in OpenWrt on several Hasivo switches.
+
+Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+[Carlo: include linux/mod_devicetable.h instead of
+ linux/device-id/platform.h and use devm_kzalloc() instead of
+ devm_kzalloc_obj(); 6.18 has neither]
+---
+ Documentation/hwmon/hasivo-mcu-hwmon.rst |  55 ++++
+ Documentation/hwmon/index.rst            |   1 +
+ MAINTAINERS                              |   2 +
+ drivers/hwmon/Kconfig                    |  11 +
+ drivers/hwmon/Makefile                   |   1 +
+ drivers/hwmon/hasivo-mcu-hwmon.c         | 389 +++++++++++++++++++++++
+ 6 files changed, 459 insertions(+)
+ create mode 100644 Documentation/hwmon/hasivo-mcu-hwmon.rst
+ create mode 100644 drivers/hwmon/hasivo-mcu-hwmon.c
+
+--- /dev/null
++++ b/Documentation/hwmon/hasivo-mcu-hwmon.rst
+@@ -0,0 +1,55 @@
++.. SPDX-License-Identifier: GPL-2.0-only
++
++Kernel driver hasivo-mcu-hwmon
++==============================
++
++Supported chips:
++
++  * Management MCU on Hasivo Ethernet switches
++
++    Prefix: 'hasivo_mcu'
++
++    Datasheet: not available
++
++Author:
++  Carlo Szelinsky <github@szelinsky.de>
++
++Description
++-----------
++
++Many Hasivo switches have an STCmicro STC8 microcontroller on the I2C
++bus, which runs Hasivo firmware. Among other things, it reads two board
++temperatures and drives the fan by itself. This driver handles that
++part of the MCU. The simple MFD I2C driver creates it.
++
++The MCU reports which temperature sensors the board has, and whether it
++has a fan. Only those attributes are shown.
++
++The fan has no tachometer, and the MCU can only turn it on or off. So
++pwm1 is either 0 or 255. In automatic mode, pwm1 shows whether the MCU
++drives the fan right now. It does not show whether the fan really turns.
++
++The fan mode stays in effect even across a reboot. So the driver puts
++the fan into automatic mode when it loads, when it is unbound and when
++the system shuts down.
++
++Sysfs entries
++-------------
++
++======================= ===================================================
++temp1_input		CPU temperature, in millidegrees Celsius (1 degree
++			steps)
++temp1_label		"CPU"
++temp2_input		System temperature, in millidegrees Celsius (1
++			degree steps)
++temp2_label		"System"
++pwm1_enable		Fan mode, read/write:
++
++			- 1: manual, pwm1 sets the fan
++			- 2: automatic, the MCU sets the fan
++
++			Switching to manual keeps the fan as it is.
++pwm1			Fan state, read/write: 0 = off, 255 = on. Values
++			below 128 turn the fan off, other values turn it
++			on. Writing fails with -EBUSY in automatic mode.
++======================= ===================================================
+--- a/Documentation/hwmon/index.rst
++++ b/Documentation/hwmon/index.rst
+@@ -84,6 +84,7 @@ Hardware Monitoring Kernel Drivers
+    gl518sm
+    gpd-fan
+    gxp-fan-ctrl
++   hasivo-mcu-hwmon
+    hih6130
+    hp-wmi-sensors
+    hs3001
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -10989,6 +10989,8 @@ HASIVO SWITCH MANAGEMENT MCU
+ M:	Carlo Szelinsky <github@szelinsky.de>
+ S:	Maintained
+ F:	Documentation/devicetree/bindings/mfd/hasivo,s1300wp-8xgt-4s-plus-mcu.yaml
++F:	Documentation/hwmon/hasivo-mcu-hwmon.rst
++F:	drivers/hwmon/hasivo-mcu-hwmon.c
+ F:	drivers/watchdog/hasivo_mcu_wdt.c
+ 
+ HDPVR USB VIDEO ENCODER DRIVER
+--- a/drivers/hwmon/Kconfig
++++ b/drivers/hwmon/Kconfig
+@@ -820,6 +820,17 @@ config SENSORS_GXP_FAN_CTRL
+ 	  The GXP controls fan function via the CPLD through the use of PWM
+ 	  registers. This driver reports status and pwm setting of the fans.
+ 
++config SENSORS_HASIVO_MCU
++	tristate "Hasivo switch management MCU"
++	depends on MFD_HASIVO_MGMT_MCU || COMPILE_TEST
++	select REGMAP
++	help
++	  If you say yes here you get support for the temperature sensors
++	  and the fan of the management MCU on Hasivo Ethernet switches.
++
++	  This driver can also be built as a module. If so, the module
++	  will be called hasivo-mcu-hwmon.
++
+ config SENSORS_HIH6130
+ 	tristate "Honeywell Humidicon HIH-6130 humidity/temperature sensor"
+ 	depends on I2C
+--- a/drivers/hwmon/Makefile
++++ b/drivers/hwmon/Makefile
+@@ -91,6 +91,7 @@ obj-$(CONFIG_SENSORS_GSC)	+= gsc-hwmon.o
+ obj-$(CONFIG_SENSORS_GPD)	+= gpd-fan.o
+ obj-$(CONFIG_SENSORS_GPIO_FAN)	+= gpio-fan.o
+ obj-$(CONFIG_SENSORS_GXP_FAN_CTRL) += gxp-fan-ctrl.o
++obj-$(CONFIG_SENSORS_HASIVO_MCU)	+= hasivo-mcu-hwmon.o
+ obj-$(CONFIG_SENSORS_HIH6130)	+= hih6130.o
+ obj-$(CONFIG_SENSORS_HS3001)	+= hs3001.o
+ obj-$(CONFIG_SENSORS_HTU31)	+= htu31.o
+--- /dev/null
++++ b/drivers/hwmon/hasivo-mcu-hwmon.c
+@@ -0,0 +1,389 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Hardware monitoring driver for the Hasivo switch management MCU
++ *
++ * The MCU reads two board temperatures and drives the fan by itself. The
++ * host can read the temperatures and pick one of three fan modes: auto,
++ * on or off. There is no tachometer. The fan status register only shows
++ * what the MCU drives, not whether the fan really turns.
++ *
++ * The registers come from the stock switch firmware:
++ *
++ *   0x01/0x02  CPU temperature: sign (non-zero = negative), degrees C
++ *   0x03/0x04  system temperature: sign, degrees C
++ *   0xfa       fan control: 0x4f = auto, 0x5f = on, 0x40 = off
++ *   0xfb       fan status, what the MCU drives: 0x4f = on in auto mode,
++ *              0x5f = forced on, 0x40 = off
++ *   0xfd       firmware revision, differs between boards
++ *   0xfe       capabilities: bit 6 = fan present, bits 5:0 = sensors
++ *
++ * Other values of 0xfa and 0xfb are not known, so the driver reports them
++ * as an error instead of guessing.
++ *
++ * Copyright (C) 2026 Carlo Szelinsky <github@szelinsky.de>
++ */
++
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/dev_printk.h>
++#include <linux/device/devres.h>
++#include <linux/mod_devicetable.h>
++#include <linux/err.h>
++#include <linux/errno.h>
++#include <linux/hwmon.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/types.h>
++
++#define HASIVO_MCU_REG_CPU_TEMP_SIGN	0x01
++#define HASIVO_MCU_REG_CPU_TEMP		0x02
++#define HASIVO_MCU_REG_SYS_TEMP_SIGN	0x03
++#define HASIVO_MCU_REG_SYS_TEMP		0x04
++#define HASIVO_MCU_REG_FAN_CTRL		0xfa
++#define HASIVO_MCU_REG_FAN_STATUS	0xfb
++#define HASIVO_MCU_REG_REVISION		0xfd
++#define HASIVO_MCU_REG_CAPS		0xfe
++
++#define HASIVO_MCU_CAPS_FAN		BIT(6)
++#define HASIVO_MCU_CAPS_TEMP		GENMASK(5, 0)
++#define HASIVO_MCU_CAPS_TEMP_NONE	1
++#define HASIVO_MCU_CAPS_TEMP_SYS_ONLY	2
++
++#define HASIVO_MCU_FAN_AUTO		0x4f
++#define HASIVO_MCU_FAN_ON		0x5f
++#define HASIVO_MCU_FAN_OFF		0x40
++
++enum {
++	HASIVO_MCU_TEMP_CPU,
++	HASIVO_MCU_TEMP_SYS,
++};
++
++struct hasivo_mcu_hwmon {
++	struct device *dev;
++	struct regmap *regmap;
++	struct device *hwmon;
++	bool shutting_down;
++	bool has_fan;
++	bool has_cpu_temp;
++	bool has_sys_temp;
++};
++
++static int hasivo_mcu_read_temp(struct hasivo_mcu_hwmon *hw, int channel,
++				long *val)
++{
++	unsigned int sign_reg, temp_reg, sign, new_sign, temp;
++	int ret;
++
++	if (channel == HASIVO_MCU_TEMP_CPU) {
++		sign_reg = HASIVO_MCU_REG_CPU_TEMP_SIGN;
++		temp_reg = HASIVO_MCU_REG_CPU_TEMP;
++	} else {
++		sign_reg = HASIVO_MCU_REG_SYS_TEMP_SIGN;
++		temp_reg = HASIVO_MCU_REG_SYS_TEMP;
++	}
++
++	ret = regmap_read(hw->regmap, sign_reg, &sign);
++	if (ret)
++		return ret;
++	ret = regmap_read(hw->regmap, temp_reg, &temp);
++	if (ret)
++		return ret;
++
++	/*
++	 * Sign and value are two registers, and the MCU may update them
++	 * between the reads. So read the sign again. If it changed, read
++	 * the value again as well, like lm90 does.
++	 */
++	ret = regmap_read(hw->regmap, sign_reg, &new_sign);
++	if (ret)
++		return ret;
++	if (new_sign != sign) {
++		ret = regmap_read(hw->regmap, temp_reg, &temp);
++		if (ret)
++			return ret;
++	}
++
++	*val = (new_sign ? -(long)temp : (long)temp) * 1000;
++	return 0;
++}
++
++/* Whether the fan runs: in auto mode only the status register knows */
++static int hasivo_mcu_read_pwm(struct hasivo_mcu_hwmon *hw, long *val)
++{
++	unsigned int state;
++	int ret;
++
++	ret = regmap_read(hw->regmap, HASIVO_MCU_REG_FAN_CTRL, &state);
++	if (ret)
++		return ret;
++	if (state == HASIVO_MCU_FAN_AUTO) {
++		ret = regmap_read(hw->regmap, HASIVO_MCU_REG_FAN_STATUS,
++				  &state);
++		if (ret)
++			return ret;
++	}
++
++	switch (state) {
++	case HASIVO_MCU_FAN_AUTO:	/* status: on, driven by the MCU */
++	case HASIVO_MCU_FAN_ON:
++		*val = 255;
++		return 0;
++	case HASIVO_MCU_FAN_OFF:
++		*val = 0;
++		return 0;
++	default:
++		return -EIO;
++	}
++}
++
++static umode_t hasivo_mcu_is_visible(const void *data,
++				     enum hwmon_sensor_types type, u32 attr,
++				     int channel)
++{
++	const struct hasivo_mcu_hwmon *hw = data;
++
++	switch (type) {
++	case hwmon_temp:
++		if (channel == HASIVO_MCU_TEMP_CPU && !hw->has_cpu_temp)
++			return 0;
++		if (channel == HASIVO_MCU_TEMP_SYS && !hw->has_sys_temp)
++			return 0;
++		return 0444;
++	case hwmon_pwm:
++		return hw->has_fan ? 0644 : 0;
++	default:
++		return 0;
++	}
++}
++
++static int hasivo_mcu_read(struct device *dev, enum hwmon_sensor_types type,
++			   u32 attr, int channel, long *val)
++{
++	struct hasivo_mcu_hwmon *hw = dev_get_drvdata(dev);
++	unsigned int ctrl;
++	int ret;
++
++	switch (type) {
++	case hwmon_temp:
++		return hasivo_mcu_read_temp(hw, channel, val);
++	case hwmon_pwm:
++		if (attr == hwmon_pwm_input)
++			return hasivo_mcu_read_pwm(hw, val);
++
++		ret = regmap_read(hw->regmap, HASIVO_MCU_REG_FAN_CTRL, &ctrl);
++		if (ret)
++			return ret;
++		switch (ctrl) {
++		case HASIVO_MCU_FAN_AUTO:
++			*val = 2;
++			return 0;
++		case HASIVO_MCU_FAN_ON:
++		case HASIVO_MCU_FAN_OFF:
++			*val = 1;
++			return 0;
++		default:
++			return -EIO;
++		}
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static int hasivo_mcu_read_string(struct device *dev,
++				  enum hwmon_sensor_types type, u32 attr,
++				  int channel, const char **str)
++{
++	*str = channel == HASIVO_MCU_TEMP_CPU ? "CPU" : "System";
++	return 0;
++}
++
++static int hasivo_mcu_write(struct device *dev, enum hwmon_sensor_types type,
++			    u32 attr, int channel, long val)
++{
++	struct hasivo_mcu_hwmon *hw = dev_get_drvdata(dev);
++	unsigned int ctrl;
++	bool known;
++	long pwm;
++	int ret;
++
++	/* Shutdown gave the fan back to the MCU, keep it that way */
++	if (hw->shutting_down)
++		return -ENODEV;
++
++	ret = regmap_read(hw->regmap, HASIVO_MCU_REG_FAN_CTRL, &ctrl);
++	if (ret)
++		return ret;
++	/* An unknown mode can only be left by going back to automatic */
++	known = ctrl == HASIVO_MCU_FAN_AUTO || ctrl == HASIVO_MCU_FAN_ON ||
++		ctrl == HASIVO_MCU_FAN_OFF;
++
++	if (attr == hwmon_pwm_enable) {
++		switch (val) {
++		case 1:
++			if (!known)
++				return -EIO;
++			if (ctrl != HASIVO_MCU_FAN_AUTO)
++				return 0;
++			/* Keep the fan as the MCU drives it right now */
++			ret = hasivo_mcu_read_pwm(hw, &pwm);
++			if (ret)
++				return ret;
++			ctrl = pwm ? HASIVO_MCU_FAN_ON : HASIVO_MCU_FAN_OFF;
++			break;
++		case 2:
++			ctrl = HASIVO_MCU_FAN_AUTO;
++			break;
++		default:
++			return -EINVAL;
++		}
++	} else {
++		if (val < 0 || val > 255)
++			return -EINVAL;
++		if (!known)
++			return -EIO;
++		/* In auto mode the MCU decides */
++		if (ctrl == HASIVO_MCU_FAN_AUTO)
++			return -EBUSY;
++		/* The fan is either on or off */
++		ctrl = val >= 128 ? HASIVO_MCU_FAN_ON : HASIVO_MCU_FAN_OFF;
++	}
++
++	return regmap_write(hw->regmap, HASIVO_MCU_REG_FAN_CTRL, ctrl);
++}
++
++static const struct hwmon_channel_info * const hasivo_mcu_info[] = {
++	HWMON_CHANNEL_INFO(temp,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
++	HWMON_CHANNEL_INFO(pwm, HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
++	NULL
++};
++
++static const struct hwmon_ops hasivo_mcu_hwmon_ops = {
++	.is_visible = hasivo_mcu_is_visible,
++	.read = hasivo_mcu_read,
++	.read_string = hasivo_mcu_read_string,
++	.write = hasivo_mcu_write,
++};
++
++static const struct hwmon_chip_info hasivo_mcu_chip_info = {
++	.ops = &hasivo_mcu_hwmon_ops,
++	.info = hasivo_mcu_info,
++};
++
++static void hasivo_mcu_fan_auto(void *data)
++{
++	struct hasivo_mcu_hwmon *hw = data;
++	int ret;
++
++	/* If this fails, the fan may stay off, so say so */
++	ret = regmap_write(hw->regmap, HASIVO_MCU_REG_FAN_CTRL,
++			   HASIVO_MCU_FAN_AUTO);
++	if (ret)
++		dev_warn(hw->dev, "failed to set fan to automatic mode: %d\n",
++			 ret);
++}
++
++static int hasivo_mcu_hwmon_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct hasivo_mcu_hwmon *hw;
++	unsigned int rev, caps, temp;
++	int ret;
++
++	hw = devm_kzalloc(dev, sizeof(*hw), GFP_KERNEL);
++	if (!hw)
++		return -ENOMEM;
++
++	hw->dev = dev;
++	hw->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!hw->regmap)
++		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
++
++	/*
++	 * The revision differs between boards, and the stock firmware does
++	 * not check it. Only 0x00 and 0xff are rejected, as they mean that
++	 * the MCU does not answer.
++	 */
++	ret = regmap_read(hw->regmap, HASIVO_MCU_REG_REVISION, &rev);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read revision\n");
++	if (rev == 0x00 || rev == 0xff)
++		return dev_err_probe(dev, -ENODEV, "MCU does not answer\n");
++
++	ret = regmap_read(hw->regmap, HASIVO_MCU_REG_CAPS, &caps);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read capabilities\n");
++
++	temp = caps & HASIVO_MCU_CAPS_TEMP;
++	hw->has_fan = caps & HASIVO_MCU_CAPS_FAN;
++	hw->has_sys_temp = temp != HASIVO_MCU_CAPS_TEMP_NONE;
++	hw->has_cpu_temp = hw->has_sys_temp &&
++			   temp != HASIVO_MCU_CAPS_TEMP_SYS_ONLY;
++
++	dev_dbg(dev, "revision 0x%02x, capabilities 0x%02x\n", rev, caps);
++
++	/* Nothing to monitor on this board */
++	if (!hw->has_fan && !hw->has_sys_temp)
++		return -ENODEV;
++
++	/*
++	 * A fan mode set by user space stays in effect after the driver is
++	 * gone, even across a reboot. So a fan that was turned off would
++	 * stay off. Start in automatic mode, as a reboot without shutdown
++	 * may have left another mode. Give control back to the MCU when the
++	 * driver is unbound or the system shuts down.
++	 */
++	if (hw->has_fan) {
++		ret = regmap_write(hw->regmap, HASIVO_MCU_REG_FAN_CTRL,
++				   HASIVO_MCU_FAN_AUTO);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to set fan mode\n");
++
++		ret = devm_add_action_or_reset(dev, hasivo_mcu_fan_auto, hw);
++		if (ret)
++			return ret;
++	}
++
++	platform_set_drvdata(pdev, hw);
++
++	hw->hwmon = devm_hwmon_device_register_with_info(dev, "hasivo_mcu", hw,
++							 &hasivo_mcu_chip_info,
++							 NULL);
++	return PTR_ERR_OR_ZERO(hw->hwmon);
++}
++
++static void hasivo_mcu_hwmon_shutdown(struct platform_device *pdev)
++{
++	struct hasivo_mcu_hwmon *hw = platform_get_drvdata(pdev);
++
++	if (!hw->has_fan)
++		return;
++
++	/* Under the hwmon lock, so that no sysfs write can come after this */
++	guard(hwmon_lock)(hw->hwmon);
++	hw->shutting_down = true;
++	hasivo_mcu_fan_auto(hw);
++}
++
++static const struct platform_device_id hasivo_mcu_hwmon_id[] = {
++	{ .name = "hasivo-mcu-hwmon" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, hasivo_mcu_hwmon_id);
++
++static struct platform_driver hasivo_mcu_hwmon_driver = {
++	.driver = {
++		.name = "hasivo-mcu-hwmon",
++	},
++	.probe = hasivo_mcu_hwmon_probe,
++	.shutdown = hasivo_mcu_hwmon_shutdown,
++	.id_table = hasivo_mcu_hwmon_id,
++};
++module_platform_driver(hasivo_mcu_hwmon_driver);
++
++MODULE_AUTHOR("Carlo Szelinsky <github@szelinsky.de>");
++MODULE_DESCRIPTION("Hasivo switch management MCU hwmon driver");
++MODULE_LICENSE("GPL");

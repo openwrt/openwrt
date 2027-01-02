@@ -17,7 +17,7 @@ define Device/hasivo_f5800w-12s-plus
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := F5800W-12S+
   IMAGE_SIZE := 29696k
-  DEVICE_PACKAGES := kmod-hasivo-mcu-wdt kmod-hasivo-mcu-sensor kmod-rtc-pcf8563
+  DEVICE_PACKAGES := kmod-hasivo-mcu-wdt kmod-hwmon-hasivo-mcu kmod-rtc-pcf8563
   $(Device/kernel-lzma)
 endef
 TARGET_DEVICES += hasivo_f5800w-12s-plus
@@ -28,8 +28,8 @@ define Device/hasivo_s1300wp-8xgt-4s-plus
   DEVICE_MODEL := S1300WP-8XGT-4S+
   IMAGE_SIZE := 29696k
   DEVICE_PACKAGES := kmod-phy-realtek kmod-rtc-pcf8563 rtl826x-firmware \
-		     kmod-hasivo-mcu-wdt kmod-hasivo-mcu-sensor kmod-pse-hasivo-hs104 \
-		     kmod-mfd-hasivo-stc8
+		     kmod-hasivo-mcu-wdt kmod-hwmon-hasivo-mcu kmod-pse-hasivo-hs104 \
+		     kmod-leds-hasivo-mcu
   $(Device/kernel-lzma)
 endef
 TARGET_DEVICES += hasivo_s1300wp-8xgt-4s-plus

@@ -116,7 +116,7 @@ define Device/hasivo_f1100wp-4sx-4xgt-common
   DEVICE_ALT0_VENDOR := Hasivo
   DEVICE_ALT0_MODEL := F1100WP-4SX-4XGT-SE
   DEVICE_PACKAGES := \
-    kmod-hasivo-mcu-sensor kmod-hasivo-mcu-wdt kmod-mfd-hasivo-stc8 \
+    kmod-hasivo-mcu-wdt kmod-mfd-hasivo-stc8 \
     kmod-phy-realtek kmod-pse-hasivo-hs104 rtl826x-firmware
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
@@ -148,7 +148,7 @@ define Device/hasivo_s1100wp-8gt-2s-plus
   SOC := rtl9302
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S1100WP-8GT-2S+
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8 \
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu \
     kmod-hasivo-mcu-wdt kmod-rtc-pcf8563 uboot-envtools
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
@@ -160,7 +160,7 @@ define Device/hasivo_s1100wp-8gt-se
   SOC := rtl9303
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S1100WP-8GT-SE
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu
   IMAGE_SIZE := 12288k
   $(Device/kernel-lzma)
 endef
@@ -171,7 +171,7 @@ define Device/hasivo_s1100wp-8xgt-se
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S1100WP-8XGT-SE
   IMAGE_SIZE := 12288k
-  DEVICE_PACKAGES := rtl826x-firmware kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8
+  DEVICE_PACKAGES := rtl826x-firmware kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu
   $(Device/kernel-lzma)
 endef
 TARGET_DEVICES += hasivo_s1100wp-8xgt-se
@@ -180,7 +180,7 @@ define Device/hasivo_s600wp-5gt-2s-plus
   SOC := rtl9303
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S600WP-5GT-2S+
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
 endef
@@ -190,7 +190,7 @@ define Device/hasivo_s600wp-5gt-2sx-se
   SOC := rtl9303
   DEVICE_VENDOR := Hasivo
   DEVICE_MODEL := S600WP-5GT-2SX-SE
-  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-mfd-hasivo-stc8
+  DEVICE_PACKAGES := kmod-pse-hasivo-hs104 kmod-leds-hasivo-mcu
   IMAGE_SIZE := 12288k
   $(Device/kernel-lzma)
 endef
@@ -204,8 +204,8 @@ define Device/horaco_zx-sw82ts-l2p
   DEVICE_MODEL := ZX-SW82TS-L2P
   DEVICE_ALT0_VENDOR := Hasivo
   DEVICE_ALT0_MODEL := S1300WP-8GT-2S+
-  DEVICE_PACKAGES := kmod-block2mtd kmod-hasivo-mcu-sensor kmod-hasivo-mcu-wdt \
-	kmod-loop kmod-mfd-hasivo-stc8 kmod-pse-hasivo-hs104 kmod-rtc-pcf8563 losetup
+  DEVICE_PACKAGES := kmod-block2mtd kmod-hwmon-hasivo-mcu kmod-hasivo-mcu-wdt \
+	kmod-loop kmod-leds-hasivo-mcu kmod-pse-hasivo-hs104 kmod-rtc-pcf8563 losetup
   IMAGE_SIZE := 29696k
   $(Device/kernel-lzma)
   IMAGES += factory.tar.gz
