@@ -19,6 +19,7 @@ You MUST use public issues or better a public pull request if:
 - The vulnerability is already public.
 - The fix only requires updating packages or backporting a public patch.
 - The attack requires physical access.
+- The attack is a privilege escalation from a root-equivalent rpcd ACL to full root
 
 You SHOULD use public issues or better a public pull request if the security issue:
 
