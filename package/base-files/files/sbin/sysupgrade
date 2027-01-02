@@ -413,7 +413,10 @@ case "$IMAGE" in
 	/tmp/*)	;;
 	*)
 		v "Image not in /tmp, copying..."
-		cp -f "$IMAGE" /tmp/sysupgrade.img
+		cp -f "$IMAGE" /tmp/sysupgrade.img || {
+			rm -f /tmp/sysupgrade.img
+			exit 1
+		}
 		IMAGE=/tmp/sysupgrade.img
 		;;
 esac
