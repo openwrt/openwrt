@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+tplink,archer-a20-v1)
+	ucidef_set_led_netdev "lan" "LAN" "blue:lan" "br-lan"
+	ucidef_set_led_netdev "wan_link" "WAN link" "amber:wan" "wan" "link"
+	ucidef_set_led_netdev "wan" "WAN" "blue:wan" "wan" "tx rx"
+	;;
+esac
+
+board_config_flush
+
+exit 0
