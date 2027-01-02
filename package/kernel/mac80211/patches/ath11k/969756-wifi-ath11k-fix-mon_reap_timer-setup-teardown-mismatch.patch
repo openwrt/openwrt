@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gaole Zhang <gaole.zhang@oss.qualcomm.com>
+Date: Wed, 16 Dec 2026 17:38:03 +0800
+Subject: [PATCH ath-current] wifi: ath11k: fix mon_reap_timer setup/teardown mismatch
+
+From: Miaoqing Pan <miaoqing.pan@oss.qualcomm.com>
+
+ath11k_dp_pdev_free() unconditionally deletes ab->mon_reap_timer, but
+the timer is initialized from ath11k_dp_rx_pdev_srng_alloc() only for the
+!rxdma1_enable path. On hardware where rxdma1_enable is true, pdev
+allocation can complete without initializing the timer. Driver removal
+then calls timer_delete_sync() on the uninitialized timer.
+
+The same lifetime mismatch can also be hit during ath11k_dp_pdev_alloc()
+error unwinding if RX pdev allocation fails before the timer setup.
+
+mon_reap_timer is only needed by chips with rxdma1_enable=false. Move its
+initialization to ath11k_dp_pdev_alloc(), before any RX pdev allocation
+can fail, and guard it with the rxdma1_enable check. Apply the same check
+in ath11k_dp_pdev_free() and in ath11k_dp_rx_pktlog_start()/stop(), which
+also access the timer, so the timer is only set up, armed and deleted on
+chips that actually use it.
+
+Tested-on: WCN6750 hw1.0 AHB WLAN.MSL.2.0.c2-00204-QCAMSLSWPLZ-1
+
+Fixes: 701e48a43e15 ("ath11k: add packet log support for QCA6390")
+Signed-off-by: Miaoqing Pan <miaoqing.pan@oss.qualcomm.com>
+Signed-off-by: Gaole Zhang <gaole.zhang@oss.qualcomm.com>
+---
+ drivers/net/wireless/ath/ath11k/dp.c    |  6 +++++-
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 16 ++++++----------
+ drivers/net/wireless/ath/ath11k/dp_rx.h |  1 +
+ 3 files changed, 12 insertions(+), 11 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/dp.c
++++ b/drivers/net/wireless/ath/ath11k/dp.c
+@@ -876,7 +876,8 @@ void ath11k_dp_pdev_free(struct ath11k_b
+ 	struct ath11k *ar;
+ 	int i;
+ 
+-	timer_delete_sync(&ab->mon_reap_timer);
++	if (!ab->hw_params.rxdma1_enable)
++		timer_delete_sync(&ab->mon_reap_timer);
+ 
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		ar = ab->pdevs[i].ar;
+@@ -916,6 +917,9 @@ int ath11k_dp_pdev_alloc(struct ath11k_b
+ 	int ret;
+ 	int i;
+ 
++	if (!ab->hw_params.rxdma1_enable)
++		timer_setup(&ab->mon_reap_timer, ath11k_dp_service_mon_ring, 0);
++
+ 	/* TODO:Per-pdev rx ring unlike tx ring which is mapped to different AC's */
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		ar = ab->pdevs[i].ar;
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -306,7 +306,7 @@ static u8 *ath11k_dp_rxdesc_mpdu_start_a
+ 	return ab->hw_params.hw_ops->rx_desc_mpdu_start_addr2(desc);
+ }
+ 
+-static void ath11k_dp_service_mon_ring(struct timer_list *t)
++void ath11k_dp_service_mon_ring(struct timer_list *t)
+ {
+ 	struct ath11k_base *ab = timer_container_of(ab, t, mon_reap_timer);
+ 	int i;
+@@ -632,14 +632,9 @@ static int ath11k_dp_rx_pdev_srng_alloc(
+ 	/* if rxdma1_enable is false, then it doesn't need
+ 	 * to setup rxdam_mon_buf_ring, rxdma_mon_dst_ring
+ 	 * and rxdma_mon_desc_ring.
+-	 * init reap timer for QCA6390.
+ 	 */
+-	if (!ar->ab->hw_params.rxdma1_enable) {
+-		//init mon status buffer reap timer
+-		timer_setup(&ar->ab->mon_reap_timer,
+-			    ath11k_dp_service_mon_ring, 0);
++	if (!ar->ab->hw_params.rxdma1_enable)
+ 		return 0;
+-	}
+ 
+ 	ret = ath11k_dp_srng_setup(ar->ab,
+ 				   &dp->rxdma_mon_buf_ring.refill_buf_ring,
+@@ -5977,8 +5972,9 @@ int ath11k_dp_rx_pdev_mon_detach(struct
+ int ath11k_dp_rx_pktlog_start(struct ath11k_base *ab)
+ {
+ 	/* start reap timer */
+-	mod_timer(&ab->mon_reap_timer,
+-		  jiffies + msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
++	if (!ab->hw_params.rxdma1_enable)
++		mod_timer(&ab->mon_reap_timer,
++			  jiffies + msecs_to_jiffies(ATH11K_MON_TIMER_INTERVAL));
+ 
+ 	return 0;
+ }
+@@ -5987,7 +5983,7 @@ int ath11k_dp_rx_pktlog_stop(struct ath1
+ {
+ 	int ret;
+ 
+-	if (stop_timer)
++	if (stop_timer && !ab->hw_params.rxdma1_enable)
+ 		timer_delete_sync(&ab->mon_reap_timer);
+ 
+ 	/* reap all the monitor related rings */
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.h
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.h
+@@ -65,6 +65,7 @@ int ath11k_dp_rx_pdev_alloc(struct ath11
+ void ath11k_dp_rx_pdev_free(struct ath11k_base *ab, int pdev_idx);
+ void ath11k_dp_reo_cmd_list_cleanup(struct ath11k_base *ab);
+ void ath11k_dp_process_reo_status(struct ath11k_base *ab);
++void ath11k_dp_service_mon_ring(struct timer_list *t);
+ int ath11k_dp_process_rxdma_err(struct ath11k_base *ab, int mac_id, int budget);
+ int ath11k_dp_rx_process_wbm_err(struct ath11k_base *ab,
+ 				 struct napi_struct *napi, int budget);

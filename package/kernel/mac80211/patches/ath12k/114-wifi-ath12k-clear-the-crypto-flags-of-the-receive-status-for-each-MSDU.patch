@@ -1,0 +1,34 @@
+From d7e55770a9a5320ab808d6248b7c9aea95d6f993 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sun, 22 Nov 2026 17:17:12 +0100
+Subject: [PATCH ath-next v5 05/15] wifi: ath12k: clear the crypto flags of the
+ receive status for each MSDU
+
+As in ath11k, ath12k uses one ieee80211_rx_status for all MSDUs of a REO
+reap, and does not clear RX_FLAG_MIC_STRIPPED, RX_FLAG_ICV_STRIPPED and
+RX_FLAG_PN_VALIDATED in between. A group-addressed MSDU in native Wi-Fi
+decap behind a unicast one would reach mac80211 with RX_FLAG_PN_VALIDATED,
+and mac80211 would skip the replay check.
+
+Clear the three flags with the others.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -383,7 +383,10 @@ static int ath12k_wifi7_dp_rx_h_mpdu(str
+ 			     RX_FLAG_MMIC_ERROR |
+ 			     RX_FLAG_DECRYPTED |
+ 			     RX_FLAG_IV_STRIPPED |
+-			     RX_FLAG_MMIC_STRIPPED);
++			     RX_FLAG_MMIC_STRIPPED |
++			     RX_FLAG_MIC_STRIPPED |
++			     RX_FLAG_ICV_STRIPPED |
++			     RX_FLAG_PN_VALIDATED);
+ 
+ 	if (err_bitmap & HAL_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;

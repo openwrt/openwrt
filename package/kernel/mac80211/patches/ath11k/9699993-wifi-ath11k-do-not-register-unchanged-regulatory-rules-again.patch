@@ -1,0 +1,53 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 21:05:00 +0100
+Subject: [PATCH ath-next] wifi: ath11k: do not register unchanged regulatory
+ rules again
+
+When the country is set again after a firmware crash, the firmware
+answers with the rules the radio already has. ath11k registers them once
+more, cfg80211 then marks every DFS channel as in need of a new CAC, and
+a minute later it stops the AP on such a channel.
+
+Leave the registered rules alone when the new ones are equal.
+
+Fixes: b2beae327e03 ("ath11k: store and send country code to firmware after recovery")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -719,11 +719,21 @@ static enum wmi_vdev_type ath11k_reg_get
+ 	return WMI_VDEV_TYPE_UNSPEC;
+ }
+ 
++static bool ath11k_reg_same_rules(const struct ieee80211_regdomain *a,
++				  const struct ieee80211_regdomain *b)
++{
++	return !memcmp(a->alpha2, b->alpha2, REG_ALPHA2_LEN) &&
++	       a->dfs_region == b->dfs_region &&
++	       a->n_reg_rules == b->n_reg_rules &&
++	       !memcmp(a->reg_rules, b->reg_rules,
++		       array_size(a->n_reg_rules, sizeof(*a->reg_rules)));
++}
++
+ int ath11k_reg_handle_chan_list(struct ath11k_base *ab,
+ 				struct cur_regulatory_info *reg_info,
+ 				enum ieee80211_ap_reg_power power_type)
+ {
+-	struct ieee80211_regdomain *regd;
++	struct ieee80211_regdomain *regd, *cur;
+ 	int pdev_idx;
+ 	struct ath11k *ar;
+ 	enum wmi_vdev_type vdev_type;
+@@ -797,7 +807,11 @@ int ath11k_reg_handle_chan_list(struct a
+ 	}
+ 
+ 	spin_lock_bh(&ab->base_lock);
+-	if (ab->default_regd[pdev_idx]) {
++	cur = ab->new_regd[pdev_idx] ?: ab->default_regd[pdev_idx];
++	if (cur && ath11k_reg_same_rules(cur, regd)) {
++		/* cfg80211 would ask for a new CAC on every DFS channel */
++		kfree(regd);
++	} else if (ab->default_regd[pdev_idx]) {
+ 		/* The initial rules from FW after WMI Init is to build
+ 		 * the default regd. From then on, any rules updated for
+ 		 * the pdev could be due to user reg changes.

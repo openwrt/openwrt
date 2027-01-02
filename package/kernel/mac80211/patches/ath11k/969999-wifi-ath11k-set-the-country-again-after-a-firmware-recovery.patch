@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Tue, 08 Dec 2026 19:15:24 -0600
+Subject: [PATCH ath-next] wifi: ath11k: set the country again after a
+ firmware recovery
+
+After a firmware crash the firmware starts in its default country. For
+devices with current_cc_support the country that was set before the
+crash is kept in ar->alpha2, and ath11k_mac_op_reconfig_complete() sets
+it again, since commit b2beae327e03 ("ath11k: store and send country
+code to firmware after recovery"). The other devices, the IPQ8074,
+IPQ6018, IPQ5018 and QCN9074 access point chips, set a country with
+WMI_INIT_COUNTRY_CMDID and keep nothing, so after a recovery their
+firmware runs with the default country.
+
+User space does not see it. Since commit 69a0fcf8a9f2 ("ath11k: Avoid
+reg rules update during firmware recovery") the regulatory events of a
+recovery are dropped, so the wiphy keeps the regd of the country that
+was set, and a second request for that country ends at "Country is
+already set" in ath11k_reg_notifier() and sends nothing.
+
+Keep the country for both commands, and send it again in
+ath11k_mac_op_reconfig_complete() with the command that set it.
+
+Seen on an AP with an IPQ8074 whose firmware starts in US and was set
+to DE, with a debug print of the country in each regulatory event.
+After a forced firmware crash the firmware reports US and the FCC DFS
+region for both of its pdevs and nothing follows, while "iw reg get"
+shows DE for both phys. With the change the firmware reports US and
+then, when mac80211 has restarted the radio, DE and the ETSI DFS
+region for each pdev, and "iw event" shows each phy set to DE by a
+driver request.
+
+The current_cc_support path is not changed.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: IPQ8074 hw2.0 AHB WLAN.HK.2.9.0.1-02146-QCAHKSWPL_SILICONZ-1
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 14 +++++++++++---
+ drivers/net/wireless/ath/ath11k/reg.c |  4 +++-
+ 2 files changed, 14 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -9543,9 +9543,17 @@ ath11k_mac_op_reconfig_complete(struct i
+ 			    ar->pdev->pdev_id);
+ 		ieee80211_wake_queues(ar->hw);
+ 
+-		if (ar->ab->hw_params.current_cc_support &&
+-		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
+-			ath11k_reg_set_cc(ar);
++		if (ar->alpha2[0] != 0 && ar->alpha2[1] != 0) {
++			if (ar->ab->hw_params.current_cc_support) {
++				ath11k_reg_set_cc(ar);
++			} else {
++				struct wmi_init_country_params param = {};
++
++				param.flags = ALPHA_IS_SET;
++				memcpy(&param.cc_info.alpha2, ar->alpha2, 2);
++				ath11k_wmi_send_init_country_cmd(ar, param);
++			}
++		}
+ 
+ 		ath11k_core_reset_radio_done(ar);
+ 		if (ar->ab->hw_params.support_fw_mac_sequence) {
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -92,12 +92,14 @@ ath11k_reg_notifier(struct wiphy *wiphy,
+ 		return;
+ 	}
+ 
++	/* Kept to send it again after a firmware recovery */
++	memcpy(&ar->alpha2, request->alpha2, 2);
++
+ 	/* Set the country code to the firmware and will receive
+ 	 * the WMI_REG_CHAN_LIST_CC EVENT for updating the
+ 	 * reg info
+ 	 */
+ 	if (ar->ab->hw_params.current_cc_support) {
+-		memcpy(&ar->alpha2, request->alpha2, 2);
+ 		ret = ath11k_reg_set_cc(ar);
+ 		if (ret)
+ 			ath11k_warn(ar->ab,

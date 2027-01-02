@@ -1,0 +1,59 @@
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 21:05:00 +0100
+Subject: [PATCH ath-next] wifi: ath11k: set the country before the vdevs of
+ a restarted radio
+
+A vdev start names the DFS region of the country that was set. On a DFS
+channel the firmware refuses it when its own country has another one.
+After a crash the firmware runs with its default country until
+ath11k_mac_op_reconfig_complete() sends the one that was set, which is
+after mac80211 has started the vdevs. The AP stays off the air:
+
+  ath11k c000000.wifi: vdev start resp error status 4 (invalid regdomain)
+
+Send the country when the radio starts again, before its channel list.
+
+Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6848,6 +6848,17 @@ static int ath11k_mac_op_start(struct ie
+ 
+ 	/* TODO: Do we need to enable ANI? */
+ 
++	/* A vdev start names the DFS region, which has to be the firmware's. */
++	if (ar->state == ATH11K_STATE_RESTARTED &&
++	    !ab->hw_params.current_cc_support && ar->alpha2[0]) {
++		struct wmi_init_country_params param = { .flags = ALPHA_IS_SET };
++
++		memcpy(&param.cc_info.alpha2, ar->alpha2, 2);
++		ret = ath11k_wmi_send_init_country_cmd(ar, param);
++		if (ret)
++			goto err;
++	}
++
+ 	ath11k_reg_update_chan_list(ar, false);
+ 
+ 	ar->num_started_vdevs = 0;
+@@ -9552,17 +9563,9 @@ ath11k_mac_op_reconfig_complete(struct i
+ 			    ar->pdev->pdev_id);
+ 		ieee80211_wake_queues(ar->hw);
+ 
+-		if (ar->alpha2[0] != 0 && ar->alpha2[1] != 0) {
+-			if (ar->ab->hw_params.current_cc_support) {
+-				ath11k_reg_set_cc(ar);
+-			} else {
+-				struct wmi_init_country_params param = {};
+-
+-				param.flags = ALPHA_IS_SET;
+-				memcpy(&param.cc_info.alpha2, ar->alpha2, 2);
+-				ath11k_wmi_send_init_country_cmd(ar, param);
+-			}
+-		}
++		if (ar->ab->hw_params.current_cc_support &&
++		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
++			ath11k_reg_set_cc(ar);
+ 
+ 		ath11k_core_reset_radio_done(ar);
+ 		if (ar->ab->hw_params.support_fw_mac_sequence) {

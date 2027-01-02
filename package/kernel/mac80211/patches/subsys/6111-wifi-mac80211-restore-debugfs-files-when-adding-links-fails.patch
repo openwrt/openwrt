@@ -1,0 +1,32 @@
+From ed82e628924153a94b8909535d0a0410dedd8666 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Mon, 28 Dec 2026 14:20:31 +0100
+Subject: [PATCH wireless-next v2 1/2] wifi: mac80211: restore debugfs files
+ when adding links fails
+
+OpenWrt note: v2 1/2 as posted. Backports 7.2 has no ieee80211_link_attach()
+and removes the debugfs directories of the rejected links in the error path,
+so the call comes after that loop.
+
+When an interface becomes an MLD, its debugfs directory is recreated
+without the files of deflink. If the driver then rejects the links, the
+interface goes back to using deflink, but the files don't come back.
+Recreate the directory in this case as well.
+
+Fixes: c942398f95ef ("wifi: mac80211: handle debugfs when switching to/from MLO")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+---
+ net/mac80211/link.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/net/mac80211/link.c
++++ b/net/mac80211/link.c
+@@ -479,6 +479,8 @@ static int ieee80211_vif_update_links(st
+ 			ieee80211_link_debugfs_remove(&links[link_id]->data);
+ 			ieee80211_link_stop(&links[link_id]->data);
+ 		}
++		if (!old_links)
++			ieee80211_debugfs_recreate_netdev(sdata, false);
+ 		/* and free (only) the newly allocated links */
+ 		memset(to_free, 0, sizeof(links));
+ 		goto free;
