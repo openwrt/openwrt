@@ -26,4 +26,12 @@
 #define printf(fmt, ...)	npf_pprintf(board_putchar, NULL, fmt, ##__VA_ARGS__)
 #define snprintf		npf_snprintf
 
+#ifndef __ASSEMBLER__
+#if BOARD_WDT_A3
+void board_wdt_kick(void);
+#else
+static inline void board_wdt_kick(void) { }
+#endif
+#endif
+
 #endif  // _GLOBALS_H_

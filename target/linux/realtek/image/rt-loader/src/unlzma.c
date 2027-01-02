@@ -29,6 +29,8 @@
  *Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include "globals.h"
+
 #ifndef MIN
 #define	MIN(a, b) (((a) < (b)) ? (a) : (b))
 #endif
@@ -309,6 +311,12 @@ static inline uint8_t peek_old_byte(struct writer *wr, uint32_t offs)
 
 static inline int write_byte(struct writer *wr, uint8_t byte)
 {
+#if BOARD_WDT_A3
+	static unsigned int wdt_div;
+
+	if ((++wdt_div & 0xffff) == 0)
+		board_wdt_kick();
+#endif
 	wr->buffer[wr->buffer_pos++] = wr->previous_byte = byte;
 	if (wr->flush && wr->buffer_pos == wr->header->dict_size) {
 		wr->buffer_pos = 0;
