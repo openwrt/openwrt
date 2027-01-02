@@ -18,6 +18,11 @@ define Build/fit-with-netgear-top-level-rootfs-node
 	$(call Build/fit-image,$(1))
 endef
 
+define Build/kernel-initramfs-bin
+	rm -f $@
+	cp $(KDIR)/$(KERNEL_INITRAMFS_NAME)$(if $(TARGET_PER_DEVICE_ROOTFS),.$(ROOTFS_ID/$(DEVICE_NAME))) $@
+endef
+
 define Build/mt7981-bl2
 	cat $(STAGING_DIR_IMAGE)/mt7981-$1-bl2.img >> $@
 endef
@@ -3299,15 +3304,21 @@ define Device/netis_eap930-v1
 endef
 TARGET_DEVICES += netis_eap930-v1
 
-define Device/netis_n6-v2
+define Device/netis_n6-v2-common
   DEVICE_VENDOR := netis
   DEVICE_MODEL := N6 V2
-  DEVICE_DTS := mt7981b-netis-n6-v2
   DEVICE_DTS_DIR := ../dts
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
   KERNEL_IN_UBI := 1
+  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
+	kmod-usb3 kmod-usb-ledtrig-usbport
+endef
+
+define Device/netis_n6-v2
+  $(call Device/netis_n6-v2-common)
+  DEVICE_DTS := mt7981b-netis-n6-v2
   UBOOTENV_IN_UBI := 1
   IMAGES := sysupgrade.itb
   KERNEL_INITRAMFS_SUFFIX := -recovery.itb
@@ -3317,13 +3328,33 @@ define Device/netis_n6-v2
   IMAGE/sysupgrade.itb := append-kernel | \
 	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | \
 	append-metadata
-  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware \
-	kmod-usb3 kmod-usb-ledtrig-usbport
   ARTIFACTS := preloader.bin bl31-uboot.fip
   ARTIFACT/preloader.bin := mt7981-bl2 spim-nand-ddr3-1866
   ARTIFACT/bl31-uboot.fip := mt7981-bl31-uboot netis_n6-v2
 endef
 TARGET_DEVICES += netis_n6-v2
+
+define Device/netis_n6-v2-stock
+  $(call Device/netis_n6-v2-common)
+  DEVICE_VARIANT := (stock layout)
+  DEVICE_DTS := mt7981b-netis-n6-v2-stock
+  FILESYSTEMS := squashfs
+  SUPPORTED_DEVICES += mediatek,mt7981-spim-snand-rfb
+  IMAGE_METADATA := "up_model": "Netis-N6v2"
+  KERNEL = kernel-bin | lzma | \
+	fit-with-netgear-top-level-rootfs-node lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+ifeq ($(IB),)
+ifneq ($(CONFIG_TARGET_ROOTFS_INITRAMFS),)
+  IMAGES += factory.bin
+  IMAGE/factory.bin := kernel-initramfs-bin | lzma | \
+	fit-with-netgear-top-level-rootfs-node lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | \
+	sysupgrade-tar kernel=$$$$@ | append-metadata
+endif
+endif
+endef
+TARGET_DEVICES += netis_n6-v2-stock
 
 define Device/netis_nx30v2
   DEVICE_VENDOR := netis
