@@ -54,7 +54,7 @@ enable() {
 }
 
 enabled() {
-	name="$(basename "${initscript}")"
+	name="${initscript##*/}"
 	name="${name##[SK][0-9][0-9]}"
 	{
 		[ -z "${START:-}" ] || [ -L "$IPKG_INSTROOT/etc/rc.d/S${START}$name" ]
@@ -72,9 +72,12 @@ ALL_COMMANDS="boot shutdown depends"
 extra_command() {
 	local cmd="$1"
 	local help="$2"
+	local column="$cmd                "
 
-	local extra="$(printf "%-16s%s" "${cmd}" "${help}")"
-	ALL_HELP="${ALL_HELP}\t${extra}\n"
+	# the first 16 characters of it, as a subshell with printf takes far longer
+	column="${column%"${column#????????????????}"}"
+	[ ${#cmd} -gt 16 ] && column="$cmd"
+	ALL_HELP="${ALL_HELP}\t${column}${help}\n"
 	ALL_COMMANDS="${ALL_COMMANDS} ${cmd}"
 }
 
@@ -103,7 +106,7 @@ service_triggers() {
 service_running() {
 	local instance="${1:-*}"
 
-	procd_running "$(basename $initscript)" "$instance"
+	procd_running "${initscript##*/}" "$instance"
 }
 
 ${INIT_TRACE:+set -x}
@@ -119,13 +122,17 @@ extra_command "enabled" "Check if service is started on boot"
 . "$initscript"
 
 [ -n "$USE_PROCD" ] && {
+	# procd.sh waits for the lock of the service. A yes needs none, a no is checked again with it
+	[ "$action" = enabled ] && enabled "$@" && exit
+
 	extra_command "running" "Check if service is running"
 	extra_command "status" "Service status"
 	extra_command "trace" "Start with syscall trace"
 	extra_command "info" "Dump procd service info"
 
 	. $IPKG_INSTROOT/lib/functions/procd.sh
-	basescript=$(readlink "$initscript")
+	basescript=
+	[ -L "$initscript" ] && basescript=$(readlink "$initscript")
 	rc_procd() {
 		local method="set"
 		[ -n "$2" ] && method="add"

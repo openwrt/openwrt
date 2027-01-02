@@ -48,10 +48,11 @@ PROCD_RELOAD_DELAY=1000
 _PROCD_SERVICE=
 
 procd_lock() {
-	local basescript=$(readlink "$initscript")
-	local service_name="$(basename ${basescript:-$initscript})"
+	local service_name="$initscript"
+	[ -L "$initscript" ] && service_name="$(readlink "$initscript")"
+	service_name="${service_name##*/}"
 
-	flock -n 1000 &> /dev/null
+	[ -e /proc/self/fd/1000 ] && flock -n 1000 &> /dev/null
 	if [ "$?" != "0" ]; then
 		exec 1000>"$IPKG_INSTROOT/var/lock/procd_${service_name}.lock"
 		flock 1000
