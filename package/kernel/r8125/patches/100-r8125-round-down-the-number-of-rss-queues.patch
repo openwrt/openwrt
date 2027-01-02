@@ -1,0 +1,35 @@
+From af5a81308894923a132caf5c15d4f7e144756ede Mon Sep 17 00:00:00 2001
+From: Garfield Han <2652609017@qq.com>
+Date: Sun, 27 Dec 2026 18:53:02 +0800
+Subject: [PATCH] r8125: round down the number of RSS queues
+
+The driver encodes the number of receive queues as log2(n) in
+Q_NUM_CTRL and RSS_CTRL but uses n to fill the indirection table.
+On a six-core system the kernel suggests three queues, so the table
+references queue 2 even though the registers only enable two queues.
+
+Round the number of rings down to a power of two before enabling RSS.
+
+This follows the r8169 RSS implementation for RTL8127.
+
+Link: https://github.com/torvalds/linux/commit/90d0cfb577db15d59dd7d9549f1f368753575d39
+Assisted-by: Codex
+Signed-off-by: Garfield Han <2652609017@qq.com>
+---
+ src/r8125_n.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -15777,8 +15777,10 @@ rtl8125_init_software_variable(struct ne
+                 if (!(tp->num_rx_rings >= 2 && tp->irq_nvecs >= tp->num_rx_rings))
+                         tp->num_rx_rings = 1;
+ 
+-                if (tp->num_rx_rings >= 2)
++                if (tp->num_rx_rings >= 2) {
++                        tp->num_rx_rings = rounddown_pow_of_two(tp->num_rx_rings);
+                         tp->EnableRss = 1;
++                }
+         }
+ #endif
+ #endif

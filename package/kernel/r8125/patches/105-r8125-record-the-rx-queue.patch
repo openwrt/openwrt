@@ -1,0 +1,34 @@
+From 2dbc835614f0abce6b29cb17e5da01b2b54b74ad Mon Sep 17 00:00:00 2001
+From: Garfield Han <2652609017@qq.com>
+Date: Sun, 27 Dec 2026 18:53:03 +0800
+Subject: [PATCH] r8125: record the receive queue on incoming packets
+
+The driver passes the RSS hash to the stack but leaves the receive
+queue unset. RPS then uses the map and flow table of the first
+queue for packets received on every ring.
+
+Record the ring index on complete packets when multiple RX queues
+are active. This also lets the stack use the RX queue for transmit
+queue selection when forwarding packets.
+
+This follows the r8169 RSS implementation for RTL8127.
+
+Link: https://github.com/torvalds/linux/commit/90d0cfb577db15d59dd7d9549f1f368753575d39
+Assisted-by: Codex
+Signed-off-by: Garfield Han <2652609017@qq.com>
+---
+ src/r8125_n.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/src/r8125_n.c
++++ b/src/r8125_n.c
+@@ -21409,6 +21409,9 @@ rtl8125_rx_interrupt(struct net_device *
+                 rtl8125_rx_csum(tp, skb, desc);
+ #endif /* !ENABLE_PAGE_REUSE */
+ 
++                if (R8125_MULTI_RX_Q(tp))
++                        skb_record_rx_queue(skb, ring_index);
++
+                 skb->protocol = eth_type_trans(skb, dev);
+ 
+                 total_rx_bytes += skb->len;
