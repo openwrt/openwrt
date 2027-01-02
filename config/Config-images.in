@@ -272,6 +272,25 @@ menu "Target Images"
 		help
 		  If you don't know, just leave it blank.
 
+	config GRUB_MICROCODE
+		string "CPU microcode files for early loading"
+		depends on TARGET_x86
+		depends on GRUB_IMAGES || GRUB_EFI_IMAGES
+		help
+		  Space-separated microcode files under /lib/firmware, for example
+		  "intel-ucode/06-7a-08" for a Celeron J4125. The package with
+		  them, intel-microcode or amd64-microcode, has to be in the image.
+
+		  Intel files are named after the CPU family, model and stepping
+		  in hex, AMD ones after the family. microcode_amd.bin covers the
+		  AMD families 10h to 14h.
+
+		  The default boot entry of combined and ISO images loads them
+		  early in the kernel's boot. The failsafe entry does not. ONIE
+		  installer images ignore this option.
+
+		  If you don't know, just leave it blank.
+
 	config GRUB_TIMEOUT
 		string "Seconds to wait before booting the default entry"
 		depends on GRUB_IMAGES || GRUB_EFI_IMAGES

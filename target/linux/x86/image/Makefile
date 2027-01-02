@@ -33,6 +33,7 @@ GRUB_TIMEOUT:=$(call qstrip,$(CONFIG_GRUB_TIMEOUT))
 GRUB_TITLE:=$(call qstrip,$(CONFIG_GRUB_TITLE))
 
 BOOTOPTS:=$(call qstrip,$(CONFIG_GRUB_BOOTOPTS))
+MICROCODE:=$(call qstrip,$(CONFIG_GRUB_MICROCODE))
 
 define Build/combined
 	$(CP) $(KDIR)/$(KERNEL_NAME) $@.boot/boot/vmlinuz
@@ -64,6 +65,47 @@ define Build/grub-config
 		-e 's#@TIMEOUT@#$(GRUB_TIMEOUT)#g' \
 		-e 's#@TITLE@#$(GRUB_TITLE)#g' \
 		./grub-$(1).cfg > $@.boot/boot/grub/grub.cfg
+	$(if $(MICROCODE),$(call Build/grub-microcode))
+endef
+
+MICROCODE_ROOT=$(call mkfs_target_dir,$(if $(TARGET_PER_DEVICE_ROOTFS),pkg=$(ROOTFS_ID/$(DEVICE_NAME))))
+
+# Booted with noinitrd, the kernel's EFI stub skips the archive. On AMD families
+# 10h to 14h the kernel stops at the first patch that is too large for them, so
+# microcode_amd.bin, which has theirs, goes first. The files are listed in reverse
+# order: after the padding, the Intel microcode is at offset 288, as it has to be
+# aligned to 16 bytes.
+define Build/grub-microcode
+	rm -rf $@.ucode
+	$(INSTALL_DIR) $@.ucode/kernel/x86/microcode
+	touch $@.ucode/kernel/x86/microcode/padding
+	for file in $(sort $(MICROCODE)); do \
+		[ -f "$(MICROCODE_ROOT)/lib/firmware/$$file" ] || { \
+			echo "GRUB_MICROCODE: /lib/firmware/$$file is not in the image" >&2; \
+			exit 1; \
+		}; \
+		case "$$file" in \
+		intel-ucode/*) vendor=GenuineIntel ;; \
+		amd-ucode/*) vendor=AuthenticAMD ;; \
+		*) echo "GRUB_MICROCODE: $$file is not Intel or AMD microcode" >&2; exit 1 ;; \
+		esac; \
+		cat "$(MICROCODE_ROOT)/lib/firmware/$$file" \
+			>> $@.ucode/kernel/x86/microcode/$$vendor.bin || exit 1; \
+	done
+	$(if $(SOURCE_DATE_EPOCH),find $@.ucode -exec touch -hd @$(SOURCE_DATE_EPOCH) {} +)
+	set -o pipefail; cd $@.ucode && find kernel -type f | LC_ALL=C sort -r | \
+		$(STAGING_DIR_HOST)/bin/cpio --quiet -o -H newc -R 0:0 --reproducible \
+		> $@.boot/boot/microcode.cpio
+	rm -rf $@.ucode
+	awk '{ \
+		if ($$1 == "linux" && $$3 != "failsafe=true") { \
+			sub(/ noinitrd$$/, ""); \
+			print; \
+			print "\tinitrd /boot/microcode.cpio"; \
+		} else \
+			print; \
+	}' $@.boot/boot/grub/grub.cfg > $@.boot/boot/grub/grub.cfg.new
+	mv $@.boot/boot/grub/grub.cfg.new $@.boot/boot/grub/grub.cfg
 endef
 
 define Build/grub-install
