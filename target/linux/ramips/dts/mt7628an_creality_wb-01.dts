@@ -93,8 +93,8 @@
 					#address-cells = <1>;
 					#size-cells = <1>;
 
-					macaddr_factory_4: macaddr@4 {
-						reg = <0x04 0x6>;
+					eeprom_factory_0: eeprom@0 {
+						reg = <0x0 0x400>;
 					};
 
 					macaddr_factory_28: macaddr@28 {
@@ -127,8 +127,8 @@
 &wmac {
 	status = "okay";
 
-	nvmem-cells = <&macaddr_factory_4>;
-	nvmem-cell-names = "macaddr";
+	nvmem-cells = <&eeprom_factory_0>;
+	nvmem-cell-names = "eeprom";
 };
 
 &ethernet {
