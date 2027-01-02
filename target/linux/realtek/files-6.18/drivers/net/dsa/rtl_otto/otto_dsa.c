@@ -1242,43 +1242,6 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	dev_set_drvdata(&pdev->dev, NULL);
 }
 
-static u32 rtl930x_read_debug_reg(struct otto_dsa_priv *priv, u32 reg)
-{
-	u32 val;
-
-	if (regmap_read(priv->map, reg, &val))
-		return 0;
-	return val;
-}
-
-void rtl9300_dump_debug(struct otto_dsa_priv *priv)
-{
-	u16 r = RTL930X_STAT_PRVTE_DROP_COUNTER0;
-
-	for (int i = 0; i < 10; i++) {
-		pr_debug("# %d %08x %08x %08x %08x %08x %08x %08x %08x\n", i * 8,
-			 rtl930x_read_debug_reg(priv, r),
-			 rtl930x_read_debug_reg(priv, r + 4),
-			 rtl930x_read_debug_reg(priv, r + 8),
-			 rtl930x_read_debug_reg(priv, r + 12),
-			 rtl930x_read_debug_reg(priv, r + 16),
-			 rtl930x_read_debug_reg(priv, r + 20),
-			 rtl930x_read_debug_reg(priv, r + 24),
-			 rtl930x_read_debug_reg(priv, r + 28));
-		r += 32;
-	}
-	pr_debug("# %08x %08x %08x %08x %08x\n",
-		 rtl930x_read_debug_reg(priv, r),
-		 rtl930x_read_debug_reg(priv, r + 4),
-		 rtl930x_read_debug_reg(priv, r + 8),
-		 rtl930x_read_debug_reg(priv, r + 12),
-		 rtl930x_read_debug_reg(priv, r + 16));
-	priv->iso->print_matrix(priv);
-	pr_debug("RTL930X_L2_PORT_SABLK_CTRL: %08x, RTL930X_L2_PORT_DABLK_CTRL %08x\n",
-		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_SABLK_CTRL),
-		 rtl930x_read_debug_reg(priv, RTL930X_L2_PORT_DABLK_CTRL));
-}
-
 static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.switch_ops = &rtldsa_83xx_switch_ops,
 	.cpu_port = RTL838X_CPU_PORT,

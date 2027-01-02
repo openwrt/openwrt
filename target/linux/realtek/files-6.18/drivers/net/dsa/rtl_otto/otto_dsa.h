@@ -506,14 +506,6 @@ void rtldsa_port_fast_age(struct dsa_switch *ds, int port);
 int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv *priv);
 int otto_dsa_num_user_ports(struct otto_dsa_priv *priv);
 
-/*
- * TODO: The following functions are currently not in use. So compiler will complain if
- * they are static and not made available externally. To preserve them for future use
- * collect them in this section.
- */
-
-void rtl9300_dump_debug(struct otto_dsa_priv *priv);
-
 /* TODO actually from arch/mips/rtl838x/prom.c */
 extern struct rtl83xx_soc_info soc_info;
 
