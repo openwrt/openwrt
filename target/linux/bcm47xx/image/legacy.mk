@@ -4,7 +4,7 @@
 
 define Device/asus_wl-300g
   DEVICE_MODEL := WL-300g
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL300g      "
   DEFAULT := n
@@ -13,7 +13,7 @@ TARGET_DEVICES += asus_wl-300g
 
 define Device/asus_wl-320gp
   DEVICE_MODEL := WL-320gP
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL320gP     "
   DEFAULT := n
@@ -22,7 +22,7 @@ TARGET_DEVICES += asus_wl-320gp
 
 define Device/asus_wl-330ge
   DEVICE_MODEL := WL-330gE
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL-330gE    "
   DEFAULT := n
@@ -31,7 +31,7 @@ TARGET_DEVICES += asus_wl-330ge
 
 define Device/asus_wl-500gd
   DEVICE_MODEL := WL-500g Deluxe
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL500gx     "
   DEFAULT := n
@@ -41,7 +41,7 @@ TARGET_DEVICES += asus_wl-500gd
 define Device/asus_wl-500gp-v1
   DEVICE_MODEL := WL-500gP
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL500gp     "
   DEFAULT := n
@@ -51,7 +51,7 @@ TARGET_DEVICES += asus_wl-500gp-v1
 define Device/asus_wl-500gp-v2
   DEVICE_MODEL := WL-500gP
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL500gpv2   "
   DEFAULT := n
@@ -60,7 +60,7 @@ TARGET_DEVICES += asus_wl-500gp-v2
 
 define Device/asus_wl-500w
   DEVICE_MODEL := WL-500W
-  DEVICE_PACKAGES := kmod-b43 kmod-usb-uhci kmod-usb2-pci
+  DEVICE_PACKAGES := $(B43_PACKAGES) kmod-usb-uhci kmod-usb2-pci
   $(Device/asus)
   PRODUCTID := "WL500W      "
   DEFAULT := n
@@ -69,7 +69,7 @@ TARGET_DEVICES += asus_wl-500w
 
 define Device/asus_wl-520gu
   DEVICE_MODEL := WL-520gU
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL520gu     "
   DEFAULT := n
@@ -78,7 +78,7 @@ TARGET_DEVICES += asus_wl-520gu
 
 define Device/asus_wl-550ge
   DEVICE_MODEL := WL-550gE
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WL550gE     "
   DEFAULT := n
@@ -87,7 +87,7 @@ TARGET_DEVICES += asus_wl-550ge
 
 define Device/asus_wl-hdd25
   DEVICE_MODEL := WL-HDD25
-  DEVICE_PACKAGES := kmod-b43 $(USB1_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB1_PACKAGES)
   $(Device/asus)
   PRODUCTID := "WLHDD       "
   DEFAULT := n
@@ -106,7 +106,7 @@ TARGET_DEVICES += dlink_dwl-3150
 define Device/edimax_ps1208-mfg
   DEVICE_VENDOR := Edimax
   DEVICE_MODEL := PS-1208MFg
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   IMAGES := bin
   IMAGE/bin := append-rootfs | trx-with-loader | edimax-bin
   DEFAULT := n
@@ -116,7 +116,7 @@ TARGET_DEVICES += edimax_ps1208-mfg
 define Device/huawei_e970
   DEVICE_VENDOR := Huawei
   DEVICE_MODEL := E970
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   KERNEL_NAME = vmlinux.gz
   IMAGES := bin
   IMAGE/bin := append-rootfs | trx-without-loader | huawei-bin
@@ -126,7 +126,7 @@ TARGET_DEVICES += huawei_e970
 
 define Device/linksys_wrt54g3g
   DEVICE_MODEL := WRT54G3G
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := W54F
   VERSION := 2.20.1
@@ -146,7 +146,7 @@ TARGET_DEVICES += linksys_wrt54g3g-em
 define Device/linksys_wrt54g3gv2-vf
   DEVICE_VENDOR := Linksys
   DEVICE_MODEL := WRT54G3GV2-VF
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   FILESYSTEMS := $(FS_128K)
   IMAGES := noheader.bin bin
   IMAGE/noheader.bin := linksys-pattern-partition | append-rootfs | trx-v2-with-loader
@@ -160,7 +160,7 @@ TARGET_DEVICES += linksys_wrt54g3gv2-vf
 
 define Device/linksys_wrt54g
   DEVICE_MODEL := WRT54G
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := W54G
   VERSION := 4.71.1
@@ -174,7 +174,7 @@ define Device/linksys_wrt54gs
   DEVICE_ALT0_VENDOR := Linksys
   DEVICE_ALT0_MODEL := WRT54G-TM
   DEVICE_ALT0_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   FILESYSTEMS := $(FS_128K)
   DEVICE_ID := W54S
@@ -186,7 +186,7 @@ TARGET_DEVICES += linksys_wrt54gs
 define Device/linksys_wrt54gs-v4
   DEVICE_MODEL := WRT54GS
   DEVICE_VARIANT := v4
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := W54s
   VERSION := 1.09.1
@@ -196,7 +196,7 @@ TARGET_DEVICES += linksys_wrt54gs-v4
 
 define Device/linksys_wrtsl54gs
   DEVICE_MODEL := WRTSL54GS
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/linksys)
   FILESYSTEMS := $(FS_128K)
   DEVICE_ID := W54U
@@ -207,7 +207,7 @@ TARGET_DEVICES += linksys_wrtsl54gs
 
 define Device/linksys_wrt150n
   DEVICE_MODEL := WRT150N
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := N150
   VERSION := 1.51.3
@@ -218,7 +218,7 @@ TARGET_DEVICES += linksys_wrt150n
 define Device/linksys_wrt160n-v1
   DEVICE_MODEL := WRT160N
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := N150
   VERSION := 1.50.1
@@ -229,7 +229,7 @@ TARGET_DEVICES += linksys_wrt160n-v1
 define Device/linksys_wrt300n-v1
   DEVICE_MODEL := WRT300N
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   IMAGES := bin trx
   DEVICE_ID := EWCB
@@ -240,7 +240,7 @@ TARGET_DEVICES += linksys_wrt300n-v1
 
 define Device/motorola_wa840g
   DEVICE_MODEL := WA840G
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/motorola)
   MOTOROLA_DEVICE := 2
   DEFAULT := n
@@ -249,7 +249,7 @@ TARGET_DEVICES += motorola_wa840g
 
 define Device/motorola_we800g
   DEVICE_MODEL := WE800G
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/motorola)
   MOTOROLA_DEVICE := 3
   DEFAULT := n
@@ -258,7 +258,7 @@ TARGET_DEVICES += motorola_we800g
 
 define Device/motorola_wr850g
   DEVICE_MODEL := WR850G
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/motorola)
   MOTOROLA_DEVICE := 1
   DEFAULT := n
@@ -268,7 +268,7 @@ TARGET_DEVICES += motorola_wr850g
 define Device/netgear_wgr614-v8
   DEVICE_MODEL := WGR614
   DEVICE_VARIANT := v8
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H072T00_NETGEAR
   NETGEAR_REGION := 2
@@ -290,7 +290,7 @@ TARGET_DEVICES += netgear_wgt634u
 define Device/netgear_wndr3300-v1
   DEVICE_MODEL := WNDR3300
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H093T00_NETGEAR
   NETGEAR_REGION := 2
@@ -301,7 +301,7 @@ TARGET_DEVICES += netgear_wndr3300-v1
 define Device/netgear_wnr834b-v2
   DEVICE_MODEL := WNR834B
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H081T00_NETGEAR
   NETGEAR_REGION := 2
@@ -312,7 +312,7 @@ TARGET_DEVICES += netgear_wnr834b-v2
 define Device/usrobotics_usr5461
   DEVICE_VENDOR := US Robotics
   DEVICE_MODEL := USR5461
-  DEVICE_PACKAGES := kmod-b43 $(USB1_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB1_PACKAGES)
   IMAGES := bin
   IMAGE/bin := append-rootfs | trx-with-loader | usrobotics-bin
   DEFAULT := n

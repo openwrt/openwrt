@@ -8,6 +8,11 @@ include $(INCLUDE_DIR)/image.mk
 USB1_PACKAGES := kmod-usb-ohci
 USB2_PACKAGES := $(USB1_PACKAGES) kmod-usb2
 
+B43_FW_legacy := b43-firmware-g b43-firmware-lp b43-firmware-n
+B43_FW_mips74k := b43-firmware-n b43-firmware-ht
+B43_FW_generic := b43-firmware-g b43-firmware-lp b43-firmware-n b43-firmware-ht
+B43_PACKAGES := kmod-b43 $(B43_FW_$(SUBTARGET))
+
 define Build/Clean
 	$(MAKE) -C lzma-loader clean
 endef

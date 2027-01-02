@@ -4,7 +4,7 @@
 
 define Profile/Broadcom-mips74k-b43
   NAME:=Broadcom SoC, BCM43xx WiFi (b43)
-  PACKAGES:=kmod-b43
+  PACKAGES:=kmod-b43 b43-firmware-n b43-firmware-ht
 endef
 
 define Profile/Broadcom-mips74k-b43/Description

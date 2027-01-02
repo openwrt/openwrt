@@ -4,7 +4,7 @@
 
 define Profile/Broadcom-tg3-b43
   NAME:=Broadcom SoC, tg3 Ethernet, BCM43xx WiFi (b43)
-  PACKAGES:=kmod-b43 kmod-tg3
+  PACKAGES:=kmod-b43 kmod-tg3 b43-firmware-g b43-firmware-lp b43-firmware-n b43-firmware-ht
 endef
 
 define Profile/Broadcom-tg3-b43/Description

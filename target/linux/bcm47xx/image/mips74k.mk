@@ -12,7 +12,7 @@ TARGET_DEVICES += asus_rt-ac53u
 
 define Device/asus_rt-ac66u
   DEVICE_MODEL := RT-AC66U
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-AC66U
   DEFAULT := n
@@ -21,7 +21,7 @@ TARGET_DEVICES += asus_rt-ac66u
 
 define Device/asus_rt-n10
   DEVICE_MODEL := RT-N10
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "RT-N10      "
   DEFAULT := n
@@ -31,7 +31,7 @@ TARGET_DEVICES += asus_rt-n10
 define Device/asus_rt-n10p
   DEVICE_MODEL := RT-N10P
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N10P
   DEFAULT := n
@@ -50,7 +50,7 @@ TARGET_DEVICES += asus_rt-n10p-v2
 define Device/asus_rt-n10u
   DEVICE_MODEL := RT-N10U
   DEVICE_VARIANT := A
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N10U
   DEFAULT := n
@@ -60,7 +60,7 @@ TARGET_DEVICES += asus_rt-n10u
 define Device/asus_rt-n10u-b
   DEVICE_MODEL := RT-N10U
   DEVICE_VARIANT := B
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N10U
   DEFAULT := n
@@ -70,7 +70,7 @@ TARGET_DEVICES += asus_rt-n10u-b
 define Device/asus_rt-n12
   DEVICE_MODEL := RT-N12
   DEVICE_VARIANT := A1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := "RT-N12      "
   DEFAULT := n
@@ -114,7 +114,7 @@ TARGET_DEVICES += asus_rt-n12hp
 
 define Device/asus_rt-n14uhp
   DEVICE_MODEL := RT-N14UHP
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N14UHP
 endef
@@ -122,7 +122,7 @@ TARGET_DEVICES += asus_rt-n14uhp
 
 define Device/asus_rt-n15u
   DEVICE_MODEL := RT-N15U
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N15U
 endef
@@ -130,7 +130,7 @@ TARGET_DEVICES += asus_rt-n15u
 
 define Device/asus_rt-n16
   DEVICE_MODEL := RT-N16
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N16
 endef
@@ -138,7 +138,7 @@ TARGET_DEVICES += asus_rt-n16
 
 define Device/asus_rt-n53
   DEVICE_MODEL := RT-N53
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N53
   DEFAULT := n
@@ -147,7 +147,7 @@ TARGET_DEVICES += asus_rt-n53
 
 define Device/asus_rt-n66u
   DEVICE_MODEL := RT-N66U
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N66U
 endef
@@ -155,7 +155,7 @@ TARGET_DEVICES += asus_rt-n66u
 
 define Device/asus_rt-n66w
   DEVICE_MODEL := RT-N66W
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/asus)
   PRODUCTID := RT-N66U
 endef
@@ -164,7 +164,7 @@ TARGET_DEVICES += asus_rt-n66w
 define Device/linksys_wrt160n-v3
   DEVICE_MODEL := WRT160N
   DEVICE_VARIANT := v3
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := N150
   VERSION := 3.0.3
@@ -175,7 +175,7 @@ TARGET_DEVICES += linksys_wrt160n-v3
 define Device/linksys_wrt310n-v2
   DEVICE_MODEL := WRT310N
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 310N
   VERSION := 2.0.1
@@ -186,7 +186,7 @@ TARGET_DEVICES += linksys_wrt310n-v2
 define Device/linksys_wrt320n-v1
   DEVICE_MODEL := WRT320N
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 320N
   VERSION := 1.0.5
@@ -207,7 +207,7 @@ TARGET_DEVICES += linksys_e900-v1
 define Device/linksys_e1000
   DEVICE_MODEL := E1000
   DEVICE_VARIANT := v1/v2/v2.1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := E100
   VERSION := 1.1.3
@@ -249,7 +249,7 @@ TARGET_DEVICES += linksys_e1500-v1
 define Device/linksys_e1550-v1
   DEVICE_MODEL := E1550
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 1550
   VERSION := 1.0.3
@@ -259,7 +259,7 @@ TARGET_DEVICES += linksys_e1550-v1
 define Device/linksys_e2000-v1
   DEVICE_MODEL := E2000
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 32XN
   VERSION := 1.0.4
@@ -270,7 +270,7 @@ TARGET_DEVICES += linksys_e2000-v1
 define Device/linksys_e2500-v1
   DEVICE_MODEL := E2500
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := E25X
   VERSION := 1.0.7
@@ -280,7 +280,7 @@ TARGET_DEVICES += linksys_e2500-v1
 define Device/linksys_e2500-v2
   DEVICE_MODEL := E2500
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := E25X
   VERSION := 2.0.0
@@ -290,7 +290,7 @@ TARGET_DEVICES += linksys_e2500-v2
 define Device/linksys_e2500-v2.1
   DEVICE_MODEL := E2500
   DEVICE_VARIANT := v2.1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 25RU
   VERSION := 2.1.0
@@ -300,7 +300,7 @@ TARGET_DEVICES += linksys_e2500-v2.1
 define Device/linksys_e2500-v3
   DEVICE_MODEL := E2500
   DEVICE_VARIANT := v3
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 25V3
   VERSION := 3.0.0
@@ -310,7 +310,7 @@ TARGET_DEVICES += linksys_e2500-v3
 define Device/linksys_e3200-v1
   DEVICE_MODEL := E3200
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 3200
   VERSION := 1.0.1
@@ -320,7 +320,7 @@ TARGET_DEVICES += linksys_e3200-v1
 define Device/linksys_e4200-v1
   DEVICE_MODEL := E4200
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/linksys)
   DEVICE_ID := 4200
   VERSION := 1.0.5
@@ -330,7 +330,7 @@ TARGET_DEVICES += linksys_e4200-v1
 define Device/netgear_r6200-v1
   DEVICE_MODEL := R6200
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H192T00_NETGEAR
   NETGEAR_REGION := 1
@@ -360,7 +360,7 @@ TARGET_DEVICES += netgear_wgr614-v10
 define Device/netgear_wn2500rp-v1
   DEVICE_MODEL := WN2500RP
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H197T00_NETGEAR
   NETGEAR_REGION := 1
@@ -379,7 +379,7 @@ TARGET_DEVICES += netgear_wn3000rp
 define Device/netgear_wndr3400-v1
   DEVICE_MODEL := WNDR3400
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H155T00_NETGEAR
   NETGEAR_REGION := 2
@@ -389,7 +389,7 @@ TARGET_DEVICES += netgear_wndr3400-v1
 define Device/netgear_wndr3400-v2
   DEVICE_MODEL := WNDR3400
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H187T00_NETGEAR
   NETGEAR_REGION := 2
@@ -399,7 +399,7 @@ TARGET_DEVICES += netgear_wndr3400-v2
 define Device/netgear_wndr3400-v3
   DEVICE_MODEL := WNDR3400
   DEVICE_VARIANT := v3
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H208T00_NETGEAR
   NETGEAR_REGION := 1
@@ -409,7 +409,7 @@ TARGET_DEVICES += netgear_wndr3400-v3
 define Device/netgear_wndr3400-vcna
   DEVICE_MODEL := WNDR3400
   DEVICE_VARIANT := vcna
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H155T01_NETGEAR
   NETGEAR_REGION := 2
@@ -420,7 +420,7 @@ TARGET_DEVICES += netgear_wndr3400-vcna
 define Device/netgear_wndr3700-v3
   DEVICE_MODEL := WNDR3700
   DEVICE_VARIANT := v3
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H194T00_NETGEAR
   NETGEAR_REGION := 2
@@ -430,7 +430,7 @@ TARGET_DEVICES += netgear_wndr3700-v3
 define Device/netgear_wndr4000
   DEVICE_MODEL := WNDR4000
   DEVICE_VARIANT := v1
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H181T00_NETGEAR
   NETGEAR_REGION := 2
@@ -450,7 +450,7 @@ TARGET_DEVICES += netgear_wnr1000-v3
 define Device/netgear_wnr2000-v2
   DEVICE_MODEL := WNR2000
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H114T00_NETGEAR
   NETGEAR_REGION := 2
@@ -462,7 +462,7 @@ TARGET_DEVICES += netgear_wnr2000-v2
 define Device/netgear_wnr3500l-v1na
   DEVICE_MODEL := WNR3500L
   DEVICE_VARIANT := v1 (NA)
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H136T99_NETGEAR
   NETGEAR_REGION := 2
@@ -472,7 +472,7 @@ TARGET_DEVICES += netgear_wnr3500l-v1na
 define Device/netgear_wnr3500l-v1
   DEVICE_MODEL := WNR3500L
   DEVICE_VARIANT := v1 (ROW)
-  DEVICE_PACKAGES := kmod-b43 $(USB2_PACKAGES)
+  DEVICE_PACKAGES := $(B43_PACKAGES) $(USB2_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H136T99_NETGEAR
   NETGEAR_REGION := 1
@@ -505,7 +505,7 @@ TARGET_DEVICES += netgear_wnr3500u
 define Device/netgear_wnr3500-v2
   DEVICE_MODEL := WNR3500
   DEVICE_VARIANT := v2
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H127T00_NETGEAR
   NETGEAR_REGION := 2
@@ -516,7 +516,7 @@ TARGET_DEVICES += netgear_wnr3500-v2
 define Device/netgear_wnr3500-v2vc
   DEVICE_MODEL := WNR3500
   DEVICE_VARIANT := v2 (VC)
-  DEVICE_PACKAGES := kmod-b43
+  DEVICE_PACKAGES := $(B43_PACKAGES)
   $(Device/netgear)
   NETGEAR_BOARD_ID := U12H127T70_NETGEAR
   NETGEAR_REGION := 2
