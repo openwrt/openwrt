@@ -210,7 +210,7 @@ radius_user_get(struct radius_user_data *s, const char *name)
 			continue;
 
 		blobmsg_parse(&policy, 1, &pattern, blobmsg_data(cur), blobmsg_len(cur));
-		if (!name)
+		if (!name || !pattern)
 			continue;
 
 		if (!fnmatch(blobmsg_get_string(pattern), name, 0))
