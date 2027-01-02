@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "vr9_bintec_rs.dtsi"
+
+/ {
+	compatible = "bintec,rs353", "lantiq,xway", "lantiq,vr9";
+	model = "bintec elmeg RS353";
+
+	aliases {
+		led-dsl = &led_dsl;
+		led-wifi = &led_wlan;
+	};
+
+	leds {
+		led_dsl: led-dsl {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 8 GPIO_ACTIVE_LOW>;
+		};
+
+		led_wlan: led-wlan {
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio 28 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/* The USB LED also covers the internal USB port. */
+&led_usb {
+	trigger-sources = <&ehci_port1>, <&ehci_port2>;
+};
+
+&pcie0 {
+	status = "okay";
+	reset-gpios = <&gpio 18 GPIO_ACTIVE_LOW>;
+
+	pcie@0 {
+		reg = <0 0 0 0 0>;
+		#interrupt-cells = <1>;
+		#size-cells = <2>;
+		#address-cells = <3>;
+		device_type = "pci";
+
+		wifi@0,0 {
+			compatible = "pci168c,0033";
+			reg = <0 0 0 0 0>;
+			nvmem-cells = <&macaddr_boardconfig_428 9>;
+			nvmem-cell-names = "mac-address";
+		};
+	};
+};
+
+/* The internal USB port is on the first controller. */
+&usb_phy0 {
+	status = "okay";
+};
+
+&usb0 {
+	status = "okay";
+	vbus-supply = <&usb_vbus>;
+};
