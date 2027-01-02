@@ -11,7 +11,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=wireguard-tools
 
 PKG_VERSION:=1.0.20260223
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_SOURCE:=wireguard-tools-$(PKG_VERSION).tar.xz
 PKG_SOURCE_URL:=https://git.zx2c4.com/wireguard-tools/snapshot/
@@ -37,7 +37,8 @@ define Package/wireguard-tools
   DEPENDS:= \
 	  +@BUSYBOX_CONFIG_IP \
 	  +@BUSYBOX_CONFIG_FEATURE_IP_LINK \
-	  +kmod-wireguard
+	  +kmod-wireguard \
+	  +@NETIFD_UCODE
 endef
 
 define Package/wireguard-tools/description
