@@ -1,0 +1,45 @@
+From e1264a8f2a57de96096202699da278d9bdece0a8 Mon Sep 17 00:00:00 2001
+From: Jouni Malinen <j@w1.fi>
+Date: Sat, 26 Dec 2026 11:28:22 +0200
+Subject: [PATCH] SAE: Clear VLAN ID from old selection
+
+The VLAN ID from the selected password entry was stored only if that
+entry had a VLAN ID. If the temporary SAE data was used for more than
+one Commit message from a STA, the VLAN ID from a previously selected
+entry remained in use when the newly selected entry did not have one.
+Since a password entry gets selected before the STA has shown that it
+knows the password, a STA could get assigned to the VLAN of an entry
+whose password it does not know.
+
+Update this value whenever selecting the password entry.
+
+Fixes: f2143615810c ("SAE: Reuse previously generated PWE on a retry with the same STA")
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Signed-off-by: Jouni Malinen <j@w1.fi>
+(cherry picked from commit e1264a8f2a57de96096202699da278d9bdece0a8)
+---
+ src/ap/ieee802_11.c | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -1728,13 +1728,12 @@ static struct wpabuf * auth_build_sae_co
+ 	if (sta->sae->tmp)
+ 		sta->sae->tmp->used_pw = pw;
+ 
+-	if (pw && pw->vlan_id) {
+-		if (!sta->sae->tmp) {
+-			wpa_printf(MSG_INFO,
+-				   "SAE: No temporary data allocated - cannot store VLAN ID");
+-			return NULL;
+-		}
+-		sta->sae->tmp->vlan_id = pw->vlan_id;
++	if (sta->sae->tmp) {
++		sta->sae->tmp->vlan_id = pw ? pw->vlan_id : 0;
++	} else if (pw && pw->vlan_id) {
++		wpa_printf(MSG_INFO,
++			   "SAE: No temporary data allocated - cannot store VLAN ID");
++		return NULL;
+ 	}
+ 
+ 	buf = wpabuf_alloc(SAE_COMMIT_MAX_LEN +

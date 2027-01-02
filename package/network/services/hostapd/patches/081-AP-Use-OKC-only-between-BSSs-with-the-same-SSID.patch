@@ -1,0 +1,76 @@
+From cbb9332ad819d46b4b8655d2b63aa0ecd6816407 Mon Sep 17 00:00:00 2001
+From: Rüdiger Nauert <ruediger.nauert@gmail.com>
+Date: Fri, 1 Jan 2027 12:59:54 +0100
+Subject: [PATCH] AP: Use OKC only between BSSs with the same SSID
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Opportunistic key caching looks for a PMKSA entry in all BSSs of the
+hostapd process. The PMKID in the (Re)Association Request frame is the
+only thing that is checked; the network for which the station has been
+authenticated is not. A station that knows only the password of one
+network (e.g., a guest network) can present the PMKID of that network to
+another BSS of the same device and gets access there.
+
+Skip authenticators with another SSID. OKC between the BSSs of one
+network, e.g., on 2.4 and 5 GHz, keeps working.
+
+Signed-off-by: Rüdiger Nauert <ruediger.nauert@gmail.com>
+(cherry picked from commit cbb9332ad819d46b4b8655d2b63aa0ecd6816407)
+[struct rsn_pmksa_cache_entry_auth is rsn_pmksa_cache_entry here]
+---
+ hostapd/hostapd.conf |  3 ++-
+ src/ap/wpa_auth_ie.c | 15 +++++++++++++++
+ 2 files changed, 17 insertions(+), 1 deletion(-)
+
+--- a/hostapd/hostapd.conf
++++ b/hostapd/hostapd.conf
+@@ -2201,7 +2201,8 @@ own_ip_addr=127.0.0.1
+ 
+ # okc: Opportunistic Key Caching (aka Proactive Key Caching)
+ # Allow PMK cache to be shared opportunistically among configured interfaces
+-# and BSSes (i.e., all configurations within a single hostapd process).
++# and BSSs with the same SSID (i.e., all configurations within a single hostapd
++# process).
+ # 0 = disabled (default)
+ # 1 = enabled
+ #okc=1
+--- a/src/ap/wpa_auth_ie.c
++++ b/src/ap/wpa_auth_ie.c
+@@ -873,6 +873,7 @@ u8 * wpa_add_kde(u8 *pos, u32 kde, const
+ 
+ 
+ struct wpa_auth_okc_iter_data {
++	struct wpa_authenticator *wpa_auth;
+ 	struct rsn_pmksa_cache_entry *pmksa;
+ 	const u8 *aa;
+ 	const u8 *spa;
+@@ -883,6 +884,19 @@ struct wpa_auth_okc_iter_data {
+ static int wpa_auth_okc_iter(struct wpa_authenticator *a, void *ctx)
+ {
+ 	struct wpa_auth_okc_iter_data *data = ctx;
++
++	/*
++	 * A PMKSA can only be shared between BSSs of the same ESS. The PMKID
++	 * of an entry does not tell for which network the station has been
++	 * authenticated, so entries of BSSs with another SSID must not be
++	 * used here. Otherwise the credentials of one network (e.g., a guest
++	 * network) would give access to all networks of this device.
++	 */
++	if (a->conf.ssid_len != data->wpa_auth->conf.ssid_len ||
++	    os_memcmp(a->conf.ssid, data->wpa_auth->conf.ssid,
++		      a->conf.ssid_len) != 0)
++		return 0;
++
+ 	data->pmksa = pmksa_cache_get_okc(a->pmksa, data->aa, data->spa,
+ 					  data->pmkid);
+ 	if (data->pmksa)
+@@ -1430,6 +1444,7 @@ wpa_validate_wpa_ie(struct wpa_authentic
+ 	for (i = 0; sm->pmksa == NULL && wpa_auth->conf.okc &&
+ 		     i < data.num_pmkid; i++) {
+ 		struct wpa_auth_okc_iter_data idata;
++		idata.wpa_auth = wpa_auth;
+ 		idata.pmksa = NULL;
+ 		idata.aa = wpa_auth->addr;
+ 		idata.spa = sm->addr;
