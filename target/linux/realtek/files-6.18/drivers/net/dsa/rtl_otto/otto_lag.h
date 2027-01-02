@@ -16,8 +16,6 @@ struct otto_lag_93xx_entry;
 
 struct otto_lag_cfg {
 	u8 num_lag_ids;
-	/* The hash setup supports layer3+4 bonds using the L4 port bits. */
-	bool offload_l34;
 	int trk_ctrl;
 	int trk_hash_ctrl;
 	/* Only transmitting members enter the trunk mask. Keep the others
