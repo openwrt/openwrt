@@ -1987,6 +1987,7 @@ static const u8 rtl930x_block_templates[][2] = {
 
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.cls_flower = true,
+	.l4_type_from_l4 = true,
 	.flow_first = RTL930X_PIE_FLOW_FIRST,
 	.group_blocks = 8,
 	.n_blocks = ARRAY_SIZE(rtl930x_block_templates),
