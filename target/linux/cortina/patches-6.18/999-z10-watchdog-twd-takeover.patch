@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] watchdog: arm_twd: leave the firmware timer alone before
+ takeover
+
+Failure to allocate a managed action or pin CPU0 can occur before
+any watchdog programming. Preserve the running firmware timer and
+report the lack of servicing instead of disabling it on unwind.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/watchdog/arm_twd_wdt.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/watchdog/arm_twd_wdt.c
++++ b/drivers/watchdog/arm_twd_wdt.c
+@@ -302,9 +302,9 @@ static void twd_wdt_disable(void *data)
+ {
+ 	struct twd_wdt *wdt = data;
+ 
++	/* Probe failed before we took control of the firmware timer. */
+ 	if (wdt->boot_enabled) {
+-		if (twd_wdt_call(wdt, twd_wdt_cpu_stop))
+-			dev_crit(wdt->wdd.parent, "could not stop firmware watchdog\n");
++		dev_crit(wdt->wdd.parent, "firmware watchdog still running without service\n");
+ 		return;
+ 	}
+ 

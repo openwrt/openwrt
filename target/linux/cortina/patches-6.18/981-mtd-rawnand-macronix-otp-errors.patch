@@ -1,0 +1,65 @@
+From 4bbf06942c9cf801841fe0e95dcd26989d7d746e Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 23:24:32 +0300
+Subject: [PATCH] mtd: rawnand: macronix: preserve OTP errors on mode exit
+
+A successful exit from OTP mode can turn an earlier read or write
+error into success. Return the original error in preference to a
+cleanup failure and report the number of bytes transferred before
+the first failure.
+
+Fixes: e87161321a40 ("mtd: rawnand: macronix: OTP access for MX30LFxG18AC")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_macronix.c | 14 ++++++--------
+ 1 file changed, 6 insertions(+), 8 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -374,10 +374,10 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 					u_char *buf, bool write)
+ {
+ 	struct nand_chip *nand;
+-	size_t bytes_handled;
++	size_t bytes_handled = 0;
+ 	off_t offs_in_page;
+ 	u64 page;
+-	int ret;
++	int ret, cleanup;
+ 
+ 	nand = mtd_to_nand(mtd);
+ 	nand_get_device(nand);
+@@ -390,7 +390,6 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 	page = offs_in_flash;
+ 	/* 'page' will be result of division. */
+ 	offs_in_page = do_div(page, MACRONIX_30LFXG18AC_OTP_PAGE_SIZE);
+-	bytes_handled = 0;
+ 
+ 	while (bytes_handled < len &&
+ 	       page < MACRONIX_30LFXG18AC_OTP_PAGES) {
+@@ -415,21 +414,20 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 		page++;
+ 	}
+ 
+-	*retlen = bytes_handled;
+-
+ out_otp:
++	*retlen = bytes_handled;
+ 	if (ret)
+ 		dev_err(&mtd->dev, "failed to perform OTP IO: %i\n", ret);
+ 
+-	ret = macronix_30lfxg18ac_otp_disable(nand);
+-	if (ret)
++	cleanup = macronix_30lfxg18ac_otp_disable(nand);
++	if (cleanup)
+ 		dev_err(&mtd->dev, "failed to leave OTP mode after %s\n",
+ 			write ? "write" : "read");
+ 
+ 	nand_deselect_target(nand);
+ 	nand_release_device(nand);
+ 
+-	return ret;
++	return ret ?: cleanup;
+ }
+ 
+ static int macronix_30lfxg18ac_write_otp(struct mtd_info *mtd, loff_t to,

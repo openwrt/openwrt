@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] mtd: rawnand: macronix: initialise all SET FEATURES
+ parameters
+
+The read retry and block protection commands transmit all four
+parameter bytes. Set the unused bytes to zero.
+
+Fixes: 33535b85478d ("mtd: rawnand: Add Macronix NAND read retry support")
+Fixes: 03a539c7a118 ("mtd: rawnand: Macronix: Add support for block protection")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_macronix.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -49,7 +49,7 @@ struct nand_onfi_vendor_macronix {
+ 
+ static int macronix_nand_setup_read_retry(struct nand_chip *chip, int mode)
+ {
+-	u8 feature[ONFI_SUBFEATURE_PARAM_LEN];
++	u8 feature[ONFI_SUBFEATURE_PARAM_LEN] = {};
+ 
+ 	if (!chip->parameters.supports_set_get_features ||
+ 	    !test_bit(ONFI_FEATURE_ADDR_READ_RETRY,
+@@ -197,7 +197,7 @@ static void macronix_nand_fix_broken_get
+  */
+ static int mxic_nand_lock(struct nand_chip *chip, loff_t ofs, uint64_t len)
+ {
+-	u8 feature[ONFI_SUBFEATURE_PARAM_LEN];
++	u8 feature[ONFI_SUBFEATURE_PARAM_LEN] = {};
+ 	int ret;
+ 
+ 	feature[0] = MXIC_BLOCK_PROTECTION_ALL_LOCK;
+@@ -213,7 +213,7 @@ static int mxic_nand_lock(struct nand_ch
+ 
+ static int mxic_nand_unlock(struct nand_chip *chip, loff_t ofs, uint64_t len)
+ {
+-	u8 feature[ONFI_SUBFEATURE_PARAM_LEN];
++	u8 feature[ONFI_SUBFEATURE_PARAM_LEN] = {};
+ 	int ret;
+ 
+ 	feature[0] = MXIC_BLOCK_PROTECTION_ALL_UNLOCK;

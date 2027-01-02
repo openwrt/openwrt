@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 28 Dec 2026 23:41:20 +0300
+Subject: [PATCH] dt-bindings: mtd: require the CS7542 ready signal
+
+Describe the ready input for each NAND chip. The controller samples
+its native input zero. A board wiring ready through a GPIO must
+describe that connection instead.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ .../bindings/mtd/cortina,cs7542-nand.yaml        | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+--- a/Documentation/devicetree/bindings/mtd/cortina,cs7542-nand.yaml
++++ b/Documentation/devicetree/bindings/mtd/cortina,cs7542-nand.yaml
+@@ -26,6 +26,10 @@ $defs:
+     $ref: raw-nand-chip.yaml#
+     unevaluatedProperties: false
+ 
++    oneOf:
++      - required: [nand-rb]
++      - required: [rb-gpios]
++
+     properties:
+       reg:
+         maxItems: 1
+@@ -35,14 +39,15 @@ $defs:
+         items:
+           - const: 0
+ 
++    # A phandle can also refer to the chip itself or an external engine.
+     if:
+-      anyOf:
+-        - required: [nand-ecc-engine]
+-        - properties:
+-            nand-ecc-mode:
+-              enum: [hw, hw_syndrome]
++      properties:
++        nand-ecc-mode:
++          enum: [hw, hw_syndrome]
++      required: [nand-ecc-mode]
+       not:
+         anyOf:
++          - required: [nand-ecc-engine]
+           - required: [nand-use-soft-ecc-engine]
+           - required: [nand-no-ecc-engine]
+     then:
+@@ -130,6 +135,7 @@ examples:
+ 
+         nand@0 {
+             reg = <0>;
++            nand-rb = <0>;
+             nand-ecc-algo = "hamming";
+             nand-ecc-step-size = <256>;
+             nand-ecc-strength = <1>;

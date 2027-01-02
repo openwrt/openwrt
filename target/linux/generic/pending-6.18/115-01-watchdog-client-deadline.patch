@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] watchdog: Base software pretimeouts on client keepalives
+
+A 300 second timeout with a 256 second hardware limit needs a final
+worker ping after 44 seconds. A relative 10 second pretimeout then
+fires after 334 seconds, too late to warn about the reset.
+
+Use the client deadline while active. Arm on client pings, including
+deferred ones, and leave the timer alone on worker refreshes. Keep
+the boot watchdog behavior before userspace takes over.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/watchdog/watchdog_dev.c                | 13 +++++++++++--
+ drivers/watchdog/watchdog_hrtimer_pretimeout.c | 14 +++++++++-----
+ 2 files changed, 20 insertions(+), 7 deletions(-)
+
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -168,7 +168,8 @@ static int __watchdog_ping(struct watchd
+ 		trace_watchdog_start(wdd, err);
+ 	}
+ 
+-	if (err == 0)
++	/* Worker pings must not renew an active client pretimeout. */
++	if (!err && !watchdog_active(wdd))
+ 		watchdog_hrtimer_pretimeout_start(wdd);
+ 
+ 	watchdog_update_worker(wdd);
+@@ -191,6 +192,7 @@ static int __watchdog_ping(struct watchd
+ static int watchdog_ping(struct watchdog_device *wdd)
+ {
+ 	struct watchdog_core_data *wd_data = wdd->wd_data;
++	int err;
+ 
+ 	if (!watchdog_hw_running(wdd))
+ 		return 0;
+@@ -198,7 +200,11 @@ static int watchdog_ping(struct watchdog
+ 	set_bit(_WDOG_KEEPALIVE, &wd_data->status);
+ 
+ 	wd_data->last_keepalive = ktime_get();
+-	return __watchdog_ping(wdd);
++	err = __watchdog_ping(wdd);
++	if (!err)
++		watchdog_hrtimer_pretimeout_start(wdd);
++
++	return err;
+ }
+ 
+ static bool watchdog_worker_should_ping(struct watchdog_core_data *wd_data)
+@@ -1293,6 +1299,7 @@ int watchdog_dev_suspend(struct watchdog
+ 	 * suspended
+ 	 */
+ 	hrtimer_cancel(&wd_data->timer);
++	watchdog_hrtimer_pretimeout_stop(wdd);
+ 	kthread_cancel_work_sync(&wd_data->work);
+ 
+ 	return 0;
+@@ -1313,6 +1320,8 @@ int watchdog_dev_resume(struct watchdog_
+ 	mutex_lock(&wd_data->lock);
+ 	if (watchdog_worker_should_ping(wd_data))
+ 		ret = __watchdog_ping(wd_data->wdd);
++	if (!ret && watchdog_active(wdd))
++		watchdog_hrtimer_pretimeout_start(wdd);
+ 	mutex_unlock(&wd_data->lock);
+ 
+ 	return ret;
+--- a/drivers/watchdog/watchdog_hrtimer_pretimeout.c
++++ b/drivers/watchdog/watchdog_hrtimer_pretimeout.c
+@@ -24,19 +24,23 @@ void watchdog_hrtimer_pretimeout_init(st
+ 	struct watchdog_core_data *wd_data = wdd->wd_data;
+ 
+ 	hrtimer_setup(&wd_data->pretimeout_timer, watchdog_hrtimer_pretimeout, CLOCK_MONOTONIC,
+-		      HRTIMER_MODE_REL);
++		      HRTIMER_MODE_ABS);
+ }
+ 
+ void watchdog_hrtimer_pretimeout_start(struct watchdog_device *wdd)
+ {
++	ktime_t start, delay;
++
+ 	if (!(wdd->info->options & WDIOF_PRETIMEOUT) &&
+ 	    wdd->pretimeout &&
+-	    !watchdog_pretimeout_invalid(wdd, wdd->pretimeout))
++	    !watchdog_pretimeout_invalid(wdd, wdd->pretimeout)) {
++		start = watchdog_active(wdd) ? wdd->wd_data->last_keepalive : ktime_get();
++		delay = ktime_set(wdd->timeout - wdd->pretimeout, 0);
+ 		hrtimer_start(&wdd->wd_data->pretimeout_timer,
+-			      ktime_set(wdd->timeout - wdd->pretimeout, 0),
+-			      HRTIMER_MODE_REL);
+-	else
++			      ktime_add(start, delay), HRTIMER_MODE_ABS);
++	} else {
+ 		hrtimer_cancel(&wdd->wd_data->pretimeout_timer);
++	}
+ }
+ 
+ void watchdog_hrtimer_pretimeout_stop(struct watchdog_device *wdd)

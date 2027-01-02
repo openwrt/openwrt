@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Wed, 9 Dec 2026 12:45:58 +0300
+Subject: [PATCH] net: cortina: mark Wi-Fi admission stores for the RCU reader
+
+The producer lock serializes changes to receipt admission. The initial
+lookup also samples admission under RCU alone. Pair that READ_ONCE()
+with WRITE_ONCE() at each writer. Keep the final submission lock.
+
+Upstream-Status: Pending
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/net/ethernet/cortina/cs_wfo_native.inc  | 12 +++++++-----
+ drivers/net/ethernet/cortina/cs_wfo_receipt.inc |  6 +++---
+ 2 files changed, 10 insertions(+), 8 deletions(-)
+
+--- a/drivers/net/ethernet/cortina/cs_wfo_native.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_native.inc
+@@ -172,7 +172,7 @@ static int cs_wfo_arm(struct cs7542_fe_l
+ 	    generation != (u64)atomic64_read(&cs_native_generation)) {
+ 		error = -ESTALE;
+ 	} else {
+-		live->admitting = true;
++		WRITE_ONCE(live->admitting, true);
+ 		WRITE_ONCE(ep->injecting, true);
+ 	}
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+@@ -186,6 +186,7 @@ int cs7542_fe_live_replace_wfo(struct cs
+ {
+ 	if (!request || request->abi != CS7542_WFO_NATIVE_ABI ||
+ 	    request->size != sizeof(*request) || !request->wireless_epoch ||
++	    !request->binding_id ||
+ 	    request->path.abi != CS7542_FE_NATIVE_ABI ||
+ 	    (request->path.rule.native_l4proto != IPPROTO_TCP &&
+ 	     request->path.rule.native_l4proto != IPPROTO_UDP) ||
+@@ -194,7 +195,7 @@ int cs7542_fe_live_replace_wfo(struct cs
+ 		return -EINVAL;
+ 	return cs_native_replace(owner, block, cookie, version, &request->path,
+ 				 request->path.rule.native_l4proto, cls,
+-				 request->wireless_epoch);
++				 request->wireless_epoch, request->binding_id);
+ }
+ EXPORT_SYMBOL_GPL(cs7542_fe_live_replace_wfo);
+ 
+@@ -466,10 +467,11 @@ int cs7542_wfo_setup_tc(struct pci_dev *
+ 	    !net_eq(dev_net(wireless), &init_net))
+ 		return -EOPNOTSUPP;
+ 	if (block->command == FLOW_BLOCK_UNBIND) {
++		error = cs7542_ft_live_setup_wireless(NULL, wireless->ifindex,
++						      type, data, NULL);
+ 		if (cs_wfo_ingress_remove(block->block, wireless, NULL))
+ 			cs_native_changed(CS_NATIVE_RECHECK_FDB, false);
+-		return cs7542_ft_live_setup_wireless(NULL, wireless->ifindex,
+-						     type, data, NULL);
++		return error;
+ 	}
+ 	if (block->command != FLOW_BLOCK_BIND)
+ 		return -EOPNOTSUPP;
+@@ -478,7 +480,7 @@ int cs7542_wfo_setup_tc(struct pci_dev *
+ 	 * UNBIND above fences packet readers without taking RTNL.
+ 	 */
+ 	if (!rtnl_trylock())
+-		return -EOPNOTSUPP;
++		return -EAGAIN;
+ 	ingress = kzalloc(sizeof(*ingress), GFP_KERNEL);
+ 	if (!ingress) {
+ 		rtnl_unlock();
+--- a/drivers/net/ethernet/cortina/cs_wfo_receipt.inc
++++ b/drivers/net/ethernet/cortina/cs_wfo_receipt.inc
+@@ -11,7 +11,7 @@ static void cs_wfo_receipt_fence(struct
+ 	live = rcu_dereference_protected(owner->wfo_receipts[slot],
+ 					 lockdep_is_held(&owner->lock));
+ 	if (live)
+-		live->admitting = false;
++		WRITE_ONCE(live->admitting, false);
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+ }
+ 
+@@ -53,7 +53,7 @@ static int cs_wfo_receipt_publish(struct
+ 	old = rcu_replace_pointer(owner->wfo_receipts[slot], next,
+ 				  lockdep_is_held(&owner->lock));
+ 	if (old)
+-		old->admitting = false;
++		WRITE_ONCE(old->admitting, false);
+ 	spin_unlock_bh(&owner->wfo_tx_lock);
+ 	if (old)
+ 		kfree_rcu(old, rcu);
+@@ -74,7 +74,7 @@ static void cs_wfo_receipt_remove(struct
+ 			     old->identity.path.egress_ifindex != dev->ifindex))
+ 			continue;
+ 		spin_lock_bh(&owner->wfo_tx_lock);
+-		old->admitting = false;
++		WRITE_ONCE(old->admitting, false);
+ 		RCU_INIT_POINTER(owner->wfo_receipts[i], NULL);
+ 		spin_unlock_bh(&owner->wfo_tx_lock);
+ 		kfree_rcu(old, rcu);

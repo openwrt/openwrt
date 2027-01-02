@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] PM: hibernate: Identify userspace snapshot sessions for
+ notifiers
+
+The same prepare events are used for kernel-managed transitions
+and for opens of /dev/snapshot. Let drivers distinguish the latter
+when they cannot suspend their hardware indefinitely.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ include/linux/suspend.h |  2 ++
+ kernel/power/user.c     | 20 +++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+--- a/include/linux/suspend.h
++++ b/include/linux/suspend.h
+@@ -428,7 +428,9 @@ int arch_resume_nosmt(void);
+ 
+ #ifdef CONFIG_HIBERNATION_SNAPSHOT_DEV
+ int is_hibernate_resume_dev(dev_t dev);
++bool pm_snapshot_device_in_use(void);
+ #else
++static inline bool pm_snapshot_device_in_use(void) { return false; }
+ static inline int is_hibernate_resume_dev(dev_t dev) { return 0; }
+ #endif
+ 
+--- a/kernel/power/user.c
++++ b/kernel/power/user.c
+@@ -36,6 +36,7 @@ static struct snapshot_data {
+ 	bool ready;
+ 	bool platform_support;
+ 	bool free_bitmaps;
++	bool in_use;
+ 	dev_t dev;
+ } snapshot_state;
+ 
+@@ -44,6 +45,19 @@ int is_hibernate_resume_dev(dev_t dev)
+ 	return hibernation_available() && snapshot_state.dev == dev;
+ }
+ 
++/**
++ * pm_snapshot_device_in_use - Is userspace managing this hibernation?
++ *
++ * A PM notifier may need to distinguish a snapshot file that userspace
++ * can keep open indefinitely from a kernel-managed sleep transition.
++ * The system sleep lock serializes open and release with notifications.
++ */
++bool pm_snapshot_device_in_use(void)
++{
++	return READ_ONCE(snapshot_state.in_use);
++}
++EXPORT_SYMBOL_GPL(pm_snapshot_device_in_use);
++
+ static int snapshot_open(struct inode *inode, struct file *filp)
+ {
+ 	struct snapshot_data *data;
+@@ -68,6 +82,7 @@ static int snapshot_open(struct inode *i
+ 	nonseekable_open(inode, filp);
+ 	data = &snapshot_state;
+ 	filp->private_data = data;
++	WRITE_ONCE(data->in_use, true);
+ 	memset(&data->handle, 0, sizeof(struct snapshot_handle));
+ 	if ((filp->f_flags & O_ACCMODE) == O_RDONLY) {
+ 		/* Hibernating.  The image device should be accessible. */
+@@ -92,8 +107,10 @@ static int snapshot_open(struct inode *i
+ 				pm_notifier_call_chain(PM_POST_RESTORE);
+ 		}
+ 	}
+-	if (error)
++	if (error) {
++		WRITE_ONCE(data->in_use, false);
+ 		hibernate_release();
++	}
+ 
+ 	data->frozen = false;
+ 	data->ready = false;
+@@ -126,6 +143,7 @@ static int snapshot_release(struct inode
+ 	}
+ 	pm_notifier_call_chain(data->mode == O_RDONLY ?
+ 			PM_POST_HIBERNATION : PM_POST_RESTORE);
++	WRITE_ONCE(data->in_use, false);
+ 	hibernate_release();
+ 
+ 	unlock_system_sleep(sleep_flags);

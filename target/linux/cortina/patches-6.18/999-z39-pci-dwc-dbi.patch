@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] PCI: dwc: Disable DBI read-only writes if iATU setup fails
+
+dw_pcie_setup_rc() enables writes to normally read-only registers
+before configuring address translation. Restore write protection
+on the error path as well, including on an in-place port reset.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pci/controller/dwc/pcie-designware-host.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -1081,8 +1081,10 @@ int dw_pcie_setup_rc(struct dw_pcie_rp *
+ 	 */
+ 	if (pp->bridge->child_ops == &dw_child_pcie_ops) {
+ 		ret = dw_pcie_iatu_setup(pp);
+-		if (ret)
++		if (ret) {
++			dw_pcie_dbi_ro_wr_dis(pci);
+ 			return ret;
++		}
+ 	}
+ 
+ 	dw_pcie_writel_dbi(pci, PCI_BASE_ADDRESS_0, 0);

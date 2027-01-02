@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: macronix: account for every programmed OTP page
+
+The VFS returns earlier progress on a later writev error. A mode
+exit failure after programming can leave the file offset behind
+the actual programmed data. Report confirmed progress and keep the
+device unavailable on failure to restore array mode. Keep errors
+on reads and on writes which made no progress.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_macronix.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -505,8 +505,11 @@ out_otp:
+ 	nand_deselect_target(nand);
+ 	nand_release_device(nand);
+ 
+-	/* Only report a short write once normal access is restored. */
+-	if (write && bytes_handled && !cleanup)
++	/* Programmed bytes cannot be undone. Count them even on writev()
++	 * so the next attempt cannot repeat the last completed page.
++	 * An unresolved exit keeps all further access blocked above.
++	 */
++	if (write && bytes_handled)
+ 		return 0;
+ 
+ 	return ret ?: cleanup;

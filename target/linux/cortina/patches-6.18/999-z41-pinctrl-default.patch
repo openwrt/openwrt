@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] pinctrl: Let controllers require a default hog before
+ publication
+
+Drivers with mandatory hogs need to fail before the controller
+becomes visible to consumers. Propagate the original lookup or
+selection error when requested. Preserve optional hog semantics
+for existing controllers.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/pinctrl/core.c          | 21 ++++++++++++++-------
+ include/linux/pinctrl/pinctrl.h |  2 ++
+ 2 files changed, 16 insertions(+), 7 deletions(-)
+
+--- a/drivers/pinctrl/core.c
++++ b/drivers/pinctrl/core.c
+@@ -2156,8 +2156,10 @@ static void pinctrl_uninit_controller(st
+ 
+ static int pinctrl_claim_hogs(struct pinctrl_dev *pctldev)
+ {
++	int ret;
++
+ 	pctldev->p = create_pinctrl(pctldev->dev, pctldev);
+-	if (PTR_ERR(pctldev->p) == -ENODEV) {
++	if (PTR_ERR(pctldev->p) == -ENODEV && !pctldev->desc->require_default) {
+ 		dev_dbg(pctldev->dev, "no hogs found\n");
+ 
+ 		return 0;
+@@ -2173,13 +2175,18 @@ static int pinctrl_claim_hogs(struct pin
+ 	pctldev->hog_default =
+ 		pinctrl_lookup_state(pctldev->p, PINCTRL_STATE_DEFAULT);
+ 	if (IS_ERR(pctldev->hog_default)) {
+-		dev_dbg(pctldev->dev,
+-			"failed to lookup the default state\n");
++		ret = PTR_ERR(pctldev->hog_default);
++		dev_dbg(pctldev->dev, "failed to lookup the default state\n");
+ 	} else {
+-		if (pinctrl_select_state(pctldev->p,
+-					 pctldev->hog_default))
+-			dev_err(pctldev->dev,
+-				"failed to select default state\n");
++		ret = pinctrl_select_state(pctldev->p, pctldev->hog_default);
++		if (ret)
++			dev_err(pctldev->dev, "failed to select default state\n");
++	}
++
++	if (ret && pctldev->desc->require_default) {
++		pinctrl_put(pctldev->p);
++		pctldev->p = ERR_PTR(ret);
++		return ret;
+ 	}
+ 
+ 	pctldev->hog_sleep =
+--- a/include/linux/pinctrl/pinctrl.h
++++ b/include/linux/pinctrl/pinctrl.h
+@@ -143,6 +143,7 @@ struct pinctrl_ops {
+  *	the hardware description
+  * @custom_conf_items: Information how to print @params in debugfs, must be
+  *	the same size as the @custom_params, i.e. @num_custom_params
++ * @require_default: Fail registration if the default hog cannot be selected.
+  * @link_consumers: If true create a device link between pinctrl and its
+  *	consumers (i.e. the devices requesting pin control states). This is
+  *	sometimes necessary to ascertain the right suspend/resume order for
+@@ -162,6 +163,7 @@ struct pinctrl_desc {
+ 	const struct pin_config_item *custom_conf_items;
+ #endif
+ 	bool link_consumers;
++	bool require_default;
+ };
+ 
+ /* External interface to pin controller */

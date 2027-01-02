@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: rawnand: macronix: wait before reading legacy OTP data
+
+The legacy command callback cannot report a ready timeout.
+Wait for readiness before consuming the page buffer and issue
+READ0 to leave status mode first.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/nand_macronix.c | 30 ++++++++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -428,6 +428,31 @@ static int macronix_30lfxg18ac_otp_disab
+ 	return ret;
+ }
+ 
++static int macronix_30lfxg18ac_otp_read(struct nand_chip *nand, unsigned int page,
++					unsigned int offset, u8 *buf, unsigned int len)
++{
++	const struct nand_interface_config *conf = nand_get_interface_config(nand);
++	int ret;
++
++	if (nand_has_exec_op(nand))
++		return nand_read_page_op(nand, page, offset, buf, len);
++
++	/* Legacy cmdfunc cannot report a timeout. Check before reading data. */
++	ret = nand_read_page_op(nand, page, offset, NULL, 0);
++	if (ret)
++		return ret;
++
++	ret = macronix_30lfxg18ac_otp_wait(nand, NAND_COMMON_TIMING_MS(conf, tR_max));
++	if (ret)
++		return ret;
++
++	ret = nand_exit_status_op(nand);
++	if (ret)
++		return ret;
++
++	return nand_read_data_op(nand, buf, len, false, false);
++}
++
+ static int __macronix_30lfxg18ac_rw_otp(struct mtd_info *mtd,
+ 					loff_t offs_in_flash,
+ 					size_t len, size_t *retlen,
+@@ -468,8 +493,9 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 			ret = nand_prog_page_op(nand, phys_page, offs_in_page,
+ 						&buf[bytes_handled], bytes_to_handle);
+ 		else
+-			ret = nand_read_page_op(nand, phys_page, offs_in_page,
+-						&buf[bytes_handled], bytes_to_handle);
++			ret = macronix_30lfxg18ac_otp_read(nand, phys_page, offs_in_page,
++							   &buf[bytes_handled], bytes_to_handle);
++
+ 		/* A legacy waitfunc can return a busy status without FAIL. */
+ 		if (!ret && write && !nand_has_exec_op(nand))
+ 			ret = macronix_30lfxg18ac_otp_status(nand);

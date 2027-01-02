@@ -1,0 +1,70 @@
+From 890d8a0142e782cd4a87b3649e74f36470b571b0 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 14 Dec 2026 23:24:31 +0300
+Subject: [PATCH] mtd: rawnand: macronix: serialize OTP access with page I/O
+
+OTP mode affects the whole chip. Keep target selection, mode
+switches and the complete transfer under the same chip and
+controller locks as normal page operations. Otherwise a feature
+command may change mode or clear ECC state during a page read.
+
+Make the existing lock helpers available within the raw NAND
+core. No new symbol is exported to controller drivers.
+
+Fixes: e87161321a40 ("mtd: rawnand: macronix: OTP access for MX30LFxG18AC")
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/raw/internals.h     | 2 ++
+ drivers/mtd/nand/raw/nand_base.c     | 4 ++--
+ drivers/mtd/nand/raw/nand_macronix.c | 2 ++
+ 3 files changed, 6 insertions(+), 2 deletions(-)
+
+--- a/drivers/mtd/nand/raw/internals.h
++++ b/drivers/mtd/nand/raw/internals.h
+@@ -80,6 +80,8 @@ extern const struct nand_manufacturer_op
+ extern const struct mtd_pairing_scheme dist3_pairing_scheme;
+ 
+ /* Core functions */
++void nand_get_device(struct nand_chip *chip);
++void nand_release_device(struct nand_chip *chip);
+ const struct nand_manufacturer_desc *nand_get_manufacturer_desc(u8 id);
+ int nand_bbm_get_next_page(struct nand_chip *chip, int page);
+ int nand_markbad_bbm(struct nand_chip *chip, loff_t ofs);
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -206,7 +206,7 @@ EXPORT_SYMBOL_GPL(nand_deselect_target);
+  *
+  * Release chip lock and wake up anyone waiting on the device.
+  */
+-static void nand_release_device(struct nand_chip *chip)
++void nand_release_device(struct nand_chip *chip)
+ {
+ 	/* Release the controller and the chip */
+ 	mutex_unlock(&chip->controller->lock);
+@@ -335,7 +335,7 @@ static int nand_isbad_bbm(struct nand_ch
+  *
+  * Lock the device and its controller for exclusive access
+  */
+-static void nand_get_device(struct nand_chip *chip)
++void nand_get_device(struct nand_chip *chip)
+ {
+ 	/* Wait until the device is resumed. */
+ 	while (1) {
+--- a/drivers/mtd/nand/raw/nand_macronix.c
++++ b/drivers/mtd/nand/raw/nand_macronix.c
+@@ -380,6 +380,7 @@ static int __macronix_30lfxg18ac_rw_otp(
+ 	int ret;
+ 
+ 	nand = mtd_to_nand(mtd);
++	nand_get_device(nand);
+ 	nand_select_target(nand, 0);
+ 
+ 	ret = macronix_30lfxg18ac_otp_enable(nand);
+@@ -426,6 +427,7 @@ out_otp:
+ 			write ? "write" : "read");
+ 
+ 	nand_deselect_target(nand);
++	nand_release_device(nand);
+ 
+ 	return ret;
+ }

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Thu, 31 Dec 2026 11:19:21 +0300
+Subject: [PATCH] mtd: nand: limit automatic BCH strength to the library
+ capacity
+
+An OOB budget of 127 bytes per 1024-byte step could request 72
+bits of correction and fail initialization. Share the library
+limit and clamp the automatically selected strength before
+computing the code size. Leave explicit requests unchanged.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ drivers/mtd/nand/ecc-sw-bch.c | 3 ++-
+ include/linux/bch.h           | 7 +++++++
+ lib/bch.c                     | 2 --
+ 3 files changed, 9 insertions(+), 3 deletions(-)
+
+--- a/drivers/mtd/nand/ecc-sw-bch.c
++++ b/drivers/mtd/nand/ecc-sw-bch.c
+@@ -212,12 +212,13 @@ int nand_ecc_sw_bch_init_ctx(struct nand
+ 
+ 		conf->step_size = 1024;
+ 		nsteps = mtd->writesize / conf->step_size;
+-		if (!nsteps)
++		if (!nsteps || mtd->oobsize < 2)
+ 			return -EINVAL;
+ 
+ 		/* Reserve 2 bytes for the BBM. */
+ 		budget = (mtd->oobsize - 2) / nsteps;
+ 		conf->strength = budget * 8 / fls(8 * conf->step_size);
++		conf->strength = min_t(unsigned int, conf->strength, BCH_MAX_T);
+ 	}
+ 
+ 	code_size = DIV_ROUND_UP(conf->strength * fls(8 * conf->step_size), 8);
+--- a/include/linux/bch.h
++++ b/include/linux/bch.h
+@@ -16,6 +16,13 @@
+ 
+ #include <linux/types.h>
+ 
++/* Largest correction strength supported by bch_init(). */
++#ifdef CONFIG_BCH_CONST_PARAMS
++#define BCH_MAX_T CONFIG_BCH_CONST_T
++#else
++#define BCH_MAX_T 64
++#endif
++
+ /**
+  * struct bch_control - BCH control structure
+  * @m:          Galois field order
+--- a/lib/bch.c
++++ b/lib/bch.c
+@@ -80,13 +80,11 @@
+ #define GF_T(_p)               (CONFIG_BCH_CONST_T)
+ #define GF_N(_p)               ((1 << (CONFIG_BCH_CONST_M))-1)
+ #define BCH_MAX_M              (CONFIG_BCH_CONST_M)
+-#define BCH_MAX_T	       (CONFIG_BCH_CONST_T)
+ #else
+ #define GF_M(_p)               ((_p)->m)
+ #define GF_T(_p)               ((_p)->t)
+ #define GF_N(_p)               ((_p)->n)
+ #define BCH_MAX_M              15 /* 2KB */
+-#define BCH_MAX_T              64 /* 64 bit correction */
+ #endif
+ 
+ #define BCH_ECC_WORDS(_p)      DIV_ROUND_UP(GF_M(_p)*GF_T(_p), 32)

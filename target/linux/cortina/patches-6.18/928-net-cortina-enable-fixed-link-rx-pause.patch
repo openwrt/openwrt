@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Fil Dunsky <filipp.dunsky@gmail.com>
+Date: Mon, 7 Dec 2026 05:35:25 +0300
+Subject: [PATCH] ARM: dts: cortina: enable fixed-link receive pause
+
+Use asym-pause on both fixed CPU links to select the local receive
+gate. Keep transmission of pause frames disabled.
+
+Signed-off-by: Fil Dunsky <filipp.dunsky@gmail.com>
+---
+ arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
++++ b/arch/arm/boot/dts/cortina/cs7542-securifi-almondplus.dts
+@@ -363,6 +363,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
+@@ -376,6 +377,7 @@
+ 	fixed-link {
+ 		speed = <1000>;
+ 		full-duplex;
++		asym-pause;
+ 	};
+ };
+ 
