@@ -1,0 +1,15 @@
+#!/bin/sh
+
+preinit_mount_factory_data() {
+	local part_name="$1"
+	local mtd_num ubi_num
+
+	mtd_num=$(find_mtd_index "$part_name")
+	[ -n "$mtd_num" ] || return 1
+
+	# Default to the MTD index unless a fixed UBI number is requested.
+	ubi_num="${2:-$mtd_num}"
+	ubiattach --mtdn="$mtd_num" --devn="$ubi_num"
+	mkdir "/tmp/$part_name"
+	mount -o ro,noatime -t ubifs "ubi$ubi_num:ubi_$part_name" "/tmp/$part_name"
+}
