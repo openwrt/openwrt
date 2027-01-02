@@ -1,0 +1,49 @@
+From 5d706f5639871ae67fd92a01e5911e39e198341f Mon Sep 17 00:00:00 2001
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Date: Wed, 30 Dec 2026 12:36:19 +0100
+Subject: [PATCH] net: phy: qca83xx: add cable diagnostics support for QCA8334
+ and QCA8337
+
+QCA8337 internal PHYs implement the QCA807x/QCA808x MMD3 CDT interface.
+Wire up cable_test_start and cable_test_get_status on QCA8334/QCA8337.
+Both PHY share same ID.
+
+Tested on DrayTek 2132 (QCA8337) and AVM FritzBox 5490 (QCA8334)
+
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/phy/qcom/qca83xx.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/phy/qcom/qca83xx.c
++++ b/drivers/net/phy/qcom/qca83xx.c
+@@ -267,6 +267,12 @@ static int qca8327_suspend(struct phy_de
+ 	return qca83xx_suspend(phydev);
+ }
+ 
++static int qca8337_cable_test_start(struct phy_device *phydev)
++{
++	/* we do all the (time consuming) work later */
++	return 0;
++}
++
+ static struct phy_driver qca83xx_driver[] = {
+ {
+ 	/* QCA8337 */
+@@ -274,13 +280,15 @@ static struct phy_driver qca83xx_driver[
+ 	.name			= "Qualcomm Atheros 8337 internal PHY",
+ 	/* PHY_GBIT_FEATURES */
+ 	.probe			= qca83xx_probe,
+-	.flags			= PHY_IS_INTERNAL,
++	.flags			= PHY_IS_INTERNAL | PHY_POLL_CABLE_TEST,
+ 	.config_init		= qca83xx_config_init,
+ 	.soft_reset		= genphy_soft_reset,
+ 	.read_status		= qca8337_read_status,
+ 	.get_sset_count		= qca83xx_get_sset_count,
+ 	.get_strings		= qca83xx_get_strings,
+ 	.get_stats		= qca83xx_get_stats,
++	.cable_test_start	= qca8337_cable_test_start,
++	.cable_test_get_status	= qca808x_cable_test_get_status,
+ 	.suspend		= qca8337_suspend,
+ 	.resume			= qca83xx_resume,
+ }, {
