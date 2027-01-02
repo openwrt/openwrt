@@ -23,6 +23,16 @@ define Build/freecom-image
 	rm -f $@.new
 endef
 
+# Prepend the image header and the second stage loader of the SnapGear SG5x0 boards.
+# Fails if the result does not fit into the space reserved for the kernel.
+define Build/sg5x0-loader
+	$(MAKE) -C sg5x0-loader \
+		CROSS_COMPILE="$(TARGET_CROSS)" \
+		MAX_SIZE="$$(($(call exp_units,$(1))))" \
+		KERNEL="$@" OUTPUT="$@.new"
+	mv "$@.new" "$@"
+endef
+
 # Build sysupgrade image
 define BuildFirmware/Generic
 	dd if=$(KDIR)/zImage of=$(KDIR)/zImage.pad bs=64k conv=sync; \
@@ -78,6 +88,25 @@ define Device/actiontec_mi424wr_d
 	IMAGE/rootfs.bin := append-rootfs | pad-rootfs | pad-to 128k
 endef
 TARGET_DEVICES += actiontec_mi424wr_d
+
+define Device/compex_wp188
+	DEVICE_VENDOR := Compex
+	DEVICE_MODEL := WP188
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-rtc-ds1672 wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-compex-wp188
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15744k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50080000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += compex_wp188
 
 define Device/dlink_dsm_g600_a
 	DEVICE_VENDOR := D-Link
@@ -142,6 +171,29 @@ define Device/iomega_nas100d
 endef
 TARGET_DEVICES += iomega_nas100d
 
+define Device/ligowave_lgo2agn
+	DEVICE_VENDOR := LigoWave
+	DEVICE_MODEL := LGO2AGN
+	DEVICE_ALT0_VENDOR := Titan Wireless
+	DEVICE_ALT0_MODEL := TW-266-2
+	DEVICE_ALT1_VENDOR := Lanready
+	DEVICE_ALT1_MODEL := FN522P
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-input-gpio-keys wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-ligowave-lgo2agn
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15872k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50040000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += ligowave_lgo2agn
+
 define Device/linksys_nslu2
 	DEVICE_VENDOR := Linksys
 	DEVICE_MODEL := NSLU2
@@ -172,6 +224,48 @@ define Device/netgear_wg302v1
 	IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | pad-to 128k | append-metadata
 endef
 TARGET_DEVICES += netgear_wg302v1
+
+define Device/snapgear_sg580
+	DEVICE_VENDOR := SnapGear
+	DEVICE_MODEL := SG580
+	DEVICE_ALT0_VENDOR := McAfee
+	DEVICE_ALT0_MODEL := SG580
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-rtc-ds1307 \
+		kmod-input-gpio-keys
+	DEVICE_DTS := intel-ixp42x-snapgear-sg580
+	# The kernel partition holds the image header, a loader and the kernel.
+	# Its size must match the device tree.
+	KERNEL := kernel-bin | append-dtb | sg5x0-loader 4096k
+	# For network boot
+	KERNEL_INITRAMFS := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	IMAGE_SIZE := 15104k
+	IMAGES := factory.bin sysupgrade.bin
+	IMAGE/factory.bin := append-kernel | pad-to 4096k | append-rootfs | \
+		pad-rootfs | check-size
+	IMAGE/sysupgrade.bin := append-kernel | pad-to 4096k | append-rootfs | \
+		pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += snapgear_sg580
+
+define Device/titanwireless_tw-533-4
+	DEVICE_VENDOR := Titan Wireless
+	DEVICE_MODEL := TW-533-4
+	DEVICE_PACKAGES := ixp4xx-microcode-ethernet kmod-ath5k kmod-ath9k \
+		kmod-rtc-pcf8563 wpad-basic-mbedtls
+	DEVICE_DTS := intel-ixp42x-titanwireless-tw-533-4
+	KERNEL := kernel-bin | append-dtb
+	FILESYSTEMS := squashfs
+	# kernel (4 MB) and rootfs partitions, as in the device tree
+	IMAGE_SIZE := 15872k
+	IMAGES := factory.bin sysupgrade.bin
+	# For RedBoot: "fis write -f 0x50040000" of the whole file
+	IMAGE/factory.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | pad-to 128k
+	IMAGE/sysupgrade.bin := append-kernel | check-size 4096k | pad-to 4096k | \
+		append-rootfs | pad-rootfs | check-size | append-metadata
+endef
+TARGET_DEVICES += titanwireless_tw-533-4
 
 define Device/usrobotics_usr8200
 	DEVICE_VENDOR := USRobotics

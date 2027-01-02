@@ -1,0 +1,47 @@
+From 7573cc8555a9ec76a6ed75156e5ac8c5b8b3a19a Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 15 Dec 2026 00:48:09 +0100
+Subject: [PATCH 2/2] net: ixp4xx_eth: Only remove the MDIO bus from the port
+ that owns it
+
+Only one Ethernet port registers the shared MDIO bus, the one whose
+device tree node has an "mdio" child. ixp4xx_eth_remove() however
+unregisters and frees the bus for every port. Removing a port without
+the bus, for example by unbinding it, frees the bus while the other
+ports still have PHYs attached to it, and a later probe of that port
+fails with "no phydev".
+
+Only remove the bus from the port that registered it, and clear the
+pointer so that ports probing later defer until the bus is back.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/ethernet/xscale/ixp4xx_eth.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/ethernet/xscale/ixp4xx_eth.c b/drivers/net/ethernet/xscale/ixp4xx_eth.c
+index 1c02333..1ddd822 100644
+--- a/drivers/net/ethernet/xscale/ixp4xx_eth.c
++++ b/drivers/net/ethernet/xscale/ixp4xx_eth.c
+@@ -579,6 +579,7 @@ static void ixp4xx_mdio_remove(void)
+ {
+ 	mdiobus_unregister(mdio_bus);
+ 	mdiobus_free(mdio_bus);
++	mdio_bus = NULL;
+ }
+ 
+ 
+@@ -1601,7 +1602,8 @@ static void ixp4xx_eth_remove(struct platform_device *pdev)
+ 
+ 	unregister_netdev(ndev);
+ 	phy_disconnect(phydev);
+-	ixp4xx_mdio_remove();
++	if (port->plat->has_mdio)
++		ixp4xx_mdio_remove();
+ 	npe_port_tab[NPE_ID(port->id)] = NULL;
+ 	npe_release(port->npe);
+ }
+-- 
+2.39.5
+

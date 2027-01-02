@@ -1,0 +1,316 @@
+From 7a8a7a76ec030d09f90465560d0f14f4e7cc35e6 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Sun, 13 Dec 2026 14:22:22 +0100
+Subject: [PATCH] ARM: dts: ixp4xx: Add SnapGear SG580
+
+The SnapGear SG580 is an IXP425 VPN router with 64 MB of SDRAM,
+16 MB of NOR flash, a 4-port LAN switch, a WAN port and a SafeNet
+SafeXcel-1741 crypto processor. It was also sold as CyberGuard,
+Secure Computing and McAfee SG580.
+
+The LAN ports sit on a Realtek RTL8305SC switch whose MII port feeds
+EthB. Switch port 4 is the WAN port and is connected to EthC. The
+MAC addresses are stored in the boot loader partition.
+
+This device tree is based on the vendor board support in uClinux-dist
+and on information read from a running stock firmware. It covers the
+console, the flash layout with the MAC address cells, the Ethernet
+ports, the M41T11 RTC on GPIO I2C, the reset button, the seven LEDs
+and the external watchdog serviced by toggling GPIO 14.
+
+The PCI interrupt routing follows the vendor SG5xx PCI board file: the
+devices at IDSEL 12 and 14 share an active-low interrupt on GPIO 8. The
+SafeXcel-1741 is at IDSEL 14.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ arch/arm/boot/dts/intel/ixp/Makefile          |   1 +
+ .../intel/ixp/intel-ixp42x-snapgear-sg580.dts | 268 ++++++++++++++++++
+ 2 files changed, 269 insertions(+)
+ create mode 100644 arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
+
+diff --git a/arch/arm/boot/dts/intel/ixp/Makefile b/arch/arm/boot/dts/intel/ixp/Makefile
+index cb30d8d..23678e9 100644
+--- a/arch/arm/boot/dts/intel/ixp/Makefile
++++ b/arch/arm/boot/dts/intel/ixp/Makefile
+@@ -19,4 +19,5 @@ dtb-$(CONFIG_ARCH_IXP4XX) += \
+ 	intel-ixp42x-netgear-wg302v1.dtb \
+ 	intel-ixp42x-arcom-vulcan.dtb \
+ 	intel-ixp42x-gateway-7001.dtb \
++	intel-ixp42x-snapgear-sg580.dtb \
+ 	intel-ixp42x-usrobotics-usr8200.dtb
+diff --git a/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
+new file mode 100644
+index 0000000..e7a4230
+--- /dev/null
++++ b/arch/arm/boot/dts/intel/ixp/intel-ixp42x-snapgear-sg580.dts
+@@ -0,0 +1,268 @@
++// SPDX-License-Identifier: ISC
++/*
++ * Device Tree file for the SnapGear SG580 VPN router, also sold as
++ * CyberGuard, Secure Computing and McAfee SG580.
++ * Based on the board support in the vendor uClinux-dist (sg-setup.c,
++ * snaparm.c, ledman.c, snapdog.c, m41t11m6.c) and on the stock firmware.
++ */
++
++/dts-v1/;
++
++#include "intel-ixp42x.dtsi"
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "SnapGear SG580";
++	compatible = "snapgear,sg580", "intel,ixp42x";
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	memory@0 {
++		/* 64 MB SDRAM */
++		device_type = "memory";
++		reg = <0x00000000 0x4000000>;
++	};
++
++	chosen {
++		bootargs = "console=ttyS0,115200n8";
++		stdout-path = "uart0:115200n8";
++	};
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		button-reset {
++			/* "ERASE" switch */
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	i2c {
++		compatible = "i2c-gpio";
++		sda-gpios = <&gpio0 11 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&gpio0 12 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		rtc@68 {
++			compatible = "st,m41t11";
++			reg = <0x68>;
++		};
++	};
++
++	leds {
++		compatible = "gpio-leds";
++
++		led-0 {
++			/* D2 */
++			function = LED_FUNCTION_HEARTBEAT;
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "heartbeat";
++		};
++		led-1 {
++			/* D3 */
++			function = LED_FUNCTION_LAN;
++			color = <LED_COLOR_ID_GREEN>;
++			function-enumerator = <1>;
++			gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
++		};
++		led-2 {
++			/* D4 */
++			function = LED_FUNCTION_LAN;
++			color = <LED_COLOR_ID_GREEN>;
++			function-enumerator = <2>;
++			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
++		};
++		led-3 {
++			/* D7 */
++			function = "online";
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
++		};
++		led-4 {
++			/* D6 */
++			function = "serial";
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
++		};
++		led-5 {
++			/* D8 */
++			function = "vpn";
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
++		};
++		led-6 {
++			/* D5 */
++			function = "high-availability";
++			color = <LED_COLOR_ID_GREEN>;
++			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	watchdog {
++		/*
++		 * External watchdog, kept alive by level changes on
++		 * GPIO 14. The GPIO clock generator usually drives this pin
++		 * already when the kernel starts. This node covers the case
++		 * that it does not. The vendor kernel services the watchdog
++		 * on every timer tick, so the real timeout is unknown. 1.6 s
++		 * is a common value for such supervisors.
++		 */
++		compatible = "linux,wdt-gpio";
++		gpios = <&gpio0 14 GPIO_ACTIVE_HIGH>;
++		hw_algo = "toggle";
++		hw_margin_ms = <1600>;
++		always-running;
++	};
++
++	soc {
++		pci@c0000000 {
++			status = "okay";
++
++			/*
++			 * Taken from the vendor SG5xx PCI board file: devices
++			 * at IDSEL 12 and 14 share one interrupt on GPIO 8.
++			 * The SafeXcel-1741 is at IDSEL 14.
++			 */
++			#interrupt-cells = <1>;
++			interrupt-map-mask = <0xf800 0 0 7>;
++			interrupt-map =
++			/* IDSEL 12 */
++			<0x6000 0 0 1 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 2 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 3 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x6000 0 0 4 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			/* IDSEL 14 */
++			<0x7000 0 0 1 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 2 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 3 &gpio0 8 IRQ_TYPE_LEVEL_LOW>,
++			<0x7000 0 0 4 &gpio0 8 IRQ_TYPE_LEVEL_LOW>;
++		};
++
++		bus@c4000000 {
++			flash@0,0 {
++				compatible = "intel,ixp4xx-flash", "cfi-flash";
++				bank-width = <2>;
++				/* Enable writes on the expansion bus */
++				intel,ixp4xx-eb-write-enable = <1>;
++				/* 16 MB of flash mapped in at CS0 */
++				reg = <0 0x00000000 0x1000000>;
++
++				partitions {
++					compatible = "fixed-partitions";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					partition@0 {
++						label = "boot";
++						reg = <0x0000000 0x0020000>;
++						read-only;
++
++						nvmem-layout {
++							compatible = "fixed-layout";
++							#address-cells = <1>;
++							#size-cells = <1>;
++
++							macaddr_boot_1c000: macaddr@1c000 {
++								reg = <0x1c000 0x6>;
++							};
++
++							macaddr_boot_1c006: macaddr@1c006 {
++								reg = <0x1c006 0x6>;
++							};
++						};
++					};
++					partition@20000 {
++						label = "config";
++						reg = <0x0020000 0x0100000>;
++					};
++					partition@120000 {
++						compatible = "fixed-partitions";
++						label = "image";
++						reg = <0x0120000 0x0ec0000>;
++						#address-cells = <1>;
++						#size-cells = <1>;
++
++						partition@0 {
++							/* Image header, loader and zImage */
++							label = "kernel";
++							reg = <0x0000000 0x0400000>;
++						};
++						partition@400000 {
++							label = "rootfs";
++							reg = <0x0400000 0x0ac0000>;
++						};
++					};
++					partition@fe0000 {
++						label = "log";
++						reg = <0x0fe0000 0x0020000>;
++					};
++				};
++			};
++		};
++
++		/*
++		 * EthB is connected to the MII port (PHY address 5) of a
++		 * Realtek RTL8305SC switch, whose ports 0-3 are the LAN
++		 * ports. Switch port 4 is the WAN port; its PHY (address 4)
++		 * is connected to EthC. All switch PHYs are on the EthB
++		 * MDIO bus.
++		 */
++
++		/* EthB */
++		ethernet@c8009000 {
++			status = "okay";
++			queue-rx = <&qmgr 3>;
++			queue-txready = <&qmgr 20>;
++			phy-mode = "mii";
++			phy-handle = <&phy5>;
++			nvmem-cells = <&macaddr_boot_1c000>;
++			nvmem-cell-names = "mac-address";
++
++			mdio {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				phy4: ethernet-phy@4 {
++					reg = <4>;
++				};
++
++				phy5: ethernet-phy@5 {
++					reg = <5>;
++				};
++			};
++		};
++
++		/* EthC */
++		ethernet@c800a000 {
++			status = "okay";
++			queue-rx = <&qmgr 4>;
++			queue-txready = <&qmgr 21>;
++			phy-mode = "mii";
++			phy-handle = <&phy4>;
++			nvmem-cells = <&macaddr_boot_1c006>;
++			nvmem-cell-names = "mac-address";
++		};
++	};
++};
++
++&gpio0 {
++	/*
++	 * Network boot leaves the PCI interrupt line configured as an
++	 * output, which the GPIO core refuses to use as an interrupt.
++	 */
++	pci-inta-hog {
++		gpio-hog;
++		gpios = <8 GPIO_ACTIVE_LOW>;
++		input;
++		line-name = "PCI INTA";
++	};
++};

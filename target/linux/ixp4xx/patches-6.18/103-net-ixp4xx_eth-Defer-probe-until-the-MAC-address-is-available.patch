@@ -1,0 +1,104 @@
+From f9984b9dd6037c61088792b9909cc02b457fd7dc Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 15 Dec 2026 00:48:09 +0100
+Subject: [PATCH 1/2] net: ixp4xx_eth: Defer probe until the MAC address is
+ available
+
+When the MAC address is stored in an NVMEM cell, for example in a
+fixed-layout of an MTD partition, the cell may not exist yet when the
+Ethernet ports probe. of_get_mac_address() then returns -EPROBE_DEFER,
+but the driver treats every error as "no address" and falls back to a
+random MAC address.
+
+Pass -EPROBE_DEFER on to the driver core so that the probe is retried
+once the cell is available. Do the lookup before the MDIO node is
+handled, so a deferred probe does not leak a reference to it, and let
+ixp4xx_of_get_platdata() return error pointers so the reason for a
+failure reaches the caller.
+
+Seen on the SnapGear SG580, which keeps its MAC addresses in the boot
+loader partition and came up with random addresses.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/net/ethernet/xscale/ixp4xx_eth.c | 30 ++++++++++++++----------
+ 1 file changed, 18 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/net/ethernet/xscale/ixp4xx_eth.c b/drivers/net/ethernet/xscale/ixp4xx_eth.c
+index b0faa0f..1c02333 100644
+--- a/drivers/net/ethernet/xscale/ixp4xx_eth.c
++++ b/drivers/net/ethernet/xscale/ixp4xx_eth.c
+@@ -1444,17 +1444,29 @@ static struct eth_plat_info *ixp4xx_of_get_platdata(struct device *dev)
+ 
+ 	plat = devm_kzalloc(dev, sizeof(*plat), GFP_KERNEL);
+ 	if (!plat)
+-		return NULL;
++		return ERR_PTR(-ENOMEM);
+ 
+ 	ret = of_parse_phandle_with_fixed_args(np, "intel,npe-handle", 1, 0,
+ 					       &npe_spec);
+ 	if (ret) {
+ 		dev_err(dev, "no NPE engine specified\n");
+-		return NULL;
++		return ERR_PTR(-ENODEV);
+ 	}
+ 	/* NPE ID 0x00, 0x10, 0x20... */
+ 	plat->npe = (npe_spec.args[0] << 4);
+ 
++	/*
++	 * The MAC address may come from an NVMEM cell that is not
++	 * available yet, so look it up before taking any references.
++	 */
++	ret = of_get_mac_address(np, mac);
++	if (ret == -EPROBE_DEFER)
++		return ERR_PTR(ret);
++	if (!ret) {
++		dev_info(dev, "Setting macaddr from DT %pM\n", mac);
++		memcpy(plat->hwaddr, mac, ETH_ALEN);
++	}
++
+ 	/* Check if this device has an MDIO bus */
+ 	mdio_np = of_get_child_by_name(np, "mdio");
+ 	if (mdio_np) {
+@@ -1468,7 +1480,7 @@ static struct eth_plat_info *ixp4xx_of_get_platdata(struct device *dev)
+ 					       &queue_spec);
+ 	if (ret) {
+ 		dev_err(dev, "no rx queue phandle\n");
+-		return NULL;
++		return ERR_PTR(-ENODEV);
+ 	}
+ 	plat->rxq = queue_spec.args[0];
+ 
+@@ -1477,16 +1489,10 @@ static struct eth_plat_info *ixp4xx_of_get_platdata(struct device *dev)
+ 					       &queue_spec);
+ 	if (ret) {
+ 		dev_err(dev, "no txready queue phandle\n");
+-		return NULL;
++		return ERR_PTR(-ENODEV);
+ 	}
+ 	plat->txreadyq = queue_spec.args[0];
+ 
+-	ret = of_get_mac_address(np, mac);
+-	if (!ret) {
+-		dev_info(dev, "Setting macaddr from DT %pM\n", mac);
+-		memcpy(plat->hwaddr, mac, ETH_ALEN);
+-	}
+-
+ 	return plat;
+ }
+ 
+@@ -1501,8 +1507,8 @@ static int ixp4xx_eth_probe(struct platform_device *pdev)
+ 	int err;
+ 
+ 	plat = ixp4xx_of_get_platdata(dev);
+-	if (!plat)
+-		return -ENODEV;
++	if (IS_ERR(plat))
++		return PTR_ERR(plat);
+ 
+ 	if (!(ndev = devm_alloc_etherdev(dev, sizeof(struct port))))
+ 		return -ENOMEM;
+-- 
+2.39.5
+

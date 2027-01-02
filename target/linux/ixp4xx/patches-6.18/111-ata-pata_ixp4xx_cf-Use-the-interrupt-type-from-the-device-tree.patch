@@ -1,0 +1,36 @@
+From cc6833fffd4d8f69a8b77f3aed2d4be3810f2568 Mon Sep 17 00:00:00 2001
+From: Zoltan HERPAI <wigyori@uid0.hu>
+Date: Tue, 29 Dec 2026 11:26:49 +0100
+Subject: [PATCH] ata: pata_ixp4xx_cf: Use the interrupt type from the device
+ tree
+
+The driver forces the CompactFlash interrupt to rising edge, overriding
+the trigger type given in the device tree.
+
+On the Titan Wireless TW-533-4 the rising edge interrupt gets lost on
+the first multi-sector read, and the command times out with "ata1: lost
+interrupt (Status 0x58)". With the interrupt configured as level high
+in the device tree, reading and writing the whole card works.
+
+Drop the override and use the type from the device tree. The binding
+example and all in-tree users (GW2348, GW2358) specify
+IRQ_TYPE_EDGE_RISING, so nothing changes for them.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zoltan HERPAI <wigyori@uid0.hu>
+---
+ drivers/ata/pata_ixp4xx_cf.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/drivers/ata/pata_ixp4xx_cf.c b/drivers/ata/pata_ixp4xx_cf.c
+index 80f6a91..ce8aef4 100644
+--- a/drivers/ata/pata_ixp4xx_cf.c
++++ b/drivers/ata/pata_ixp4xx_cf.c
+@@ -276,7 +276,6 @@ static int ixp4xx_pata_probe(struct platform_device *pdev)
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+ 		return irq;
+-	irq_set_irq_type(irq, IRQ_TYPE_EDGE_RISING);
+ 
+ 	/* Just one port to set up */
+ 	ixp4xx_setup_port(ixpp->host->ports[0], ixpp, cmd->start, ctl->start);
