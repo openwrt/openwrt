@@ -56,3 +56,14 @@ define KernelPackage/hasivo-mcu-sensor/description
 endef
 
 $(eval $(call KernelPackage,hasivo-mcu-sensor))
+
+define KernelPackage/phy-rtk-usb3
+  SUBMENU:=$(USB_MENU)
+  TITLE:=Realtek RTD USB3 PHY driver
+  KCONFIG:=CONFIG_PHY_RTK_RTD_USB3PHY
+  FILES:=$(LINUX_DIR)/drivers/phy/realtek/phy-rtk-usb3.ko
+  DEPENDS:=@TARGET_realtek_rtl960x +kmod-usb-core
+  AUTOLOAD:=$(call AutoProbe,phy-rtk-usb3)
+endef
+
+$(eval $(call KernelPackage,phy-rtk-usb3))

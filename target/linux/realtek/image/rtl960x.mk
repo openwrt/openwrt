@@ -18,7 +18,7 @@ define Device/bananapi_bpi-rt2
   SOC := rtl8198d
   DEVICE_VENDOR := Bananapi
   DEVICE_MODEL := BPi-RT2
-  DEVICE_PACKAGES += kmod-eeprom-at24
+  DEVICE_PACKAGES += kmod-eeprom-at24 kmod-usb3 kmod-phy-rtk-usb3
   KERNEL_SIZE := 10m
   IMAGE_SIZE := 25m
   $(Device/kernel-lzma)
