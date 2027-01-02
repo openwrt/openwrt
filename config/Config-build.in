@@ -161,6 +161,13 @@ menu "Global build settings"
 		  Useful for release builds, so that kernel issues can be debugged offline
 		  later.
 
+	config USE_ICECC
+		bool "Use icecc (Icecream distributed compiler)"
+		depends on !EXTERNAL_TOOLCHAIN && !SDK && !MAKE_TOOLCHAIN
+		help
+		  Compile target packages and kernel using icecc distributed compilation.
+		  Requires icecc and icecc-create-env to be installed on the build host.
+
 	menu "Kernel build options"
 
 	source "config/Config-kernel.in"
