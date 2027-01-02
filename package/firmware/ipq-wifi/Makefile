@@ -53,6 +53,7 @@ ALLWIFIBOARDS:= \
 	glinet_gl-b3000 \
 	glinet_gl-x2000 \
 	huawei_ap4050dn \
+	huawei_ap4050dn-e \
 	ignitenet_ss-w2-ac2600 \
 	iodata_wn-dax3000gr \
 	iodata_wn-dax5400qr \
@@ -282,6 +283,7 @@ $(eval $(call generate-ipq-wifi-package,glinet_gl-axt1800,GL.iNet GL-AXT1800))
 $(eval $(call generate-ipq-wifi-package,glinet_gl-b3000,GL.iNet GL-B3000))
 $(eval $(call generate-ipq-wifi-package,glinet_gl-x2000,GL.iNet GL-X2000))
 $(eval $(call generate-ipq-wifi-package,huawei_ap4050dn,Huawei AP4050DN))
+$(eval $(call generate-ipq-wifi-package,huawei_ap4050dn-e,Huawei AP4050DN-E))
 $(eval $(call generate-ipq-wifi-package,ignitenet_ss-w2-ac2600,Ignitenet SS-W2-AC2600))
 $(eval $(call generate-ipq-wifi-package,iodata_wn-dax3000gr,I-O DATA WN-DAX3000GR))
 $(eval $(call generate-ipq-wifi-package,iodata_wn-dax5400qr,I-O DATA WN-DAX5400QR))
