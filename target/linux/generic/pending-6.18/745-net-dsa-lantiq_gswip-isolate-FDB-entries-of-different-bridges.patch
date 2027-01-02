@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peter Zahradnik <petzah@znik.co.uk>
+Date: Sat, 5 Dec 2026 00:17:21 +0000
+Subject: [PATCH 1/3] net: dsa: lantiq_gswip: isolate FDB entries of different
+ bridges
+
+The driver takes the FID of an FDB entry from the bridge in the dsa_db,
+but does not set ds->fdb_isolation, so DSA refcounts host FDB entries as
+if all bridges shared one database.
+
+Since commit e29bbd73ad71 ("net: dsa: lantiq_gswip: support bridge FDB
+entries on the CPU port"), an address used in two bridges is therefore
+only written to the FID of one of them, and its removal can go to the
+other FID, leaving a stale static entry. Bridges with DSA user ports
+usually share one MAC address, so this already happens with their own
+addresses.
+
+Set ds->fdb_isolation, and ds->max_num_bridges, without which DSA gives
+all bridges the same number. Bridges use the Active VLAN table entries
+after those of the standalone ports, so allow as many bridges as there
+are such entries.
+
+FDB isolation also makes DSA install the addresses of standalone ports
+with DSA_DB_PORT. Use the FID of the port's own Active VLAN entry,
+port + 1, for them.
+
+Without commit 21c3237c60c3 ("net: dsa: lantiq_gswip: remove legacy
+configure_vlan_while_not_filtering option"), as in OpenWrt's 6.12 and
+6.18, VLAN-unaware bridges and standalone ports still learn in FID 0, so
+for them this only keeps the driver's bookkeeping right.
+
+Fixes: e29bbd73ad71 ("net: dsa: lantiq_gswip: support bridge FDB entries on the CPU port")
+Link: https://github.com/openwrt/openwrt/issues/11650
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Peter Zahradnik <petzah@znik.co.uk>
+---
+ drivers/net/dsa/lantiq/lantiq_gswip.c | 58 +++++++++++++++++----------
+ 1 file changed, 37 insertions(+), 21 deletions(-)
+
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.c
+@@ -679,6 +679,13 @@ static int gswip_setup(struct dsa_switch
+ 
+ 	ds->configure_vlan_while_not_filtering = false;
+ 
++	/* Every bridge has its own FID and Active VLAN table entries, which
++	 * come after the ones of the standalone ports.
++	 */
++	ds->fdb_isolation = true;
++	ds->max_num_bridges = ARRAY_SIZE(priv->vlans) -
++			      priv->hw_info->max_ports;
++
+ 	return 0;
+ }
+ 
+@@ -1139,29 +1146,34 @@ static void gswip_port_stp_state_set(str
+ 			  GSWIP_PCE_PCTRL_0p(port));
+ }
+ 
+-static int gswip_port_fdb(struct dsa_switch *ds, int port,
+-			  struct net_device *bridge, const unsigned char *addr,
+-			  u16 vid, bool add)
++static int gswip_port_fdb_fid(struct gswip_priv *priv, struct dsa_db db)
+ {
+-	struct gswip_priv *priv = ds->priv;
+-	struct gswip_pce_table_entry mac_bridge = {0,};
+ 	unsigned int max_ports = priv->hw_info->max_ports;
+-	int fid = -1;
+ 	int i;
+-	int err;
+ 
+-	for (i = max_ports; i < ARRAY_SIZE(priv->vlans); i++) {
+-		if (priv->vlans[i].bridge == bridge) {
+-			fid = priv->vlans[i].fid;
+-			break;
++	switch (db.type) {
++	case DSA_DB_PORT:
++		/* see gswip_add_single_port_br() */
++		return db.dp->index + 1;
++	case DSA_DB_BRIDGE:
++		for (i = max_ports; i < ARRAY_SIZE(priv->vlans); i++) {
++			if (priv->vlans[i].bridge == db.bridge.dev)
++				return priv->vlans[i].fid;
+ 		}
+-	}
+-
+-	if (fid == -1) {
+ 		dev_err(priv->dev, "no FID found for bridge %s\n",
+-			bridge->name);
++			db.bridge.dev->name);
+ 		return -EINVAL;
++	default:
++		return -EOPNOTSUPP;
+ 	}
++}
++
++static int gswip_port_fdb(struct dsa_switch *ds, int port, int fid,
++			  const unsigned char *addr, bool add)
++{
++	struct gswip_priv *priv = ds->priv;
++	struct gswip_pce_table_entry mac_bridge = {0,};
++	int err;
+ 
+ 	mac_bridge.table = GSWIP_TABLE_MAC_BRIDGE;
+ 	mac_bridge.key_mode = true;
+@@ -1184,20 +1196,24 @@ static int gswip_port_fdb_add(struct dsa
+ 			      const unsigned char *addr, u16 vid,
+ 			      struct dsa_db db)
+ {
+-	if (db.type != DSA_DB_BRIDGE)
+-		return -EOPNOTSUPP;
++	int fid = gswip_port_fdb_fid(ds->priv, db);
+ 
+-	return gswip_port_fdb(ds, port, db.bridge.dev, addr, vid, true);
++	if (fid < 0)
++		return fid;
++
++	return gswip_port_fdb(ds, port, fid, addr, true);
+ }
+ 
+ static int gswip_port_fdb_del(struct dsa_switch *ds, int port,
+ 			      const unsigned char *addr, u16 vid,
+ 			      struct dsa_db db)
+ {
+-	if (db.type != DSA_DB_BRIDGE)
+-		return -EOPNOTSUPP;
++	int fid = gswip_port_fdb_fid(ds->priv, db);
++
++	if (fid < 0)
++		return fid;
+ 
+-	return gswip_port_fdb(ds, port, db.bridge.dev, addr, vid, false);
++	return gswip_port_fdb(ds, port, fid, addr, false);
+ }
+ 
+ static int gswip_port_fdb_dump(struct dsa_switch *ds, int port,
