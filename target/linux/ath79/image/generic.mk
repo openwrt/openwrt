@@ -3450,6 +3450,17 @@ define Device/yuncore_xd4200
 endef
 TARGET_DEVICES += yuncore_xd4200
 
+define Device/zbtlink_zbt-we826-q
+  $(Device/tplink-16mlzma)
+  SOC := qca9531
+  DEVICE_VENDOR := Zbtlink
+  DEVICE_MODEL := ZBT-WE826-Q
+  DEVICE_PACKAGES := kmod-usb2 kmod-usb-serial-option kmod-usb-net-qmi-wwan uqmi
+  TPLINK_HWID := 0x3C00010B
+  IMAGES := sysupgrade.bin
+endef
+TARGET_DEVICES += zbtlink_zbt-we826-q
+
 define Device/ziking_cpe46b
   SOC := ar9330
   DEVICE_VENDOR := ZiKing
