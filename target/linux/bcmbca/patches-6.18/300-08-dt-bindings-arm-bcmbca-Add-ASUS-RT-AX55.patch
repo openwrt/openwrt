@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Mon, 23 Nov 2026 15:44:23 +0800
+Subject: [PATCH] dt-bindings: arm: bcmbca: Add ASUS RT-AX55
+
+Document the compatible string for the ASUS RT-AX55 wireless router,
+which uses the BCM6755 (a BCM47622 family SoC).
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ .../devicetree/bindings/arm/bcm/brcm,bcmbca.yaml          | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/Documentation/devicetree/bindings/arm/bcm/brcm,bcmbca.yaml
++++ b/Documentation/devicetree/bindings/arm/bcm/brcm,bcmbca.yaml
+@@ -98,6 +98,14 @@ properties:
+           - const: brcm,bcm63178
+           - const: brcm,bcmbca
+ 
++      - description: BCM6755 based boards
++        items:
++          - enum:
++              - asus,rt-ax55
++          - const: brcm,bcm6755
++          - const: brcm,bcm47622
++          - const: brcm,bcmbca
++
+       - description: BCM6756 based boards
+         items:
+           - enum:

@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wadim Mueller <wafgo01@gmail.com>
+Date: Sun, 6 Dec 2026 20:35:28 +0100
+Subject: [PATCH v2 4/4] ARM: dts: broadcom: Add ASUS RT-AX56U
+
+BCM6755, 512 MiB RAM, 256 MiB NAND, CFE bootloader.
+
+Working: serial, 4 CPUs, watchdog, reboot and NAND (read-only, stock
+layout). The base MAC address in the CFE NVRAM is described as an NVMEM
+cell for the Ethernet controller, which will be added together with its
+binding.
+
+Signed-off-by: Wadim Mueller <wafgo01@gmail.com>
+Link: https://lore.kernel.org/r/20261206193528.136838-5-wafgo01@gmail.com
+---
+ arch/arm/boot/dts/broadcom/Makefile           |   1 +
+ .../dts/broadcom/bcm6755-asus-rt-ax56u.dts    | 132 ++++++++++++++++++
+ 2 files changed, 133 insertions(+)
+ create mode 100644 arch/arm/boot/dts/broadcom/bcm6755-asus-rt-ax56u.dts
+
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -38,6 +38,7 @@ dtb-$(CONFIG_ARCH_BCM2835) += \
+ 	bcm2835-rpi-zero.dtb \
+ 	bcm2835-rpi-zero-w.dtb
+ dtb-$(CONFIG_ARCH_BCMBCA) += \
++	bcm6755-asus-rt-ax56u.dtb \
+ 	bcm6846-genexis-xg6846b.dtb \
+ 	bcm947622.dtb \
+ 	bcm963138.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm6755-asus-rt-ax56u.dts
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * ASUS RT-AX56U (BCM6755, BCM47622 family)
++ *
++ * Stock CFE has no PSCI, so the SoC uses brcm,bca-smp for the secondary CPUs.
++ */
++
++/dts-v1/;
++
++#include "bcm47622.dtsi"
++
++/ {
++	model = "ASUS RT-AX56U";
++	compatible = "asus,rt-ax56u", "brcm,bcm6755", "brcm,bcm47622",
++		     "brcm,bcmbca";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@0 {
++		device_type = "memory";
++		reg = <0x0 0x20000000>;
++	};
++};
++
++&{/psci} {
++	status = "disabled";
++};
++
++&CA7_0 {
++	enable-method = "brcm,bca-smp";
++};
++
++&CA7_1 {
++	enable-method = "brcm,bca-smp";
++	cpu-release-addr = <0xff800568>;
++};
++
++&CA7_2 {
++	enable-method = "brcm,bca-smp";
++	cpu-release-addr = <0xff800568>;
++};
++
++&CA7_3 {
++	enable-method = "brcm,bca-smp";
++	cpu-release-addr = <0xff800568>;
++};
++
++&uart0 {
++	status = "okay";
++};
++
++&mdio {
++	status = "okay";
++
++	wan_phy: ethernet-phy@8 {
++		reg = <8>;
++	};
++};
++
++&nand_controller {
++	brcm,wp-not-connected;
++	status = "okay";
++};
++
++&nandcs {
++	brcm,nand-ecc-use-strap;
++
++	/* stock layout */
++	partitions {
++		compatible = "fixed-partitions";
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		partition@0 {
++			label = "cferom";
++			reg = <0x0 0x100000>;
++			read-only;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				base_mac_addr: mac@106a0 {
++					reg = <0x106a0 0x6>;
++				};
++			};
++		};
++
++		partition@100000 {
++			label = "image";
++			reg = <0x100000 0x5f00000>;
++			read-only;
++		};
++
++		partition@6000000 {
++			label = "image_update";
++			reg = <0x6000000 0x5f00000>;
++			read-only;
++		};
++
++		partition@bf00000 {
++			label = "misc1";
++			reg = <0xbf00000 0x800000>;
++			read-only;
++		};
++
++		partition@c700000 {
++			label = "misc2";
++			reg = <0xc700000 0x2f00000>;
++			read-only;
++		};
++
++		partition@f600000 {
++			label = "misc3";
++			reg = <0xf600000 0x100000>;
++			read-only;
++		};
++
++		partition@f700000 {
++			label = "data";
++			reg = <0xf700000 0x800000>;
++			read-only;
++		};
++	};
++};

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:46:49 +0800
+Subject: [PATCH] ARM: dts: bcm47622: Add pin controller
+
+The pin controller of the BCM47622 is in the GPIO block, at offset 0x540
+on the peripheral bus.
+
+Add it to the BCM47622 DTSI file with the pins of the RGMII interface
+and its MDIO bus.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ arch/arm/boot/dts/broadcom/bcm47622.dtsi | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+--- a/arch/arm/boot/dts/broadcom/bcm47622.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm47622.dtsi
+@@ -225,6 +225,26 @@
+ 			status = "disabled";
+ 		};
+ 
++		pinctrl: pinctrl@540 {
++			compatible = "brcm,bcm6755-pinctrl";
++			reg = <0x540 0x20>;
++
++			pins_rgmii: rgmii-pins {
++				function = "rgmii";
++				groups = "rgmii_grp";
++			};
++
++			pins_rgmii_mdc: rgmii-mdc-pins {
++				function = "a_rgmii_mdc";
++				groups = "a_rgmii_mdc_grp";
++			};
++
++			pins_rgmii_mdio: rgmii-mdio-pins {
++				function = "a_rgmii_mdio";
++				groups = "a_rgmii_mdio_grp";
++			};
++		};
++
+ 		rng: rng@b80 {
+ 			compatible = "brcm,iproc-rng200";
+ 			reg = <0xb80 0x28>;

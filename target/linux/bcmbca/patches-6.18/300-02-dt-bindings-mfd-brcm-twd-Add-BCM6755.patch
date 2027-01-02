@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ho Jie Feng <hjf3108@gmail.com>
+Date: Tue, 24 Nov 2026 11:44:38 +0800
+Subject: [PATCH] dt-bindings: mfd: brcm,twd: Add BCM6755
+
+The TWD block of the BCM6755 (BCM47622 family) has 64-bit timers at
+offset 0x0 and two BCM6345 style watchdogs at 0x80 and 0xc0, unlike
+BCM4908 with its 32-bit timers and a watchdog at 0x28. Each watchdog has
+a soft reset bit.
+
+Add a compatible for it, and allow a syscon-reboot child node to
+describe the software reset handler the binding already mentions.
+
+Signed-off-by: Ho Jie Feng <hjf3108@gmail.com>
+---
+ .../devicetree/bindings/mfd/brcm,twd.yaml     | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+--- a/Documentation/devicetree/bindings/mfd/brcm,twd.yaml
++++ b/Documentation/devicetree/bindings/mfd/brcm,twd.yaml
+@@ -20,6 +20,7 @@ properties:
+     items:
+       - enum:
+           - brcm,bcm4908-twd
++          - brcm,bcm6755-twd
+           - brcm,bcm7038-twd
+       - const: simple-mfd
+       - const: syscon
+@@ -35,6 +36,9 @@ properties:
+   "#size-cells":
+     const: 1
+ 
++  reboot:
++    $ref: /schemas/power/reset/syscon-reboot.yaml#
++
+ patternProperties:
+   '^timer@[a-f0-9]+$':
+     $ref: /schemas/timer/brcm,bcmbca-timer.yaml
+@@ -67,3 +71,32 @@ examples:
+             reg = <0x28 0x8>;
+         };
+     };
++
++  - |
++    timer-mfd@ff800400 {
++        compatible = "brcm,bcm6755-twd", "simple-mfd", "syscon";
++        reg = <0xff800400 0x100>;
++        ranges = <0x00000000 0xff800400 0x100>;
++
++        #address-cells = <1>;
++        #size-cells = <1>;
++
++        watchdog@80 {
++            compatible = "brcm,bcm6345-wdt";
++            reg = <0x80 0x10>;
++            clocks = <&refclk50mhz>;
++        };
++
++        watchdog@c0 {
++            compatible = "brcm,bcm6345-wdt";
++            reg = <0xc0 0x10>;
++            clocks = <&refclk50mhz>;
++        };
++
++        reboot {
++            compatible = "syscon-reboot";
++            offset = <0x8c>;
++            mask = <0x1>;
++            value = <0x1>;
++        };
++    };

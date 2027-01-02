@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+#include "broadcom/bcm47622.dtsi"
+
+/ {
+	model = "ASUS RT-AX55";
+	compatible = "asus,rt-ax55", "brcm,bcm6755", "brcm,bcm47622", "brcm,bcmbca";
+
+	aliases {
+		serial0 = &uart0;
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+		label-mac-device = &sysport1;
+	};
+
+	/*
+	 * CFE loads this DTB from the firmware's UBI "filestruct" volume, adds
+	 * brcm_blparms (used to find the booted firmware slot) and writes its
+	 * own root/ubi bootargs. CONFIG_CMDLINE_FORCE overrides those.
+	 */
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x10000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * The secondary CPUs wait in CFE's trampoline at 0x1000 until they
+		 * are released. Includes the kernel's initial page tables.
+		 */
+		secondary-boot@0 {
+			reg = <0x00000000 0x00008000>;
+		};
+
+		pmc3-firmware@4000000 {
+			no-map;
+			reg = <0x04000000 0x00100000>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
+			interrupts-extended = <&ext_intc 9 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		button-wps {
+			label = "wps";
+			gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+			interrupts-extended = <&ext_intc 4 IRQ_TYPE_EDGE_BOTH>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+	};
+
+	/* The WLAN LEDs are not wired to LED controller capable pins */
+	leds {
+		compatible = "gpio-leds";
+
+		led-wlan-2g {
+			function = LED_FUNCTION_WLAN_2GHZ;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+		};
+
+		led-wlan-5g {
+			function = LED_FUNCTION_WLAN_5GHZ;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/* CFE does not provide PSCI. */
+&{/psci} {
+	status = "disabled";
+};
+
+/*
+ * CFE parks the secondary CPUs in WFI. They jump to the address written to
+ * the GPIO GeneralPurpose register (0xff800568) once woken up by an SGI.
+ */
+&CA7_0 {
+	enable-method = "brcm,bca-smp";
+};
+
+&CA7_1 {
+	enable-method = "brcm,bca-smp";
+	cpu-release-addr = <0xff800568>;
+};
+
+&CA7_2 {
+	enable-method = "brcm,bca-smp";
+	cpu-release-addr = <0xff800568>;
+};
+
+&CA7_3 {
+	enable-method = "brcm,bca-smp";
+	cpu-release-addr = <0xff800568>;
+};
+
+/* CFE leaves RNG200 locked to the secure world (reads return 0xdeadbeef). */
+&rng {
+	status = "disabled";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&hsspi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+
+		partitions {
+			compatible = "brcm,bcm4908-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "cferom";
+				reg = <0x0000000 0x0100000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					/* CFE NVRAM_DATA (0x10580) ucaBaseMacAddr */
+					base_mac_addr: mac@106a0 {
+						reg = <0x106a0 0x6>;
+					};
+				};
+			};
+
+			/*
+			 * Two pureUBI firmware slots. The parser names the one
+			 * CFE booted (from brcm_blparms NAND_RFS_OFS) "firmware",
+			 * the other one "backup".
+			 */
+			partition@100000 {
+				compatible = "brcm,bcm4908-firmware";
+				reg = <0x0100000 0x3300000>;
+			};
+
+			partition@3400000 {
+				compatible = "brcm,bcm4908-firmware";
+				reg = <0x3400000 0x3300000>;
+			};
+
+			/* ASUS partitions, defined by the CFE NVRAM */
+			partition@6700000 {
+				label = "misc1";
+				reg = <0x6700000 0x0400000>;
+				read-only;
+			};
+
+			partition@6b00000 {
+				label = "misc2";
+				reg = <0x6b00000 0x0f00000>;
+				read-only;
+			};
+
+			partition@7a00000 {
+				label = "misc3";
+				reg = <0x7a00000 0x0100000>;
+				read-only;
+			};
+
+			partition@7b00000 {
+				label = "asus-data";
+				reg = <0x7b00000 0x0400000>;
+				read-only;
+			};
+
+			/* 0x7f00000-0x8000000: reserved for the CFE bad block table */
+		};
+	};
+};
+
+&leds {
+	status = "okay";
+
+	led_power: led@5 {
+		reg = <5>;
+		function = LED_FUNCTION_POWER;
+		color = <LED_COLOR_ID_BLUE>;
+		active-low;
+		default-state = "on";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_led_05>;
+	};
+
+	led@7 {
+		reg = <7>;
+		function = LED_FUNCTION_WAN;
+		color = <LED_COLOR_ID_BLUE>;
+		active-low;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_led_07>;
+	};
+
+	led@b {
+		reg = <11>;
+		function = LED_FUNCTION_WAN;
+		color = <LED_COLOR_ID_RED>;
+		active-low;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_led_11>;
+	};
+
+	led@c {
+		reg = <12>;
+		function = LED_FUNCTION_LAN;
+		color = <LED_COLOR_ID_BLUE>;
+		active-low;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_led_12>;
+	};
+};
+
+&pinctrl {
+	pins_led_05: led-05-pins {
+		function = "a_per_led_05";
+		groups = "a_per_led_05_grp";
+	};
+
+	pins_led_07: led-07-pins {
+		function = "a_per_led_07";
+		groups = "a_per_led_07_grp";
+	};
+
+	pins_led_11: led-11-pins {
+		function = "a_per_led_11";
+		groups = "a_per_led_11_grp";
+	};
+
+	pins_led_12: led-12-pins {
+		function = "a_per_led_12";
+		groups = "a_per_led_12_grp";
+	};
+};
+
+/* RTL8367S RGMII pads, as programmed by the vendor bootloader */
+&pins_rgmii {
+	drive-strength = <14>;
+	power-source = <3300>;
+};
+
+&sysport_misc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pins_rgmii>, <&pins_rgmii_mdc>, <&pins_rgmii_mdio>;
+	status = "okay";
+};
+
+&mdio {
+	/* ASUS runs the bus at 2.5 MHz for the RTL8367S */
+	clock-frequency = <2500000>;
+
+	switch@29 {
+		compatible = "realtek,rtl8365mb";
+		reg = <29>;
+		reset-gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+
+		/* The realtek DSA driver needs this node for the internal PHYs */
+		mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			swphy0: ethernet-phy@0 {
+				reg = <0>;
+			};
+
+			swphy1: ethernet-phy@1 {
+				reg = <1>;
+			};
+
+			swphy2: ethernet-phy@2 {
+				reg = <2>;
+			};
+
+			swphy3: ethernet-phy@3 {
+				reg = <3>;
+			};
+		};
+
+		ethernet-ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ethernet-port@0 {
+				reg = <0>;
+				label = "lan4";
+				phy-handle = <&swphy0>;
+			};
+
+			ethernet-port@1 {
+				reg = <1>;
+				label = "lan3";
+				phy-handle = <&swphy1>;
+			};
+
+			ethernet-port@2 {
+				reg = <2>;
+				label = "lan2";
+				phy-handle = <&swphy2>;
+			};
+
+			ethernet-port@3 {
+				reg = <3>;
+				label = "lan1";
+				phy-handle = <&swphy3>;
+			};
+
+			ethernet-port@7 {
+				reg = <7>;
+				ethernet = <&sysport1>;
+				phy-mode = "rgmii-id";
+				/* SoC delays its TX clock, the switch delays its TX clock */
+				tx-internal-delay-ps = <2000>;
+				rx-internal-delay-ps = <0>;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+		};
+	};
+};
+
+&sysport0 {
+	phy-mode = "gmii";
+	phy-handle = <&gphy>;
+	nvmem-cells = <&base_mac_addr>;
+	nvmem-cell-names = "mac-address";
+	openwrt,netdev-name = "wan";
+	status = "okay";
+};
+
+&sysport1 {
+	phy-mode = "rgmii-id";
+	tx-internal-delay-ps = <2000>;
+	nvmem-cells = <&base_mac_addr>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+
+	fixed-link {
+		speed = <1000>;
+		full-duplex;
+	};
+};
+
+&wlan0 {
+	status = "okay";
+};
+
+&wlan1 {
+	status = "okay";
+};
