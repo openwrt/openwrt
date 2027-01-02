@@ -1,0 +1,230 @@
+From 30cb608e530fd2fd2747c2cece919607918f3d64 Mon Sep 17 00:00:00 2001
+From: Qingfang Deng <dqfext@gmail.com>
+Date: Sat, 19 Dec 2026 12:00:00 +0800
+Subject: [PATCH] RISC-V: Backport XuanTie C908 scalar tuning to GCC 15
+
+Add -mtune=xt-c9081 and its previous spelling -mtune=xt-c908.
+Keep CPU and ISA selection independent of the scheduling model.
+
+Based on the scalar scheduler by Milan Tripkovic and the updated
+XuanTie naming by Bohan Lei.
+
+Upstream: https://gcc.gnu.org/g:980ea5fb52417306c54cfeffb78743f26823d3dd
+Upstream: https://gcc.gnu.org/g:ae2033bf4dd76f2b26baf6aeae20695a3b40ac14
+
+GCC 15 uses the tuning table to select the alignment policy. Restore
+the original C908 model's fast unaligned scalar accesses and allow
+overlapping accesses within a block copy.
+
+Limit the backport to scalar tuning. GCC 15 handles fminmax as fmove
+and already provides shared vector reservations.
+
+Signed-off-by: Qingfang Deng <dqfext@gmail.com>
+---
+--- a/gcc/config/riscv/riscv-cores.def
++++ b/gcc/config/riscv/riscv-cores.def
+@@ -41,6 +41,8 @@ RISCV_TUNE("sifive-p400-series", sifive_p400, sifive_p400_tune_info)
+ RISCV_TUNE("sifive-p600-series", sifive_p600, sifive_p600_tune_info)
+ RISCV_TUNE("tt-ascalon-d8", generic_ooo, tt_ascalon_d8_tune_info)
+ RISCV_TUNE("thead-c906", generic, thead_c906_tune_info)
++RISCV_TUNE("xt-c9081", xt_c9081, xt_c9081_tune_info)
++RISCV_TUNE("xt-c908", xt_c9081, xt_c9081_tune_info)
+ RISCV_TUNE("xiangshan-nanhu", xiangshan, xiangshan_nanhu_tune_info)
+ RISCV_TUNE("generic-ooo", generic_ooo, generic_ooo_tune_info)
+ RISCV_TUNE("size", generic, optimize_size_tune_info)
+--- a/gcc/config/riscv/riscv-opts.h
++++ b/gcc/config/riscv/riscv-opts.h
+@@ -58,7 +58,8 @@ enum riscv_microarchitecture_type {
+   sifive_p400,
+   sifive_p600,
+   xiangshan,
+-  generic_ooo
++  generic_ooo,
++  xt_c9081
+ };
+ extern enum riscv_microarchitecture_type riscv_microarchitecture;
+ 
+--- a/gcc/config/riscv/riscv.cc
++++ b/gcc/config/riscv/riscv.cc
+@@ -557,6 +557,29 @@ static const struct riscv_tune_param thead_c906_tune_info = {
+   NULL,						/* loop_align */
+ };
+ 
++/* Costs for XuanTie C908.  The core supports fast unaligned scalar
++   memory accesses.  */
++static const struct riscv_tune_param xt_c9081_tune_info = {
++  {COSTS_N_INSNS (3), COSTS_N_INSNS (3)},	/* fp_add */
++  {COSTS_N_INSNS (4), COSTS_N_INSNS (4)},	/* fp_mul */
++  {COSTS_N_INSNS (7), COSTS_N_INSNS (7)},	/* fp_div */
++  {COSTS_N_INSNS (3), COSTS_N_INSNS (3)},	/* int_mul */
++  {COSTS_N_INSNS (7), COSTS_N_INSNS (7)},	/* int_div */
++  2,						/* issue_rate */
++  3,						/* branch_cost */
++  4,						/* memory_cost */
++  3,						/* fmv_cost */
++  false,					/* slow_unaligned_access */
++  false,					/* vector_unaligned_access */
++  false,					/* use_divmod_expansion */
++  true,						/* overlap_op_by_pieces */
++  RISCV_FUSE_NOTHING,				/* fusible_ops */
++  NULL,						/* vector cost */
++  NULL,						/* function_align */
++  NULL,						/* jump_align */
++  NULL,						/* loop_align */
++};
++
+ /* Costs to use when optimizing for xiangshan nanhu.  */
+ static const struct riscv_tune_param xiangshan_nanhu_tune_info = {
+   {COSTS_N_INSNS (3), COSTS_N_INSNS (3)},	/* fp_add */
+--- a/gcc/config/riscv/riscv.md
++++ b/gcc/config/riscv/riscv.md
+@@ -669,7 +669,7 @@
+ ;; Microarchitectures we know how to tune for.
+ ;; Keep this in sync with enum riscv_microarchitecture.
+ (define_attr "tune"
+-  "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo"
++  "generic,sifive_7,sifive_p400,sifive_p600,xiangshan,generic_ooo,xt_c9081"
+   (const (symbol_ref "((enum attr_tune) riscv_microarchitecture)")))
+ 
+ ;; Describe a user's asm statement.
+@@ -4840,6 +4840,7 @@
+ (include "sifive-p400.md")
+ (include "sifive-p600.md")
+ (include "thead.md")
++(include "xt-c9081.md")
+ (include "generic-vector-ooo.md")
+ (include "generic-ooo.md")
+ (include "vector.md")
+--- /dev/null
++++ b/gcc/config/riscv/xt-c9081.md
+@@ -0,0 +1,117 @@
++;; xt_c9081 DFA-based pipeline description for RISC-V targets.
++;;
++;; Approximate scalar scheduler model for XuanTie C9081.
++;;
++;; GCC 15 provides shared vector reservations in generic-vector-ooo.md.
++
++(define_automaton "xt_c9081")
++
++(define_cpu_unit "xt_c9081_alu0,xt_c9081_alu1" "xt_c9081")
++(define_cpu_unit "xt_c9081_lsu0,xt_c9081_lsu1" "xt_c9081")
++(define_cpu_unit "xt_c9081_mpy" "xt_c9081")
++(define_cpu_unit "xt_c9081_div" "xt_c9081")
++(define_cpu_unit "xt_c9081_fpalu" "xt_c9081")
++(define_cpu_unit "xt_c9081_fdivsqrt" "xt_c9081")
++
++(define_reservation "xt_c9081_alu" "xt_c9081_alu0 | xt_c9081_alu1")
++(define_reservation "xt_c9081_lsu" "xt_c9081_lsu0 | xt_c9081_lsu1")
++
++;; ----------------------------------------------------
++;; Memory (load/store)
++;; ----------------------------------------------------
++
++(define_insn_reservation "xt_c9081_load" 3
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "load,fpload"))
++  "xt_c9081_lsu")
++
++(define_insn_reservation "xt_c9081_store" 1
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "store,fpstore"))
++  "xt_c9081_lsu")
++
++;; ----------------------------------------------------
++;; Integer
++;; ----------------------------------------------------
++
++(define_insn_reservation "xt_c9081_jump" 1
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "branch,jump,call,jalr,ret,trap,sfb_alu"))
++  "xt_c9081_alu0")
++
++(define_insn_reservation "xt_c9081_idivsi" 7
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "idiv"))
++  "xt_c9081_div*7")
++
++(define_insn_reservation "xt_c9081_imul" 4
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "imul"))
++  "xt_c9081_mpy*2")
++
++(define_insn_reservation "xt_c9081_mtc_mfc" 3
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "mtc,mfc"))
++  "xt_c9081_alu")
++
++(define_insn_reservation "xt_c9081_alu" 1
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "unknown,const,arith,shift,slt,multi,auipc,nop,logical,\
++			move,bitmanip,min,max,minu,maxu,clz,ctz,rotate,\
++			condmove,crypto,mvpair,zicond,cpop,clmul,atomic"))
++  "xt_c9081_alu")
++
++;; ----------------------------------------------------
++;; Floating point
++;; ----------------------------------------------------
++
++(define_insn_reservation "xt_c9081_fcvt" 4
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "fcvt,fmove,fcvt_i2f,fcvt_f2i"))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fcmp" 4
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "fcmp"))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fadd" 3
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "fadd"))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fmulH" 3
++  (and (eq_attr "tune" "xt_c9081")
++       (and (eq_attr "type" "fmul")
++		(eq_attr "mode" "HF")))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fmulSD" 4
++  (and (eq_attr "tune" "xt_c9081")
++       (and (eq_attr "type" "fmul")
++		(ior (eq_attr "mode" "SF")
++			(eq_attr "mode" "DF"))))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fmaddH" 4
++  (and (eq_attr "tune" "xt_c9081")
++       (and (eq_attr "type" "fmadd")
++		(eq_attr "mode" "HF")))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fmaddSD" 5
++  (and (eq_attr "tune" "xt_c9081")
++       (and (eq_attr "type" "fmadd")
++		(ior (eq_attr "mode" "SF")
++			(eq_attr "mode" "DF"))))
++  "xt_c9081_fpalu")
++
++(define_insn_reservation "xt_c9081_fdiv" 7
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "fdiv,fsqrt"))
++  "xt_c9081_fdivsqrt*7")
++
++(define_insn_reservation "xt_c9081_rdfrm" 1
++  (and (eq_attr "tune" "xt_c9081")
++       (eq_attr "type" "rdfrm"))
++  "nothing")
+--- a/gcc/doc/invoke.texi
++++ b/gcc/doc/invoke.texi
+@@ -31626,8 +31626,8 @@ Optimize the output for the given processor, specified by microarchitecture or
+ particular CPU name.  Permissible values for this option are:
+ @samp{generic-ooo}, @samp{rocket}, @samp{sifive-3-series},
+ @samp{sifive-5-series}, @samp{sifive-7-series}, @samp{size},
+-@samp{sifive-p400-series}, @samp{sifive-p600-series}, and all valid options for
+-@option{-mcpu=}.
++@samp{sifive-p400-series}, @samp{sifive-p600-series}, @samp{xt-c9081}
++(also spelled @samp{xt-c908}), and all valid options for @option{-mcpu=}.
+ 
+ When @option{-mtune=} is not specified, use the setting from @option{-mcpu},
+ the default is @samp{rocket} if both are not specified.
