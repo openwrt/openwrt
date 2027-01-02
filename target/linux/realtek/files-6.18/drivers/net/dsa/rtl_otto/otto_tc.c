@@ -75,6 +75,9 @@ struct rtl83xx_flow {
 #define RTL93XX_BANDWIDTH_CTRL_ENABLE		BIT(20)
 #define RTL931X_BANDWIDTH_CTRL_MAX_BURST	GENMASK(15, 0)
 
+/* What tcf_police_init() makes of the rate table that tc sends without an mtu */
+#define OTTO_TC_POLICE_DEFAULT_MTU		(255 << 3)
+
 #define RTL930X_INGRESS_FC_CTRL(port)		(0x81CC + ((port / 29) * 4))
 #define RTL930X_INGRESS_FC_CTRL_EN(port)	BIT(port % 29)
 
@@ -1559,6 +1562,34 @@ static bool otto_tc_port_rate_police_validate(const struct flow_action_entry *ac
 	return true;
 }
 
+/* Refuse what the rate limiter of a port cannot do, so that the rule stays in software */
+static int otto_tc_port_rate_police_check(struct otto_dsa_priv *priv,
+					  const struct flow_action_entry *act,
+					  struct netlink_ext_ack *extack)
+{
+	if (act->police.peakrate_bytes_ps || act->police.avrate || act->police.overhead) {
+		NL_SET_ERR_MSG_MOD(extack, "peakrate, avrate and overhead are not supported");
+		return -EOPNOTSUPP;
+	}
+
+	/* The kernel sets an mtu when the user gives none, so that one has to pass. Otherwise it
+	 * must not be below the largest frame, as the limiter does not drop frames by length.
+	 */
+	if (act->police.mtu != OTTO_TC_POLICE_DEFAULT_MTU &&
+	    act->police.mtu < priv->mac->max_frame) {
+		NL_SET_ERR_MSG_MOD(extack, "an mtu below the largest frame is not supported");
+		return -EOPNOTSUPP;
+	}
+
+	/* One step of the limiter, a lower rate would be programmed as 0 */
+	if (act->police.rate_bytes_ps < 2000) {
+		NL_SET_ERR_MSG_MOD(extack, "the rate has to be at least 16 kbit/s");
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
 static int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
 					     const struct flow_action_entry *act, bool ingress)
 {
@@ -2079,6 +2110,10 @@ int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 
 	if (!priv->tc->port_rate_police_add)
 		return -EOPNOTSUPP;
+
+	ret = otto_tc_port_rate_police_check(priv, act, cls->common.extack);
+	if (ret)
+		return ret;
 
 	mutex_lock(&priv->reg_mutex);
 
