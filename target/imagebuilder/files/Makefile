@@ -91,10 +91,8 @@ export PACKAGE_DIR:=$(TOPDIR)/packages
 LISTS_DIR:=$(subst $(space),/,$(patsubst %,..,$(subst /,$(space),$(TARGET_DIR))))$(DL_DIR)
 export PACKAGE_DIR_ALL:=$(TOPDIR)/packages
 
-export OPKG_KEYS:=$(TOPDIR)/keys
 OPKG:=$(call opkg,$(TARGET_DIR)) \
 	-f $(TOPDIR)/repositories.conf \
-	--verify-program $(SCRIPT_DIR)/opkg-key \
 	--cache $(DL_DIR) \
 	--lists-dir $(LISTS_DIR)
 
@@ -215,14 +213,12 @@ package_index: FORCE
 	@mkdir -p $(TMP_DIR) $(TARGET_DIR)/tmp
 ifeq ($(CONFIG_USE_APK),)
 	(cd $(PACKAGE_DIR); $(SCRIPT_DIR)/ipkg-make-index.sh . > Packages && \
-		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz; \
-		$(if $(CONFIG_SIGNATURE_CHECK), \
-			$(STAGING_DIR_HOST)/bin/usign -S -m Packages -s $(BUILD_KEY)) \
+		$(STAGING_DIR_HOST)/bin/libdeflate-gzip -12 -n -c Packages > Packages.gz \
 	) >/dev/null 2>/dev/null
 	$(OPKG) update >&2 || true
 else
 	(cd $(PACKAGE_DIR); $(APK) mkndx \
-		$(if $(CONFIG_SIGNATURE_CHECK), --keys-dir $(APK_KEYS) --sign $(BUILD_KEY_APK_SEC)) \
+		$(if $(CONFIG_SIGNATURE_CHECK), --keys-dir $(APK_KEYS) $(apk_sign)) \
 		--allow-untrusted --output packages.adb *.apk) >/dev/null 2>/dev/null || true
 endif
 
@@ -231,7 +227,7 @@ ifeq ($(CONFIG_USE_APK),)
 	if [ -d "$(PACKAGE_DIR)" ] && ( \
 			[ ! -f "$(PACKAGE_DIR)/Packages" ] || \
 			[ ! -f "$(PACKAGE_DIR)/Packages.gz" ] || \
-			[ "`find $(PACKAGE_DIR) -cnewer $(PACKAGE_DIR)/Packages.gz ! -name Packages.sig`" ] ); then \
+			[ "`find $(PACKAGE_DIR) -cnewer $(PACKAGE_DIR)/Packages.gz`" ] ); then \
 		echo "Package list missing or not up-to-date, generating it." >&2 ;\
 		$(MAKE) package_index; \
 	else \
@@ -275,21 +271,19 @@ prepare_rootfs: FORCE
 	@echo Finalizing root filesystem...
 
 	$(CP) $(TARGET_DIR) $(TARGET_DIR_ORIG)
-ifeq ($(CONFIG_USE_APK),)
-	$(if $(CONFIG_SIGNATURE_CHECK), \
-		$(if $(ADD_LOCAL_KEY), \
-			OPKG_KEYS=$(TARGET_DIR)/etc/opkg/keys/ \
-			$(SCRIPT_DIR)/opkg-key add $(BUILD_KEY).pub \
-		) \
-	)
-else
 	$(if $(CONFIG_SIGNATURE_CHECK), \
 		$(if $(ADD_LOCAL_KEY), \
 			mkdir -p $(TARGET_DIR)/etc/apk/keys/; \
 			cp $(BUILD_KEY_APK_PUB) $(TARGET_DIR)/etc/apk/keys/; \
+			cp $(BUILD_KEY).pub $(TARGET_DIR)/etc/apk/keys/local-key-build.pub; \
 		) \
 	)
-endif
+	$(if $(CONFIG_SIGN_FIRMWARE), \
+		$(if $(ADD_LOCAL_KEY), \
+			mkdir -p $(TARGET_DIR)/etc/sysupgrade-keys/; \
+			cp $(BUILD_KEY).pub $(TARGET_DIR)/etc/sysupgrade-keys/local-key-build.pub; \
+		) \
+	)
 	$(call prepare_rootfs,$(TARGET_DIR),$(USER_FILES),$(DISABLED_SERVICES))
 
 build_image: FORCE
@@ -348,23 +342,12 @@ ifneq ($(ROOTFS_FILESYSTEM),)
   endif
 endif
 
-_check_keys: FORCE
+$(BUILD_KEY).pub:
+	@echo Generate local signing keys... >&2
+	@$(ssh_generate_key)
+
+_check_keys: FORCE $(if $(CONFIG_SIGN_FIRMWARE)$(CONFIG_SIGNATURE_CHECK),$(BUILD_KEY).pub)
 ifneq ($(CONFIG_SIGNATURE_CHECK),)
-ifeq ($(CONFIG_USE_APK),)
-	@if [ ! -s $(BUILD_KEY) -o ! -s $(BUILD_KEY).pub ]; then \
-		echo Generate local signing keys... >&2; \
-		$(STAGING_DIR_HOST)/bin/usign -G \
-			-s $(BUILD_KEY) -p $(BUILD_KEY).pub -c "Local build key"; \
-		$(SCRIPT_DIR)/opkg-key add $(BUILD_KEY).pub; \
-	fi
-	if [ ! -s $(BUILD_KEY).ucert ]; then \
-		echo Generate local certificate... >&2; \
-		$(STAGING_DIR_HOST)/bin/ucert -I \
-			-c $(BUILD_KEY).ucert \
-			-p $(BUILD_KEY).pub \
-			-s $(BUILD_KEY); \
-	fi
-else
 	@if [ ! -s $(BUILD_KEY_APK_SEC) -o ! -s $(BUILD_KEY_APK_PUB) ]; then \
 		echo Generate local signing keys... >&2; \
 		$(STAGING_DIR_HOST)/bin/openssl ecparam -name prime256v1 -genkey -noout -out $(BUILD_KEY_APK_SEC); \
@@ -372,7 +355,6 @@ else
 		$(STAGING_DIR_HOST)/bin/openssl ec -in $(BUILD_KEY_APK_SEC) -pubout > $(BUILD_KEY_APK_PUB); \
 		sed -i '1s/^/untrusted comment: Local build key\n/' $(BUILD_KEY_APK_PUB); \
 	fi
-endif
 endif
 
 image:
