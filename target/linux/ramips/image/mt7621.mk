@@ -2917,6 +2917,16 @@ define Device/storylink_sap-g3200u3
 endef
 TARGET_DEVICES += storylink_sap-g3200u3
 
+define Device/synertau_wicat-ax-alfin
+  $(Device/dsa-migration)
+  $(Device/uimage-lzma-loader)
+  IMAGE_SIZE := 15552k
+  DEVICE_VENDOR := Synertau
+  DEVICE_MODEL := Wi-CAT-AX Alfin
+  DEVICE_PACKAGES := kmod-mt7915-firmware -uboot-envtools
+endef
+TARGET_DEVICES += synertau_wicat-ax-alfin
+
 define Device/telco-electronics_x1
   $(Device/dsa-migration)
   IMAGE_SIZE := 16064k
