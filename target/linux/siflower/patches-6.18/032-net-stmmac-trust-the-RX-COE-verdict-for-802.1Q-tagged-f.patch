@@ -1,0 +1,60 @@
+From 8d82b3e11b8bb1b69785f2b2c7ae03eab749c962 Mon Sep 17 00:00:00 2001
+From: Naresh Solanki <naresh.solanki.2011@gmail.com>
+Date: Thu, 8 Oct 2026 23:31:40 +0530
+Subject: net: stmmac: trust the RX COE verdict for 802.1Q-tagged frames
+
+The dwmac1000 COE checks IP frames behind one 802.1Q tag, as it does
+on TX (STMMAC_FLAG_COE_8021Q), but stmmac_rx() only trusts its
+verdict for untagged IP frames. Every frame behind the mtk-8021q DSA
+tagger carries a tag, so on the SF19A2890 all received traffic was
+checksummed again in software, in GRO and in the UDP receive path.
+
+Let STMMAC_FLAG_COE_8021Q cover RX too: when it is set, a frame with
+one 802.1Q tag in front of IPv4 or IPv6 keeps the COE verdict. With
+extended descriptors that verdict comes from RDES4
+(enh_desc_ext_rx_csum()).
+
+Signed-off-by: Naresh Solanki <naresh.solanki.2011@gmail.com>
+---
+
+--- a/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
++++ b/drivers/net/ethernet/stmicro/stmmac/stmmac_main.c
+@@ -4593,6 +4593,29 @@ static bool stmmac_tx_coe_capable(struct
+ 		(proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6));
+ }
+ 
++/* Did the RX COE check this frame? As on TX, some cores also look past a
++ * single 802.1Q tag. Called after eth_type_trans(), so skb->data is just
++ * past the Ethernet header, where the tag is.
++ */
++static bool stmmac_rx_coe_capable(struct stmmac_priv *priv,
++				  struct sk_buff *skb)
++{
++	const struct vlan_hdr *vh;
++	__be16 proto;
++
++	if (!(priv->plat->flags & STMMAC_FLAG_COE_8021Q) ||
++	    eth_hdr(skb)->h_proto != htons(ETH_P_8021Q))
++		return stmmac_has_ip_ethertype(skb);
++
++	if (unlikely(skb_headlen(skb) < VLAN_HLEN))
++		return false;
++
++	vh = (const struct vlan_hdr *)skb->data;
++	proto = vh->h_vlan_encapsulated_proto;
++
++	return proto == htons(ETH_P_IP) || proto == htons(ETH_P_IPV6);
++}
++
+ /**
+  *  stmmac_xmit - Tx entry point of the driver
+  *  @skb : the socket buffer
+@@ -5868,7 +5891,7 @@ drain_data:
+ 
+ 		skb->protocol = eth_type_trans(skb, priv->dev);
+ 
+-		if (unlikely(!coe) || !stmmac_has_ip_ethertype(skb) ||
++		if (unlikely(!coe) || !stmmac_rx_coe_capable(priv, skb) ||
+ 		    (status & csum_none))
+ 			skb_checksum_none_assert(skb);
+ 		else
