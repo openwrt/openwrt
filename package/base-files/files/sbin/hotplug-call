@@ -12,7 +12,8 @@ export PATH LOGNAME USER
 export DEVICENAME="${DEVPATH##*/}"
 
 if [ \! -z "$1" -a -d /etc/hotplug.d/$1 ]; then
-	for script in $(ls /etc/hotplug.d/$1/* 2>&-); do (
-		[ -f $script ] && . $script
-	); done
+	for script in /etc/hotplug.d/$1/*; do
+		[ -f "$script" ] || continue
+		( . "$script" )
+	done
 fi
