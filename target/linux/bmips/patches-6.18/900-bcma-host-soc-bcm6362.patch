@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Adnan Lozic <its4d000@gmail.com>
+Date: Sun, 13 Dec 2026 18:25:00 +0100
+Subject: [PATCH] bcma: add BCM6362/BCM63168 SoC WLAN host bus support
+
+Add support for big-endian wrapperless BCMA SoC buses and wire up the
+BCM6362/BCM63168 integrated WLAN backplane host driver
+(brcm,bcm6362-wlan-bus-axi) for BMIPS BCM63268-family SoCs.
+
+Signed-off-by: Adnan Lozic <its4d000@gmail.com>
+---
+--- a/include/linux/bcma/bcma.h
++++ b/include/linux/bcma/bcma.h
+@@ -340,6 +340,8 @@ struct bcma_bus {
+ 	const struct bcma_host_ops *ops;
+ 
+ 	enum bcma_hosttype hosttype;
++	bool big_endian;
++	bool wrapperless;
+ 	bool host_is_pcie2; /* Used for BCMA_HOSTTYPE_PCI only */
+ 	struct pci_dev *host_pci; /* PCI bus pointer (BCMA_HOSTTYPE_PCI only) */
+ 
+--- a/drivers/bcma/bcma_private.h
++++ b/drivers/bcma/bcma_private.h
+@@ -119,6 +119,20 @@ static inline void __exit bcma_host_soc_
+ }
+ #endif /* CONFIG_BCMA_HOST_SOC && CONFIG_OF */
+ 
++/* host_soc_bcm6362.c */
++#if defined(CONFIG_BMIPS_GENERIC) && defined(CONFIG_OF)
++extern int __init bcma_host_soc_bcm6362_register_driver(void);
++extern void __exit bcma_host_soc_bcm6362_unregister_driver(void);
++#else
++static inline int __init bcma_host_soc_bcm6362_register_driver(void)
++{
++	return 0;
++}
++static inline void __exit bcma_host_soc_bcm6362_unregister_driver(void)
++{
++}
++#endif
++
+ /* driver_pci.c */
+ #ifdef CONFIG_BCMA_DRIVER_PCI
+ u32 bcma_pcie_read(struct bcma_drv_pci *pc, u32 address);
+--- a/drivers/bcma/Makefile
++++ b/drivers/bcma/Makefile
+@@ -14,6 +14,7 @@ bcma-$(CONFIG_BCMA_DRIVER_GPIO)		+= driv
+ bcma-$(CONFIG_BCMA_FALLBACK_SPROM)	+= fallback-sprom.o
+ bcma-$(CONFIG_BCMA_HOST_PCI)		+= host_pci.o
+ bcma-$(CONFIG_BCMA_HOST_SOC)		+= host_soc.o
++bcma-$(CONFIG_BMIPS_GENERIC)		+= host_soc_bcm6362.o
+ obj-$(CONFIG_BCMA)			+= bcma.o
+ 
+ ccflags-$(CONFIG_BCMA_DEBUG)		:= -DDEBUG
+--- a/drivers/bcma/scan.c
++++ b/drivers/bcma/scan.c
+@@ -143,6 +143,8 @@ static const char *bcma_device_name(cons
+ 
+ static u32 bcma_scan_read32(struct bcma_bus *bus, u16 offset)
+ {
++	if (bus->big_endian)
++		return ioread32be(bus->mmio + offset);
+ 	return readl(bus->mmio + offset);
+ }
+ 
+@@ -155,7 +157,7 @@ static void bcma_scan_switch_core(struct
+ 
+ static u32 bcma_erom_get_ent(struct bcma_bus *bus, u32 __iomem **eromptr)
+ {
+-	u32 ent = readl(*eromptr);
++	u32 ent = bus->big_endian ? ioread32be(*eromptr) : readl(*eromptr);
+ 	(*eromptr)++;
+ 	return ent;
+ }
+@@ -316,6 +318,12 @@ static int bcma_get_next_core(struct bcm
+ 		case BCMA_CORE_GCI:
+ 		/* Not used yet: case BCMA_CORE_OOB_ROUTER: */
+ 			break;
++		case BCMA_CORE_CHIPCOMMON:
++		case BCMA_CORE_80211:
++		case BCMA_CORE_SHIM:
++			if (bus->wrapperless)
++				break;
++			fallthrough;
+ 		default:
+ 			bcma_erom_skip_component(bus, eromptr);
+ 			return -ENXIO;
+--- a/drivers/bcma/main.c
++++ b/drivers/bcma/main.c
+@@ -694,6 +694,11 @@ static int __init bcma_modinit(void)
+ 		pr_err("SoC host initialization failed\n");
+ 		err = 0;
+ 	}
++	err = bcma_host_soc_bcm6362_register_driver();
++	if (err) {
++		pr_err("BCM6362 SoC host initialization failed\n");
++		err = 0;
++	}
+ #ifdef CONFIG_BCMA_HOST_PCI
+ 	err = bcma_host_pci_init();
+ 	if (err) {
+@@ -711,6 +716,7 @@ static void __exit bcma_modexit(void)
+ #ifdef CONFIG_BCMA_HOST_PCI
+ 	bcma_host_pci_exit();
+ #endif
++	bcma_host_soc_bcm6362_unregister_driver();
+ 	bcma_host_soc_unregister_driver();
+ 	bus_unregister(&bcma_bus_type);
+ }
