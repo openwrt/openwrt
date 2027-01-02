@@ -26,6 +26,32 @@
 		};
 	};
 
+	tdm_pins: tdm {
+		mux {
+			lantiq,groups = "tdm fsc", "tdm do", "tdm dcl", "tdm di";
+			lantiq,function = "tdm";
+		};
+
+		conf-in {
+			lantiq,pins = "io0", "io40", "io41";
+			lantiq,pull = <2>;
+			lantiq,output = <0>;
+		};
+
+		conf-out {
+			lantiq,pins = "io25";
+			lantiq,pull = <0>;
+			lantiq,open-drain = <0>;
+			lantiq,output = <1>;
+		};
+	};
+
+	usif_uart_pins: usif-uart {
+		mux {
+			lantiq,groups = "usif uart_rx", "usif uart_tx";
+			lantiq,function = "usif";
+		};
+	};
 };
 
 &localbus {
@@ -57,6 +83,10 @@
 						compatible = "mac-base";
 						reg = <0xa91 0x6>;
 						#nvmem-cell-cells = <1>;
+					};
+
+					dect_urlader_1985: dect-cal@1985 {
+						reg = <0x1985 0x88>;
 					};
 				};
 			};
@@ -91,12 +121,40 @@
 	nvmem-cell-names = "mac-address";
 };
 
+&pcm {
+	compatible = "avm,fritz7360sl-fon", "lantiq,xrx200-pcm";
+	pinctrl-names = "default";
+	pinctrl-0 = <&tdm_pins>;
+	avm,sc14441 = <&usif>;
+	status = "okay";
+};
+
 &phy0 {
 	reset-gpios = <&gpio 37 GPIO_ACTIVE_LOW>;
 };
 
 &phy1 {
 	reset-gpios = <&gpio 44 GPIO_ACTIVE_LOW>;
+};
+
+/*
+ * Dialog SC14441 DECT SoC on the USIF (UART). It is the TDM bus master
+ * and drives the analogue phone port, so it has to be booted even
+ * though the DECT radio is not used.
+ */
+&usif {
+	compatible = "avm,fritz7360sl-sc14441", "lantiq,usif";
+	pinctrl-names = "default", "idle";
+	pinctrl-0 = <&usif_uart_pins>;
+	pinctrl-1 = <>;
+	reset-gpios = <&gpio 30 GPIO_ACTIVE_LOW>;
+	/* USIF RX line, driven low while the chip is held in reset */
+	avm,rx-gpios = <&gpio 11 GPIO_ACTIVE_HIGH>;
+	firmware-name = "dectfw_firstlevel_441.hex",
+			"dectfw_secondlevel_441.hex";
+	nvmem-cells = <&dect_urlader_1985>;
+	nvmem-cell-names = "calibration";
+	status = "okay";
 };
 
 &wifi {
