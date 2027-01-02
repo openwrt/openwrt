@@ -1,0 +1,69 @@
+From f7febd361989212e1a24dcf86ebe6c8339d194cc Mon Sep 17 00:00:00 2001
+From: Nicolai Buchwitz <nb@tipi-net.de>
+Date: Mon, 9 Nov 2026 22:53:01 +0100
+Subject: [PATCH 02/12] net: bcmgenet: cap the Tx queue threshold at the ring
+ size
+
+A Tx queue stops when MAX_SKB_FRAGS + 1 or fewer descriptors are free and
+wakes once there are more. Queues 1 to 4 hold 32 descriptors, so with
+CONFIG_MAX_SKB_FRAGS at 31 they would need 33 to wake. As a result the
+first packet stops the queue and it stays stopped:
+
+  eth0: NETDEV WATCHDOG: CPU: 0: transmit queue 3 timed out 2004 ms
+  eth0: NETDEV WATCHDOG: CPU: 1: transmit queue 4 timed out 2004 ms
+
+On a Raspberry Pi CM4 only queue 0 carried traffic afterwards. The other
+four counted an error on nearly every packet.
+
+Fix this and cap the threshold at what the ring can free.
+
+Cc: stable+noautosel@kernel.org # not seen in real life
+Fixes: 3948b05950fd ("net: introduce a config option to tweak MAX_SKB_FRAGS")
+Reviewed-by: Florian Fainelli <florian.fainelli@broadcom.com>
+Signed-off-by: Nicolai Buchwitz <nb@tipi-net.de>
+Link: https://patch.msgid.link/20261109-nb-genet-txq-thld-net-v2-1-efd8f4be96f2@tipi-net.de
+Signed-off-by: Jakub Kicinski <kuba@kernel.org>
+---
+ drivers/net/ethernet/broadcom/genet/bcmgenet.c | 6 ++++--
+ drivers/net/ethernet/broadcom/genet/bcmgenet.h | 1 +
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -2026,7 +2026,7 @@ static int bcmgenet_tx_poll(struct napi_
+ 
+ 	spin_lock(&ring->lock);
+ 	__bcmgenet_tx_reclaim(ring->priv->dev, ring);
+-	if (ring->free_bds > (MAX_SKB_FRAGS + 1)) {
++	if (ring->free_bds > ring->stop_thld) {
+ 		txq = netdev_get_tx_queue(ring->priv->dev, ring->index);
+ 		netif_tx_wake_queue(txq);
+ 	}
+@@ -2231,7 +2231,7 @@ static netdev_tx_t bcmgenet_xmit(struct
+ 
+ 	netdev_tx_sent_queue(txq, GENET_CB(skb)->bytes_sent);
+ 
+-	if (ring->free_bds <= (MAX_SKB_FRAGS + 1))
++	if (ring->free_bds <= ring->stop_thld)
+ 		netif_tx_stop_queue(txq);
+ 
+ 	if (!netdev_xmit_more() || netif_xmit_stopped(txq))
+@@ -2742,6 +2742,8 @@ static void bcmgenet_init_tx_ring(struct
+ 	ring->index = index;
+ 	ring->cbs = priv->tx_cbs + start_ptr;
+ 	ring->size = size;
++	/* An empty ring must be able to wake the queue */
++	ring->stop_thld = min_t(unsigned int, MAX_SKB_FRAGS + 1, size - 1);
+ 	ring->clean_ptr = start_ptr;
+ 	ring->c_index = 0;
+ 	ring->free_bds = size;
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.h
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.h
+@@ -546,6 +546,7 @@ struct bcmgenet_tx_ring {
+ 	unsigned int	index;		/* ring index */
+ 	struct enet_cb	*cbs;		/* tx ring buffer control block*/
+ 	unsigned int	size;		/* size of each tx ring */
++	unsigned int	stop_thld;	/* queue stops at this many free bds or fewer */
+ 	unsigned int    clean_ptr;      /* Tx ring clean pointer */
+ 	unsigned int	c_index;	/* last consumer index of each ring*/
+ 	unsigned int	free_bds;	/* # of free bds for each ring */
