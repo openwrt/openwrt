@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+
+#include "ipq8074.dtsi"
+#include "ipq8074-512m.dtsi"
+#include "pmp8074.dtsi"
+#include "ipq8074-hk-cpu.dtsi"
+#include "ipq8074-ess.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "OPPO CKB01";
+	compatible = "oppo,ckb01", "qcom,ipq8074";
+
+	aliases {
+		serial0 = &blsp1_uart5;
+		serial1 = &blsp1_uart3;
+		ethernet0 = &swport1;
+		ethernet1 = &swport2;
+		led-boot = &led_status_green;
+		led-failsafe = &led_status_green;
+		led-running = &led_status_green;
+		led-upgrade = &led_status_green;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* Explicit 512 MiB memory node for stock U-Boot compatibility. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x20000000>;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&button_pins>;
+		pinctrl-names = "default";
+
+		button-level {
+			label = "level";
+			linux,code = <BTN_0>;
+			gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+
+		button-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+
+		button-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&led_pins>;
+		pinctrl-names = "default";
+
+		led-mobile-blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_MOBILE;
+			gpios = <&tlmm 18 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-mobile-green {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_MOBILE;
+			gpios = <&tlmm 43 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-mobile-red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_MOBILE;
+			gpios = <&tlmm 42 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-signal-red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_INDICATOR;
+			gpios = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-signal1-blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <1>;
+			gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-signal2-blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <2>;
+			gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-signal3-blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_INDICATOR;
+			function-enumerator = <3>;
+			gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-sim-green {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "sim";
+			gpios = <&tlmm 14 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-sim-red {
+			color = <LED_COLOR_ID_RED>;
+			function = "sim";
+			gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		};
+
+		led_status_green: led-status-green {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&tlmm 16 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-wifi-green {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	vreg_usb_5v_dcdc: regulator-usb-5v-dcdc {
+		compatible = "regulator-fixed";
+		regulator-name = "usb_5v_dcdc";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-0 = <&usb_5v_dcdc_pins>;
+		pinctrl-names = "default";
+		regulator-boot-on;
+	};
+
+	vreg_usb_5v_vbus: regulator-usb-5v-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb_5v_vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpios = <&tlmm 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_usb_5v_dcdc>;
+		pinctrl-0 = <&usb_5v_vbus_pins>;
+		pinctrl-names = "default";
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&tlmm {
+	blsp1_uart3_pins: blsp1-uart3-state {
+		pins = "gpio48", "gpio49";
+		function = "blsp2_uart";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	button_pins: button-state {
+		pins = "gpio15", "gpio34", "gpio60";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	led_pins: led-state {
+		pins = "gpio0", "gpio3", "gpio11", "gpio14", "gpio16",
+		       "gpio18", "gpio19", "gpio20", "gpio42", "gpio43",
+		       "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	mdio_pins: mdio-state {
+		mdc-pins {
+			pins = "gpio68";
+			function = "mdc";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		mdio-pins {
+			pins = "gpio69";
+			function = "mdio";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		reset-pins {
+			pins = "gpio37";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	pcie0_wake_pins: pcie0-wake-state {
+		pins = "gpio59";
+		function = "pcie0_wake";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	rj45-led-enable-hog {
+		gpio-hog;
+		gpios = <17 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "rj45-led-enable";
+	};
+
+	usb_5v_dcdc_pins: usb-5v-dcdc-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	usb_5v_vbus_pins: usb-5v-vbus-state {
+		pins = "gpio4";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&blsp1_uart3 {
+	/* 2-wire UART reserved for the onboard EFR32BG21 BLE SoC (GPIO13 enable left inactive). */
+	pinctrl-0 = <&blsp1_uart3_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
+&blsp1_uart5 {
+	status = "okay";
+};
+
+&prng {
+	status = "okay";
+};
+
+&blsp1_spi1 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+
+		partitions {
+			compatible = "qcom,smem-part";
+		};
+	};
+};
+
+&mdio {
+	status = "okay";
+	pinctrl-0 = <&mdio_pins>;
+	pinctrl-names = "default";
+	reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
+
+	ethernet-phy-package@8 {
+		compatible = "qcom,qca8075-package";
+		reg = <8>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		qcom,package-mode = "psgmii";
+
+		phy8: ethernet-phy@8 {
+			compatible = "ethernet-phy-ieee802.3-c22";
+			reg = <8>;
+		};
+
+		phy9: ethernet-phy@9 {
+			compatible = "ethernet-phy-ieee802.3-c22";
+			reg = <9>;
+		};
+	};
+};
+
+&uniphy0 {
+	status = "okay";
+};
+
+&switch {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			ethernet = <&edma>;
+			phy-mode = "internal";
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+			};
+		};
+
+		/* Physical LAN1 is switch port1 / PHY8 and serves as WAN. */
+		swport1: port@1 {
+			reg = <1>;
+			label = "wan";
+			phy-handle = <&phy8>;
+			phy-mode = "psgmii";
+			pcs-handle = <&uniphy0 0>;
+		};
+
+		/* Physical LAN2 is switch port2 / PHY9 and serves as LAN. */
+		swport2: port@2 {
+			reg = <2>;
+			label = "lan";
+			phy-handle = <&phy9>;
+			phy-mode = "psgmii";
+			pcs-handle = <&uniphy0 1>;
+		};
+	};
+};
+
+&edma {
+	status = "okay";
+};
+
+&pcie_qmp0 {
+	status = "okay";
+};
+
+/* Route SDX55 IPA completion interrupts through the existing GICv2m frame. */
+&intc {
+	v2m0: v2m@0 {
+		#msi-cells = <0>;
+	};
+};
+
+&pcie0 {
+	status = "okay";
+	msi-parent = <&v2m0>;
+	pinctrl-0 = <&pcie0_wake_pins>;
+	pinctrl-names = "default";
+	perst-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+};
+
+&qusb_phy_0 {
+	status = "okay";
+};
+
+&qusb_phy_1 {
+	status = "okay";
+};
+
+&ssphy_0 {
+	status = "okay";
+};
+
+&ssphy_1 {
+	status = "okay";
+};
+
+&usb_0 {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&usb_1 {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&wifi {
+	status = "okay";
+
+	qcom,ath11k-fw-memory-mode = <1>;
+	qcom,calibration-variant = "OPPO-CKB01";
+};

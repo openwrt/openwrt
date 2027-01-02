@@ -439,6 +439,23 @@ define Device/netgear_wax630
 endef
 TARGET_DEVICES += netgear_wax630
 
+define Device/oppo_ckb01
+	$(call Device/FitImage)
+	DEVICE_VENDOR := OPPO
+	DEVICE_MODEL := CKB01
+	DEVICE_ALT0_VENDOR := SoftBank
+	DEVICE_ALT0_MODEL := Air Terminal 5
+	SOC := ipq8072
+	DEVICE_DTS_CONFIG := config@hk09
+	# Stock U-Boot 2016 bootipq_usb expects '@' FIT node delimiters (config@hk09).
+	DEVICE_DTS_DELIMITER := @
+	# The OEM bootloader loads an initramfs FIT from USB, not IPQ NAND.
+	IMAGES :=
+	DEVICE_PACKAGES := ipq-wifi-oppo_ckb01 ckb01-heartbeat kmod-mhi-wwan-ctrl \
+		kmod-qrtr-mhi kmod-rmnet uqmi
+endef
+TARGET_DEVICES += oppo_ckb01
+
 define Device/prpl_haze
 	$(call Device/FitImage)
 	$(call Device/EmmcImage)

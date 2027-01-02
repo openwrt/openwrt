@@ -1,0 +1,344 @@
+From f99e04c4f416d5936009d6718a9032503204a473 Mon Sep 17 00:00:00 2001
+From: Bai Yunquan <liaic@outlook.com>
+Date: Wed, 30 Dec 2026 19:20:00 +0800
+Subject: [PATCH] bus: mhi: host: Support platform-managed recovery
+
+Some embedded MHI endpoints boot from their own storage and supervise the
+host over an active MHI link. On these platforms, host-initiated SoC or
+MHI resets and automatic PCIe recovery interfere with platform supervision,
+so the host should stop MHI cleanly on fault and leave recovery to the
+platform.
+
+Add a platform_managed_recovery controller flag for this model. When set,
+the host hides /sys/bus/mhi/devices/.../soc_reset (documented in the MHI
+sysfs ABI) and skips in-kernel SoC resets, fails power-up if the endpoint
+is already in SYS_ERR, routes fault interrupts directly to status_cb()
+once without queuing host state-transition recovery, and omits
+driver-initiated reset and re-initialization in PCI reset/AER callbacks.
+Because non-graceful teardown skips MHICTRL.RESET and the endpoint's DMA
+engine may still hold ring addresses, revoke PCI bus mastering via
+pci_clear_master() before freeing MHI rings on fault. Normal unbind and
+pci_driver.shutdown continue to follow standard lifecycle handling.
+
+Also switch mhi_pci_remove() from cancel_work_sync() to
+disable_work_sync() and disable recovery_work on the probe power-up
+error path so fault callbacks cannot re-queue recovery work during
+teardown.
+
+Link: https://lore.kernel.org/mhi/BL4PR22MB59585873189B00CD7C42FA0DB22FA@BL4PR22MB5958.namprd22.prod.outlook.com/
+Signed-off-by: Bai Yunquan <liaic@outlook.com>
+---
+ Documentation/ABI/stable/sysfs-bus-mhi |  4 +-
+ drivers/bus/mhi/host/init.c            | 21 ++++++-
+ drivers/bus/mhi/host/main.c            | 10 +++-
+ drivers/bus/mhi/host/pci_generic.c     | 79 ++++++++++++++++++++++++--
+ drivers/bus/mhi/host/pm.c              | 11 ++++
+ include/linux/mhi.h                    |  6 ++
+ 6 files changed, 123 insertions(+), 8 deletions(-)
+
+--- a/Documentation/ABI/stable/sysfs-bus-mhi
++++ b/Documentation/ABI/stable/sysfs-bus-mhi
+@@ -28,7 +28,9 @@ Description:	Initiates a SoC reset on th
+                 a reset of last resort, and will require a complete re-init.
+                 This can be useful as a method of recovery if the device is
+                 non-responsive, or as a means of loading new firmware as a
+-                system administration task.
++                system administration task. This entry is not created when
++                the MHI controller defers link recovery and reset to the
++                platform.
+ 
+ What:           /sys/bus/mhi/devices/.../trigger_edl
+ Date:           April 2024
+--- a/drivers/bus/mhi/host/init.c
++++ b/drivers/bus/mhi/host/init.c
+@@ -157,7 +157,26 @@ static struct attribute *mhi_dev_attrs[]
+ 	&dev_attr_soc_reset.attr,
+ 	NULL,
+ };
+-ATTRIBUTE_GROUPS(mhi_dev);
++
++static umode_t mhi_dev_is_visible(struct kobject *kobj, struct attribute *attr,
++				  int idx)
++{
++	struct device *dev = kobj_to_dev(kobj);
++	struct mhi_device *mhi_dev = to_mhi_device(dev);
++	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
++
++	if (attr == &dev_attr_soc_reset.attr &&
++	    mhi_cntrl->platform_managed_recovery)
++		return 0;
++
++	return attr->mode;
++}
++
++static const struct attribute_group mhi_dev_group = {
++	.attrs = mhi_dev_attrs,
++	.is_visible = mhi_dev_is_visible,
++};
++__ATTRIBUTE_GROUPS(mhi_dev);
+ 
+ /* MHI protocol requires the transfer ring to be aligned with ring length */
+ static int mhi_alloc_aligned_ring(struct mhi_controller *mhi_cntrl,
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -173,6 +173,9 @@ void mhi_soc_reset(struct mhi_controller
+ 	int __maybe_unused ret;
+ 	u32 tmp;
+ 
++	if (mhi_cntrl->platform_managed_recovery)
++		return;
++
+ 	if (mhi_cntrl->reset) {
+ 		mhi_cntrl->reset(mhi_cntrl);
+ 		return;
+@@ -520,6 +523,10 @@ irqreturn_t mhi_intvec_threaded_handler(
+ 			mhi_cntrl->ee = ee;
+ 			mhi_uevent_notify(mhi_cntrl, mhi_cntrl->ee);
+ 			wake_up_all(&mhi_cntrl->state_event);
++		} else if (mhi_cntrl->platform_managed_recovery &&
++			   mhi_is_active(mhi_cntrl)) {
++			wake_up_all(&mhi_cntrl->state_event);
++			mhi_pm_sys_err_handler(mhi_cntrl);
+ 		}
+ 		break;
+ 	case MHI_EE_PBL:
+@@ -528,7 +535,8 @@ irqreturn_t mhi_intvec_threaded_handler(
+ 		mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_FATAL_ERROR);
+ 		mhi_cntrl->ee = ee;
+ 		wake_up_all(&mhi_cntrl->state_event);
+-		mhi_pm_sys_err_handler(mhi_cntrl);
++		if (!mhi_cntrl->platform_managed_recovery)
++			mhi_pm_sys_err_handler(mhi_cntrl);
+ 		break;
+ 	default:
+ 		wake_up_all(&mhi_cntrl->state_event);
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -47,6 +47,7 @@
+  *		   of inband wake support (such as sdx24)
+  * @no_m3: M3 not supported
+  * @reset_on_remove: Set true for devices that require SoC during driver removal
++ * @platform_managed_recovery: Platform manages fault recovery and resets
+  */
+ struct mhi_pci_dev_info {
+ 	const struct mhi_controller_config *config;
+@@ -62,6 +63,7 @@ struct mhi_pci_dev_info {
+ 	bool sideband_wake;
+ 	bool no_m3;
+ 	bool reset_on_remove;
++	bool platform_managed_recovery;
+ };
+ 
+ #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
+@@ -1082,6 +1084,7 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_tabl
+ enum mhi_pci_device_status {
+ 	MHI_PCI_DEV_STARTED,
+ 	MHI_PCI_DEV_SUSPENDED,
++	MHI_PCI_DEV_FAULT,
+ };
+ 
+ struct mhi_pci_device {
+@@ -1107,15 +1110,57 @@ static void mhi_pci_write_reg(struct mhi
+ 	writel(val, addr);
+ }
+ 
++static void mhi_pci_handle_platform_fault(struct mhi_pci_device *mhi_pdev)
++{
++	if (test_and_set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
++		return;
++
++	queue_work(system_long_wq, &mhi_pdev->recovery_work);
++}
++
++static void mhi_pci_platform_fault_cleanup(struct mhi_pci_device *mhi_pdev)
++{
++	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
++
++	set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status);
++	pm_runtime_forbid(&pdev->dev);
++
++	if (!pdev->is_virtfn)
++		timer_delete_sync(&mhi_pdev->health_check_timer);
++
++	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
++		if (!pci_dev_is_disconnected(pdev))
++			pci_clear_master(pdev);
++		mhi_power_down(mhi_cntrl, false);
++		mhi_unprepare_after_power_down(mhi_cntrl);
++		dev_err(&pdev->dev,
++			"MHI stopped, platform recovery required\n");
++	}
++}
++
++static void mhi_pci_platform_stop(struct mhi_pci_device *mhi_pdev)
++{
++	set_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status);
++	cancel_work_sync(&mhi_pdev->recovery_work);
++	mhi_pci_platform_fault_cleanup(mhi_pdev);
++}
++
+ static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,
+ 			      enum mhi_callback cb)
+ {
++	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl,
++						       struct mhi_pci_device,
++						       mhi_cntrl);
+ 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+ 
+-	/* Nothing to do for now */
+ 	switch (cb) {
+ 	case MHI_CB_FATAL_ERROR:
+ 	case MHI_CB_SYS_ERROR:
++		if (mhi_cntrl->platform_managed_recovery) {
++			mhi_pci_handle_platform_fault(mhi_pdev);
++			break;
++		}
+ 		dev_warn(&pdev->dev, "firmware crashed (%u)\n", cb);
+ 		pm_runtime_forbid(&pdev->dev);
+ 		break;
+@@ -1257,6 +1302,11 @@ static void mhi_pci_recovery_work(struct
+ 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+ 	int err;
+ 
++	if (mhi_cntrl->platform_managed_recovery) {
++		mhi_pci_platform_fault_cleanup(mhi_pdev);
++		return;
++	}
++
+ 	dev_warn(&pdev->dev, "device recovery started\n");
+ 
+ 	if (!pdev->is_virtfn)
+@@ -1309,7 +1359,8 @@ static void health_check(struct timer_li
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 
+ 	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
+-			test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
++	    test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status) ||
++	    test_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
+ 		return;
+ 
+ 	if (!mhi_pci_is_alive(mhi_cntrl)) {
+@@ -1401,6 +1452,7 @@ static int mhi_pci_probe(struct pci_dev
+ 	mhi_cntrl->runtime_put = mhi_pci_runtime_put;
+ 	mhi_cntrl->mru = info->mru_default;
+ 	mhi_cntrl->name = info->name;
++	mhi_cntrl->platform_managed_recovery = info->platform_managed_recovery;
+ 
+ 	mhi_pdev->no_m3 = info->no_m3;
+ 
+@@ -1451,9 +1503,12 @@ static int mhi_pci_probe(struct pci_dev
+ 	}
+ 
+ 	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
++	/* Order STARTED visibility before checking a fault raised during power-up */
++	smp_mb__after_atomic();
+ 
+-	/* start health check */
+-	if (!pdev->is_virtfn)
++	if (test_bit(MHI_PCI_DEV_FAULT, &mhi_pdev->status))
++		queue_work(system_long_wq, &mhi_pdev->recovery_work);
++	else if (!pdev->is_virtfn)
+ 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
+ 
+ 	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
+@@ -1467,6 +1522,7 @@ static int mhi_pci_probe(struct pci_dev
+ 	return 0;
+ 
+ err_unprepare:
++	disable_work_sync(&mhi_pdev->recovery_work);
+ 	mhi_unprepare_after_power_down(mhi_cntrl);
+ err_unregister:
+ 	mhi_unregister_controller(mhi_cntrl);
+@@ -1483,7 +1539,7 @@ static void mhi_pci_remove(struct pci_de
+ 
+ 	if (!pdev->is_virtfn)
+ 		timer_delete_sync(&mhi_pdev->health_check_timer);
+-	cancel_work_sync(&mhi_pdev->recovery_work);
++	disable_work_sync(&mhi_pdev->recovery_work);
+ 
+ 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
+ 		mhi_power_down(mhi_cntrl, true);
+@@ -1511,6 +1567,11 @@ static void mhi_pci_reset_prepare(struct
+ 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 
++	if (mhi_cntrl->platform_managed_recovery) {
++		mhi_pci_platform_stop(mhi_pdev);
++		return;
++	}
++
+ 	dev_info(&pdev->dev, "reset\n");
+ 
+ 	if (!pdev->is_virtfn)
+@@ -1535,6 +1596,9 @@ static void mhi_pci_reset_done(struct pc
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 	int err;
+ 
++	if (mhi_cntrl->platform_managed_recovery)
++		return;
++
+ 	/* Restore initial known working PCI state */
+ 	pci_load_saved_state(pdev, mhi_pdev->pci_state);
+ 	pci_restore_state(pdev);
+@@ -1574,6 +1638,11 @@ static pci_ers_result_t mhi_pci_error_de
+ 	if (state == pci_channel_io_perm_failure)
+ 		return PCI_ERS_RESULT_DISCONNECT;
+ 
++	if (mhi_cntrl->platform_managed_recovery) {
++		mhi_pci_platform_stop(mhi_pdev);
++		return PCI_ERS_RESULT_DISCONNECT;
++	}
++
+ 	/* Clean up MHI state */
+ 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
+ 		mhi_power_down(mhi_cntrl, false);
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -783,6 +783,11 @@ void mhi_pm_sys_err_handler(struct mhi_c
+ 		return;
+ 	}
+ 
++	if (mhi_cntrl->platform_managed_recovery) {
++		mhi_cntrl->status_cb(mhi_cntrl, MHI_CB_SYS_ERROR);
++		return;
++	}
++
+ 	mhi_queue_state_transition(mhi_cntrl, DEV_ST_TRANSITION_SYS_ERR);
+ }
+ 
+@@ -1155,6 +1160,12 @@ int mhi_async_power_up(struct mhi_contro
+ 		TO_MHI_EXEC_STR(current_ee), mhi_state_str(state));
+ 
+ 	if (state == MHI_STATE_SYS_ERR) {
++		if (mhi_cntrl->platform_managed_recovery) {
++			dev_err(dev, "MHI in SYS_ERR state, platform recovery required\n");
++			ret = -EIO;
++			goto error_exit;
++		}
++
+ 		mhi_set_mhi_state(mhi_cntrl, MHI_STATE_RESET);
+ 		ret = mhi_poll_reg_field(mhi_cntrl, mhi_cntrl->regs, MHICTRL,
+ 				 MHICTRL_RESET_MASK, 0, interval_us,
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -362,6 +362,11 @@ struct mhi_controller_config {
+  * @bounce_buf: Use of bounce buffer
+  * @fbc_download: MHI host needs to do complete image transfer (optional)
+  * @wake_set: Device wakeup set flag
++ * @platform_managed_recovery: Platform owns fault recovery and device resets;
++ *                             host stops MHI on fault without resetting the
++ *                             endpoint and hides sysfs soc_reset, while
++ *                             normal unbind/shutdown still follow standard
++ *                             lifecycle handling
+  * @irq_flags: irq flags passed to request_irq (optional)
+  * @mru: the default MRU for the MHI device
+  *
+@@ -447,6 +452,7 @@ struct mhi_controller {
+ 	bool bounce_buf;
+ 	bool fbc_download;
+ 	bool wake_set;
++	bool platform_managed_recovery;
+ 	unsigned long irq_flags;
+ 	u32 mru;
+ };

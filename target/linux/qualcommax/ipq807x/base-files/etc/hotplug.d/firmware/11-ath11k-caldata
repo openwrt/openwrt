@@ -95,6 +95,15 @@ case "$FIRMWARE" in
 		ath11k_patch_mac $(macaddr_add $label_mac 33) 2
 		ath11k_set_macflag
 		;;
+	oppo,ckb01)
+		caldata_extract "0:art" 0x1000 0x20000
+		label_mac=$(get_mac_label)
+		if [ -n "$label_mac" ]; then
+			ath11k_patch_mac $(macaddr_add $label_mac 2) 0
+			ath11k_patch_mac $(macaddr_add $label_mac 3) 1
+			ath11k_set_macflag
+		fi
+		;;
 	prpl,haze|\
 	spectrum,sax1v1k)
 		caldata_extract_mmc "0:ART" 0x1000 0x20000

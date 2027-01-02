@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+. /lib/functions.sh
+
+[ "$(board_name)" = "oppo,ckb01" ] || exit 0
+
+# Preserve the listener address when netifd takes over loopback from S14,
+# and bring up the point-to-point IP_SW0 supervision interface.
+uci -q del_list network.loopback.ipaddr='169.254.10.1/32'
+uci -q batch <<'UCI'
+	add_list network.loopback.ipaddr='169.254.10.1/32'
+	set network.sdx55=interface
+	set network.sdx55.device='mhi_swip0'
+	set network.sdx55.proto='static'
+	set network.sdx55.ipaddr='169.254.10.1/24'
+	set network.sdx55.delegate='0'
+UCI
+uci commit network
+
+# Isolate mhi_swip0 in its own firewall zone and allow only TCP 19888 from
+# the embedded SDX55 peer on that interface when firewall4 is installed.
+if [ -f /etc/config/firewall ]; then
+	uci -q del_list firewall.sdx55.network='sdx55'
+	uci -q batch <<'UCI'
+		set firewall.sdx55=zone
+		set firewall.sdx55.name='sdx55'
+		set firewall.sdx55.input='REJECT'
+		set firewall.sdx55.output='ACCEPT'
+		set firewall.sdx55.forward='REJECT'
+		add_list firewall.sdx55.network='sdx55'
+		set firewall.ckb01_heartbeat=rule
+		set firewall.ckb01_heartbeat.name='Allow-SDX55-heartbeat'
+		set firewall.ckb01_heartbeat.src='sdx55'
+		set firewall.ckb01_heartbeat.src_ip='169.254.10.2'
+		set firewall.ckb01_heartbeat.dest_ip='169.254.10.1'
+		set firewall.ckb01_heartbeat.proto='tcp'
+		set firewall.ckb01_heartbeat.dest_port='19888'
+		set firewall.ckb01_heartbeat.family='ipv4'
+		set firewall.ckb01_heartbeat.target='ACCEPT'
+UCI
+	uci commit firewall
+fi

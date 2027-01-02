@@ -1,0 +1,118 @@
+From 710a31aeaf0866be35e8baa0b17e2676caa7aa83 Mon Sep 17 00:00:00 2001
+From: Bai Yunquan <liaic@outlook.com>
+Date: Wed, 30 Dec 2026 19:20:00 +0800
+Subject: [PATCH] bus: mhi: host: pci_generic: Add OPPO CKB01 SDX55
+ support
+
+The OPPO CKB01 pairs an IPQ8072A with a soldered SDX55 that boots from its
+own NAND. Its PCI and subsystem IDs select the Foxconn SDX55
+configuration, which lacks the QMI and IP_SW0 channels used by this board.
+Match the machine compatible and both PCI ID pairs to select the existing
+six-ring Qualcomm configuration.
+
+In mhi_pci_id_table[], 17cb:0306 with subsystem 17cb:010c matches
+mhi_foxconn_sdx55_info ahead of the generic 0x0306 entry
+(mhi_qcom_sdx55_info). Introduce struct mhi_pci_dev_override with a
+generic mhi_pci_of_overrides[] table via mhi_pci_get_dev_info(), checking
+OF+PCI overrides before falling back to the PCI ID table entry so
+non-CKB01 systems remain unaffected.
+
+Configure the CKB01 profile with modem_qcom_v2_mhiv_config,
+mru_default = 16384 (matching the board's 16 KiB QMAPv5 aggregation
+ceiling and 8192-byte IP_SW0 MTU on this 512 MiB CPE), no_m3 = true, and
+platform_managed_recovery = true. Unlike mhi_qcom_sdx55_info, the CKB01
+modem boots directly into AMSS from its own NAND and supervises the host
+over IP_SW0.
+
+Tested via the Linux 6.18.68 OpenWrt backport on an OPPO CKB01 with
+GICv2m MSIs: 6-ring M0/AMSS bring-up, bidirectional IP_SW0 heartbeat,
+QMI/IPCR DMS, DIAG, and IP_HW0/rmnet QMAPv5 5G data transfer.
+
+Link: https://lore.kernel.org/mhi/BL4PR22MB59585873189B00CD7C42FA0DB22FA@BL4PR22MB5958.namprd22.prod.outlook.com/
+Signed-off-by: Bai Yunquan <liaic@outlook.com>
+---
+ drivers/bus/mhi/host/pci_generic.c | 52 +++++++++++++++++++++++++++++-
+ 1 file changed, 51 insertions(+), 1 deletion(-)
+
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -12,6 +12,7 @@
+ #include <linux/device.h>
+ #include <linux/mhi.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/timer.h>
+@@ -950,6 +951,16 @@ static const struct mhi_pci_dev_info mhi
+ 	.sideband_wake = true,
+ };
+ 
++static const struct mhi_pci_dev_info mhi_oppo_ckb01_info = {
++	.name = "oppo-ckb01",
++	.config = &modem_qcom_v2_mhiv_config,
++	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
++	.dma_data_width = 32,
++	.mru_default = 16384,
++	.no_m3 = true,
++	.platform_managed_recovery = true,
++};
++
+ /* Keep the list sorted based on the PID. New VID should be added as the last entry */
+ static const struct pci_device_id mhi_pci_id_table[] = {
+ 	{PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0116),
+@@ -1081,6 +1092,45 @@ static const struct pci_device_id mhi_pc
+ };
+ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
+ 
++struct mhi_pci_dev_override {
++	const struct pci_device_id *ids;
++	const struct mhi_pci_dev_info *info;
++};
++
++static const struct pci_device_id mhi_oppo_ckb01_override_ids[] = {
++	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c) },
++	{}
++};
++
++static const struct mhi_pci_dev_override mhi_oppo_ckb01_override = {
++	.ids = mhi_oppo_ckb01_override_ids,
++	.info = &mhi_oppo_ckb01_info,
++};
++
++static const struct of_device_id mhi_pci_of_overrides[] = {
++	{
++		.compatible = "oppo,ckb01",
++		.data = &mhi_oppo_ckb01_override,
++	},
++	{}
++};
++
++static const struct mhi_pci_dev_info *
++mhi_pci_get_dev_info(struct pci_dev *pdev, const struct pci_device_id *id)
++{
++	const struct of_device_id *of_id;
++
++	for (of_id = mhi_pci_of_overrides; of_id->compatible[0]; of_id++) {
++		const struct mhi_pci_dev_override *override = of_id->data;
++
++		if (of_machine_is_compatible(of_id->compatible) &&
++		    pci_match_id(override->ids, pdev))
++			return override->info;
++	}
++
++	return (const struct mhi_pci_dev_info *)id->driver_data;
++}
++
+ enum mhi_pci_device_status {
+ 	MHI_PCI_DEV_STARTED,
+ 	MHI_PCI_DEV_SUSPENDED,
+@@ -1409,7 +1459,7 @@ err_get_chdb:
+ 
+ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ {
+-	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
++	const struct mhi_pci_dev_info *info = mhi_pci_get_dev_info(pdev, id);
+ 	const struct mhi_controller_config *mhi_cntrl_config;
+ 	struct mhi_pci_device *mhi_pdev;
+ 	struct mhi_controller *mhi_cntrl;
