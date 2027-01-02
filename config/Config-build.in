@@ -342,7 +342,11 @@ menu "Global build settings"
 
 	choice
 		prompt "Kernel space Stack-Smashing Protection"
-		default KERNEL_CC_STACKPROTECTOR_REGULAR
+		# ath79/generic: the OpenMesh OM2P images are full once the kernel grows by 23 KiB
+		# ipq40xx/generic: the kernel of the Netgear RBx40, RBx50 and SRx60 has 49 KiB left
+		default KERNEL_CC_STACKPROTECTOR_REGULAR if (SMALL_FLASH || LOW_MEMORY_FOOTPRINT || \
+			TARGET_ath79_generic || TARGET_ipq40xx_generic)
+		default KERNEL_CC_STACKPROTECTOR_STRONG
 		help
 		  Enable GCC Stack-Smashing Protection (SSP) for the kernel
 		config KERNEL_CC_STACKPROTECTOR_NONE

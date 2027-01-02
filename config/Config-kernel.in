@@ -170,6 +170,19 @@ config KERNEL_UBSAN_TRAP
 	  locks held, etc), which may destabilize the system. For some system
 	  builders this is an acceptable trade-off.
 
+config KERNEL_KFENCE
+	bool "Compile the kernel with KFENCE: sampling-based memory error detector"
+	depends on (aarch64 || arm || armeb || i386 || loongarch64 || riscv64 || x86_64)
+	depends on !TARGET_uml
+	default y if ARCH_64BIT
+	help
+	  Places one heap allocation every 100 ms on a page of its own between
+	  guard pages, so an out-of-bounds access, a use after free or an invalid
+	  free of it is reported in the kernel log with the stack traces of the
+	  access, the allocation and the free.
+
+	  The pool takes 512 pages of RAM, 2 MiB with 4 KiB pages.
+
 config KERNEL_KASAN
 	bool "Compile the kernel with KASan: runtime memory debugger"
 	select KERNEL_SLUB_DEBUG
@@ -892,8 +905,12 @@ config KERNEL_PROC_PAGE_MONITOR
 config KERNEL_RELAY
 	bool
 
+config KERNEL_SUSPEND
+	bool
+
 config KERNEL_KEXEC
 	bool "Enable kexec support"
+	select KERNEL_SUSPEND if aarch64
 
 config KERNEL_PROC_VMCORE
 	bool
