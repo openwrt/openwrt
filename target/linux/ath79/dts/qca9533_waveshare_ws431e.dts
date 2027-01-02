@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "qca953x.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	compatible = "waveshare,ws431e", "qca,qca9533";
+	model = "Waveshare WS-431E";
+
+	aliases {
+		led-boot = &led_mobile_red;
+		led-failsafe = &led_mobile_red;
+		led-upgrade = &led_mobile_red;
+	};
+
+	/*
+	 * Virtual firmware partition spanning the loader. The kernel uImage
+	 * uses the squashfs magic so the vendor firmware's upgrade check
+	 * accepts the factory image, as on the D-Link COVR devices.
+	 */
+	virtual_flash {
+		compatible = "mtd-concat";
+		devices = <&fwconcat0 &fwconcat1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				reg = <0x0 0x0>;
+				label = "firmware";
+				compatible = "openwrt,uimage", "denx,uimage";
+				openwrt,ih-magic = <0x68737173>;
+			};
+		};
+	};
+
+	watchdog {
+		compatible = "linux,wdt-gpio";
+		gpios = <&gpio 3 GPIO_ACTIVE_HIGH>;
+		hw_algo = "toggle";
+		hw_margin_ms = <30000>; /* the chip times out after ~59 s */
+		always-running;
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio 17 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* mobile network type: red = 2G, blue = 3G, both = 4G */
+		led_mobile_red: mobile_red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_MOBILE;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+		};
+
+		mobile_blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_MOBILE;
+			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+		};
+
+		rssi_low {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssi";
+			function-enumerator = <1>;
+			gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
+		};
+
+		wan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WAN;
+			gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
+		};
+
+		rssi_high {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "rssi";
+			function-enumerator = <2>;
+			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
+		};
+
+		lan2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <2>;
+			gpios = <&gpio 15 GPIO_ACTIVE_LOW>;
+		};
+
+		lan1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <1>;
+			gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&gpio {
+	/* power for the internal Quectel LTE modem */
+	modem_power {
+		gpio-hog;
+		gpios = <11 GPIO_ACTIVE_LOW>;
+		output-high;
+		line-name = "modem-power";
+	};
+};
+
+&spi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x000000 0x040000>;
+				read-only;
+			};
+
+			partition@40000 {
+				label = "u-boot-env";
+				reg = <0x040000 0x010000>;
+				read-only;
+			};
+
+			fwconcat0: partition@50000 {
+				label = "fwconcat0";
+				reg = <0x050000 0xdb0000>;
+			};
+
+			/* the vendor U-Boot boots 0x9fe00000 */
+			partition@e00000 {
+				label = "loader";
+				reg = <0xe00000 0x010000>;
+				read-only;
+			};
+
+			fwconcat1: partition@e10000 {
+				label = "fwconcat1";
+				reg = <0xe10000 0x1c0000>;
+			};
+
+			partition@fd0000 {
+				label = "factory";
+				reg = <0xfd0000 0x010000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					/* MAC addresses as 12 ASCII hex digits */
+					macaddr_factory_100: macaddr@100 {
+						compatible = "mac-base";
+						reg = <0x100 0xc>;
+						#nvmem-cell-cells = <1>;
+					};
+
+					macaddr_factory_200: macaddr@200 {
+						compatible = "mac-base";
+						reg = <0x200 0xc>;
+						#nvmem-cell-cells = <1>;
+					};
+
+					macaddr_factory_300: macaddr@300 {
+						compatible = "mac-base";
+						reg = <0x300 0xc>;
+						#nvmem-cell-cells = <1>;
+					};
+				};
+			};
+
+			partition@ff0000 {
+				label = "art";
+				reg = <0xff0000 0x010000>;
+				read-only;
+
+				nvmem-layout {
+					compatible = "fixed-layout";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					cal_art_1000: calibration@1000 {
+						reg = <0x1000 0x440>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&usb_phy {
+	status = "okay";
+};
+
+/* WAN */
+&eth0 {
+	status = "okay";
+
+	phy-handle = <&swphy4>;
+
+	nvmem-cells = <&macaddr_factory_100 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+/* LAN (switch) */
+&eth1 {
+	nvmem-cells = <&macaddr_factory_200 0>;
+	nvmem-cell-names = "mac-address";
+
+	gmac-config {
+		device = <&gmac>;
+	};
+};
+
+&wmac {
+	status = "okay";
+
+	nvmem-cells = <&macaddr_factory_300 0>, <&cal_art_1000>;
+	nvmem-cell-names = "mac-address", "calibration";
+
+	led {
+		led-sources = <12>;
+		led-active-low;
+	};
+};
+
+/* the external watchdog on GPIO 3 is used instead */
+&wdt {
+	status = "disabled";
+};
