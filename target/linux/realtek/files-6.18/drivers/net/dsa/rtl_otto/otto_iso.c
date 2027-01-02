@@ -93,6 +93,18 @@ u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 	return blocked;
 }
 
+/* The CPU port reaches the ports that are enabled */
+void otto_iso_cpu_port_sync(struct otto_dsa_priv *priv)
+{
+	u64 ports = 0;
+
+	for (int i = 0; i <= priv->r->cpu_port; i++)
+		if (priv->ports[i].enable)
+			ports |= BIT_ULL(i);
+
+	priv->iso->set(priv, priv->r->cpu_port, ports);
+}
+
 static inline int otto_iso_838x_port_iso_ctrl(int p)
 {
 	return RTL838X_PORT_ISO_CTRL(p);
@@ -104,16 +116,6 @@ static void otto_iso_838x_set(struct otto_dsa_priv *priv, int source, u64 dest_m
 	 * the port it came in on, and the isolation mask applies to it.
 	 */
 	regmap_write(priv->map, otto_iso_838x_port_iso_ctrl(source), (u32)dest_matrix | BIT(source));
-}
-
-static void otto_iso_838x_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	regmap_write_bits(priv->map, otto_iso_838x_port_iso_ctrl(source), BIT(dest), BIT(dest));
-}
-
-static void otto_iso_838x_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	regmap_write_bits(priv->map, otto_iso_838x_port_iso_ctrl(source), BIT(dest), 0);
 }
 
 static inline int otto_iso_839x_port_iso_ctrl(int p)
@@ -135,52 +137,12 @@ static void otto_iso_839x_set(struct otto_dsa_priv *priv, int source, u64 dest_m
 	regmap_write(priv->map, reg + 4, lower_32_bits(ports));
 }
 
-static void otto_iso_839x_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	u64 mask = BIT_ULL(dest);
-	u32 reg = otto_iso_839x_port_iso_ctrl(source);
-
-	regmap_write_bits(priv->map, reg, upper_32_bits(mask), upper_32_bits(mask));
-	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), lower_32_bits(mask));
-}
-
-static void otto_iso_839x_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	u64 mask = BIT_ULL(dest);
-	u32 reg = otto_iso_839x_port_iso_ctrl(source);
-
-	regmap_write_bits(priv->map, reg, upper_32_bits(mask), 0);
-	regmap_write_bits(priv->map, reg + 4, lower_32_bits(mask), 0);
-}
-
 /* Enable traffic between a source port and a destination port matrix */
 static void otto_iso_930x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
 {
 	u32 v = dest_matrix << 3;
 
 	otto_table_write(RTL9300_TBL_PORT_ISO_CTRL, source, &v);
-}
-
-static void otto_iso_930x_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	__otto_table_read(tbl, source, &v);
-	v |= BIT(dest + 3);
-	__otto_table_write(tbl, source, &v);
-	otto_table_release(tbl);
-}
-
-static void otto_iso_930x_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9300_TBL_PORT_ISO_CTRL);
-	u32 v;
-
-	__otto_table_read(tbl, source, &v);
-	v &= ~BIT(dest + 3);
-	__otto_table_write(tbl, source, &v);
-	otto_table_release(tbl);
 }
 
 /* Enable traffic between a source port and a destination port matrix */
@@ -191,51 +153,18 @@ static void otto_iso_931x_set(struct otto_dsa_priv *priv, int source, u64 dest_m
 	otto_table_write(RTL9310_TBL_PORT_ISO_CTRL, source, &buf);
 }
 
-/* The ternary below only ever selects word 0 or 1, whatever dest is */
-static void otto_iso_931x_enable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	int idx = (dest + 7) / 32 ? 0 : 1;
-	u32 buf[2];
-
-	__otto_table_read(tbl, source, &buf);
-	buf[idx] |= BIT((dest + 7) % 32);
-	__otto_table_write(tbl, source, &buf);
-	otto_table_release(tbl);
-}
-
-static void otto_iso_931x_disable(struct otto_dsa_priv *priv, int source, int dest)
-{
-	int tbl = otto_table_acquire(RTL9310_TBL_PORT_ISO_CTRL);
-	int idx = (dest + 7) / 32 ? 0 : 1;
-	u32 buf[2];
-
-	__otto_table_read(tbl, source, &buf);
-	buf[idx] &= ~BIT((dest + 7) % 32);
-	__otto_table_write(tbl, source, &buf);
-	otto_table_release(tbl);
-}
-
 const struct otto_iso_cfg otto_iso_838x_cfg = {
-	.disable = otto_iso_838x_disable,
-	.enable = otto_iso_838x_enable,
 	.set = otto_iso_838x_set,
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {
-	.disable = otto_iso_839x_disable,
-	.enable = otto_iso_839x_enable,
 	.set = otto_iso_839x_set,
 };
 
 const struct otto_iso_cfg otto_iso_930x_cfg = {
-	.disable = otto_iso_930x_disable,
-	.enable = otto_iso_930x_enable,
 	.set = otto_iso_930x_set,
 };
 
 const struct otto_iso_cfg otto_iso_931x_cfg = {
-	.disable = otto_iso_931x_disable,
-	.enable = otto_iso_931x_enable,
 	.set = otto_iso_931x_set,
 };

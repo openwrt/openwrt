@@ -152,7 +152,7 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
-	priv->iso->set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
+	otto_iso_cpu_port_sync(priv);
 
 	otto_dsa_static_move_setup(priv);
 
@@ -217,7 +217,7 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 			otto_l2_port_set_salrn(priv, i, false);
 		}
 	}
-	priv->iso->set(priv, priv->r->cpu_port, BIT_ULL(priv->r->cpu_port));
+	otto_iso_cpu_port_sync(priv);
 
 	otto_dsa_static_move_setup(priv);
 
@@ -263,7 +263,7 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 		return 0;
 
 	/* add port to switch mask of CPU_PORT */
-	priv->iso->enable(priv, priv->r->cpu_port, port);
+	otto_iso_cpu_port_sync(priv);
 
 	/* add all other ports in the same bridge to switch mask of port */
 	priv->iso->set(priv, port, priv->ports[port].pm);
@@ -282,12 +282,12 @@ static void otto_dsa_port_disable(struct dsa_switch *ds, int port)
 		return;
 
 	/* remove port from switch mask of CPU_PORT */
-	priv->iso->disable(priv, priv->r->cpu_port, port);
+	priv->ports[port].enable = false;
+	otto_iso_cpu_port_sync(priv);
 
 	/* remove all other ports from switch mask of port */
 	priv->iso->set(priv, port, 0);
 
-	priv->ports[port].enable = false;
 	otto_l3_isolation_changed(priv);
 }
 

@@ -9,8 +9,6 @@ struct net_device;
 struct otto_dsa_priv;
 
 struct otto_iso_cfg {
-	void (*disable)(struct otto_dsa_priv *priv, int source, int dest);
-	void (*enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
 };
 
@@ -20,6 +18,8 @@ extern const struct otto_iso_cfg otto_iso_930x_cfg;
 extern const struct otto_iso_cfg otto_iso_931x_cfg;
 
 u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port);
+
+void otto_iso_cpu_port_sync(struct otto_dsa_priv *priv);
 
 /* Caller must hold priv->reg_mutex. */
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
