@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Erik Conijn <egc112@msn.com>
+Date: Fri, 25 Dec 2026 16:30:00 +0100
+Subject: [PATCH] ARM: dts: BCM5301X: R7000: add the USB LED trigger sources
+
+The USB LEDs have no trigger-sources, so the usbport trigger warns once
+for every USB port when it starts:
+
+  leds bcm53xx:white:usb3: Failed to get trigger sources for /leds/led-usb3
+
+Name the ports as the other BCM5301X boards do (USB 3.0: OHCI, EHCI and
+XHCI port 1; USB 2.0: OHCI and EHCI port 2) and make usbport the default
+trigger.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Erik Conijn <egc112@msn.com>
+---
+--- a/arch/arm/boot/dts/broadcom/bcm4709-netgear-r7000.dts
++++ b/arch/arm/boot/dts/broadcom/bcm4709-netgear-r7000.dts
+@@ -72,11 +72,16 @@
+ 		led-usb3 {
+ 			label = "bcm53xx:white:usb3";
+ 			gpios = <&chipcommon 17 GPIO_ACTIVE_LOW>;
++			trigger-sources = <&ohci_port1>, <&ehci_port1>,
++					  <&xhci_port1>;
++			linux,default-trigger = "usbport";
+ 		};
+ 
+ 		led-usb2 {
+ 			label = "bcm53xx:white:usb2";
+ 			gpios = <&chipcommon 18 GPIO_ACTIVE_LOW>;
++			trigger-sources = <&ohci_port2>, <&ehci_port2>;
++			linux,default-trigger = "usbport";
+ 		};
+ 	};
+ 
