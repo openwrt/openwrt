@@ -47,6 +47,9 @@ ipq50xx_setup_interfaces()
 	yuncore,ax850)
 		ucidef_set_interfaces_lan_wan "lan" "wan"
 		;;
+	mercusys,h80x-v1)
+		ucidef_set_interface_lan "lan1 lan2 lan3"
+		;;
 	tplink,eap650-outdoor-v1|\
 	tplink,re700x|\
 	ubnt,unifi-6-pro)
@@ -80,6 +83,15 @@ ipq50xx_setup_macs()
 		[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" $lan_mac
 		[ -n "$lan_mac" ] && ucidef_set_network_device_mac "eth1" "$lan_mac"
 		[ -n "$lan_mac" ] && ucidef_set_label_macaddr "$lan_mac"
+		;;
+	mercusys,h80x-v1)
+		label_mac=$(get_mac_binary /tmp/factory_data/default-mac 0)
+		[ -n "$label_mac" ] || return
+		ucidef_set_interface_macaddr "lan" "$label_mac"
+		ucidef_set_label_macaddr "$label_mac"
+		# gmac1 has no nvmem MAC source, so stmmac would randomise the
+		# DSA conduit's address on every boot - pin it to the label MAC
+		ucidef_set_network_device_mac "eth0" "$label_mac"
 		;;
 	mercusys,mr80x-v2|\
 	tplink,archer-ax55-v1)
