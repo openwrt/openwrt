@@ -1,0 +1,77 @@
+From 2948500d2b3f8e3c799892eb3cbb8e76a6391420 Mon Sep 17 00:00:00 2001
+From: John Audia <therealgraysky@proton.me>
+Date: Sat, 12 Dec 2026 16:07:42 +0000
+Subject: [PATCH] net: phy: mediatek: add LED polarity support for MT7988
+
+The MT7988 built-in GbE PHY driver sets each LED's polarity at probe
+time: LED0 from the bootstrap value of its pin and LED1 from a fixed
+mask. Boards whose LED wiring doesn't match end up with LEDs lit while
+the link is down, e.g. when a strap level is set by a resistor rather
+than by the LED on that pin. The generic DT "active-low" and
+"active-high" properties can't correct this, because the driver has
+no .led_polarity_set and of_phy_led() then fails the PHY probe.
+
+Add .led_polarity_set for MT7988. phylib calls it from of_phy_leds()
+after the driver probe, so a DT polarity overrides the probe-time
+value. LEDs without a polarity property are unchanged.
+
+On MT7988, MTK_PHY_LED_ON_POLARITY set means active-high. The
+bootstrap code sets it when the strap reads 0, i.e. when the LED pulls
+the pin to GND and must be driven high to light, and the Airoha
+EN8811H uses the same sense. AN7581 uses the opposite sense, so the
+two callbacks are kept separate.
+
+Signed-off-by: John Audia <therealgraysky@proton.me>
+Link: https://patch.msgid.link/gf65re3MhJh6eIAiPTwnrURhbPOcakgfN3eBmqb6I6zzulF2Efjj8xQzbnjpy3HJhUfjCn_16eE5vI6Sp0S8x-L9JsvXACyQdm2F5d0oUjY=@proton.me
+Signed-off-by: Paolo Abeni <pabeni@redhat.com>
+---
+ drivers/net/phy/mediatek/mtk-ge-soc.c | 31 +++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+--- a/drivers/net/phy/mediatek/mtk-ge-soc.c
++++ b/drivers/net/phy/mediatek/mtk-ge-soc.c
+@@ -1320,6 +1320,36 @@ static int mt7988_phy_fix_leds_polaritie
+ 	return 0;
+ }
+ 
++/* On MT7988, MTK_PHY_LED_ON_POLARITY set means the LED is active-high,
++ * matching the bootstrap logic above. This is the opposite of the sense
++ * used by an7581_phy_led_polarity_set().
++ */
++static int mt7988_phy_led_polarity_set(struct phy_device *phydev, int index,
++				       unsigned long modes)
++{
++	u16 val = 0;
++	u32 mode;
++
++	if (index >= MTK_PHY_MAX_LEDS)
++		return -EINVAL;
++
++	for_each_set_bit(mode, &modes, __PHY_LED_MODES_NUM) {
++		switch (mode) {
++		case PHY_LED_ACTIVE_HIGH:
++			val = MTK_PHY_LED_ON_POLARITY;
++			break;
++		case PHY_LED_ACTIVE_LOW:
++			break;
++		default:
++			return -EINVAL;
++		}
++	}
++
++	return phy_modify_mmd(phydev, MDIO_MMD_VEND2, index ?
++			      MTK_PHY_LED1_ON_CTRL : MTK_PHY_LED0_ON_CTRL,
++			      MTK_PHY_LED_ON_POLARITY, val);
++}
++
+ static int mt7988_phy_probe_shared(struct phy_device *phydev)
+ {
+ 	struct device_node *np = dev_of_node(&phydev->mdio.bus->dev);
+@@ -1504,6 +1534,7 @@ static struct phy_driver mtk_socphy_driv
+ 		.led_hw_is_supported = mt798x_phy_led_hw_is_supported,
+ 		.led_hw_control_set = mt798x_phy_led_hw_control_set,
+ 		.led_hw_control_get = mt798x_phy_led_hw_control_get,
++		.led_polarity_set = mt7988_phy_led_polarity_set,
+ 	},
+ 	{
+ 		PHY_ID_MATCH_EXACT(MTK_GPHY_ID_AN7581),
