@@ -24,6 +24,15 @@ config KERNEL_PRINTK
 	bool "Enable support for printk"
 	default y
 
+config KERNEL_BUG
+	bool "Enable kernel BUG() and WARN() assertions"
+	default y if !SMALL_FLASH
+	help
+	  Disabling this option removes support for BUG() and WARN(),
+	  reducing the kernel size. A BUG() then hangs the system silently
+	  instead of oopsing, and WARN() conditions are no longer reported.
+	  Only disable on small-flash devices where the space is needed.
+
 config KERNEL_SWAP
 	bool "Support for paging of anonymous memory (swap)"
 	default y if !SMALL_FLASH
