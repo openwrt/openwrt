@@ -34,6 +34,10 @@
 };
 
 &gswip_mdio {
+	reset-gpios = <&gpio 44 GPIO_ACTIVE_LOW>;
+	reset-delay-us = <20000>;
+	reset-post-delay-us = <100000>;
+
 	phy2: ethernet-phy@1 {
 		reg = <0x01>;
 	};
@@ -58,7 +62,6 @@
 	ethernet-switch@10 {
 		compatible = "qca,qca8334";
 		reg = <0x10>;
-		reset-gpios = <&gpio 44 GPIO_ACTIVE_LOW>;
 
 		dsa,member = <1 0>;
 
