@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Junzhong Pan <panjunzhong@linux.spacemit.com>
+Date: Tue, 17 Nov 2026 20:38:49 +0800
+Subject: [PATCH] riscv: dts: spacemit: enable USB2.0 controllers on BananaPi F3
+
+On BananaPi F3, usb2_0 is connected to a Type-C connector at device
+mode by default. This port have no VBUS supply capability, thus host
+mode only works with self-powered device or hub. User could switch the
+role in sysfs.
+
+And the usb2_1 is connected to the USB2.0 pins of the Mini PCIe slot to
+support cellular modules.
+
+Reviewed-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Reviewed-by: Yixun Lan <dlan@kernel.org>
+Signed-off-by: Junzhong Pan <panjunzhong@linux.spacemit.com>
+---
+ arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+--- a/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts
+@@ -383,10 +383,26 @@
+ 	status = "okay";
+ };
+ 
++&usbphy0 {
++	status = "okay";
++};
++
++&usbphy1 {
++	status = "okay";
++};
++
+ &usbphy2 {
+ 	status = "okay";
+ };
+ 
++&usb2_0 {
++	status = "okay";
++};
++
++&usb2_1 {
++	status = "okay";
++};
++
+ &usb_dwc3 {
+ 	dr_mode = "host";
+ 	#address-cells = <1>;

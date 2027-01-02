@@ -1,0 +1,53 @@
+From 4a2627f75b8b0fb9edd35cd6f282f352a478309f Mon Sep 17 00:00:00 2001
+From: Junzhong Pan <panjunzhong@linux.spacemit.com>
+Date: Thu, 19 Nov 2026 21:41:53 +0800
+Subject: [PATCH] usb: chipidea: usb2: add optional reset support
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The USB2 controller of SpacemiT K1 SoC requires reset support, to keep
+compatibility, add optional reset support.
+
+Tested-by: Ze Huang <huang.ze@linux.dev>
+Reviewed-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Reviewed-by: Yixun Lan <dlan@kernel.org>
+Acked-by: Peter Chen <peter.chen@kernel.org>
+Signed-off-by: Junzhong Pan <panjunzhong@linux.spacemit.com>
+Tested-by: Frédéric Mahé <frederic.mahe@cirad.fr> # BPI-F3
+Link: https://patch.msgid.link/20261119-b4-spacemit-k1-usb2-v6-4-4a9add848728@linux.spacemit.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+---
+ drivers/usb/chipidea/ci_hdrc_usb2.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/drivers/usb/chipidea/ci_hdrc_usb2.c
++++ b/drivers/usb/chipidea/ci_hdrc_usb2.c
+@@ -12,6 +12,7 @@
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
++#include <linux/reset.h>
+ #include <linux/usb/chipidea.h>
+ #include <linux/usb/hcd.h>
+ #include <linux/usb/ulpi.h>
+@@ -48,6 +49,7 @@ static int ci_hdrc_usb2_probe(struct pla
+ 	struct ci_hdrc_platform_data *ci_pdata = dev_get_platdata(dev);
+ 	const struct ci_hdrc_platform_data *data;
+ 	struct clk *clk;
++	struct reset_control *reset;
+ 	int ret;
+ 
+ 	if (!ci_pdata) {
+@@ -67,6 +69,11 @@ static int ci_hdrc_usb2_probe(struct pla
+ 		return dev_err_probe(dev, PTR_ERR(clk),
+ 				     "failed to get or enable the clock\n");
+ 
++	reset = devm_reset_control_get_optional_exclusive_deasserted(dev, NULL);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset),
++				     "failed to get or deassert the reset control\n");
++
+ 	ci_pdata->name = dev_name(dev);
+ 
+ 	ci_pdev = ci_hdrc_add_device(dev, pdev->resource,
