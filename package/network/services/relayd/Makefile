@@ -1,14 +1,11 @@
-#
 # Copyright (C) 2010-2011 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=relayd
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/relayd.git
 PKG_SOURCE_PROTO:=git
@@ -17,7 +14,7 @@ PKG_SOURCE_VERSION:=708a76faa7a1f2f62af83303efea0eb760d99c62
 PKG_MIRROR_HASH:=64d579ca972b99c320971eab8726c42f3380053ce4685bc051bbcd586964b171
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk

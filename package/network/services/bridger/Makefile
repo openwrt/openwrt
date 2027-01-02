@@ -1,9 +1,6 @@
-#
 # Copyright (C) 2022 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
@@ -14,7 +11,7 @@ PKG_SOURCE_DATE:=2026-11-22
 PKG_SOURCE_VERSION:=8c0806b72d3fc69a1c3a020ee98e9ecdbeca07c6
 PKG_MIRROR_HASH:=d46b5b0c7584003b01fffc27cd9ca74f06caf0d46194c8b777c7b55a376adfba
 
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 
 PKG_BUILD_DEPENDS:=bpf-headers

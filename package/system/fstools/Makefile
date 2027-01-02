@@ -1,14 +1,11 @@
-#
 # Copyright (C) 2014-2015 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fstools
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/fstools.git
@@ -17,7 +14,7 @@ PKG_SOURCE_DATE:=2026-11-28
 PKG_SOURCE_VERSION:=b5f65a44b78bb0e7af8819d0f1ebacb2137fce3c
 CMAKE_INSTALL:=1
 
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_LICENSE_FILES:=
 
 PKG_BUILD_FLAGS:=no-mips16

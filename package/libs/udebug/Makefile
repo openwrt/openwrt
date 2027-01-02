@@ -1,9 +1,6 @@
-#
 # Copyright (C) 2023 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
@@ -16,7 +13,7 @@ PKG_SOURCE_DATE:=2026-09-25
 PKG_SOURCE_VERSION:=6726e98ad69402e79b6d0b305012ace857ca0786
 PKG_ABI_VERSION:=$(call abi_version_str,$(PKG_SOURCE_DATE))
 
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 
 include $(INCLUDE_DIR)/package.mk

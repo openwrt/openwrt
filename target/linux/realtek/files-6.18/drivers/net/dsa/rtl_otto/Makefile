@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0
+# SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_NET_DSA_RTL83XX) += rtl_otto_dsa.o
 rtl_otto_dsa-objs := otto_dsa.o otto_fdb.o otto_mac.o \
 	otto_lag.o otto_l2.o otto_qos.o otto_tc.o otto_pie.o otto_vlan.o \

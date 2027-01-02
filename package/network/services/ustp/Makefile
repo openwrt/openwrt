@@ -1,14 +1,11 @@
-#
 # Copyright (C) 2021 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ustp
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/ustp.git
 PKG_SOURCE_PROTO:=git
@@ -17,7 +14,7 @@ PKG_SOURCE_VERSION:=1be05eb1239fecadad145343f9b7e380bff5f716
 PKG_MIRROR_HASH:=5a377b9330f2429df5afffbf2f454e383bd2d4277385dd2f46c85fd77fc2077d
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 
 PKG_BUILD_FLAGS:=lto
 

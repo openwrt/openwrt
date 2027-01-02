@@ -1,6 +1,8 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+
 /*
  * Copyright (C) 2002 Roman Zippel <zippel@linux-m68k.org>
+ *
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #ifndef IMAGES_H

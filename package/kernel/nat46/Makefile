@@ -10,7 +10,7 @@ PKG_SOURCE_PROTO:=git
 PKG_SOURCE_VERSION:=14efd846c7821a394a563c6df4ce18ae984d1144
 
 PKG_MAINTAINER:=Hans Dedecker <dedeckeh@gmail.com>
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 
 include $(INCLUDE_DIR)/package.mk
 

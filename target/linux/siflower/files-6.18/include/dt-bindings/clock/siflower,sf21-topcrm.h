@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: (GPL-2.0 OR MIT) */
+/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 
 #define CLK_CMNPLL_VCO		0
 #define CLK_CMNPLL_POSTDIV	1

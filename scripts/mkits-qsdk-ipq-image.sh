@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Licensed under the terms of the GNU GPL License version 2 or later.
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Author: Piotr Dymacz <pepe2k@gmail.com>, based on mkits.sh.
 #
 # Qualcomm SDK (QSDK) sysupgrade compatible images for IPQ40xx, IPQ806x

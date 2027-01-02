@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Licensed under the terms of the GNU GPL License version 2 or later.
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Author: David Bauer <mail@david-bauer.net>, based on mkits-zyxel-factory.sh.
 
 usage() {

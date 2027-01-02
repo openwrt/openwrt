@@ -1,8 +1,7 @@
-#
 # Copyright (C) 2017 Lucian Cristian <lucian.cristian@gmail.com>
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
+# SPDX-License-Identifier: GPL-2.0-only
+#
 # updated to work with latest source from abrasive
 #
 
@@ -10,7 +9,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=musl-fts
 PKG_VERSION:=1.2.7
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/pullmoll/musl-fts.git
@@ -20,7 +19,7 @@ PKG_MIRROR_HASH:=29c62a600128e9189b1b2e1aea568546178eedf739527f657873b3b773072ec
 
 PKG_MAINTAINER:=Lucian Cristian <lucian.cristian@gmail.com>
 
-PKG_LICENSE:=LGPL-2.1
+PKG_LICENSE:=LGPL-2.1-only
 PKG_LICENSE_FILES:=COPYING AUTHORS
 
 PKG_FIXUP:=autoreconf

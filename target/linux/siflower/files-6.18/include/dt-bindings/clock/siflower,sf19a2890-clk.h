@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: (GPL-2.0 OR MIT) */
+/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 #ifndef __DT_BINDINGS_CLOCK_SIFLOWER_SF19A2890_CLK_H
 #define __DT_BINDINGS_CLOCK_SIFLOWER_SF19A2890_CLK_H
 #define CLK_PLL_CPU		0

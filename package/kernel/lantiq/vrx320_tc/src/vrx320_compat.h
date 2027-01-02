@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Compat shims for building the vendor VRX320 TC driver against
  * modern kernels (6.x).  Injected into every unit via -include.

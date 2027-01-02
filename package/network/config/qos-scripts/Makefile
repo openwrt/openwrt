@@ -1,16 +1,13 @@
-#
 # Copyright (C) 2006-2015 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=qos-scripts
 PKG_VERSION:=1.3.1
-PKG_RELEASE:=33
-PKG_LICENSE:=GPL-2.0
+PKG_RELEASE:=34
+PKG_LICENSE:=GPL-2.0-only
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 
@@ -27,8 +24,8 @@ define Package/qos-scripts
 endef
 
 define Package/qos-scripts/description
- A set of scripts that abstract QoS configuration into a simple 
- configuration file supporting stanzas that specify any number of QoS 
+ A set of scripts that abstract QoS configuration into a simple
+ configuration file supporting stanzas that specify any number of QoS
  entries.
 endef
 

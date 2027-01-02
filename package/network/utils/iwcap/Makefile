@@ -1,8 +1,6 @@
-#
 # Copyright (C) 2012 Jo-Philipp Wich <jo@mein.io>
 #
-# This is free software, licensed under the Apache 2 license.
-#
+# SPDX-License-Identifier: Apache-2.0
 
 include $(TOPDIR)/rules.mk
 

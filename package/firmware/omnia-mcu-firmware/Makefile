@@ -1,9 +1,6 @@
-#
 # Copyright (C) 2024 CZ.NIC z.s.p.o. (http://www.nic.cz/)
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 

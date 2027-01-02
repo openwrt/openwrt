@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Licensed under the terms of the GNU GPL License version 2 or later.
+# SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Author: Peter Tyser <ptyser@xes-inc.com>
 #

@@ -1,15 +1,12 @@
-#
 # Copyright (C) 2008-2014 OpenWrt.org
 # Copyright (C) 2016 LEDE project
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=uci
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/uci.git
 PKG_SOURCE_PROTO:=git
@@ -18,7 +15,7 @@ PKG_SOURCE_VERSION:=74f6277aabffc943d026f406df57c22595134c42
 PKG_MIRROR_HASH:=2a89fa06a8254a68f871550970cc9811fa5b97e2ba5e6209f6643f1637af43f6
 PKG_ABI_VERSION:=20250120
 
-PKG_LICENSE:=LGPL-2.1
+PKG_LICENSE:=LGPL-2.1-only
 PKG_LICENSE_FILES:=
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>

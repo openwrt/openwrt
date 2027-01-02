@@ -5,8 +5,7 @@
 #
 # Copyright (c) 2009 Michael Buesch <mb@bu3sch.de>
 #
-# Licensed under the GNU/GPL version 2 or (at your option) any later version.
-#
+#  SPDX-License-Identifier: GPL-2.0-or-later
 
 import sys
 import os
@@ -149,4 +148,3 @@ for f in fwfiles:
 	if f not in required_fwfiles:
 		print("Deleting %s" % f)
 		os.unlink(fwpath + '/' + f)
-

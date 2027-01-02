@@ -1,15 +1,12 @@
-#
 # Copyright (C) 2011-2012 Daniel Golle <dgolle@allnet.de>
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=rssileds
-PKG_RELEASE:=4
-PKG_LICNESE:=GPL-2.0+
+PKG_RELEASE:=5
+PKG_LICENSE:=GPL-2.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
 

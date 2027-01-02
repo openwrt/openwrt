@@ -1,13 +1,11 @@
-#
 # Copyright (C) 2010-2016 Jo-Philipp Wich <jo@mein.io>
 #
-# This is free software, licensed under the GPL 2 license.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=libiwinfo
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/iwinfo.git
@@ -15,7 +13,7 @@ PKG_SOURCE_DATE:=2026-12-16
 PKG_SOURCE_VERSION:=fddb86425d7ac61b7366a43236647ab7756768cc
 PKG_MIRROR_HASH:=9ceaf9c84fe8fe7baae2ec0e751f9d6bc94e0f3520faae80e2ade1da13bceae9
 PKG_MAINTAINER:=
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 
 PKG_BUILD_FLAGS:=no-lto
 PKG_CONFIG_DEPENDS:=CONFIG_WIFI_SCRIPTS_UCODE

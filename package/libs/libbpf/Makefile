@@ -1,15 +1,12 @@
-#
 # Copyright (C) 2020-2024 Tony Ambardar <itugrok@yahoo.com>
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=libbpf
 PKG_VERSION:=1.8.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_URL:=https://github.com/libbpf/libbpf
 PKG_MIRROR_HASH:=35da9d3914234b82f80dd4da55325631ac9f3243b726b3a1c3e9437e716a33f0
@@ -31,7 +28,7 @@ define Package/libbpf
   SECTION:=libs
   CATEGORY:=Libraries
   TITLE:=libbpf - eBPF helper library
-  LICENSE:=LGPL-2.1 OR BSD-2-Clause
+  LICENSE:=LGPL-2.1-only OR BSD-2-Clause
   ABI_VERSION:=$(PKG_ABI_VERSION)
   URL:=https://www.kernel.org
   DEPENDS:=+libelf

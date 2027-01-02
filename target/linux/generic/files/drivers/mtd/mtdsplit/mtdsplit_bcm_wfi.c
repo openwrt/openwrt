@@ -3,10 +3,7 @@
  *
  * Copyright (C) 2020 Álvaro Fernández Rojas <noltari@gmail.com>
  *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License version 2 as published
- * by the Free Software Foundation.
- *
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #define je16_to_cpu(x) ((x).v16)

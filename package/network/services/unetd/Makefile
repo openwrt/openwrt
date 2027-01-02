@@ -1,21 +1,18 @@
-#
 # Copyright (C) 2022 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=unetd
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=$(PROJECT_GIT)/project/unetd.git
 PKG_SOURCE_DATE:=2026-12-03
 PKG_SOURCE_VERSION:=d8d6148c269274a9c7cb257abc3807967a007351
 PKG_MIRROR_HASH:=a341095f33bda073b9f453cad543ec16666425a9ae3063548c699ee908a6cee8
 
-PKG_LICENSE:=GPL-2.0
+PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 
 PKG_BUILD_DEPENDS:=HAS_BPF_TOOLCHAIN:bpf-headers

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /* FILE NAME:  en8801sc.h
  * PURPOSE:
  *      Define EN8801SC driver function

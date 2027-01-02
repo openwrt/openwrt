@@ -4,10 +4,7 @@
  * Copyright (C) 2012 Jonas Gorski <jogo@openwrt.org>
  * Copyright (C) 2013 Hauke Mehrtens <hauke@hauke-m.de>
  *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License version 2 as published
- * by the Free Software Foundation.
- *
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #ifndef _MTDSPLIT_H

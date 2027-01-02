@@ -1,12 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Parser for MikroTik RouterBoot partitions.
  *
  * Copyright (C) 2020 Thibaut VARÈNE <hacks+kernel@slashdirt.org>
  *
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License version 2 as published
- * by the Free Software Foundation.
+ * SPDX-License-Identifier: GPL-2.0-only
  *
  * This parser builds from the "fixed-partitions" one (see ofpart.c), but it can
  * handle dynamic partitions as found on routerboot devices.

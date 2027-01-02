@@ -8,20 +8,8 @@
 #   Copyright (C) 2005 Felix Fietkau <mailto@nbd.name>
 #   based on fbox recovery util by Enrik Berkhan
 #
-#   This program is free software; you can redistribute it and/or modify
-#   it under the terms of the GNU General Public License as published by
-#   the Free Software Foundation; either version 2 of the License, or
-#   (at your option) any later version.
-#
-#   This program is distributed in the hope that it will be useful,
-#   but WITHOUT ANY WARRANTY; without even the implied warranty of
-#   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-#   GNU General Public License for more details.
-#
-#   You should have received a copy of the GNU General Public License
-#   along with this program; if not, write to the Free Software
-#   Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
-#
+#   SPDX-License-Identifier: GPL-2.0-or-later
+
 
 # The default DSL-502T mtd map looks like this:
 #
@@ -148,16 +136,16 @@ alarm(0);
 {
 	package ADAM2FTP;
 	use base qw(Net::FTP);
-	
+
 	# ADAM2 requires upper case commands, some brain dead firewall doesn't ;-)
 	sub _USER {
 		shift->command("USER",@_)->response()
 	}
-	
+
 	sub _GETENV {
 		my $ftp = shift;
 		my ($ok, $name, $value);
-		
+
 		$ftp->command("GETENV",@_);
 			while(length($ok = $ftp->response()) < 1) {
 			my $line = $ftp->getline();
@@ -170,17 +158,17 @@ alarm(0);
 		if $ftp->debug();
 		return $value;
 	}
-	
+
 	sub getenv {
 		my $ftp = shift;
 		my $name = shift;
 		return $ftp->_GETENV($name);
 	}
-	
+
 	sub _REBOOT {
 		shift->command("REBOOT")->response() == Net::FTP::CMD_OK
 	}
-	
+
 	sub reboot {
 		my $ftp = shift;
 		$ftp->_REBOOT;

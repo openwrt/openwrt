@@ -1,18 +1,16 @@
 # Copyright (C) 2012 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=ltq-ptm
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_BUILD_DEPENDS:=ltq-dsl-headers
 
 PKG_MAINTAINER:=John Crispin <john@phrozen.org>
-PKG_LICENSE:=GPL-2.0+
+PKG_LICENSE:=GPL-2.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -28,7 +26,7 @@ ifeq ($(1),vr9)
 else
   DEPENDS+= +PACKAGE_kmod-ltq-ptm-$(1):kmod-ltq-adsl-$(1)-mei
 endif
-  FILES:=$(PKG_BUILD_DIR)/ltq_ptm_$(1).ko 
+  FILES:=$(PKG_BUILD_DIR)/ltq_ptm_$(1).ko
 endef
 
 KernelPackage/ltq-ptm-danube=$(call KernelPackage/ltq-ptm-template,danube,TARGET_lantiq_xway)

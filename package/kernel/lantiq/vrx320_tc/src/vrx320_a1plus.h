@@ -13,10 +13,7 @@
 ** COPYRIGHT    : 	   Copyright (c) 2014
 **			        Lantiq Deutschland GmbH 
 **
-**    This program is free software; you can redistribute it and/or modify
-**    it under the terms of the GNU General Public License as published by
-**    the Free Software Foundation; either version 2 of the License, or
-**    (at your option) any later version.
+** SPDX-License-Identifier: GPL-2.0-or-later
 **
 ** FW VERSION [31:0] : 0x91020B0C
 ** MERCURIAL TAG     :

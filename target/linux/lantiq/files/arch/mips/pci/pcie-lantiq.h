@@ -11,10 +11,8 @@
 **                      Infineon Technologies AG
 **                      Am Campeon 1-12, 85579 Neubiberg, Germany
 **
-**    This program is free software; you can redistribute it and/or modify
-**    it under the terms of the GNU General Public License as published by
-**    the Free Software Foundation; either version 2 of the License, or
-**    (at your option) any later version.
+** SPDX-License-Identifier: GPL-2.0-or-later
+**
 ** HISTORY
 ** $Version $Date        $Author         $Comment
 ** 0.0.1    17 Mar,2009  Lei Chuanhua    Initial version
@@ -1312,4 +1310,3 @@ ifx_pcie_bus_enum_hack(struct pci_bus *bus, u32 devfn, int where, u32 value, int
 }
 
 #endif /* IFXMIPS_PCIE_VR9_H */
-

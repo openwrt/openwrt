@@ -1,15 +1,12 @@
-#
 # Copyright (C) 2010-2015 Jo-Philipp Wich <jo@mein.io>
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=px5g-mbedtls
-PKG_RELEASE:=14
-PKG_LICENSE:=LGPL-2.1
+PKG_RELEASE:=15
+PKG_LICENSE:=LGPL-2.1-only
 
 PKG_BUILD_FLAGS:=no-mips16
 

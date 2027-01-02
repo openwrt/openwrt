@@ -1,16 +1,13 @@
-#
 # Copyright (C) 2024 OpenWrt.org
 #
-# This is free software, licensed under the GNU General Public License v2.
-# See /LICENSE for more information.
-#
+# SPDX-License-Identifier: GPL-2.0-only
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=wifi-scripts
 PKG_VERSION:=1.0
-PKG_RELEASE:=13
-PKG_LICENSE:=GPL-2.0
+PKG_RELEASE:=14
+PKG_LICENSE:=GPL-2.0-only
 
 PKG_MAINTAINER:=Felix Fietkau <nbd@nbd.name>
 PKG_CONFIG_DEPENDS:=CONFIG_WIFI_SCRIPTS_UCODE
