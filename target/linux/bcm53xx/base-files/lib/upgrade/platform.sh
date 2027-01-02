@@ -61,6 +61,7 @@ platform_expected_image() {
 			*) echo "chk U12H332T20_NETGEAR";;
 			esac
 			return;;
+		"netgear,r6700-v1")	echo "chk U12H270T10_NETGEAR"; return;;
 		"netgear,r7000")	echo "chk U12H270T00_NETGEAR"; return;;
 		"netgear,r7900")	echo "chk U12H315T30_NETGEAR"; return;;
 		"netgear,r8000")	echo "chk U12H315T00_NETGEAR"; return;;

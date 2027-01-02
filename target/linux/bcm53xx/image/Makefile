@@ -544,6 +544,15 @@ define Device/netgear_r6400-v2-otp
 endef
 TARGET_DEVICES += netgear_r6400-v2-otp
 
+define Device/netgear_r6700-v1
+  DEVICE_MODEL := R6700
+  DEVICE_VARIANT := v1
+  DEVICE_PACKAGES := $(USB3_PACKAGES)
+  $(Device/netgear)
+  NETGEAR_BOARD_ID := U12H270T10_NETGEAR
+endef
+TARGET_DEVICES += netgear_r6700-v1
+
 define Device/netgear_r7000
   DEVICE_MODEL := R7000
   DEVICE_PACKAGES := $(USB3_PACKAGES)
