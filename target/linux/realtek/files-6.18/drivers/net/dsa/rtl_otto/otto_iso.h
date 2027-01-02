@@ -3,6 +3,7 @@
 #ifndef _OTTO_ISO_H
 #define _OTTO_ISO_H
 
+#include <linux/soc/realtek/otto_table.h>
 #include <linux/types.h>
 
 struct net_device;
@@ -10,6 +11,9 @@ struct otto_dsa_priv;
 
 struct otto_iso_cfg {
 	void (*set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
+	u32 port_ctrl;			/* RTL83xx */
+	enum otto_table_id table;	/* RTL93xx */
+	u8 table_shift;
 };
 
 extern const struct otto_iso_cfg otto_iso_838x_cfg;

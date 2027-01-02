@@ -10,8 +10,8 @@
 #include "otto_dsa.h"
 #include "otto_iso.h"
 
-#define RTL838X_PORT_ISO_CTRL(port)		(0x4100 + ((port) << 2))
-#define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
+#define RTL838X_PORT_ISO_CTRL			(0x4100)
+#define RTL839X_PORT_ISO_CTRL			(0x1400)
 
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 				 const struct net_device *bridge_dev, bool join)
@@ -105,66 +105,50 @@ void otto_iso_cpu_port_sync(struct otto_dsa_priv *priv)
 	priv->iso->set(priv, priv->r->cpu_port, ports);
 }
 
-static inline int otto_iso_838x_port_iso_ctrl(int p)
+/* Registers, with one word for the ports or two */
+static void otto_iso_83xx_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
 {
-	return RTL838X_PORT_ISO_CTRL(p);
-}
-
-static void otto_iso_838x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	/* As on RTL839x: a frame routed in hardware may have to leave through
-	 * the port it came in on, and the isolation mask applies to it.
-	 */
-	regmap_write(priv->map, otto_iso_838x_port_iso_ctrl(source), (u32)dest_matrix | BIT(source));
-}
-
-static inline int otto_iso_839x_port_iso_ctrl(int p)
-{
-	return RTL839X_PORT_ISO_CTRL(p);
-}
-
-static void otto_iso_839x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	u64 ports = dest_matrix | BIT_ULL(source);
-	u32 reg = otto_iso_839x_port_iso_ctrl(source);
-
 	/* The isolation mask also applies to frames routed in hardware, which
 	 * may have to leave through the port they came in on. The SDK keeps a
 	 * port in its own mask; a bridged frame is still not sent back out of
 	 * its ingress port.
 	 */
-	regmap_write(priv->map, reg, upper_32_bits(ports));
-	regmap_write(priv->map, reg + 4, lower_32_bits(ports));
+	u64 ports = dest_matrix | BIT_ULL(source);
+	u32 row[] = { upper_32_bits(ports), lower_32_bits(ports) };
+	int words = DIV_ROUND_UP(priv->r->cpu_port + 1, 32);
+
+	regmap_bulk_write(priv->map, priv->iso->port_ctrl + source * words * 4,
+			  &row[2 - words], words);
 }
 
-/* Enable traffic between a source port and a destination port matrix */
-static void otto_iso_930x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
+/* A table, with the ports in the upper bits of a row */
+static void otto_iso_93xx_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
 {
-	u32 v = dest_matrix << 3;
+	u64 ports = dest_matrix << priv->iso->table_shift;
+	u32 row[] = { upper_32_bits(ports), lower_32_bits(ports) };
+	int words = DIV_ROUND_UP(priv->r->cpu_port + 1, 32);
 
-	otto_table_write(RTL9300_TBL_PORT_ISO_CTRL, source, &v);
-}
-
-/* Enable traffic between a source port and a destination port matrix */
-static void otto_iso_931x_set(struct otto_dsa_priv *priv, int source, u64 dest_matrix)
-{
-	u32 buf[2] = { dest_matrix >> (32 - 7), dest_matrix << 7 };
-
-	otto_table_write(RTL9310_TBL_PORT_ISO_CTRL, source, &buf);
+	otto_table_write_bytes(priv->iso->table, source, &row[2 - words], words * 4);
 }
 
 const struct otto_iso_cfg otto_iso_838x_cfg = {
-	.set = otto_iso_838x_set,
+	.port_ctrl = RTL838X_PORT_ISO_CTRL,
+	.set = otto_iso_83xx_set,
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {
-	.set = otto_iso_839x_set,
+	.port_ctrl = RTL839X_PORT_ISO_CTRL,
+	.set = otto_iso_83xx_set,
 };
 
 const struct otto_iso_cfg otto_iso_930x_cfg = {
-	.set = otto_iso_930x_set,
+	.set = otto_iso_93xx_set,
+	.table = RTL9300_TBL_PORT_ISO_CTRL,
+	.table_shift = 3,
 };
 
 const struct otto_iso_cfg otto_iso_931x_cfg = {
-	.set = otto_iso_931x_set,
+	.set = otto_iso_93xx_set,
+	.table = RTL9310_TBL_PORT_ISO_CTRL,
+	.table_shift = 7,
 };
