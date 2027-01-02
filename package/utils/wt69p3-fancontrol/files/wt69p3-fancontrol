@@ -1,0 +1,371 @@
+#!/bin/sh
+# wt69p3-fancontrol — temperature-based fan governor for the Weltrend WT6703F /
+# WT69P3 system-management MCU hwmon interface (kmod-wt69p3-hwmon).
+#
+# Target boards: WD My Cloud EX2 Ultra (Gen2) and My Cloud Mirror Gen2 — the
+# devices wired by openwrt PR #26584 (weltrend,wt6703f serdev node + hwmon
+# child). The MCU owns the fan PWM and the chassis thermistor; this script is
+# the policy layer.
+#
+# Policy = Western Digital's own thermal rules, decoded from the vendor
+# firmware's /etc/wd/BVBZ-thermal.xml (My Cloud EX2 Ultra, fw 5.33.103).
+# Thresholds in °C:
+#
+#   source   step up   full speed   cool (step down)
+#   SoC      >89       >99          <80
+#   board    >64       >73          <56      (MCU chassis thermistor)
+#   disks    >59       >64          <56      (max of SPINNING disks)
+#
+#   Fan: vendor PWM grid, delta 25 (vendor initial 100, max 255). Any source
+#   above its "full speed" threshold -> 255. Any source above "step up" -> +1
+#   grid step (disk-driven steps rate-limited to one per 300 s, the vendor
+#   drive-check interval). All sources cool -> -1 step per 300 s; after another
+#   300 s at the floor the fan is stopped completely (vendor decrement_fan
+#   limit="0"). A stopped fan restrikes with a short full-speed kick: measured
+#   on real units, low PWM may not restrike a stopped fan.
+#
+# Safety (field-proven lineage: ex2-ultra-reborn nas-fan + wd-mcud on a real
+# EX2 Ultra):
+#   - unreadable chassis/SoC sensor       -> full speed (fail-safe loud)
+#   - RAID resync/check/repair on ANY md -> full speed
+#   - standby disks are never woken      (hdparm -C check; skipped, count cool)
+#   - fan stall (0 rpm while commanded)  -> re-check, kick, then raise the
+#     floor one grid step and hold full speed until it is seen spinning
+#   - service stop (TERM/INT)            -> full speed
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+log() { logger -t wt69p3-fancontrol "$*"; }
+
+# ---- configuration (UCI: /etc/config/wt69p3-fancontrol, anonymous @settings[0]) ----
+uci_get() { uci -q get wt69p3-fancontrol.@settings[0].$1 2>/dev/null; }
+
+# Numeric options: reject empty/non-numeric AND zero (zero would busy-loop the
+# main sleep or divide by zero in the stall watchdog).
+INTERVAL=$(uci_get interval)
+case "$INTERVAL" in '' | *[!0-9]*) INTERVAL=30 ;; esac
+[ "$INTERVAL" -lt 1 ] && INTERVAL=30
+
+MIN_LEVEL=$(uci_get min_level)
+case "$MIN_LEVEL" in '' | *[!0-9]*) MIN_LEVEL=60 ;; esac
+
+ALWAYS_ON=$(uci_get always_on)
+[ "$ALWAYS_ON" = 1 ] || ALWAYS_ON=0
+
+LEVELS=$(uci_get levels)
+[ -n "$LEVELS" ] || LEVELS="60 75 100 125 150 175 200 225 250 255"
+
+DOWN_CYCLES=$(uci_get down_cycles)
+case "$DOWN_CYCLES" in '' | *[!0-9]*) DOWN_CYCLES=10 ;; esac
+[ "$DOWN_CYCLES" -lt 1 ] && DOWN_CYCLES=10
+
+CHECK_CYCLES=$(uci_get check_cycles)
+case "$CHECK_CYCLES" in '' | *[!0-9]*) CHECK_CYCLES=10 ;; esac
+[ "$CHECK_CYCLES" -lt 1 ] && CHECK_CYCLES=10
+
+UP_DISK_CYCLES=$DOWN_CYCLES # vendor: disk-driven steps also once per 300 s
+
+# Vendor thresholds (BVBZ-thermal.xml). Edit here for a tighter/looser policy.
+SOC_UP=89;   SOC_MAX=99;   SOC_COOL=80
+BOARD_UP=64; BOARD_MAX=73; BOARD_COOL=56
+DISK_UP=59;  DISK_MAX=64;  DISK_COOL=56
+
+STATUS=/tmp/wt69p3-fancontrol.status
+
+# ---- hwmon discovery ----
+find_hwmon_by_name() {
+	for h in /sys/class/hwmon/hwmon*; do
+		[ -r "$h/name" ] || continue
+		[ "$(cat "$h/name" 2>/dev/null)" = "$1" ] && { echo "$h"; return; }
+	done
+}
+
+CHASSIS=$(find_hwmon_by_name wt69p3)
+if [ -z "$CHASSIS" ] || [ ! -w "$CHASSIS/pwm1" ]; then
+	log "no wt69p3 hwmon with writable pwm1 — nothing to do"
+	exit 0
+fi
+PWM="$CHASSIS/pwm1"
+TEMP="$CHASSIS/temp1_input"
+FAN="$CHASSIS/fan1_input"
+[ -r "$FAN" ] || { log "warning: no fan1_input (tachometer) — stall detection disabled"; FAN=""; }
+
+# SoC thermal zone: first zone that is NOT the MCU chassis zone (the hwmon
+# driver registers its own thermal zone via HWMON_C_REGISTER_TZ, type "wt69p3")
+SOC_ZONE=""
+for t in /sys/class/thermal/thermal_zone*; do
+	[ -r "$t/temp" ] || continue
+	[ "$(cat "$t/type" 2>/dev/null)" = "wt69p3" ] && continue
+	SOC_ZONE="$t"
+	break
+done
+[ -n "$SOC_ZONE" ] || log "warning: no SoC thermal zone found — policy runs on chassis+disks only"
+
+# ---- helpers ----
+set_fan() {
+	echo "$1" > "$PWM" 2>/dev/null || log "pwm write failed (level $1)"
+}
+
+fan_rpm() { # rpm, or -1 if unreadable; 0 = stopped
+	[ -n "$FAN" ] || { echo -1; return; }
+	r=$(cat "$FAN" 2>/dev/null) || { echo -1; return; }
+	case "$r" in '' | *[!0-9]*) echo -1; return ;; esac
+	echo "$r"
+}
+
+raid_busy() { # true if ANY md array is resyncing/checking/repairing.
+	# (Review fix P1: checking only the first array hides a busy md1 behind
+	#  an idle md0 — the fan must go full speed for any array.)
+	for m in /sys/block/md*; do
+		[ -f "$m/md/sync_action" ] || continue
+		case "$(cat "$m/md/sync_action" 2>/dev/null)" in
+			recover | resync | check | repair) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+disk_temp_max() { # max °C of spinning disks; "" = none spinning; ERR = unreadable
+	command -v hdparm >/dev/null 2>&1 || { echo ""; return; } # never risk waking disks blindly
+	max=""
+	for h in /sys/class/hwmon/hwmon*; do
+		[ "$(cat $h/name 2>/dev/null)" = drivetemp ] || continue
+		blk=$(ls $h/device/block 2>/dev/null | head -1)
+		if [ -n "$blk" ]; then
+			hdparm -C /dev/$blk 2>/dev/null | grep -q standby && continue
+		fi
+		t=$(cat $h/temp1_input 2>/dev/null) || { echo ERR; return; }
+		case "$t" in '' | *[!0-9]*) echo ERR; return ;; esac
+		t=$((t / 1000))
+		{ [ -z "$max" ] || [ "$t" -gt "$max" ]; } && max=$t
+	done
+	echo "$max"
+}
+
+fan_action() { # prints MAX | UP | UPDISK | DOWN | HOLD — vendor thresholds
+	if raid_busy; then echo MAX; return; fi
+
+	b=$(cat "$TEMP" 2>/dev/null)
+	case "$b" in '' | *[!0-9]*) echo MAX; return ;; esac
+	b=$((b / 1000))
+	if [ "$b" -lt 0 ] || [ "$b" -gt 120 ]; then echo MAX; return; fi # implausible = fault
+
+	s=""
+	if [ -n "$SOC_ZONE" ]; then
+		s=$(cat "$SOC_ZONE/temp" 2>/dev/null)
+		case "$s" in '' | *[!0-9]*) echo MAX; return ;; esac
+		s=$((s / 1000))
+		if [ "$s" -lt 0 ] || [ "$s" -gt 120 ]; then echo MAX; return; fi
+	fi
+
+	d=$(disk_temp_max)
+	[ "$d" = ERR ] && { echo MAX; return; }
+	dd=${d:-0}
+
+	if [ "$b" -gt $BOARD_MAX ] || { [ -n "$s" ] && [ "$s" -gt $SOC_MAX ]; } || [ "$dd" -gt $DISK_MAX ]; then
+		echo MAX
+	elif [ "$b" -gt $BOARD_UP ] || { [ -n "$s" ] && [ "$s" -gt $SOC_UP ]; }; then
+		echo UP
+	elif [ "$dd" -gt $DISK_UP ]; then
+		echo UPDISK
+	elif [ "$b" -lt $BOARD_COOL ] && { [ -z "$s" ] || [ "$s" -lt $SOC_COOL ]; } && [ "$dd" -lt $DISK_COOL ]; then
+		echo DOWN
+	else
+		echo HOLD
+	fi
+}
+
+step() { # step <level> <+1|-1> -> neighbouring level in LEVELS (decimal, ascending)
+	i=1
+	for l in $LEVELS; do
+		[ "$l" = "$1" ] && break
+		i=$((i + 1))
+	done
+	i=$((i + $2))
+	n=$(echo $LEVELS | wc -w)
+	[ $i -lt 1 ] && i=1
+	[ $i -gt $n ] && i=$n
+	echo $LEVELS | cut -d' ' -f$i
+}
+
+kick_fan() { # full speed briefly, then $1 — restrikes a stopped fan
+	set_fan 255
+	sleep 5 & wait $!
+	set_fan "$1"
+	sleep 3 & wait $!
+}
+
+raise_floor() { # one grid step above $cur when the grid allows (stall handling)
+	if [ "$cur" != 255 ] && [ "$cur" -ge "$floor" ]; then
+		nfloor=$(step "$cur" 1)
+		if [ "$nfloor" != "$cur" ]; then
+			floor=$nfloor
+			log "lowest fan level is now $floor"
+		fi
+	fi
+}
+
+on_term() {
+	set_fan 255
+	log "stopped: fan at full speed"
+	exit 0
+}
+trap on_term TERM INT
+
+# ---- effective floor: first grid level >= min_level (levels ascend; step() relies on it) ----
+floor=""
+for l in $LEVELS; do
+	if [ -z "$floor" ] && [ "$l" -ge "$MIN_LEVEL" ]; then floor=$l; fi
+done
+if [ -z "$floor" ]; then
+	# min_level above every grid entry: clamp to the HIGHEST level (closest
+	# available value, fail-safe loud) — never silently use the lowest.
+	for l in $LEVELS; do floor=$l; done
+	log "warning: min_level $MIN_LEVEL is above all levels; using highest level $floor as floor"
+fi
+
+# ---- start ----
+log "starting (chassis=$CHASSIS soc=${SOC_ZONE:-none} interval=${INTERVAL}s floor=$floor levels='$LEVELS')"
+
+case "$(fan_action)" in
+	MAX) cur=255 ;;
+	UP | UPDISK) cur=$(step "$floor" 1) ;;
+	*) cur=$floor ;;
+esac
+# Review fix (re-review P2): a stopped fan may not restrike at the target level,
+# and the first stall check is up to CHECK_CYCLES loops away. Verify the fan
+# actually spins before leaving it; kick through full speed when it does not.
+r=$(fan_rpm)
+if [ "$r" = 0 ] || [ "$r" = -1 ]; then
+	log "fan not spinning at startup (rpm=$r): kicking"
+	kick_fan "$cur"
+else
+	set_fan "$cur"
+fi
+log "initial fan level $cur"
+
+lower=0
+upwait=$((UP_DISK_CYCLES - 1))
+n=0
+stalled=0
+off=0
+offwait=0
+stalls=0 # confirmed stall events since the last floor rise (repeat-stall detection)
+
+while :; do
+	sleep "$INTERVAL" & wait $! # interruptible, so the TERM trap runs at once
+	a=$(fan_action)
+
+	if [ "$off" = 1 ]; then
+		# deliberately stopped: stay off through DOWN *and* HOLD. The vendor
+		# engine increments the fan only at state >2 (board >64, SoC >89, disks
+		# >59); HOLD produces nochange — so the vendor fan stays OFF through HOLD
+		# and restrikes only at the inc/max thresholds. That gap (<56 off, >64
+		# restart) is the vendor hysteresis; naive "restart on anything not-DOWN"
+		# oscillates at the cool boundary (measured on a real EX2 Ultra: off->floor->
+		# off every ~15 min with the board thermistor hovering at 56C).
+		if [ "$a" = HOLD ] || [ "$a" = DOWN ]; then
+			: # stay off (vendor: nochange / decrement-to-0)
+		else
+			off=0
+			cur=$floor
+			[ "$a" = MAX ] && cur=255
+			log "fan was off, back to $cur ($a)"
+			kick_fan "$cur"
+			n=$((CHECK_CYCLES - 1)) # verify the restrike on the next loop
+		fi
+	else
+		new=$cur
+		case "$a" in
+			MAX) new=255; lower=0; upwait=0 ;;
+			UP) new=$(step "$cur" 1); lower=0; upwait=0 ;;
+			UPDISK) lower=0
+				if [ "$upwait" -le 0 ]; then
+					new=$(step "$cur" 1)
+					upwait=$((UP_DISK_CYCLES - 1))
+				else
+					upwait=$((upwait - 1))
+				fi ;;
+			DOWN) upwait=0; lower=$((lower + 1))
+				[ "$lower" -ge "$DOWN_CYCLES" ] && { new=$(step "$cur" -1); lower=0; } ;;
+			*) lower=0; upwait=0 ;;
+		esac
+		[ "$stalled" = 1 ] && new=255   # hold full speed until seen spinning
+		[ "$new" -lt "$floor" ] && new=$floor
+
+		# vendor end of the ramp (decrement_fan limit="0"): floor held for another
+		# full cool period -> stop the fan completely
+		if [ "$a" = DOWN ] && [ "$cur" -le "$floor" ] && [ "$stalled" != 1 ] && [ "$ALWAYS_ON" != 1 ]; then
+			offwait=$((offwait + 1))
+			if [ "$offwait" -ge "$DOWN_CYCLES" ]; then
+				off=1; offwait=0; new=0
+				log "everything cool: fan off (vendor thermal.xml limit=0 does the same)"
+			fi
+		else
+			offwait=0
+		fi
+
+		if [ "$new" != "$cur" ]; then
+			[ "$off" = 1 ] || log "fan $cur -> $new ($a)"
+		fi
+		cur=$new
+		set_fan "$cur"
+	fi
+
+	# stall watchdog: confirm the fan actually spins
+	n=$((n + 1))
+	if [ -n "$FAN" ] && [ $((n % CHECK_CYCLES)) -eq 0 ] && [ "$off" != 1 ]; then
+		r=$(fan_rpm)
+		if [ "$r" = 0 ]; then
+			r=$(fan_rpm) # re-read: never act on a single doubtful zero
+		fi
+		if [ "$r" = 0 ]; then
+			stalls=$((stalls + 1))
+			log "fan stopped at level $cur, kicking at full speed"
+			kick_fan "$cur"
+			r=$(fan_rpm)
+			if [ "$r" = 0 ]; then
+				raise_floor
+				log "fan still not spinning: staying at full speed"
+				cur=255
+				set_fan 255
+				stalled=1
+				stalls=0
+			elif [ "$stalls" -ge 2 ]; then
+				# Review fix (re-review P2): a fan that restrikes after the kick but
+				# stalls again later would cycle stop-kick-restart forever with the
+				# floor never rising. Two confirmed stalls = this level is not
+				# trustworthy for this fan: raise the floor and run at it.
+				raise_floor
+				stalls=0
+				if [ "$cur" -lt "$floor" ]; then
+					cur=$floor
+					set_fan "$cur"
+					log "repeat stall: fan moved to the new floor $cur"
+				fi
+			fi
+		else
+			if [ "$stalled" = 1 ] && [ "$r" -gt 0 ] 2>/dev/null; then
+				stalled=0
+				stalls=0
+				log "fan spinning again ($r rpm): back to normal, lowest level $floor"
+			fi
+		fi
+	fi
+
+	# status file for humans/monitoring (tmpfs, no flash wear).
+	# Symlink-safe (review fix P2): write a noclobber temp file, then mv it over
+	# the target. rename() REPLACES a pre-created symlink at $STATUS instead of
+	# following it, and noclobber (set -C) fails if the temp name was already
+	# pre-created; the sticky-bit /tmp then protects our root-owned temp file
+	# from being deleted or replaced by other users mid-write.
+	stmp="$STATUS.tmp.$$"
+	if (set -C; : > "$stmp") 2>/dev/null; then
+		{
+			echo "fan=$cur action=$a floor=$floor stalled=$stalled off=$off"
+			echo "board_mC=$(cat "$TEMP" 2>/dev/null) soc_mC=$(cat "$SOC_ZONE/temp" 2>/dev/null)"
+		} > "$stmp" 2>/dev/null
+		mv -f "$stmp" "$STATUS" 2>/dev/null
+		rm -f "$stmp" 2>/dev/null
+	fi
+done
