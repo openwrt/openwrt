@@ -33,9 +33,8 @@ define KernelPackage/ltq-adsl-template
   AUTOLOAD:=$(call AutoLoad,51,drv_dsl_cpe_api)
 endef
 
-KernelPackage/ltq-adsl-danube=$(call KernelPackage/ltq-adsl-template,danube,(TARGET_lantiq_xway||TARGET_lantiq_xway_legacy))
+KernelPackage/ltq-adsl-danube=$(call KernelPackage/ltq-adsl-template,danube,TARGET_lantiq_xway)
 KernelPackage/ltq-adsl-ar9=$(call KernelPackage/ltq-adsl-template,ar9,TARGET_lantiq_xway)
-KernelPackage/ltq-adsl-ase=$(call KernelPackage/ltq-adsl-template,ase,TARGET_lantiq_ase)
 
 define KernelPackage/ltq-adsl/config
 	source "$(SOURCE)/Config.in"
@@ -64,7 +63,6 @@ CONFIGURE_ARGS += --enable-kernel-include="$(LINUX_DIR)/include" \
 	ARCH=$(LINUX_KARCH)
 
 CONFIG_TAG_danube:=DANUBE
-CONFIG_TAG_ase:=AMAZON_SE
 CONFIG_TAG_ar9:=AR9
 CONFIGURE_ARGS += --enable-add-drv-cflags="-DMODULE -DCONFIG_$(CONFIG_TAG_$(BUILD_VARIANT))"
 
@@ -83,5 +81,4 @@ define Build/InstallDev
 endef
 
 $(eval $(call KernelPackage,ltq-adsl-danube))
-$(eval $(call KernelPackage,ltq-adsl-ase))
 $(eval $(call KernelPackage,ltq-adsl-ar9))

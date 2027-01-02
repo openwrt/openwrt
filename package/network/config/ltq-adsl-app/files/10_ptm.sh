@@ -6,7 +6,7 @@
 
 logger -p daemon.notice -t "dsl-notify" "Switching to TC-Layer EFM/PTM"
 
-if grep -q "ltq_atm_ar9\|ltq_atm_ase\|ltq_atm_danube" /proc/modules ; then
+if grep -q "ltq_atm_ar9\|ltq_atm_danube" /proc/modules ; then
 	logger -p daemon.notice -t "dsl-notify" "Loading EFM/PTM driver while ATM driver is loaded is not possible. Reboot is needed."
 	exit
 fi

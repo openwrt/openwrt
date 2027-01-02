@@ -170,12 +170,6 @@ define Build/umedia-header
 	fix-u-media-header -T 0x46 -B $(1) -i $@ -o $@.new && mv $@.new $@
 endef
 
-define Build/wrg-header
-	-[ -f "$@" ] && \
-	mkwrgimg -i $@ -d "/dev/mtdblock/2" -s $(1) -o $@.new && \
-	mv $@.new $@
-endef
-
 define Device/Default
   PROFILES = Default
   BLOCKSIZE := 64k
