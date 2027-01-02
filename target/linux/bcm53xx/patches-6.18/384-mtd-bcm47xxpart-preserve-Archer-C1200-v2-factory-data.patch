@@ -1,0 +1,59 @@
+From 0ea0006cda8edb518efdcbbf4d5726364884efe8 Mon Sep 17 00:00:00 2001
+From: Ryszard Gwizdak <rgw@marm.pl>
+Date: Sun, 29 Nov 2026 18:15:10 +0000
+Subject: [PATCH] mtd: bcm47xxpart: preserve TP-Link Archer C1200 v2 factory
+ data
+
+This board stores the OEM kernel TRX and SquashFS in distinct slots.
+Use a board-scoped layout for a 16 MiB NOR, keeping both boot blocks,
+the TP-Link metadata and the Broadcom NVRAM read-only. The Linux
+bcm47xxsflash driver selects bcm47xxpart directly for this device.
+
+Based on the flash-layout work by Vygis1.
+Link: https://github.com/Vygis1/archer-c1200-v2-openwrt/commit/511e3a77eca83b2ec0e76553edae302e0c474f83
+
+Signed-off-by: Ryszard Gwizdak <rgw@marm.pl>
+---
+ drivers/mtd/parsers/bcm47xxpart.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+--- a/drivers/mtd/parsers/bcm47xxpart.c
++++ b/drivers/mtd/parsers/bcm47xxpart.c
+@@ -7,6 +7,8 @@
+ 
+ #include <linux/bcm47xx_nvram.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/sizes.h>
+ #include <linux/kernel.h>
+ #include <linux/slab.h>
+ #include <linux/mtd/mtd.h>
+@@ -99,6 +101,28 @@ static int bcm47xxpart_parse(struct mtd_
+ 	static const int possible_nvram_sizes[] = { 0x8000, 0xF000, 0x10000, };
+ 	int err;
+ 
++	/* Archer C1200 v2 stock TRX and SquashFS occupy separate slots.
++	 * OpenWrt uses both slots as one firmware partition.
++	 */
++	if (of_machine_is_compatible("tplink,archer-c1200-v2") &&
++	    master->type == MTD_NORFLASH && master->size == SZ_16M) {
++		static const struct mtd_partition layout[] = {
++			{ .name = "factory-boot", .offset = 0, .size = 0x40000,
++			  .mask_flags = MTD_WRITEABLE },
++			{ .name = "fs-uboot", .offset = 0x40000, .size = 0x40000,
++			  .mask_flags = MTD_WRITEABLE },
++			{ .name = "firmware", .offset = 0x80000, .size = 0xe80000,
++			  .types = trx_types },
++			{ .name = "tplink", .offset = 0xf00000, .size = 0xf0000,
++			  .mask_flags = MTD_WRITEABLE },
++			{ .name = "nvram", .offset = 0xff0000, .size = 0x10000,
++			  .mask_flags = MTD_WRITEABLE },
++		};
++
++		*pparts = kmemdup(layout, sizeof(layout), GFP_KERNEL);
++		return *pparts ? ARRAY_SIZE(layout) : -ENOMEM;
++	}
++
+ 	/*
+ 	 * Some really old flashes (like AT45DB*) had smaller erasesize-s, but
+ 	 * partitions were aligned to at least 0x1000 anyway.
