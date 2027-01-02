@@ -169,6 +169,14 @@ define Device/asus
   IMAGE/trx := append-ubi | trx-nand | asus-trx
 endef
 
+define Device/asus_rt-ac1900p
+  $(call Device/asus)
+  DEVICE_MODEL := RT-AC1900P
+  DEVICE_PACKAGES := $(USB3_PACKAGES)
+  ASUS_PRODUCTID := RT-AC68U
+endef
+TARGET_DEVICES += asus_rt-ac1900p
+
 define Device/asus_rt-ac3100
   $(call Device/asus)
   DEVICE_MODEL := RT-AC3100

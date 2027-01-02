@@ -1,0 +1,62 @@
+From 90b1ed9d80321d6b4a565d417b7e2cfad4dbd613 Mon Sep 17 00:00:00 2001
+From: Erik Conijn <egc112@msn.com>
+Date: Thu, 31 Dec 2026 20:30:53 +0100
+Subject: [PATCH] ARM: dts: BCM5301X: add ASUS RT-AC1900P
+
+The RT-AC1900P is the RT-AC68U with a faster chip: a BCM4709C0 with two
+cores at 1.4 GHz, which reports the chip ID of the BCM47094 family
+(53030). Reuse the RT-AC68U DTS, change the name, and set what
+bcm47094.dtsi has for this chip: the USB 3.0 PHY, the UART clock, the
+switch and the pin controller.
+
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Erik Conijn <egc112@msn.com>
+---
+ arch/arm/boot/dts/broadcom/Makefile           |  1 +
+ .../dts/broadcom/bcm47094-asus-rt-ac1900p.dts | 30 +++++++++++++++++++
+ 2 files changed, 31 insertions(+)
+ create mode 100644 arch/arm/boot/dts/broadcom/bcm47094-asus-rt-ac1900p.dts
+
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -78,6 +78,7 @@ dtb-$(CONFIG_ARCH_BCM_5301X) += \
+ 	bcm4709-netgear-r7900.dtb \
+ 	bcm4709-netgear-r8000.dtb \
+ 	bcm4709-tplink-archer-c9-v1.dtb \
++	bcm47094-asus-rt-ac1900p.dtb \
+ 	bcm47094-asus-rt-ac3100.dtb \
+ 	bcm47094-asus-rt-ac5300.dtb \
+ 	bcm47094-asus-rt-ac88u.dtb \
+--- /dev/null
++++ b/arch/arm/boot/dts/broadcom/bcm47094-asus-rt-ac1900p.dts
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++/*
++ * DTS for ASUS RT-AC1900P
++ *
++ * Same board as the RT-AC68U with a chip of the BCM47094 family (chip ID
++ * 53030). The changes to the SoC are those of bcm47094.dtsi.
++ */
++
++#include "bcm4708-asus-rt-ac68u.dts"
++
++/ {
++	compatible = "asus,rt-ac1900p", "brcm,bcm47094", "brcm,bcm4708";
++	model = "ASUS RT-AC1900P";
++};
++
++&pinctrl {
++	compatible = "brcm,bcm4709-pinmux";
++};
++
++&usb3_phy {
++	compatible = "brcm,ns-bx-usb3-phy";
++};
++
++&uart0 {
++	clock-frequency = <125000000>;
++};
++
++&srab {
++	compatible = "brcm,bcm53012-srab", "brcm,bcm5301x-srab";
++};
