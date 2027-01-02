@@ -7,6 +7,7 @@ Set up Realtek boards, reserve 32 KiB for FDT fixups and configure
 SWIOTLB for high memory.
 Initialize the RTL931x L2 cache before DMA cache maintenance can
 write back lines with uninitialized tags.
+Let the RTL838x memory controller read ahead.
 
 Original patches in application order:
   300-02-enhance-realtek-board-setup.patch
@@ -17,12 +18,14 @@ Original patches in application order:
     Carlo Szelinsky
 
 RTL931x L2 cache initialization by Markus Stockhausen.
+RTL838x memory read ahead by ehb beh.
 
 Suggested-by: ehb beh <github@couchlock.de>
 Assisted-by: Claude:claude-sonnet-5
 Signed-off-by: Rustam Adilov <adilov@tutamail.com>
 Signed-off-by: Jonas Jelonek <jelonek.jonas@gmail.com>
 Signed-off-by: Carlo Szelinsky <github@szelinsky.de>
+Signed-off-by: ehb beh <github@couchlock.de>
 Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 
 --- a/arch/mips/generic/Platform
@@ -37,7 +40,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  load-$(CONFIG_MIPS_GENERIC)	+= 0xffffffff80100000
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -5,11 +5,384 @@
+@@ -5,11 +5,392 @@
  
  #include <linux/errno.h>
  #include <linux/libfdt.h>
@@ -58,6 +61,9 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +
 +#define RTL_SOC_BASE			((volatile void *) 0xB8000000)
 +
++#define RTL83XX_MCR			0x1000
++#define RTL83XX_MCR_IPREF		BIT(23)
++#define RTL83XX_MCR_DPREF		BIT(22)
 +#define RTL83XX_DRAM_CONFIG		0x1004
 +
 +#define RTL9300_SRAMSAR0		0x4000
@@ -183,6 +189,11 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	 * until more details are known.
 +	 */
 +	sw_w32_mask(BIT(30), 0, RTL838X_PLL_CML_CTRL);
++	/*
++	 * Let the memory controller read one line ahead, for instructions and data. The CPU routes
++	 * about 10 % more packets with it.
++	 */
++	soc_w32(soc_r32(RTL83XX_MCR) | RTL83XX_MCR_IPREF | RTL83XX_MCR_DPREF, RTL83XX_MCR);
 +}
 +
 +static void __init rtl838x_read_details(u32 model)
@@ -422,7 +433,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  
  static __init int realtek_add_initrd(void *fdt)
  {
-@@ -52,12 +425,25 @@ static const struct mips_fdt_fixup realt
+@@ -52,12 +433,25 @@ static const struct mips_fdt_fixup realt
  
  static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
  {
@@ -449,7 +460,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +454,78 @@ static __init const void *realtek_fixup_
+@@ -68,12 +462,78 @@ static __init const void *realtek_fixup_
  
  }
  
