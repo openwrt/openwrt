@@ -1,0 +1,304 @@
+From 2c03a297a925b44aad9372fc481c4ae6e34ec004 Mon Sep 17 00:00:00 2001
+From: Manas Maheshwari <maheshwari.manas@gmail.com>
+Date: Sat, 5 Dec 2026 08:57:08 -0800
+Subject: [PATCH] net: ethernet: qualcomm: edma: close the Tx queue stop/wake
+ races
+
+edma_tx_complete() now wakes the Tx queue of the ring it reaped, but
+the stop/wake handshake between edma_port_xmit() and the completion
+still has ways to leave a queue stopped for good. The driver has no
+ndo_tx_timeout, so the Tx watchdog never runs, and all traffic mapped
+to such a queue is lost. A down/up does not recover it either.
+
+1. Lost wakeup between xmit and completion. edma_port_xmit() stops the
+   queue after edma_tx_ring_xmit() has read the hardware consumer index
+   and found less room than the packet needs. The completion of that
+   ring can run on another CPU. If it reaps the last outstanding
+   descriptors of the ring between that read and the stop, it tests
+   netif_tx_queue_stopped() before the stop, skips the wake, and no
+   later completion comes. Nothing orders the stop against that test.
+   With a full ring the hardware has to drain the ring inside the
+   window, which is rare, but an interrupt on the transmitting CPU
+   between the read and the stop widens it.
+
+   After netif_tx_stop_queue(), re-read the hardware consumer index and
+   restart the queue if the ring has room for the largest packet that
+   edma_tx_ring_xmit() accepts (EDMA_TX_TSO_SEG_MAX descriptors). The
+   re-read is an MMIO load, and the two sides pair through the device:
+   the completion of a descriptor follows its consumption, which the
+   re-read reports. smp_mb() does not order a normal store before an
+   MMIO load, so the stop and the re-read are separated by mb(). The
+   completion gets the pairing smp_mb() between the completions it has
+   just reaped and the stopped test. Either the re-read sees the
+   descriptors the hardware has consumed, or the completion of those
+   descriptors sees the stop. If the queue stays stopped, the ring
+   still holds at least EDMA_TX_RING_SIZE - EDMA_TX_TSO_SEG_MAX
+   descriptors that the hardware has not consumed, and their
+   completions wake it. tx_queue_stopped still counts a stop that is
+   restarted at once.
+
+   edma_tx_ring_xmit() also returned EDMA_TX_FAIL_NO_DESC when a DMA
+   mapping failed, on a ring that may have room. The re-check would
+   then restart the queue at once and the qdisc would requeue and
+   retry the skb in a loop. Give mapping failures their own status,
+   EDMA_TX_FAIL_DMA_MAP: edma_port_xmit() frees the skb and counts a
+   drop, as for EDMA_TX_FAIL. They no longer count in no_desc_avail,
+   which is left to a full ring, and log their own debug message.
+
+2. Wake gated on carrier. edma_tx_complete() wakes the queue only if
+   netif_carrier_ok(). phylink_link_down() clears the carrier before
+   mac_link_down(), and phylink_link_up() calls mac_link_up() before
+   netif_carrier_on(), so completions run with the carrier off on both
+   edges of a link flap. A queue stopped on a full ring whose ring
+   drains while the carrier is off is not woken, and once the ring is
+   empty no completion comes after the link returns. Drop the carrier
+   test. Waking without carrier is harmless: once the qdisc is
+   deactivated nothing is sent through the queue, and before that a
+   ring that is still full just stops it again.
+
+   Without the carrier test, the wake in edma_tx_complete() would also
+   run from edma_cfg_txcmpl_ring_cleanup() at removal, after the netdev
+   may have been freed. Move the wake into edma_tx_wake_queue(), called
+   from edma_tx_napi_poll() only.
+
+3. Open and stop act on queue 0 only. The port has
+   EDMA_NETDEV_QUEUE_NUM Tx queues, but edma_port_open() and
+   edma_port_close() use netif_start_queue() and netif_stop_queue(),
+   which only act on queue 0. A down/up therefore does not restart
+   another queue left stopped by the cases above. Use
+   netif_tx_start_all_queues() and netif_tx_stop_all_queues().
+
+Signed-off-by: Manas Maheshwari <maheshwari.manas@gmail.com>
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/net/ethernet/qualcomm/ppe/edma_port.c | 30 +++++++-
+ drivers/net/ethernet/qualcomm/ppe/edma_tx.c   | 73 ++++++++++++-------
+ drivers/net/ethernet/qualcomm/ppe/edma_tx.h   |  3 +
+ 3 files changed, 77 insertions(+), 29 deletions(-)
+
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c
+@@ -118,7 +118,10 @@ static int edma_port_open(struct net_dev
+ 	edma_cfg_tx_napi_enable(port_id);
+ 	edma_cfg_tx_enable_interrupts(port_id);
+ 
+-	netif_start_queue(netdev);
++	/* The port has EDMA_NETDEV_QUEUE_NUM Tx queues: start all of them,
++	 * so that a down/up also restarts a queue that was left stopped.
++	 */
++	netif_tx_start_all_queues(netdev);
+ 
+ 	return 0;
+ }
+@@ -132,7 +135,7 @@ static int edma_port_close(struct net_de
+ 	if (!port_priv)
+ 		return -EINVAL;
+ 
+-	netif_stop_queue(netdev);
++	netif_tx_stop_all_queues(netdev);
+ 
+ 	/* 20ms delay would provide a plenty of margin to take care of in-flight packets. */
+ 	msleep(20);
+@@ -220,12 +223,33 @@ static netdev_tx_t edma_port_xmit(struct
+ 
+ 		if (unlikely(ret == EDMA_TX_FAIL_NO_DESC)) {
+ 			if (likely(!edma_ctx->tx_requeue_stop)) {
++				struct netdev_queue *txq = netdev_get_tx_queue(dev, skbq);
++
+ 				cpu_id = smp_processor_id();
+ 				netdev_dbg(dev, "Stopping tx queue due to lack of tx descriptors\n");
+ 				u64_stats_update_begin(&stats->syncp);
+ 				++stats->tx_queue_stopped[cpu_id];
+ 				u64_stats_update_end(&stats->syncp);
+-				netif_tx_stop_queue(netdev_get_tx_queue(dev, skbq));
++				netif_tx_stop_queue(txq);
++
++				/* The completion of this ring may run on another
++				 * CPU, and it wakes the queue only if it sees the
++				 * stop. Re-read the hardware consumer index after
++				 * the stop and restart the queue if the ring has
++				 * room for the largest packet: either this read sees
++				 * the descriptors the hardware has consumed, or the
++				 * completion of those descriptors sees the stop.
++				 * Pairs with smp_mb() in edma_tx_wake_queue(), through
++				 * the device: mb() and not smp_mb(), because the
++				 * re-read is an MMIO load. tx_queue_stopped counts
++				 * this stop even if the queue restarts at once.
++				 */
++				mb();
++				if (unlikely(edma_tx_avail_desc(txdesc_ring,
++								txdesc_ring->prod_idx) >=
++					     EDMA_TX_TSO_SEG_MAX))
++					netif_tx_start_queue(txq);
++
+ 				return NETDEV_TX_BUSY;
+ 			}
+ 		}
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.c
+@@ -100,12 +100,11 @@ u32 edma_tx_complete(u32 work_to_do, str
+ 	struct edma_txcmpl_stats *txcmpl_stats = &txcmpl_ring->txcmpl_stats;
+ 	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
+ 	struct regmap *regmap = ppe_dev->regmap;
+-	u32 cons_idx, end_idx, data, cpu_id, queue_id;
++	u32 cons_idx, end_idx, data;
+ 	struct device *dev = ppe_dev->dev;
+ 	u32 avail, count, txcmpl_errors;
+ 	struct edma_txcmpl_desc *txcmpl;
+ 	u32 prod_idx = 0, more_bit = 0;
+-	struct netdev_queue *nq;
+ 	struct sk_buff *skb;
+ 	u32 reg;
+ 
+@@ -209,9 +208,26 @@ u32 edma_tx_complete(u32 work_to_do, str
+ 	reg = EDMA_BASE_OFFSET + EDMA_REG_TXCMPL_CONS_IDX(txcmpl_ring->id);
+ 	regmap_write(regmap, reg, cons_idx);
+ 
++	return count;
++}
++
++/**
++ * edma_tx_wake_queue - Wake the Tx queue served by a Tx completion ring.
++ * @txcmpl_ring: Tx Completion ring.
++ *
++ * Called from the NAPI poll only, after edma_tx_complete() reaped
++ * descriptors. edma_cfg_txcmpl_ring_cleanup() also reaps the ring, at
++ * removal, when the netdev may already be freed.
++ */
++static void edma_tx_wake_queue(struct edma_txcmpl_ring *txcmpl_ring)
++{
++	struct device *dev = edma_ctx->ppe_dev->dev;
++	struct netdev_queue *nq;
++	u32 cpu_id, queue_id;
++
+ 	/* If tx_requeue_stop disabled (tx_requeue_stop = 0)
+ 	 * Fetch the tx queue of interface and check if it is stopped.
+-	 * if queue is stopped and interface is up, wake up this queue.
++	 * if queue is stopped, wake up this queue.
+ 	 *
+ 	 * Wake the queue that this completion ring serves, not the queue of
+ 	 * the CPU running the completion: the completion interrupts may all
+@@ -224,8 +240,20 @@ u32 edma_tx_complete(u32 work_to_do, str
+ 		queue_id = (txcmpl_ring - edma_ctx->txcmpl_rings) %
+ 			   num_possible_cpus();
+ 		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, queue_id);
+-		if (unlikely(netif_tx_queue_stopped(nq)) &&
+-		    netif_carrier_ok(txcmpl_ring->napi.dev)) {
++
++		/* Pairs with mb() in edma_port_xmit(), through the device:
++		 * read the stopped state only after the completions just
++		 * reaped, so that either this path sees the stop or the
++		 * transmit path's re-read of the consumer index sees the room.
++		 */
++		smp_mb();
++
++		/* No carrier test: completions that run while the carrier
++		 * is off would leave the queue stopped, with no later
++		 * completion to wake it once the link is back. Waking the
++		 * queue without carrier is harmless.
++		 */
++		if (unlikely(netif_tx_queue_stopped(nq))) {
+ 			dev_dbg(dev, "Waking queue number %d, for interface %s\n",
+ 				queue_id, txcmpl_ring->napi.dev->name);
+ 			__netif_tx_lock(nq, cpu_id);
+@@ -233,8 +261,6 @@ u32 edma_tx_complete(u32 work_to_do, str
+ 			__netif_tx_unlock(nq);
+ 		}
+ 	}
+-
+-	return count;
+ }
+ 
+ /**
+@@ -251,10 +277,14 @@ int edma_tx_napi_poll(struct napi_struct
+ 	struct regmap *regmap = ppe_dev->regmap;
+ 	u32 txcmpl_intr_status;
+ 	int work_done = 0;
+-	u32 data, reg;
++	u32 count, data, reg;
+ 
+ 	do {
+-		work_done += edma_tx_complete(budget - work_done, txcmpl_ring);
++		count = edma_tx_complete(budget - work_done, txcmpl_ring);
++		if (count)
++			edma_tx_wake_queue(txcmpl_ring);
++
++		work_done += count;
+ 		if (work_done >= budget)
+ 			return work_done;
+ 
+@@ -648,8 +678,8 @@ reset_state:
+ 	return 0;
+ }
+ 
+-static u32 edma_tx_avail_desc(struct edma_txdesc_ring *txdesc_ring,
+-			      u32 hw_next_to_use)
++u32 edma_tx_avail_desc(struct edma_txdesc_ring *txdesc_ring,
++		       u32 hw_next_to_use)
+ {
+ 	struct ppe_device *ppe_dev = edma_ctx->ppe_dev;
+ 	u32 data = 0, avail = 0, hw_next_to_clean = 0;
+@@ -717,12 +747,9 @@ enum edma_tx_status edma_tx_ring_xmit(st
+ 		txdesc = edma_tx_skb_first_desc(port_priv, txdesc_ring, skb,
+ 						&hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
+-			return EDMA_TX_FAIL_NO_DESC;
++			return EDMA_TX_FAIL_DMA_MAP;
+ 		}
+ 
+ 		EDMA_TXDESC_ENDIAN_SET(txdesc);
+@@ -765,25 +792,19 @@ enum edma_tx_status edma_tx_ring_xmit(st
+ 		txdesc = edma_tx_skb_first_desc(port_priv, txdesc_ring, skb,
+ 						&hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No non-linear descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
+-			return EDMA_TX_FAIL_NO_DESC;
++			return EDMA_TX_FAIL_DMA_MAP;
+ 		}
+ 
+ 		num_desc_filled = edma_tx_skb_sg_fill_desc(txdesc_ring,
+ 							   &txdesc, skb, &hw_next_to_use, stats);
+ 		if (unlikely(!txdesc)) {
+-			netdev_dbg(netdev, "No descriptor available for ring %d\n",
++			netdev_dbg(netdev, "Tx buffer DMA mapping failed for ring %d\n",
+ 				   txdesc_ring->id);
+ 			dma_unmap_single(dev, virt_to_phys(skb->data),
+ 					 skb_headlen(skb), DMA_TO_DEVICE);
+-			u64_stats_update_begin(&txdesc_stats->syncp);
+-			++txdesc_stats->no_desc_avail;
+-			u64_stats_update_end(&txdesc_stats->syncp);
+-			return EDMA_TX_FAIL_NO_DESC;
++			return EDMA_TX_FAIL_DMA_MAP;
+ 		}
+ 	}
+ 
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
+@@ -140,6 +140,7 @@ enum edma_tx_status {
+ 	EDMA_TX_OK = 0,			/* Tx success. */
+ 	EDMA_TX_FAIL_NO_DESC = 1,	/* Not enough descriptors. */
+ 	EDMA_TX_FAIL = 2,		/* Tx failure. */
++	EDMA_TX_FAIL_DMA_MAP = 3,	/* DMA mapping failure. */
+ };
+ 
+ /* EDMA TX GSO status */
+@@ -298,6 +299,8 @@ enum edma_tx_status edma_tx_ring_xmit(st
+ 			       struct edma_port_tx_stats *stats);
+ u32 edma_tx_complete(u32 work_to_do,
+ 		     struct edma_txcmpl_ring *txcmpl_ring);
++u32 edma_tx_avail_desc(struct edma_txdesc_ring *txdesc_ring,
++		       u32 hw_next_to_use);
+ irqreturn_t edma_tx_handle_irq(int irq, void *ctx);
+ int edma_tx_napi_poll(struct napi_struct *napi, int budget);
+ enum edma_tx_gso_status edma_tx_gso_segment(struct sk_buff *skb,
